@@ -1261,3 +1261,61 @@ fn mac_nearest_reveals_reuse_the_opening_rows_in_both_directions() {
     settle(&mut s, id, observed);
     assert!(mounted_rows(&s, id).len() > slots);
 }
+
+#[test]
+fn replacing_a_sibling_renders_only_its_own_rows() {
+    // Each heading reads the whole collection, so both groups render again.
+    let mut s = boot(
+        r#"type Group = { id: number, label: string, items: number[] }
+component App
+  state groups: Group[] = []
+  action update(next: Group[])
+    groups = next
+  view
+    column
+      for g in groups key=g.id
+        column
+          text groups.length height=10
+          list listStyle="none" virtualized=true estimated-item-height=20 height=100 width=120 testId=`list-${g.id}`
+            for item in g.items key=item
+              text g.label height=20 testId=`row-${g.id}-${item}`
+"#,
+    );
+    let update = |s: &mut Session, a: &str, b: &str| {
+        let group = |id, label| {
+            let items = Value::list((0..48).map(|i| Value::Number(i as f64)).collect());
+            Value::record(vec![Value::Number(id), Value::str(label), items])
+        };
+        let groups = Value::list(vec![group(1., a), group(2., b)]);
+        s.action(exact_plan::ActionsId(0), &[groups]).unwrap();
+        drain(s);
+    };
+    update(&mut s, "A", "B");
+    let id = s.target("list-1").unwrap();
+    settle(&mut s, id, 240.);
+    let row = s.target("row-1-12").unwrap();
+    let sibling = s.target("list-2").unwrap();
+    let rows = s
+        .list(sibling)
+        .unwrap()
+        .mounted
+        .iter()
+        .filter(|m| matches!(m.child, Child::Row(_)))
+        .count() as u64;
+    let before = s.core().table_work().read().rows_rendered;
+    update(&mut s, "A", "C");
+    assert_eq!(
+        s.reader().get(s.target("row-2-0").unwrap()).unwrap().text,
+        "C"
+    );
+    if cfg!(debug_assertions) {
+        // The two outer groups and the changed group's visible rows.
+        assert_eq!(
+            s.core().table_work().read().rows_rendered - before,
+            2 + rows
+        );
+    }
+    assert_eq!(s.window_position(id).unwrap().0, 240.);
+    update(&mut s, "D", "C");
+    assert_eq!(s.reader().get(row).unwrap().text, "D");
+}

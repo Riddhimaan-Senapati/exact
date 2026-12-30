@@ -33,11 +33,13 @@ impl List {
     }
 
     pub(super) fn enclosing_change(&self, p: &Plan, site: &SoleSite) -> EnclosingChange {
+        // A parent can rebuild an equal record when a sibling changes.
+        let same = exact_core_eval::equivalent;
         let moved = site.frames.len() != self.site.frames.len()
             || site.frames.iter().zip(&self.site.frames).any(|(a, b)| {
                 a.index != b.index
                     || match (&a.value, &b.value) {
-                        (Some(a), Some(b)) => !rows::identical(a, b),
+                        (Some(a), Some(b)) => !same(a, b),
                         (None, None) => false,
                         _ => true,
                     }
@@ -45,9 +47,6 @@ impl List {
         if moved && self.subject_enclosing {
             return EnclosingChange::Membership;
         }
-        // Formatting can rebuild equal text on every parent render.
-        let same =
-            |a: &Value, b: &Value| rows::identical(a, b) || a.is_str() && a.as_str() == b.as_str();
         let old = &self.site.context;
         let new = &site.context;
         let props_changed = !p.component_defs.is_empty() && !old.same_component_props(new, same);
