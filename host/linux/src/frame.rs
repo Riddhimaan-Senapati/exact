@@ -940,25 +940,29 @@ impl Frame {
             };
             (mask, clip, circular, draw)
         };
-        if invalid {
+        #[cfg(not(feature = "smooth-pictures"))]
+        let (circular, draw) = (false, |pixel: &mut u32, rgba, _, _| {
+            blend(pixel, faded(rgba, alpha))
+        });
+        if invalid || dest.is_empty() {
             return;
         }
         let width = dest.w as usize;
         match sampling {
             #[cfg(feature = "smooth-pictures")]
             Sampling::Smooth if w != width || h != dest.h as usize => {
-                if dest.is_empty() {
-                    return;
-                }
                 return self.smooth(src, dest, mask, clip, draw);
             }
             _ => {}
         }
+        // Round the step up so exact column boundaries stay on the right.
+        // After i pixels the excess is below i / 2^64, less than the
+        // smallest gap to the next boundary (1 / width) for an i32 width.
+        let step = ((w as u128) << 64).div_ceil(width as u128);
         self.rows(mask, clip.within(dest), |x, y, row| {
             let src_y = (y - dest.y) as usize * h / dest.h as usize;
             let samples = &src.pixels[src_y * w..][..w];
             let start = (x - dest.x) as usize;
-            #[cfg(feature = "smooth-pictures")]
             if w == width && alpha == 255 && !circular {
                 let span = &samples[start..][..row.len()];
                 // An opaque span needs only a change of channel order.
@@ -969,12 +973,11 @@ impl Frame {
                     return;
                 }
             }
+            let mut position = step * start as u128;
             for (dx, pixel) in (start..).zip(row) {
-                let src_x = if w == width { dx } else { dx * w / width };
-                #[cfg(feature = "smooth-pictures")]
+                let src_x = (position >> 64) as usize;
+                position += step;
                 draw(pixel, samples[src_x], dx, (y - dest.y) as usize);
-                #[cfg(not(feature = "smooth-pictures"))]
-                blend(pixel, faded(samples[src_x], alpha));
             }
         });
     }
