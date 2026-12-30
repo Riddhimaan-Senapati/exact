@@ -554,6 +554,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.attach_row_pairs(next.as_mut(), &numbers);
         self.view.numbers = numbers;
         self.view.last = Some(projection);
+        if let Some(nav) = self.view.last.as_mut().and_then(|last| last.nav.as_mut()) {
+            nav.nodes.commit();
+        }
         let next = self.with_dialog_commands(next);
         // Pending edits are relative to the last revision. If an edit is
         // reverted before the next one, no later row will undo its dialog facts.

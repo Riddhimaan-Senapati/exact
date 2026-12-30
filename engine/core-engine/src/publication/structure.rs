@@ -490,6 +490,8 @@ impl Built {
         #[cfg(exact_native)]
         {
             if let Some(nav) = crate::native::with_bar::<SELECT, _>(last.nav.as_mut()) {
+                nav.nodes
+                    .prepare(self.removed.len() + self.nav_updates.len());
                 for &(_, node, _) in &self.removed {
                     nav.remove(node);
                 }

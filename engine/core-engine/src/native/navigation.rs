@@ -1,5 +1,6 @@
 //! The navigation tree of a scene: its routes, their bars and the controls in them.
 use super::*;
+use std::rc::Rc;
 
 mod items;
 #[cfg(exact_route_flights)]
@@ -53,6 +54,76 @@ pub(crate) struct NavNode {
     children: Vec<u32>,
 }
 
+/// A publication can be refused or retried after it resolves the bars.
+/// Keep changes beside the published tree until we know it can be replaced.
+#[derive(Clone, Default)]
+pub(crate) struct Nodes {
+    published: Rc<BTreeMap<u32, NavNode>>,
+    pending: BTreeMap<u32, Option<NavNode>>,
+}
+
+impl Nodes {
+    pub(crate) fn get(&self, node: &u32) -> Option<&NavNode> {
+        match self.pending.get(node) {
+            Some(value) => value.as_ref(),
+            None => self.published.get(node),
+        }
+    }
+
+    // A large replacement would build a second tree of edits and then
+    // replay it. In that case copy the nodes once and edit them directly.
+    pub(crate) fn prepare(&mut self, edits: usize) {
+        if edits > self.published.len() / 4 {
+            Rc::make_mut(&mut self.published);
+        }
+    }
+
+    fn edit(&mut self, node: u32) -> &mut NavNode {
+        if self.pending.is_empty() && Rc::strong_count(&self.published) == 1 {
+            return Rc::make_mut(&mut self.published).entry(node).or_default();
+        }
+        self.pending
+            .entry(node)
+            .or_insert_with(|| self.published.get(&node).cloned())
+            .get_or_insert_default()
+    }
+
+    fn remove(&mut self, node: u32) -> Option<String> {
+        if self.pending.is_empty() && Rc::strong_count(&self.published) == 1 {
+            return Rc::make_mut(&mut self.published).remove(&node)?.props.name;
+        }
+        let name = self.get(&node)?.props.name.clone();
+        self.pending.insert(node, None);
+        name
+    }
+
+    pub(crate) fn commit(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let nodes = Rc::make_mut(&mut self.published);
+        for (node, value) in std::mem::take(&mut self.pending) {
+            match value {
+                Some(value) => nodes.insert(node, value),
+                None => nodes.remove(&node),
+            };
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn values(&self) -> impl Iterator<Item = &NavNode> {
+        assert!(self.pending.is_empty());
+        self.published.values()
+    }
+}
+
+impl std::ops::Index<&u32> for Nodes {
+    type Output = NavNode;
+    fn index(&self, node: &u32) -> &NavNode {
+        self.get(node).expect("a navigation node")
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct NavRoute {
     node: u32,
@@ -81,7 +152,7 @@ pub(crate) struct NavUpdate {
 #[derive(Clone, Default)]
 pub(crate) struct Navigation {
     column_routes: Box<[u32]>,
-    pub(crate) nodes: BTreeMap<u32, NavNode>,
+    pub(crate) nodes: Nodes,
     pub(crate) routes: BTreeMap<u32, NavRoute>,
     names: NamedNodes,
     #[cfg(exact_route_flights)]
@@ -113,7 +184,7 @@ fn node_in_subtree(
     false
 }
 
-struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
+struct RouteTree<'a>(&'a Nodes, Option<&'a str>);
 impl Tree for RouteTree<'_> {
     const TITLE_GROUPS: bool = crate::bar::TITLE_GROUPS;
     type Node = u32;
@@ -302,7 +373,7 @@ impl Navigation {
     pub fn apply(&mut self, node: u32, update: NavUpdate) {
         #[cfg(exact_route_flights)]
         self.shared.set(node, update.shared);
-        let held = self.nodes.entry(node).or_default();
+        let held = self.nodes.edit(node);
         if held.props.name != update.props.name {
             remove_named_node(&mut self.names, held.props.name.take(), node);
             if let Some(name) = &update.props.name {
@@ -324,7 +395,7 @@ impl Navigation {
         #[cfg(exact_route_flights)]
         self.shared.set(node, None);
         self.routes.remove(&node);
-        let name = self.nodes.remove(&node).and_then(|n| n.props.name);
+        let name = self.nodes.remove(node);
         remove_named_node(&mut self.names, name, node);
     }
 
@@ -873,4 +944,27 @@ fn encode_chrome_spec(title: &str, symbol: &str, label: &str) -> String {
         label.len(),
         label
     )
+}
+
+#[test]
+fn a_staged_bar_edit_shares_untouched_nodes_until_publication() {
+    let mut shown = Nodes::default();
+    for id in 1..=12 {
+        shown.edit(id).children.push(id + 1);
+    }
+    let mut next = shown.clone();
+    next.prepare(3);
+    next.edit(2).props.disabled = true;
+    next.remove(3);
+    next.edit(13).props.disabled = true;
+    assert!(Rc::ptr_eq(&shown.published, &next.published));
+    assert!(!shown[&2].props.disabled && shown.get(&13).is_none());
+    assert_eq!(shown[&3].children, [4]);
+    assert!(next.get(&3).is_none() && next[&13].props.disabled);
+
+    shown = next;
+    shown.commit();
+    assert!(shown[&2].props.disabled && shown.get(&3).is_none());
+    assert_eq!(shown[&2].children, [3]);
+    assert!(shown[&13].props.disabled);
 }

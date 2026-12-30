@@ -52,6 +52,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         entries: &routing::Entries,
     ) -> Result<Projection, String> {
         let mut next = last.clone();
+        if let Some(nav) = next.nav.as_mut() {
+            nav.nodes.prepare(updates.len());
+        }
         let tables = &mut next.tables;
         core.table_work()
             .count(|c| c.bytes_copied += last.tables.extent().1);
