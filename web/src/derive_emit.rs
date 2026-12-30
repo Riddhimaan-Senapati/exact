@@ -109,99 +109,77 @@ fn write_callee_param(out: &mut String, idx: usize, mode: CalleeMode) {
     }
 }
 
+// Placeholders are decimal indices between two identical one-byte markers.
+// The writer and size calculation must consume exactly the same bytes.
+#[inline]
+fn placeholder(template: &str, slots: bool) -> Option<(&str, bool, usize, &str)> {
+    let bytes = template.as_bytes();
+    let start = if slots {
+        bytes.iter().position(|&b| b <= SLOT_MARK as u8)?
+    } else {
+        template.find(CALLEE_MARK)?
+    };
+    let marker = bytes[start];
+    let call = marker == CALLEE_MARK as u8;
+    let (text, token) = template.split_at(start);
+    let rest = &token[1..];
+    if let [digit @ b'0'..=b'9', close, ..] = rest.as_bytes() {
+        if *close == marker {
+            return Some((text, call, (digit - b'0') as usize, &rest[2..]));
+        }
+    }
+    let (position, tail) = rest.split_once(marker as char).expect("closing marker");
+    let index = position.parse().expect("placeholder index");
+    Some((text, call, index, tail))
+}
+
 fn instantiated_len(
-    template: &str,
+    mut template: &str,
     callees: &[u32],
     route_slots: &[usize],
     callee_modes: Option<&[CalleeMode]>,
 ) -> usize {
-    let parameterized = callee_modes.is_some();
-    if !template.contains(CALLEE_MARK) && !template.contains(SLOT_MARK) {
+    // Both $cN and $rN have the width of the index and its two markers.
+    if callee_modes.is_some_and(|modes| modes.iter().all(|&mode| mode == CalleeMode::AllRaw))
+        || callees.is_empty() && route_slots.is_empty()
+    {
         return template.len();
     }
-    let mut len = 0usize;
-    let bytes = template.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == CALLEE_MARK as u8 || b == SLOT_MARK as u8 {
-            let start = i + 1;
-            let end = bytes[start..]
-                .iter()
-                .position(|&c| c == b)
-                .expect("closing sentinel")
-                + start;
-            let idx: usize = template[start..end].parse().expect("slot index");
-            len += if b == CALLEE_MARK as u8 {
-                match callee_modes {
-                    Some(modes) => callee_param_len(idx, modes[idx]),
-                    None => 1 + digits_len(callees[idx] as usize),
-                }
-            } else if parameterized {
-                2 + digits_len(idx)
-            } else {
-                1 + digits_len(route_slots[idx])
+    let mut len = 0;
+    while let Some((text, call, i, tail)) = placeholder(template, !route_slots.is_empty()) {
+        len += text.len()
+            + match (call, callee_modes) {
+                (true, Some(modes)) => callee_param_len(i, modes[i]),
+                (false, Some(_)) => 2 + digits_len(i),
+                (true, None) => 1 + digits_len(callees[i] as usize),
+                (false, None) => 1 + digits_len(route_slots[i]),
             };
-            i = end + 1;
-        } else {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && bytes[i] != CALLEE_MARK as u8 && bytes[i] != SLOT_MARK as u8 {
-                i += 1;
-            }
-            len += i - start;
-        }
+        template = tail;
     }
-    len
+    len + template.len()
 }
 
 fn write_instantiated(
     out: &mut String,
-    template: &str,
+    mut template: &str,
     callees: &[u32],
     route_slots: &[usize],
     callee_modes: Option<&[CalleeMode]>,
 ) {
     use std::fmt::Write;
-    let parameterized = callee_modes.is_some();
-    if !template.contains(CALLEE_MARK) && !template.contains(SLOT_MARK) {
-        out.push_str(template);
-        return;
-    }
-    let bytes = template.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == CALLEE_MARK as u8 || b == SLOT_MARK as u8 {
-            let start = i + 1;
-            let end = bytes[start..]
-                .iter()
-                .position(|&c| c == b)
-                .expect("closing sentinel")
-                + start;
-            let idx: usize = template[start..end].parse().expect("slot index");
-            if b == CALLEE_MARK as u8 {
-                match callee_modes {
-                    Some(modes) => write_callee_param(out, idx, modes[idx]),
-                    None => {
-                        let _ = write!(out, "d{}", callees[idx]);
-                    }
-                }
-            } else if parameterized {
-                let _ = write!(out, "$r{idx}");
-            } else {
-                let _ = write!(out, "s{}", route_slots[idx]);
+    if !callees.is_empty() || !route_slots.is_empty() {
+        while let Some((text, call, i, tail)) = placeholder(template, !route_slots.is_empty()) {
+            out.push_str(text);
+            match (call, callee_modes) {
+                (true, Some(modes)) => write_callee_param(out, i, modes[i]),
+                (false, Some(_)) => write!(out, "$r{i}").unwrap(),
+                (true, None) => write!(out, "d{}", callees[i]).unwrap(),
+                (false, None) => write!(out, "s{}", route_slots[i]).unwrap(),
             }
-            i = end + 1;
-        } else {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && bytes[i] != CALLEE_MARK as u8 && bytes[i] != SLOT_MARK as u8 {
-                i += 1;
-            }
-            out.push_str(&template[start..i]);
+            template = tail;
         }
     }
+    out.push_str(template);
 }
 
 pub(super) fn instantiate_callees(
@@ -1206,4 +1184,21 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         "derive emit_definitions byte-length accounting drift"
     );
     out
+}
+
+#[test]
+fn count_the_bytes_written_for_mixed_placeholders() {
+    use CalleeMode::*;
+    let text = "界+\x0010\x00()+\x010\x01+\x000\x00()";
+    let calls = [90; 11];
+    let raw = [AllRaw; 11];
+    let mut mixed = raw;
+    mixed[0] = AllFactored;
+    mixed[10] = Mixed;
+    for modes in [None, Some(&raw[..]), Some(&mixed[..])] {
+        let mut output = String::new();
+        write_instantiated(&mut output, text, &calls, &[7], modes);
+        let bytes = instantiated_len(text, &calls, &[7], modes);
+        assert_eq!(bytes, output.len());
+    }
 }
