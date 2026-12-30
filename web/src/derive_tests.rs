@@ -4,13 +4,8 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
+    let mut definitions = String::new();
+    append_readers(plan, &mut definitions);
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -1088,4 +1083,43 @@ check("A");
         runtime(false, false, false)
     );
     crate::tests::run_js(&script);
+}
+
+#[test]
+fn repeated_labels_keep_separate_row_caches() {
+    let source = r#"component App:
+  state selected = "A"
+  view:
+    column:
+      for row in ["A", "B"] key=row:
+        let first = row == selected ? "Selected item in this section" : row == "B" ? "Second item in this section" : "Other item in this section"
+        text first
+      for row in ["C", "D"] key=row:
+        let second = row == selected ? "Selected item in this section" : row == "B" ? "Second item in this section" : "Other item in this section"
+        text second
+"#;
+    let compiled = contract::compile(source).unwrap();
+    for joined in [false, true] {
+        let plan = Plan::new(&compiled);
+        plan.facts.derive_cache.set(true);
+        plan.facts.joined.set(joined).unwrap();
+        for id in [0, 1] {
+            define(&plan, id).unwrap();
+        }
+        let readers = prelude(&plan);
+        assert_eq!(readers.matches("Selected item").count(), 1, "{readers}");
+        crate::tests::run_js(&format!(
+            r#"{readers}{}
+const item = v => {joined} ? [v] : v;
+let s0="A";
+if (!d0("row",item("A")).startsWith("Selected") || !d1("row",item("C")).startsWith("Other"))
+    throw Error("wrong row");
+if (deriveCache.size !== 2) throw Error("lost row owner");
+s0="C";
+if (!d1("row",item("C")).startsWith("Selected") || !d0("row",item("B")).startsWith("Second"))
+    throw Error("stale label");
+"#,
+            runtime(false, false, false)
+        ));
+    }
 }

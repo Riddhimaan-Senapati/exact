@@ -705,6 +705,57 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
     Ok(())
 }
 
+// A local prelude or a list-step counter can depend on the original id.
+// Only share a direct call to derived with the same frame setup.
+fn cached_reader(reader: &str) -> Option<(&str, &str, &str)> {
+    let (id, function) = reader.strip_prefix("function d")?.split_once('(')?;
+    let (args, code) = function.split_once("){")?;
+    let (frame, code) = code.split_once("return derived(")?;
+    if !matches!(frame, "" | "const v=items[0];") {
+        return None;
+    }
+    let body = code.strip_prefix(id)?;
+    // Keep short expressions inline. Forwarding repeats the argument list.
+    (body.starts_with(",k,") && body.len() >= 128.max(args.len() + 32))
+        .then_some((args, frame, body))
+}
+
+// Share the dependency reads and calculation, keeping each caller's cache
+// address and hoisted function name. A unique reader stays byte-for-byte intact.
+pub(crate) fn append_readers(plan: &Plan, out: &mut String) {
+    use std::borrow::Cow;
+    use std::collections::HashMap;
+
+    let readers = plan.facts.derive_functions.borrow();
+    let mut printed: Vec<Cow<'_, str>> = Vec::with_capacity(readers.len());
+    let mut first = HashMap::new();
+    for (&id, reader) in readers.iter() {
+        let index = printed.len();
+        printed.push(Cow::Borrowed(reader));
+        if plan.facts.development || plan.facts.test_hooks {
+            continue;
+        }
+        let Some((args, frame, body)) = cached_reader(reader) else {
+            continue;
+        };
+        let (owner, at) = *first.entry((args, frame, body)).or_insert((id, index));
+        if at == index {
+            continue;
+        }
+        if matches!(printed[at], Cow::Borrowed(_)) {
+            printed[at] = Cow::Owned(format!(
+                "function d{owner}({args},$i={owner}){{{frame}return derived($i{body}"
+            ));
+        }
+        printed[index] = Cow::Owned(format!(
+            "function d{id}({args}){{return d{owner}({args},{id})}}"
+        ));
+    }
+    for reader in printed {
+        out.push_str(&reader);
+    }
+}
+
 // A trusted browser source runs after commit. Its prior reply may feed a
 // different read on the next turn. Only cut those edges if the full graph
 // cycles. Pending flags, joins, pages and derive edges still impose order.
