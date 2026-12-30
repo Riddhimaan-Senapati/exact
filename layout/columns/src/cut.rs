@@ -1236,10 +1236,10 @@ struct Pieces<'a, 'b> {
 }
 
 impl Pieces<'_, '_> {
-    // In an unconstrained pair the next column must finish the row.
-    // The whole child sets a floor for every trial. If the earlier
-    // boxes and the padding fit at that floor, the gap before the
-    // child can spend part of the maximum in the first column.
+    // With two tracks and no height limit, the whole child sets the
+    // minimum trial height. If the earlier boxes and padding fit at
+    // that height, the gap before the child can spend part of the
+    // maximum in the first column.
     fn finishes_with_padding(&self, bottom: U, edge: U) -> bool {
         let Some(whole) = self.whole_end else {
             return false;

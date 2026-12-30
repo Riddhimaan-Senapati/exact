@@ -556,6 +556,40 @@ fn a_column_edit_can_add_a_track_without_changing_track_width() {
 }
 
 #[test]
+fn adding_a_third_track_reconsiders_the_cut_before_a_whole_child() {
+    fn make(width: f32) -> (SimpleTree, NodeKey, NodeKey) {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, common::sized(width, 100.));
+        let mut style = block();
+        let columns = style.column_style_mut();
+        columns.width = Some(px(100));
+        columns.gap = LengthValue::Px(0.);
+        columns.fill = ColumnFill::Balance;
+        let container = tree.insert(Some(root), style);
+        tree.insert(Some(container), contained(6.));
+        let mut capped = block();
+        capped.max_size[1] = LengthValue::Px(31.);
+        capped.padding[2] = LengthValue::Px(2.);
+        let parent = tree.insert(Some(container), capped);
+        tree.insert(Some(parent), common::sized(100., 6.));
+        tree.insert(Some(parent), contained(25.));
+        (tree, root, root)
+    }
+    let third = edited_equals_fresh(
+        || make(200.),
+        |tree, root| restyle(tree, root, |s| s.size[0] = LengthValue::Px(300.)),
+    );
+    let fourth = edited_equals_fresh(
+        || make(300.),
+        |tree, root| restyle(tree, root, |s| s.size[0] = LengthValue::Px(400.)),
+    );
+    if cfg!(debug_assertions) {
+        assert_eq!(third[1], 0);
+        assert!(fourth[1] > 0);
+    }
+}
+
+#[test]
 fn a_change_of_fill_reconsiders_an_empty_leading_column() {
     fn make(fill: ColumnFill) -> (SimpleTree, NodeKey, NodeKey) {
         let (mut tree, root) = sequential(20.);
