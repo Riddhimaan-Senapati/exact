@@ -51,7 +51,7 @@ extension ExactMacAppDelegate {
       "sidebar collapsed unexpectedly")
     let edge = test.edge
     let width = search.bounds.width
-    sidebar.splitView.setPosition(edge < 240 ? 280 : 180, ofDividerAt: 0)
+    sidebar.splitView.setPosition(edge < 210 ? 240 : 180, ofDividerAt: 0)
     window.layoutIfNeeded()
     expect(
       macCustomSidebarPane(host) === pane && abs(test.edge - edge) > 20
