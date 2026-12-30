@@ -192,5 +192,10 @@ pub(crate) fn instances(
         "new Set()"
     };
     let covered = covered::before_view(plan);
+    if graph && plan.facts.row_projections.get() {
+        return Ok(format!(
+            "{{{covered}routeSeen={scope};const saved=projection;projection={{}};try{{return {view}}}finally{{projection=saved}}}}"
+        ));
+    }
     Ok(format!("{{{covered}routeSeen={scope};return {view}}}"))
 }

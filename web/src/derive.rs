@@ -59,7 +59,11 @@ pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    let mut runtime = cache_runtime(scoped, journal, root_only, group_lists(plan));
+    if plan.facts.row_projections.get() {
+        runtime.push_str(include_str!("row-projection.js"));
+    }
+    runtime
 }
 
 fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
@@ -689,6 +693,21 @@ fn row_field(plan: &Plan, body: Code) -> bool {
     direct && ops.next().is_none() && !effects(plan, body).instance
 }
 
+// Count direct reads once, and only for pages with a candidate projection.
+fn repeated(plan: &Plan, id: u32) -> bool {
+    let reads = plan.facts.derive_reads.get_or_init(|| {
+        let mut counts = vec![0u8; plan.derives.len()];
+        for op in instructions(&plan.code_bytes()).flatten() {
+            if op.op == Opcode::LoadDerive {
+                let count = &mut counts[op.args[0] as usize];
+                *count = count.saturating_add(1);
+            }
+        }
+        counts
+    });
+    reads[id as usize] > 1
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -746,9 +765,10 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         // A row projection and its negation each depend on just one value.
         let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);
+        let source = ops.next();
         let direct = joined
             && !thunk
-            && ops.next().is_some_and(|op| match op.op {
+            && source.as_ref().is_some_and(|op| match op.op {
                 Opcode::LoadItem | Opcode::LoadIndex => true,
                 Opcode::LoadDerive => {
                     page_derive(plan, op.args[0] as usize).is_none()
@@ -807,6 +827,27 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let cap = callee_cap.borrow();
         if !cap.ambiguous {
             let check_fn = finite_writes::derive_check_fn(plan, id, true);
+            // A direct row field needs no other reads. Keep the declaration cache
+            // so a new but equal record can still reuse its predecessor.
+            if direct
+                && source.is_some_and(|op| op.op == Opcode::LoadItem)
+                && frames
+                && !list_steps
+                && !plan.facts.development
+                && !plan.facts.test_hooks
+                && !plan.facts.tx_split
+                && plan.facts.binding_graph.get()
+                && declared.uses_route_frames(plan)
+                && matches!(plan.type_(d.ty).kind, TypeKind::List | TypeKind::Record)
+                && check_fn == Some("finite")
+                && repeated(plan, id)
+            {
+                let label = crate::resource::quote(plan.str(d.name));
+                plan.facts.row_projections.set(true);
+                let reader = format!("function d{id}(k,{params}){{const v=items[0];return projected({id},k,{body_template},{label});}}");
+                entry.insert(DeriveEntry::Raw(reader.into()));
+                continue;
+            }
             entry.insert(DeriveEntry::Structured(std::sync::Arc::new(
                 StructuredDerive {
                     params: params.into_boxed_str(),

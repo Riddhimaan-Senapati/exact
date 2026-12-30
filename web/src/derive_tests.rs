@@ -1204,3 +1204,47 @@ if(deriveCache.size)throw Error("cached label");"#,
         prelude(&plan),
     ));
 }
+
+#[test]
+fn a_row_projection_reuses_only_its_own_scope_and_input() {
+    let compiled = contract::compile(
+        r#"type Detail = { title: string, note: string }
+type Row = { id: number, detail: Detail }
+component App:
+  state rows = [Row(id=1, detail=Detail(title="A", note="N"))]
+  view:
+    column:
+      for row in rows key=row.id:
+        let detail = row.detail
+        text detail.title
+        text (row.id + 1).toString()
+        text detail.note
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.binding_graph.set(true);
+    plan.facts.joined.set(true).unwrap();
+    define(&plan, 0).unwrap();
+    let script = format!(
+        r#"{}{}
+let routeSeen={{}}, registrations=0;
+function scopeUse() {{ registrations++; }}
+projection={{}};
+const a=["A","N"], b=["B","N"], copy=["B","N"], read=(key,x)=>d0(key, [[1,x]]);
+if(read("x",a)!==a || read("x",a)!==a || registrations!==1) throw Error("repeated read");
+if(read("x",b)!==b || read("x",copy)!==b) throw Error("changed record");
+routeSeen={{}};
+read("x",copy);
+read("y",copy);
+if(registrations!==5 || deriveCache.size!==2) throw Error("missing owner");
+"#,
+        prelude(&plan),
+        for_page(&plan, true, false, false),
+    );
+    crate::tests::run_js(&script);
+    for guard in ["last.scope===routeSeen&&", "last.input===input&&"] {
+        assert!(!execute(&script.replace(guard, "")), "missed {guard}");
+    }
+}
