@@ -496,6 +496,8 @@ impl<G: Gate> Walk<'_, G> {
             .then(|| scope.siblings())
             .flatten();
         let split = parts.is_some();
+        // A fresh group has no rows for the panel gate to keep.
+        let existing = parts.as_ref().is_some_and(|(parts, _)| !parts.is_empty());
         if let (Group::Arm(_), Some((parts, _))) = (at, parts) {
             parts.enter_arm(&prefix);
         }
@@ -523,7 +525,7 @@ impl<G: Gate> Walk<'_, G> {
             let condition = list.is_none() && matches!(site, Site::Branch(_));
             // One of the root's lists is a site among its siblings: it can stand as they do.
             let among = split && list.is_some() && self.least.is_some();
-            let stands = self.gate.may_stand(site);
+            let stands = existing && self.gate.may_stand(site);
             let mut subject = None;
             if among {
                 if run.reuse(scope, position, &path, rows.len(), false, stands) {
