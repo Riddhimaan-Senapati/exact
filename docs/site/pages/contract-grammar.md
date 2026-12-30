@@ -673,7 +673,7 @@ preview "Dark" (scheme="dark"):
 
 An `assert` runs when the file compiles. A false top-level assertion fails with `assert-failed`, a false `expect` in a component scenario fails with `assert-state-failed`, and a type mismatch fails with `type-assert-mismatch`. `===` is valid only in `assert` and scenario `expect` lines. `assert Component(…)` names an uppercase component with `prop=expr` arguments (no positional arguments), and `do action` can omit `()`.
 
-A `preview` shows one root node. An optional `provide:` block supplies values to that node. The options are `width`, `height` and `text-scale` (positive numbers), `scheme` (`"light"` or `"dark"`), `reduced-motion` (a boolean) and `now` (milliseconds since the epoch). On [macOS](platforms/macos.md), `setup="words/threeWords"` seeds a private folder for Swift providers. Run `contract previews app.contract --verify` to check the preview. It reports unknown options as `preview-unknown-option`.
+A `preview` shows one root node. An optional `provide:` block supplies values to that node. The options are `width`, `height` and `text-scale` (positive numbers), `scheme` (`"light"` or `"dark"`), `reduced-motion` (a boolean) and `now` (milliseconds since the epoch). On [macOS](platforms/macos.md#run-the-app) and the [iOS Simulator](platforms/ios.md#seed-a-swift-preview), `setup="words/threeWords"` seeds a private folder for Swift providers. Run `contract previews app.contract --verify` to check the preview. It reports unknown options as `preview-unknown-option`.
 
 ## Components and actions
 
@@ -1222,6 +1222,8 @@ On Android, a file input is a button that says "Choose file", and then the name 
 On Linux, a file input's `cancel` action runs once when the person closes the file dialog without a choice, or presses the button again to stop an import. The button keeps the name of the earlier selection, and `input`, `change` and `error` do not run. An input that the app removes while its dialog is open sends nothing.
 
 A file input passes a list of `Picked` records to its `change` action. To add a file your app already holds to the same list, supply the seven fields from `path` to `duration`. You can leave out `relativePath`, which is then empty. For example, `Picked(path="app:/tmp/a.jpg", name="a.jpg", type="image/jpeg", size=42000, width=some(640), height=some(480), duration=none)` describes a photo.
+
+A phone passes on a photo as its camera saved it: at full size, and from an iPhone often as HEIC, which Android and most browsers do not show. Before you send it to other people, make a smaller JPEG: on a phone in a [module](../../@main/modules/AUTHORING.md#hash-a-picked-file) that opens the file, and on the web with a `canvas` in [`pickFiles`](../../@main/web/DATA.md).
 
 On Android, iOS, Linux and macOS, add `error=failedImport` to handle a failed copy. If any chosen file cannot be copied, the action runs once with `"copy-failed"`. The app receives none of the files. The button keeps its title, and `input`, `change` and `cancel` stay silent. Keep the previous draft in place by updating it only in `change`, as in the example below.
 
