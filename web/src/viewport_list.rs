@@ -264,7 +264,14 @@ fn group_versions(slots: usize, deps: &mut Vec<String>) -> bool {
     true
 }
 
-pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc<str>>> {
+pub(crate) struct Inputs {
+    // The compiler compares the original inputs to decide whether a row
+    // needs its own check. Only the list at runtime uses the shorter key.
+    pub(crate) fields: Rc<str>,
+    grouped: Option<String>,
+}
+
+pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Inputs>> {
     if !retained(plan, id) {
         return Ok(None);
     }
@@ -282,16 +289,23 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
         deps.extend(crate::bindings::split_revision(plan));
         deps.extend(crate::bindings::presented(plan));
     }
+    let mut grouped = None;
     if scope.flat
         && !plan.facts.development
         && !plan.facts.tx_split
         && plan.facts.cold_region.is_none()
         && deps.len() >= 256
-        && group_versions(crate::resource::slots(plan).len(), &mut deps)
     {
-        plan.facts.version_groups.set(true);
+        let mut reduced = deps.clone();
+        if group_versions(crate::resource::slots(plan).len(), &mut reduced) {
+            plan.facts.version_groups.set(true);
+            grouped = Some(crate::shapes::inputs(plan, scope, reduced));
+        }
     }
-    Ok(Some(crate::shapes::inputs(plan, scope, deps).into()))
+    Ok(Some(Inputs {
+        fields: crate::shapes::inputs(plan, scope, deps).into(),
+        grouped,
+    }))
 }
 
 pub(crate) fn region(
@@ -300,9 +314,9 @@ pub(crate) fn region(
     scope: &Scope,
     value: String,
     census: &mut crate::census::Census,
-    inputs: Option<Rc<str>>,
+    inputs: Option<Inputs>,
 ) -> Checked<String> {
-    let Some(inputs) = inputs else {
+    let Some(Inputs { fields, grouped }) = inputs else {
         return Ok(value);
     };
     let rows = value
@@ -332,7 +346,7 @@ pub(crate) fn region(
         // The inner frame contains the outer items. If the same version
         // guards both lists, a miss outside is already a miss inside.
         if plan.regions[id].parent.is_none()
-            && scope.enclosing_list.as_ref() == Some(&inputs)
+            && scope.enclosing_list.as_ref() == Some(&fields)
             && metadata.is_empty()
         {
             if scope.uses_route_frames(plan) && !scope.root_text {
@@ -341,9 +355,10 @@ pub(crate) fn region(
             let frame = crate::shapes::inputs(plan, scope, Vec::new());
             return Ok(format!("{name}(0,k,{frame})"));
         }
+        let inputs = grouped.as_deref().unwrap_or(&fields);
         Ok(format!("viewportList({id},k,{inputs},{name})"))
     } else {
-        Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))
+        Ok(format!("viewportList({id},k,{fields},()=>{{{compute}}})"))
     }
 }
 // A full patch installs the new slot map before removing anything

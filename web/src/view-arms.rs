@@ -563,7 +563,7 @@ pub(super) fn regions(
             let (body, inner) = arms.push_mut(arm());
             if !skipped {
                 if scope.flat && !plan.facts.development && scope.uses_route_frames(plan) {
-                    inner.enclosing_list = inputs.clone();
+                    inner.enclosing_list = inputs.as_ref().map(|i| i.fields.clone());
                     // The list has already compared these inputs. Rows add their
                     // own item, except when they omit part of the outer frame.
                     let row = RegionsId(id as u32);
@@ -571,7 +571,7 @@ pub(super) fn regions(
                         && !(scope.instances && unused_tab(plan, scope, row))
                         && group_inputs(plan, scope, row).is_none()
                     {
-                        inner.enclosing_kept = inputs.clone();
+                        inner.enclosing_kept = inner.enclosing_list.clone();
                     }
                 }
                 *body = Some(super::nested(plan, None, Some(a), census, inner, split)?);
