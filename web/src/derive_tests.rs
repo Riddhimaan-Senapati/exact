@@ -104,11 +104,11 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 
 #[test]
 fn a_replacement_list_is_compared_by_content_only_once() {
-    let scoped = runtime(true, false, false);
+    let grouped = cache_runtime(true, false, false, true);
     let bindings = crate::bindings::tests::plain_runtime();
     let equality = crate::bindings::EQUALITY;
     assert!(execute(&format!(
-        r#"{equality}{scoped}{bindings}
+        r#"{equality}{grouped}{bindings}
 let uses=0;
 function scopeUse(){{uses++}}
 for(const cache of [derived,kept]){{
@@ -124,13 +124,13 @@ const get=inputs=>derived(1,'',inputs,()=>++calls);
 const first=[NaN,[0],-0];
 if(get(first)!==1)process.exit(3);
 uses=0;
-if(get(first.slice())!==1||uses!==1||deriveCache.get('1|').inputs!==first)process.exit(8);
-if(get([NaN,[0],0])!==2||get([0,[0],0])!==3||get([0,[1],0])!==4)process.exit(4);
-if(get([])!==5||get([])!==5||get([8])!==6)process.exit(5);
+if(get(first.slice())!==1||uses!==1||deriveCache.get('1|').inputs!==first)process.exit(4);
+if(get([NaN,[0],0])!==2||get([0,[0],0])!==3||get([0,[1],0])!==4)process.exit(5);
+if(get([])!==5||get([])!==5||get([8])!==6)process.exit(6);
 const tail=[0];
 Object.defineProperty(tail,0,{{get(){{throw Error("read a list despite a changed input")}}}});
-if(get([0,1,tail])!==7||get([0,2,[0]])!==8)process.exit(6);
-if(get([tail,1])!==9||get([[0],2])!==10)process.exit(7);"#
+if(get([0,1,tail])!==7||get([0,2,[0]])!==8)process.exit(7);
+if(get([tail,1])!==9||get([[0],2])!==10)process.exit(8);"#
     )));
 }
 
