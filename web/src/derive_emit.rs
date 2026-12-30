@@ -1035,20 +1035,16 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             }
         }
         let mut net_after_helpers = 0usize;
-        for (&(pa, ea), &saved) in &save_by_arity {
-            let h = dt_helper_len(pa, ea);
-            if saved > h {
-                net_after_helpers += saved - h;
-            }
-        }
+        save_by_arity.retain(|&(pa, ea), saved| {
+            let net = saved.saturating_sub(dt_helper_len(pa, ea));
+            net_after_helpers += net;
+            net != 0
+        });
         let disable_all_tables = net_after_helpers <= "const $D={};".len();
         for g in &mut selected {
             if g.use_table {
                 let arity = (g.param_arity, g.extra_arity);
-                if disable_all_tables
-                    || save_by_arity.get(&arity).copied().unwrap_or(0)
-                        <= dt_helper_len(arity.0, arity.1)
-                {
+                if disable_all_tables || !save_by_arity.contains_key(&arity) {
                     g.use_table = false;
                     changed = true;
                 }
