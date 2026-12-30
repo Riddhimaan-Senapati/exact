@@ -210,19 +210,21 @@ impl Pieces<'_, '_> {
         {
             return Err(refuse("overlapping siblings after a forced column break"));
         }
-        // A sibling can start alongside the overflow of a block that
-        // used its maximum in earlier columns. The unbroken end would
-        // place the sibling below the continuing child.
+        // A sibling can start beside the overflow, even in an earlier
+        // column. Its unbroken origin must agree with the height left
+        // after any space spent at a preceding break.
         if parent == self.ctx.node
             && self.row.last != Some(frag.node)
             && !cut.continues
-            && cut
-                .open
-                .is_some_and(|b| b.end == BlockEnd::InFlow && b.remaining_max == Some(Z))
+            && cut.open.is_some_and(|b| {
+                b.end == BlockEnd::InFlow
+                    && b.remaining_max.is_some_and(|left| {
+                        bounds.end - self.start > left || left == Z && bounds.end < self.start
+                    })
+            })
             && self
                 .after
                 .is_some_and(|at| !at.forced && at.ordinal == u32::MAX)
-            && bounds.end > self.start
         {
             return Err(refuse("overflow across a following column sibling"));
         }
@@ -297,10 +299,18 @@ impl Pieces<'_, '_> {
             || children.iter().any(|c| {
                 let child = self.ctx.arena.borrow(c.fragment);
                 let y = piece.start + c.offset.y;
-                y > self.start.max(piece.start)
-                    && bottom(&child, y) > self.end
-                    && edges::in_flow(self.ctx, c.fragment)
-                    && monolithic(self.ctx.tree, child.node)
+                let end = bottom(&child, y);
+                if end <= self.end || !edges::in_flow(self.ctx, c.fragment) {
+                    return false;
+                }
+                if monolithic(self.ctx.tree, child.node) {
+                    return y > self.start.max(piece.start);
+                }
+                // A leaf's content can divide even at the column start.
+                // An end decoration alone can overflow whole.
+                child.children.is_empty()
+                    && child.lines.is_none()
+                    && end - child.padding.bottom - child.border.bottom > self.end
             })
         {
             return Err(refuse("uncut overflow inside a resumed column block"));

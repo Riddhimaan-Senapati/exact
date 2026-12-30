@@ -1361,29 +1361,6 @@ fn a_forced_break_cannot_hide_a_division_beside_a_following_sibling() {
 }
 
 #[test]
-fn an_exhausted_maximum_cannot_shift_a_sibling_below_continuing_overflow() {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
-    let mut parent = relative_block(None, 0.);
-    parent.max_size[1] = LengthValue::Px(30.);
-    let parent = tree.insert(Some(root), parent);
-    let inner = tree.insert(Some(parent), block(None));
-    let mut first = contained(16.);
-    first.margin[2] = LengthValue::Px(-5.);
-    first.column_style_mut().breaks[1] = ColumnBreak::Force;
-    tree.insert(Some(inner), first);
-    tree.insert(Some(inner), block(Some(17.)));
-    tree.insert(Some(root), contained(5.));
-    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-    assert_eq!(
-        run(&mut job, root).0,
-        Err(LayoutRefusal::UnsupportedFragmentation(
-            "overflow across a following column sibling"
-        ))
-    );
-}
-
-#[test]
 fn a_forced_break_cannot_leave_a_divided_float_in_an_uncut_block() {
     for (lead, following) in [(0., false), (55., false), (0., true)] {
         let mut tree = SimpleTree::default();

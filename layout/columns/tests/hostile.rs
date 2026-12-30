@@ -511,6 +511,46 @@ mod ends;
 mod insets;
 
 #[test]
+fn an_exhausted_maximum_cannot_shift_a_sibling_below_continuing_overflow() {
+    for limit in [17., 22., 30., 32., 33.] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        let mut parent = relative_block(None, 0.);
+        parent.max_size[1] = LengthValue::Px(limit);
+        let parent = tree.insert(Some(root), parent);
+        let inner = tree.insert(Some(parent), block(None));
+        let mut first = contained(16.);
+        first.margin[2] = LengthValue::Px(-5.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), first);
+        let last = tree.insert(Some(inner), block(Some(17.)));
+        let sibling = tree.insert(Some(root), contained(5.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if limit == 33. {
+            let id = result.unwrap();
+            let w = 150 * 64;
+            assert_eq!(
+                geometry(&job, id, last),
+                [(0, w, 0, w, 15 * 64), (1, 2 * w, 0, w, 2 * 64)]
+            );
+            assert_eq!(geometry(&job, id, sibling), [(0, 2 * w, 2 * 64, w, 5 * 64)]);
+        } else {
+            let reason = if limit == 17. {
+                "uncut overflow inside a resumed column block"
+            } else {
+                "overflow across a following column sibling"
+            };
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(reason)),
+                "limit {limit}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_static_block_cannot_hold_its_sibling_back_for_a_float() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, None, ColumnFill::Balance));
