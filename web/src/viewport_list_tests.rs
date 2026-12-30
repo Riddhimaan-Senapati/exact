@@ -425,6 +425,10 @@ component App:
         for visit in t.stack key=visit.id:
           column navigationKey=visit.url:
             text `${visit.id} ${screen.width}`
+        if screen.width > 0:
+          column:
+            for other in t.stack key=other.id:
+              text `${top(nav).url} ${other.id} ${screen.width}`
 "#
         .replace("KEY", key);
         let (_dir, mut request) = crate::regressions_tests::fixture(&source);
@@ -437,7 +441,9 @@ component App:
             .find(|s| s.contains("function viewportList("))
             .unwrap();
         assert!(scripts.contains("viewport-list:1"));
+        assert!(scripts.contains("viewport-list:3"));
         assert!(scripts.contains("viewportList(0,"));
         assert_eq!(scripts.contains("viewportList(1,"), extra);
+        assert_eq!(scripts.contains("viewportList(3,"), extra);
     }
 }

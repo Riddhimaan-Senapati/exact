@@ -290,10 +290,7 @@ pub(crate) fn region(
             .compute(plan, scope, &census.css_sheet, &compute);
         // The inner frame contains the outer items. If the same version
         // guards both lists, a miss outside is already a miss inside.
-        if plan.regions[id].parent.is_none()
-            && scope.enclosing_list.as_ref() == Some(&inputs)
-            && metadata.is_empty()
-        {
+        if scope.enclosing_list.as_ref() == Some(&inputs) && metadata.is_empty() {
             let frame = crate::shapes::inputs(plan, scope, Vec::new());
             return Ok(format!("{name}(0,k,{frame})"));
         }

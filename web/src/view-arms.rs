@@ -544,7 +544,12 @@ pub(super) fn regions(
             };
             let (body, inner) = arms.push_mut(arm());
             if !skipped {
-                if scope.flat && !plan.facts.development && scope.uses_route_frames(plan) {
+                // A condition adds no row. A nested list still sees the enclosing frame.
+                if region.kind != RegionKind::When
+                    && scope.flat
+                    && !plan.facts.development
+                    && joined
+                {
                     inner.enclosing_list = inputs.clone();
                 }
                 *body = Some(super::nested(plan, None, Some(a), census, inner, split)?);
