@@ -396,6 +396,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 continue;
             };
             let (kind, site) = self.site(core, row.id)?;
+            if cfg!(exact_native) && !crate::stacking::can_change(&self.plan, site) {
+                continue;
+            }
             let next = self.stacking_inputs(core, row, kind, site);
             if next == *held {
                 continue;
@@ -466,7 +469,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             if inputs.has_effect() {
                 return None;
             }
-            if crate::stacking::can_change(&self.plan, site) {
+            if crate::stacking::retain(&self.plan, site, inputs) {
                 fresh.push((id, inputs));
             }
         }

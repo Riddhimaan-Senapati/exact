@@ -8,11 +8,20 @@ pub(super) fn can_change(_: &exact_plan::Plan, _: Site) -> bool {
     false
 }
 
+pub(super) fn retain(_: &exact_plan::Plan, _: Site, _: Inputs) -> bool {
+    false
+}
+
 #[derive(Default)]
 pub(super) struct Stacking;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Inputs;
+
+#[cfg(exact_native)]
+pub(super) fn neutral() -> Inputs {
+    Inputs
+}
 
 impl Inputs {
     pub fn has_effect(self) -> bool {

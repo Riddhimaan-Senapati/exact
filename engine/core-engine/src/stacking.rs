@@ -15,8 +15,19 @@ pub(super) use exact_scene::stacking::{Fixed, Inputs, Stacking, Written};
 pub(super) const FIXED: bool = cfg!(exact_fixed_boxes);
 pub(super) type Retained = exact_scene::stacking::Retained<exact_core::SlotId>;
 
-/// A value-only edit preserves stacking if its declaration cannot change a paint fact
-/// or the display that makes its children flex or grid items.
+#[cfg(exact_native)]
+pub(super) fn neutral() -> Inputs {
+    Inputs(Own::default(), false, Fixed::default())
+}
+
+/// Keep dynamic inputs so updates can invalidate the ranks. Native structural edits
+/// also need each surviving contribution that differs from the default.
+pub(super) fn retain(plan: &exact_plan::Plan, site: Site, inputs: Inputs) -> bool {
+    (cfg!(exact_native) && (inputs.has_effect() || inputs.2 != Fixed::default()))
+        || can_change(plan, site)
+}
+
+/// Value edits need the row's parent only when a binding can change its stacking.
 pub(super) fn can_change(plan: &exact_plan::Plan, site: Site) -> bool {
     use exact_plan::{BindingKind, NodesId};
     use exact_schema::{PropId as P, StyleId as S};

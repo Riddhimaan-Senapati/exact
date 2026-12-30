@@ -436,7 +436,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let discard = coverage
                 .as_ref()
                 .is_some_and(|set| set != &self.view.covered_headers);
-            sites.restack(core, &numbers, &mut projection, removed.as_deref(), discard)?;
+            let kept = removed
+                .as_deref()
+                .zip(self.view.last.as_ref().map(|p| &p.rows));
+            sites.restack(core, &numbers, &mut projection, kept, discard)?;
         }
         // A staged delta reads the held invocations. Rebuilding a dialog
         // can change the guard even if its button did not change.
@@ -773,31 +776,33 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
 
     /// A new stacking context can change ranks outside the edited subtree.
     /// Recompute ranks from the staged projection in tree order. Its host
-    /// records and side tables already reflect the pending delta. With `removed`,
-    /// the retained inputs of every other node stand.
+    /// records and side tables already reflect the pending delta. When the
+    /// surviving inputs stand, `kept` gives the removals and the previous index.
     #[cfg(exact_native)]
     fn restack(
         &self,
         core: &exact_core_plan::paint::Reader<'_>,
         numbers: &exact_core::scene_names::NodeNumbers,
         next: &mut publication::Projection,
-        removed: Option<&[SlotId]>,
+        kept: Option<(&[SlotId], &exact_core::scene_names::PublishedRows)>,
         discard: bool,
     ) -> Result<(), String> {
         let reader = core.reader();
         let mut order =
             stacking::Stacking::with_capacity(if discard { 0 } else { next.tables.items.len() });
         let mut fresh = Vec::new();
-        if removed.is_none() {
+        if kept.is_none() {
             next.stacking_inputs = None;
         }
         let retained = next.stacking_inputs.as_deref();
         for item in &next.tables.items {
             let node = item.node.node;
             let id = numbers.id(node).ok_or("missing stacking node")?;
-            if let Some(&inputs) = retained.and_then(|held| held.get(&id)) {
+            // Only a surviving slot of the same generation can supply an implicit default.
+            if kept.is_some_and(|(_, rows)| rows.index(id).is_some()) {
                 if !discard {
-                    order.visit(inputs);
+                    let inputs = retained.and_then(|held| held.get(&id)).copied();
+                    order.visit(inputs.unwrap_or_else(stacking::neutral));
                 }
                 continue;
             }
@@ -807,7 +812,7 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
                 continue;
             }
             let inputs = self.stacking_inputs(core, &row, kind, site);
-            if stacking::can_change(&self.plan, site) {
+            if stacking::retain(&self.plan, site, inputs) {
                 fresh.push((id, inputs));
             }
             order.visit(inputs);
@@ -820,7 +825,7 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
                 &mut next.tables,
             );
         core.table_work().count(|c| c.entries_compared += compared);
-        self.update_stacking_inputs(next, removed.unwrap_or_default(), fresh);
+        self.update_stacking_inputs(next, kept.map_or(&[], |(removed, _)| removed), fresh);
         Ok(())
     }
 }
