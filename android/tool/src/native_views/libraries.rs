@@ -6,7 +6,7 @@ use super::resources::Resources;
 use crate::Result;
 use approvals::{Approvals, APP};
 use exact_module_schema::local::{self, kotlin_package};
-use exact_module_schema::{BundleContribution, ModuleSchema};
+use exact_module_schema::{android::Metadata, BundleContribution, ModuleSchema};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -300,7 +300,7 @@ impl Runtime {
                     retain(kind, &c.name);
                     if c.element == "provider" && c.name == approvals::STARTUP {
                         for (name, value) in &c.metadata {
-                            if value == "androidx.startup" {
+                            if matches!(value, Metadata::Value(v) if v == "androidx.startup") {
                                 retain("initializer", name);
                             }
                         }
@@ -536,6 +536,13 @@ impl Libraries {
             }
         }
         Ok(libs)
+    }
+
+    /// Whether a selected library declares metadata of the application with this name.
+    pub(super) fn names(&self, wanted: &str) -> bool {
+        self.approvals.selected.iter().any(
+            |item| matches!(item, BundleContribution::AndroidMetadata { name, .. } if name == wanted),
+        )
     }
 
     /// Adds a component whose class is in the Kotlin of a standard package.

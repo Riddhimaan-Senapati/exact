@@ -58,6 +58,11 @@ pub(super) fn check(car: &CarAppService, libraries: &mut Libraries) {
             car.name
         ));
     }
+    if libraries.names(APPLICATION) {
+        libraries.refusals.push(format!(
+            "host.android.carAppService writes {APPLICATION}, and a library of the app declares it too. Mark the element in android/AndroidManifest.xml with tools:node=\"remove\", or remove carAppService from app.json."
+        ));
+    }
 }
 
 /// Write the base class and declare the service.
@@ -119,9 +124,6 @@ pub(crate) fn verify(
     const NAME: &str = "name(0x01010003)";
     const ERROR: &str = "The APK disagrees with host.android.carAppService. Rebuild the APK.";
     let expected = manifest.and_then(contract::Manifest::car_app_service);
-    if manifest.is_some() && file != expected.is_some() {
-        return Err(ERROR.into());
-    }
     let mut service = None;
     let mut resource = None;
     let mut level = None;
@@ -188,7 +190,12 @@ pub(crate) fn verify(
             _ => {}
         }
     }
-    if !file && service.is_none() && resource.is_none() && level.is_none() && permissions.is_empty()
+    // Without a service, the descriptor is one that a library of the app brings.
+    if expected.is_none()
+        && service.is_none()
+        && level.is_none()
+        && permissions.is_empty()
+        && (resource.is_some() || !file)
     {
         return Ok(());
     }
@@ -196,6 +203,7 @@ pub(crate) fn verify(
     let level = level.ok_or(ERROR)?;
     let id = resource.ok_or(ERROR)?;
     if !file
+        || manifest.is_some() && expected.is_none()
         || !(1..=8).contains(&level)
         || !permissions.into_iter().eq(permission(&category))
         || expected.is_some_and(|car| {

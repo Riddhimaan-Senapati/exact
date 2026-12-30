@@ -252,3 +252,59 @@ fn seeded_library_resources_link_as_in_a_gradle_build() {
     let error = stage_android_native_views(&plan, &root, &tmp.path().join("refused")).unwrap_err();
     assert!(error.contains("attr/icon"), "{error}");
 }
+
+#[test]
+#[ignore = "requires the Android SDK, aapt2 and javac"]
+fn seeded_a_service_and_the_app_name_the_files_of_a_library() {
+    if ran_apart(
+        "native_views::sdk_tests::library_resources::seeded_a_service_and_the_app_name_the_files_of_a_library",
+        "dev.exact.sdk",
+    ) {
+        return;
+    }
+    use crate::native_views::car::{verify, FILE};
+    let (tmp, plan) = resource_app();
+    let root = tmp.path().join("app");
+    let service = r#"<service android:name="exact.local.one.Assist" android:exported="true"
+        android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+        <meta-data android:name="android.accessibilityservice" android:resource="@xml/assist"/></service>"#;
+    let car = r#"<meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc"/>"#;
+    declare_components(&root, service, &[service, car].concat());
+    let application = format!(
+        r#"<application xmlns:android="http://schemas.android.com/apk/res/android">{car}</application>"#
+    );
+    let library = |files: &str| {
+        let xml = r#"<automotiveApp><uses name="notification"/></automotiveApp>"#;
+        aar(&root, "one", "example.files", files, xml, &application);
+    };
+    let out = tmp.path().join("stage");
+    library(FILE);
+    let error = stage_android_native_views(&plan, &root, &out).unwrap_err();
+    assert!(error.contains("xml/assist"), "{error}");
+
+    library(&format!("{FILE} res/xml/assist.xml"));
+    stage_android_native_views(&plan, &root, &out).unwrap();
+    let ids = fs::read_to_string(out.join("resource-ids.txt")).unwrap();
+    let package = crate::hybrid_verify::normalize_package("dev.exact.sdk").unwrap();
+    let tree = linked_manifest(&out, &package);
+    for name in ["assist", "automotive_app_desc"] {
+        let (_, id) = ids.split_once(&format!(":xml/{name} = ")).unwrap();
+        let named = format!("resource(0x01010025)=@{}", id.lines().next().unwrap());
+        assert_eq!(tree.matches(&named).count(), 1, "{ids}{tree}");
+    }
+
+    // The APK check takes the library's descriptor, and only without the service of app.json.
+    let manifest = crate::hybrid_verify::app_manifest(&root).unwrap();
+    let read = || unreachable!("only the descriptor of carAppService is read");
+    verify(&tree, true, Some(&manifest), read).unwrap();
+    verify(&tree, true, None, read).unwrap();
+    let config = root.join("app.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    json["host"]["android"]["carAppService"] =
+        serde_json::json!({"name": "exact.local.one.Car", "category": "POI", "minCarApiLevel": 1});
+    fs::write(&config, json.to_string()).unwrap();
+    let manifest = crate::hybrid_verify::app_manifest(&root).unwrap();
+    assert!(verify(&tree, true, Some(&manifest), read).is_err());
+    let error = crate::check_manifests(&plan, &root, 29).unwrap_err();
+    assert!(error.contains("declares it too"), "{error}");
+}

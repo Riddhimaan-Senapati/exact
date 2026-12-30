@@ -769,3 +769,64 @@ fn a_refused_component_names_its_attribute_and_a_tile_has_a_name_and_an_icon() {
         "{error}"
     );
 }
+
+#[test]
+fn seeded_the_app_approves_an_xml_file_that_a_library_names() {
+    let file = r#"<meta-data android:name="sdk.settings" android:resource="@xml/sdk_settings"/>"#;
+    let mode = r#"<meta-data android:name="sdk.mode" android:value="quiet"/>"#;
+    let within = |tag: &str, children: &str| match tag {
+        "application" => children.to_owned(),
+        _ => {
+            format!(r#"<{tag} android:name="sdk.Part" android:exported="false">{children}</{tag}>"#)
+        }
+    };
+    for (tag, problem) in [
+        (
+            "application",
+            "unsupported Android contribution application/meta-data",
+        ),
+        (
+            "service",
+            "Its child meta-data sdk.settings is not supported.",
+        ),
+    ] {
+        let library = within(tag, file);
+        let merged = approved(&library, &[("sdk", &library)]).unwrap();
+        assert_eq!(merged.matches(&library).count(), 1, "{merged}");
+        assert!(!approved(&library, &[]).unwrap().contains(file));
+        for app in [
+            String::new(),
+            library.replace("sdk_settings", "other"),
+            library.replace("resource=", "value="),
+        ] {
+            let error = approved(&app, &[("sdk", &library)]).unwrap_err();
+            assert!(error.contains("Approve application/"), "{error}");
+        }
+        for refused in [
+            file.replace("@xml/", "@raw/"),
+            file.replace("@xml/", "@string/"),
+            file.replace("@xml/", "@android:xml/"),
+            file.replace("@xml/", "@xml/${"),
+            file.replace("/>", r#" android:value="1"/>"#),
+            file.replace("/>", "><meta-data/></meta-data>"),
+        ] {
+            let xml = within(tag, &refused);
+            let error = approved(&xml, &[("sdk", &xml)]).unwrap_err();
+            assert_eq!(error.matches(problem).count(), 2, "{xml}: {error}");
+        }
+    }
+
+    // Each library can declare its part of a service, and a name stands for one entry.
+    let service = |children: &str| within("service", children);
+    let library = service(&[mode, file].concat());
+    let parts = [("mode", &*service(mode)), ("sdk", &*service(file))];
+    assert!(approved(&library, &parts).unwrap().contains(&library));
+    let number = mode.replace("sdk.mode", "sdk.settings");
+    for twice in [[file, file], [file, &number], [&number, file]] {
+        let xml = service(&twice.concat());
+        assert!(approved(&xml, &[("sdk", &xml)]).is_err(), "{xml}");
+    }
+    let (literal, named) = (within("receiver", mode), within("receiver", file));
+    approved(&literal, &[("sdk", &literal)]).unwrap();
+    assert!(approved(&named, &[("sdk", &named)]).is_err());
+}

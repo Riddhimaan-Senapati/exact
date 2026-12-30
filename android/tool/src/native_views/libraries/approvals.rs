@@ -1,6 +1,6 @@
 use super::{Requests, ANDROID};
 use crate::native_views::car;
-use exact_module_schema::android::{Component, BLUETOOTH_SCAN, READ_EXTERNAL_STORAGE};
+use exact_module_schema::android::{Component, Metadata, BLUETOOTH_SCAN, READ_EXTERNAL_STORAGE};
 use exact_module_schema::BundleContribution::{
     self, AndroidApplication, AndroidBluetoothScanNeverForLocation, AndroidComponent,
     AndroidFeature, AndroidMetadata, AndroidPermission, AndroidQueryAction, AndroidQueryPackage,
@@ -402,6 +402,9 @@ impl Approvals {
             if let AndroidComponent(c) = &contribution {
                 if c.element == "provider" && c.name == STARTUP {
                     for (entry, value) in &c.metadata {
+                        let Metadata::Value(value) = value else {
+                            continue;
+                        };
                         if value.starts_with('@') {
                             return Err(format!("{STARTUP} metadata {entry} uses {value}. In the library and its approval, write the literal value."));
                         }
@@ -601,6 +604,9 @@ fn is_component((parent, tag): (&str, &str)) -> bool {
     parent == "application/" && tags.contains(&tag)
 }
 
+/// The elements whose `<meta-data>` can name an XML file.
+const NAMES_FILES: [&str; 2] = ["application", "service"];
+
 fn parse(node: Node, kind: (&str, &str)) -> Option<BundleContribution> {
     let nested = node.first_element_child().is_some();
     if is_component(kind) {
@@ -666,10 +672,20 @@ fn parse(node: Node, kind: (&str, &str)) -> Option<BundleContribution> {
                 filters: Vec::new(),
             })
         }
-        ("application/", "meta-data") => AndroidMetadata {
-            name,
-            value: attrs.remove("value")?,
-        },
+        ("application/", "meta-data") => {
+            let owner = node.parent_element()?.tag_name().name();
+            let value = match (attrs.remove("value"), attrs.remove("resource")) {
+                (Some(value), None) => Metadata::Value(value),
+                (None, Some(resource))
+                    if NAMES_FILES.contains(&owner)
+                        && resource.strip_prefix("@xml/").is_some_and(identifier) =>
+                {
+                    Metadata::File { resource }
+                }
+                _ => return None,
+            };
+            AndroidMetadata { name, value }
+        }
         _ => return None,
     };
     attrs.is_empty().then_some(contribution)
@@ -810,7 +826,7 @@ fn add_child(component: &mut Component, child: Node) -> Option<()> {
         component.filters.push(filter(child)?);
         return Some(());
     }
-    let (entries, name, value) = if child.tag_name() == "meta-data".into() {
+    let replaced = if child.tag_name() == "meta-data".into() {
         let AndroidMetadata { name, value } = parse(child, ("application/", "meta-data"))? else {
             return None;
         };
@@ -818,7 +834,7 @@ fn add_child(component: &mut Component, child: Node) -> Option<()> {
         if !name.split(':').all(class_name) {
             return None;
         }
-        (&mut component.metadata, name, value)
+        component.metadata.insert(name, value).is_some()
     } else if child.tag_name() == "property".into() {
         let types = component.attributes.get("foregroundServiceType")?;
         let name = child.attribute((ANDROID, "name"))?;
@@ -831,11 +847,12 @@ fn add_child(component: &mut Component, child: Node) -> Option<()> {
         {
             return None;
         }
-        (&mut component.properties, name.into(), value.into())
+        let (name, value) = (name.into(), value.into());
+        component.properties.insert(name, value).is_some()
     } else {
         return None;
     };
-    entries.insert(name, value).is_none().then_some(())
+    (!replaced).then_some(())
 }
 
 /// Say which child keeps a component from being admitted, if one does.
