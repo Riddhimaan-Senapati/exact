@@ -824,6 +824,9 @@ fn sibling_rows_share_their_parents_prices() {
         for row in [0, 1] key=row:
           let price = prices.at(row) ?? 0
           text price.toString()
+          if row == 0:
+            let offer = prices.at(row) ?? 0
+            text offer.toString()
 "#,
     )
     .unwrap();
@@ -833,12 +836,15 @@ fn sibling_rows_share_their_parents_prices() {
     let mut scope = Scope::at_arm(&plan, plan.derives[1].owner);
     scope.qualified_keys = true;
     let prices = call(&plan, 0, &scope).unwrap();
+    let mut guarded = Scope::at_arm(&plan, plan.derives[2].owner);
+    guarded.qualified_keys = true;
+    let offer = call(&plan, 0, &guarded).unwrap();
     crate::tests::run_js(&format!(
         r#"{}{}
 function read(k, row, group, zone=0) {{
     const items = [row, 0, group, zone];
     items.parentKey = String(zone);
-    return {prices};
+    return row === 0 ? {offer} : {prices};
 }}
 const first = read('a', 0, 2);
 if (first[0] !== 4 || read('b', 1, 2) !== first) throw Error('computed twice');
