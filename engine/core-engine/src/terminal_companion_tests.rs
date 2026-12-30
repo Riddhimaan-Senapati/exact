@@ -589,3 +589,34 @@ fn a_caption_follows_a_change_of_inherited_direction() {
     assert_eq!(aligned(&after), [Some(3), Some(1)]);
     assert_eq!(after.caption(id("outside")), CaptionFacts::default());
 }
+
+#[test]
+fn repeated_presses_distinguish_mouse_and_bound_arguments() {
+    let mut engine = open_terminal(
+        r#"component App:
+  state count = 0
+  action record(n: number, e: MouseEvent):
+    count = n + e.detail
+  action pick(n: number):
+    count = n
+  view:
+    column:
+      for n in range(4) key=n:
+        button "Record" testId=`record-${n}` press=record(n)
+        button "Pick" testId=`pick-${n}` press=pick(n)
+"#,
+    );
+    let (_, display) = engine.take_revision_with_display(None).unwrap().unwrap();
+    for n in 0..4 {
+        for (prefix, mouse) in [("record", true), ("pick", false)] {
+            let id = format!("{prefix}-{n}");
+            let row = display
+                .nodes
+                .values()
+                .find(|m| m.test_id.as_deref() == Some(&id))
+                .unwrap();
+            assert!(row.has_press);
+            assert_eq!(row.mouse_press, mouse, "{id}");
+        }
+    }
+}

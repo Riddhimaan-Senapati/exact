@@ -88,6 +88,8 @@ For a display that plays motion, collect the node's color, transform, transition
 
 Both the complete and sparse companions resolve each repeated declaration and its fallback test name with one keyed row read. The virtualized list test counts reads per collection, compares identity with separate lookups and checks all five labels. A fixed site keeps its direct lookup.
 
+A button's press handlers and the number of arguments they bind determine whether the host supplies a mouse event. Read that decision once per repeated declaration in each companion. Keep each button's own arguments and test name. Check four pairs of buttons with and without the mouse event in `repeated_presses_distinguish_mouse_and_bound_arguments`.
+
 The companion maps each node number to an `Arc<TerminalNodeMeta>`.
 Repeated occurrences of a declaration share their metadata only when all
 its fields agree. A height owner takes a private copy before its flag changes.

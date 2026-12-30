@@ -1111,10 +1111,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         match self.plan.handler(h).event {
                             EventKind::Press => {
                                 meta.has_press = true;
-                                meta.mouse_press |= self.plan.takes_record(
-                                    std::iter::once(self.plan.handler(h)),
-                                    0,
-                                    |_| true,
+                                // The action and bound argument count belong to the
+                                // declaration, even when each row binds different data.
+                                meta.mouse_press |= last.get(&site.declaration).map_or_else(
+                                    || {
+                                        self.plan.takes_record(
+                                            std::iter::once(self.plan.handler(h)),
+                                            0,
+                                            |_| true,
+                                        )
+                                    },
+                                    |prior| prior.mouse_press,
                                 );
                             }
                             EventKind::Hover => {
