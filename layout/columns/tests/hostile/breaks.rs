@@ -840,6 +840,45 @@ fn a_break_inside_an_earlier_piece_cannot_move_a_later_static_position() {
 }
 
 #[test]
+fn a_break_in_an_earlier_piece_does_not_preserve_the_next_siblings_margin() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(6, None, ColumnFill::Balance));
+    let mut relative = block(Some(8.));
+    relative.position = Position::Relative;
+    let parent = tree.insert(Some(root), relative);
+    let mut first = block(Some(5.));
+    first.size_containment_mut();
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    let mut absolute = block(Some(5.));
+    absolute.position = Position::Absolute;
+    absolute.size[0] = LengthValue::Px(20.);
+    absolute.inset[3] = LengthValue::Px(0.);
+    let child = tree.insert(Some(parent), absolute);
+    let mut next = block(Some(11.));
+    next.margin[0] = LengthValue::Px(10.);
+    let sibling = tree.insert(Some(root), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 100 * 64;
+    let row = 5 * 64 + 16;
+    assert_eq!(job.arena().get(id).size.height.raw(), row);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, row), (1, w, 0, w, 8 * 64 - row)]
+    );
+    assert_eq!(geometry(&job, id, child), [(0, w, 0, 20 * 64, 5 * 64)]);
+    assert_eq!(
+        geometry(&job, id, sibling),
+        [
+            (0, 2 * w, 0, w, row),
+            (1, 3 * w, 0, w, row),
+            (2, 4 * w, 0, w, 11 * 64 - 2 * row),
+        ]
+    );
+}
+
+#[test]
 fn the_end_padding_can_follow_a_forced_child_to_the_next_column() {
     let layout = |outer, margin, contained, after| {
         let mut tree = SimpleTree::default();

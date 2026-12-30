@@ -762,7 +762,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         if let Some((id, fit, holds_content)) = previous {
             let end = bottom(frag, top);
             if edges::trailing_position(ctx, frag.node, fits_end && fit <= end)
-                && self.break_before_position(id, end) == ColumnBreak::Force
+                && self.break_after_piece(id, end) == ColumnBreak::Force
             {
                 self.push(
                     Candidate {

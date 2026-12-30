@@ -413,9 +413,9 @@ pub(super) struct Sibling {
 
 impl Cutter<'_, '_> {
     /// A cut in the last child's trailing space leaves its descendants
-    /// in earlier pieces. Once the parent fits, only the child's own
-    /// break can leave a continuation for the static position.
-    pub(super) fn break_before_position(&self, id: FragmentId, end: U) -> ColumnBreak {
+    /// in earlier pieces. Only the child's own break can still move
+    /// a following sibling or a trailing static position.
+    pub(super) fn break_after_piece(&self, id: FragmentId, end: U) -> ColumnBreak {
         if let Some(at) = self.after {
             if end <= self.end
                 && at.ordinal == u32::MAX
@@ -448,7 +448,7 @@ impl Cutter<'_, '_> {
             ordinal: next.index as u32,
             forced: false,
         };
-        let before = edge_break(ctx, id, 1);
+        let before = self.break_after_piece(id, fit);
         let after = if float {
             ColumnBreak::Auto
         } else {
