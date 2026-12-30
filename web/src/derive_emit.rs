@@ -901,7 +901,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         let raw_modes = vec![CalleeMode::AllRaw; first.callees.len()];
         let tpl_bytes = first.template_len(ti, label_prefix, &raw_modes);
         let wrap_bytes = wrappers_len(row_bytes, members.len(), ti, &first.params);
-        let dt_bytes = if extra_arity <= 6 {
+        let dt_bytes = if extra_arity <= 6 && first.params.split(',').count() <= 2 {
             table_len(row_bytes, members.len(), ti, extra_arity)
         } else {
             usize::MAX
