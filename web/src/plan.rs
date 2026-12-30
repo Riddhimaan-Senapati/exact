@@ -345,6 +345,7 @@ pub(crate) struct Facts {
     pub(crate) expr_finite: Cell<bool>,
     pub(crate) list_maximum: Cell<bool>,
     pub(crate) scalar_decoder: Cell<bool>,
+    pub(crate) app_row_readers: RefCell<BTreeMap<String, usize>>,
     pub(crate) array_decoder: Cell<bool>,
     pub(crate) flat_view: Cell<bool>,
     /// Lists whose lowered keys or rows read a position.

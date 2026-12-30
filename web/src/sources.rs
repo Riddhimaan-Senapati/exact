@@ -134,7 +134,16 @@ pub(crate) fn decode_app(
 /// `$fields` reads the records of app.ts as a native app does, in the order of their type. Only a
 /// field with a default must be the record's own. JSON has no other fields: a name that every
 /// object inherits, such as `constructor`, is missing from it.
-pub(crate) const APP_FIELDS: &str = "function $fields(value,names,app,reads,kinds,scalar){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));return names.map((n,i)=>{const decode=reads[i],kind=kinds[i],v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');try{return typeof decode==='string'?scalar(v,decode):decode(v)}catch(error){throw Error('field `'+n+'`: '+error.message)}})}";
+pub(crate) const APP_FIELDS: &str = "function $fields(value,names,app,reads,kinds,scalar){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));if(!names)return;return names.map((n,i)=>{const decode=reads[i],kind=kinds[i],v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');return $field(v,n,decode,scalar)})}function $field(v,n,decode,scalar){try{return typeof decode==='string'?scalar(v,decode):decode(v)}catch(error){throw Error('field `'+n+'`: '+error.message)}}";
+
+/// Emit a single reader for each shared scalar row shape, after visiting the resources.
+pub(crate) fn app_fields(plan: &Plan) -> String {
+    let mut js = engine_words(plan, APP_FIELDS.into());
+    for (body, id) in plan.facts.app_row_readers.borrow().iter() {
+        js.push_str(&format!("function $appRow{id}(v){{return {body}}}"));
+    }
+    js
+}
 
 /// The test for a resource that app.ts answers. A package operation answers with JSON.
 pub(crate) fn app_reply(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<&'static str> {
@@ -177,14 +186,26 @@ fn decode_reply(
         value: &str,
         path: Option<&str>,
         depth: usize,
+        item: bool,
         strict: bool,
         page: bool,
         app: Option<&str>,
     ) -> Checked<String> {
         reject_if(depth > 64, "a shape nests deeper than 64")?;
         let row = plan.type_(ty);
-        let child =
-            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, page, app);
+        let child = |ty, v: &str, path: Option<&str>| {
+            at(
+                plan,
+                ty,
+                v,
+                path,
+                depth + 1,
+                row.kind == TypeKind::List,
+                strict,
+                page,
+                app,
+            )
+        };
         let decoded = match form(row.kind) {
             Form::Scalar("string") if !row.fields.is_empty() => {
                 let words = crate::resource::comma(
@@ -249,6 +270,7 @@ fn decode_reply(
                 let mut defaults = String::new();
                 // Keep app record metadata in columns. A scalar needs just its type name,
                 // so a list can read each row without making a closure per scalar field.
+                let mut direct = item && app == Some("1") && !page && !row.fields.is_empty();
                 let mut names = Vec::new();
                 let mut kinds = Vec::new();
                 let mut scalar = "";
@@ -280,7 +302,10 @@ fn decode_reply(
                                     scalar = if strict { ",$scalar" } else { ",scalar" };
                                     quote(t)
                                 }
-                                _ => format!("{param}=>{decode}"),
+                                _ => {
+                                    direct = false;
+                                    format!("{param}=>{decode}")
+                                }
                             }
                         } else if strict {
                             let optional = plan.type_(f.ty).kind == TypeKind::Option;
@@ -291,8 +316,21 @@ fn decode_reply(
                             format!("[{name},{param}=>{decode}]")
                         })
                     })
-                    .collect::<Checked<Vec<_>>>()?
-                    .join(",");
+                    .collect::<Checked<Vec<_>>>()?;
+                // A list of plain app records can read each named property directly.
+                // Evaluate each getter before entering the field's error handler.
+                if direct {
+                    let reads = names
+                        .iter()
+                        .zip(fields)
+                        .map(|(name, ty)| format!("$field(v[{name}],{name},{ty}{scalar})"));
+                    let body = format!("($fields(v),[{}])", crate::resource::comma(reads));
+                    let mut readers = plan.facts.app_row_readers.borrow_mut();
+                    let next = readers.len();
+                    let id = readers.entry(body).or_insert(next);
+                    return Ok(format!("$appRow{id}(v)"));
+                }
+                let fields = fields.join(",");
                 let record = if let Some(app) = app {
                     let names = names.join(",");
                     let kinds = kinds.join(",");
@@ -339,6 +377,7 @@ fn decode_reply(
         value,
         (!plan.list_maxima.is_empty()).then_some(path).flatten(),
         0,
+        false,
         extended(plan),
         page,
         app,

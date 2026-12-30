@@ -238,6 +238,41 @@ component App:
 }
 
 #[test]
+fn scalar_app_rows_read_and_check_each_field_before_the_next() {
+    let compiled = contract::compile(
+        r#"type Row = { id: string, price: number, active: bool }
+component App:
+  resource rows = load() as shape Row[] else empty()
+  resource recent = second() as shape Row[] else empty()
+  view:
+    text (rows.length + recent.length).toString()
+"#,
+    )
+    .unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let decoder = super::decode_app(&plan, plan.resources[0].ty, "rows", Some("1")).unwrap();
+    let other = super::decode_app(&plan, plan.resources[1].ty, "recent", Some("1")).unwrap();
+    assert_eq!(decoder, other);
+    let fields = super::app_fields(&plan);
+    assert_eq!(fields.matches("function $appRow").count(), 1);
+    assert!(fields.contains(r#"v["price"]"#), "{fields}");
+    crate::tests::run_js(&format!(
+        r#"{}{}
+        const read=v=>{decoder}, log=[];
+        const row={{__proto__:{{get id(){{log.push(1);return 'a'}}}},
+          get price(){{log.push(2);return -0}},get active(){{log.push(3);return true}}}};
+        const [[id,price,active]]=read([row]);
+        if(id!=='a'||!Object.is(price,-0)||active!==true||log.join()!=='1,2,3')throw Error(log);
+        let error;
+        try{{read([{{id:'b',price:Infinity,get active(){{throw Error('later')}}}}])}}
+        catch(e){{error=e.message}}
+        if(error!=='field `price`: a number out of range')throw Error(error);"#,
+        super::helpers(&plan),
+        fields,
+    ));
+}
+
+#[test]
 fn app_records_give_inherited_fields_and_json_gives_only_its_own() {
     let source = r#"type Row = { id: string, constructor: string, toString: string?, pin: bool = true, last: string }
 component App:
