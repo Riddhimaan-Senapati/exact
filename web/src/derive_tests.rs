@@ -1103,3 +1103,44 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_present_row_skips_changes_to_its_fallback_resource() {
+    let compiled = contract::compile(
+        r#"type Window = { width: number }
+component App:
+  resource viewport = exactViewport() as shape Window
+  derive current = viewport
+  state fixed: Window? = none
+  view:
+    column:
+      for item, index in [fixed] key=index:
+        let shown = item ?? current
+        text shown.width.toString()
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let scope = Scope::at_arm(&plan, plan.derives[1].owner);
+    let read = call(&plan, 1, &scope).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const $work={{derives:{{}}}}, resources=[{{}}], k='row';
+function check(item,width,want,count){{
+  const items=[item];
+  resources[0].value=[width];
+  if({read}[0]!==want||$work.derives[1]!==count)throw Error('width '+want+' count '+$work.derives[1]);
+}}
+check([30],10,30,1);
+check([30],11,30,1);
+check(null,11,11,2);
+check(null,12,12,3);
+check([12],12,12,4);
+check([13],14,13,5);"#,
+        prelude(&plan),
+        runtime(false, false, false),
+    ));
+}

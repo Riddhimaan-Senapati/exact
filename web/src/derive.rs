@@ -174,10 +174,46 @@ struct InputBody {
 }
 
 impl InputBody {
-    fn new(plan: &Plan, code: Code) -> Self {
+    // In `row ?? resource`, a present row cannot observe a resource refresh.
+    // Keep the row itself so switching arms still invalidates equal payloads.
+    fn row_fallback(plan: &Plan, ops: &[Instruction]) -> Option<Self> {
+        use Opcode::{BindLocal, DropLocal, Jump, JumpIfNone, LoadLocal, Pop, Unwrap};
+        if ops.len() != 10
+            || ops[0].op != Opcode::LoadItem
+            || !ops[1..8].iter().map(|i| i.op).eq([
+                JumpIfNone, Unwrap, BindLocal, LoadLocal, DropLocal, Jump, Pop,
+            ])
+            || ops[9].op != Opcode::Return
+        {
+            return None;
+        }
+        let mut other = ops[8];
+        if other.op == Opcode::LoadDerive {
+            other = crate::plan::direct(plan, plan.derives[other.args[0] as usize].body)?;
+        }
+        if other.op != Opcode::LoadResource {
+            return None;
+        }
+        let depth = ops[0].args[0];
+        let fallback = resource_input(plan, other.args[0] as u32);
+        Some(Self {
+            conditional: true,
+            reads: vec![
+                (Opcode::LoadItem, depth, String::new()),
+                (Opcode::LoadItem, depth, format!("===null&&{fallback}")),
+            ],
+        })
+    }
+
+    fn new(plan: &Plan, code: Code, rows: bool) -> Self {
         #[cfg(test)]
         crate::census::record_visit(&plan.facts.publication_work.input_body_decodes);
         let ops: Vec<_> = instructions(plan.code(code)).map(Result::unwrap).collect();
+        if rows {
+            if let Some(body) = Self::row_fallback(plan, &ops) {
+                return body;
+            }
+        }
         // A call following a callback consumes the map or filter result.
         let direct = !ops
             .iter()
@@ -209,8 +245,8 @@ pub(crate) fn binding_inputs(
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
     let mut inputs = BTreeSet::new();
-    let root = InputBody::new(plan, code);
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
+    let root = InputBody::new(plan, code, rows && scope.component_def.is_none());
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut lexical = false;
@@ -269,7 +305,7 @@ pub(crate) fn binding_inputs(
                         };
                         let reads = checks(plan, id)
                             .inputs
-                            .get_or_init(|| InputBody::new(plan, body));
+                            .get_or_init(|| InputBody::new(plan, body, false));
                         pending.push((body, offset, reads));
                         continue;
                     }
