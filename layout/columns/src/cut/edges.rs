@@ -1132,6 +1132,18 @@ impl Cutter<'_, '_> {
             ordinal: next.index as u32,
             forced: false,
         };
+        // The overflowing child and the next sibling need separate
+        // breaks. Using the child's end as a shared origin would lift
+        // the sibling above the next column.
+        if !float
+            && next.top < fit
+            && (fit > self.end || bottom(&child, next.top) > self.end)
+            && self
+                .remaining_end(&ctx.arena.borrow(id))
+                .is_some_and(|(kind, end)| kind == BlockEnd::Following && fit > end)
+        {
+            return Err(refuse("overflow across a following column sibling"));
+        }
         let before = self.break_after_piece(id, fit);
         let after = if float {
             ColumnBreak::Auto

@@ -66,6 +66,35 @@ fn the_last_block_resumes_at_its_innermost_deferred_edge() {
 }
 
 #[test]
+fn a_deferred_edge_cannot_move_the_origin_of_a_following_sibling() {
+    for (height, whole, edge) in [(28., 18., 5.), (28., 18., 30.), (40., 12., 20.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+        for _ in 0..3 {
+            tree.insert(Some(root), contained(10.));
+        }
+        let parent = tree.insert(Some(root), relative_block(Some(height), 3.));
+        nested_break_with_padding(&mut tree, parent, &[2., 2., edge], whole);
+        let sibling = tree.insert(Some(root), contained(8.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if edge == 5. {
+            assert_eq!(
+                geometry(&job, result.unwrap(), sibling),
+                [(0, 450 * 64, 64, 150 * 64, 8 * 64)]
+            );
+        } else {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overflow across a following column sibling"
+                ))
+            );
+        }
+    }
+}
+
+#[test]
 fn balancing_includes_overflowing_padding_beyond_a_nested_forced_break() {
     for (height, padding, margin, whole, edges, following, [length, middle, rest]) in [
         (30., 3., -3., 12., &[2., 2., 10.][..], true, [66, 22, 4]),
