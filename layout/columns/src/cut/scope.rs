@@ -228,8 +228,8 @@ impl Pieces<'_, '_> {
             })
     }
 
-    // Only the last in-flow path through the open blocks determines
-    // where the next sibling of the outermost block starts.
+    // A break in an earlier child leaves the outermost block's
+    // following sibling independent of that child's remaining height.
     fn sets_sibling_origin(&self, node: NodeKey, at: Break) -> bool {
         self.open.last().is_some_and(|outer| {
             self.row.last != Some(outer.node)

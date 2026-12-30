@@ -204,6 +204,28 @@ impl Break {
         false
     }
 
+    // A soft break can spend part of the enclosing maximum in the
+    // gap before the last whole child. That child starts at the new
+    // column top even when the next block needs a later resume offset.
+    fn moved_child(self, ctx: &StepContext<'_>, frag: &Fragment) -> Option<usize> {
+        let i = self.ordinal as usize;
+        if self.forced
+            || self.owner != frag.node
+            || self.ordinal == u32::MAX
+            || i + 1 != frag.children.len()
+            || !ctx.tree.style(frag.node).size[1].is_auto()
+            || ctx.tree.style(frag.node).max_size[1].is_auto()
+        {
+            return None;
+        }
+        let last = frag.children.get(i)?;
+        let child = ctx.arena.borrow(last.fragment);
+        (ctx.tree.style(child.node).size_containment().is_some()
+            && edges::in_flow(ctx, last.fragment)
+            && !edges::absolute_tail(ctx, frag.node))
+        .then_some(i)
+    }
+
     fn boundary(self, ctx: &StepContext<'_>, frag: &Fragment) -> Option<Boundary> {
         if self.owner == frag.node {
             if self.ordinal != u32::MAX {
@@ -823,6 +845,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         }
         self.before_first_child(frag.node);
         let boundary = self.after.and_then(|at| at.boundary(ctx, frag));
+        let moved = self.after.and_then(|at| at.moved_child(ctx, frag));
         let reaching = first_reaching(ctx, frag, top, self.start, boundary);
         let start = if self.started { 0 } else { reaching };
         let mut content_end = U::MIN;
@@ -866,7 +889,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
             let resumes = boundary == Some(Boundary::Before(index));
             self.started |= resumes;
             let style = ctx.tree.style(child.node);
-            let child_top = top + c.offset.y;
+            let mut child_top = top + c.offset.y;
+            if moved == Some(index) {
+                child_top = child_top.max(self.start);
+            }
             let child_bottom = bottom(&child, child_top);
             // A float is beside the flow: the only break point between it
             // and the sibling before it is a forced one.
@@ -1100,6 +1126,7 @@ struct Pieces<'a, 'b> {
     end: U,
     stop: Option<U>,
     stop_at: Option<Break>,
+    next_start: U,
     /// Negative end margin held inside the forced sibling break.
     /// Enclosing pieces use the same shortened column extent.
     forced_margin: U,
@@ -1311,6 +1338,7 @@ pub fn column_in(
         end,
         stop,
         stop_at: chosen.map(|c| c.at),
+        next_start: chosen.map_or(Z, |c| c.pos),
         forced_margin: Z,
         tail_only: chosen.is_some_and(|c| c.at.leaves_tail()),
         stop_forced: chosen.is_some_and(|c| c.forced),
@@ -1342,7 +1370,7 @@ pub fn column_in(
         next: chosen.map(|chosen| Resume {
             column: resume.column + 1,
             used: band.map_or(pieces.used, |b| resume.used + b.extent),
-            start: pieces.resume_origin(content, chosen),
+            start: pieces.next_start,
             after: Some(chosen.at),
             open: std::mem::take(&mut pieces.next),
         }),

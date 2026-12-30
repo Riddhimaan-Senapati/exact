@@ -14,32 +14,41 @@ impl Pieces<'_, '_> {
             .any(|b| b.node == node && b.end == BlockEnd::Deferred)
     }
 
-    // A break before a nested static position can leave less room
-    // for padding than the unbroken offsets suggest. The next sibling
-    // follows only the part still owed by the enclosing block.
-    pub(super) fn resume_origin(&self, content: &Fragment, cut: Candidate) -> U {
-        let Some(outer) = self.next.last() else {
-            return cut.pos;
+    // A final divisible sibling can start beside the overflowing
+    // child. A whole sibling or another break needs its own fit test.
+    fn resume_after_limit(&mut self, parent: &Fragment, i: usize, end: U) {
+        let (Some(at), Some(open)) = (self.stop_at, self.next.last()) else {
+            return;
         };
-        let Some(remaining) = outer.remaining_max else {
-            return cut.pos;
+        let Some(remaining) = open.remaining_max else {
+            return;
         };
-        if !cut.at.leaves_tail()
-            || self.row.last == Some(outer.node)
-            || outer.node == cut.at.owner
-            || !edges::absolute_tail(self.ctx, cut.at.owner)
+        if parent.node != self.ctx.node {
+            if i + 2 != parent.children.len() {
+                return;
+            }
+            let ctx = self.ctx;
+            let block = parent.children.get(i).unwrap();
+            let sibling = parent.children.get(i + 1).unwrap();
+            if at
+                .moved_child(ctx, &ctx.arena.borrow(block.fragment))
+                .is_some()
+                && leading::divisible(ctx, &ctx.arena.borrow(sibling.fragment))
+            {
+                self.next_start = self.next_start.max(end - remaining);
+            }
+        } else if at.leaves_tail()
+            && self.row.last != Some(open.node)
+            && open.node != at.owner
+            && edges::absolute_tail(self.ctx, at.owner)
         {
-            return cut.pos;
-        }
-        let Some(Boundary::Inside(i)) = cut.at.boundary(self.ctx, content) else {
-            return cut.pos;
-        };
-        let child = content.children.get(i).unwrap();
-        let end = bottom(&self.ctx.arena.borrow(child.fragment), child.offset.y);
-        match outer.end {
-            BlockEnd::Placed if remaining == Z => end,
-            BlockEnd::Deferred => cut.pos.max(end - remaining),
-            _ => cut.pos,
+            // Nested padding stays with the static position. Only the
+            // enclosing block's unspent height separates its sibling.
+            match open.end {
+                BlockEnd::Placed if remaining == Z => self.next_start = end,
+                BlockEnd::Deferred => self.next_start = self.next_start.max(end - remaining),
+                _ => {}
+            }
         }
     }
 
@@ -191,6 +200,7 @@ impl Pieces<'_, '_> {
         segment: std::ops::Range<usize>,
     ) -> Result<Vec<PlacedChild>, LayoutRefusal> {
         let start = self.after.and_then(|at| at.boundary(self.ctx, frag));
+        let moved = self.after.and_then(|at| at.moved_child(self.ctx, frag));
         let stop = self.stop_at.and_then(|at| {
             at.boundary(self.ctx, frag).or_else(|| {
                 // A forced break can start above the end of an earlier
@@ -221,6 +231,9 @@ impl Pieces<'_, '_> {
                 shift = self.after_empty_piece(frag, top, start, children.last(), c)?;
             }
             let mut y = top + c.offset.y;
+            if moved == Some(i) {
+                y = y.max(self.start);
+            }
             // Discarding the margin can make a later sibling fit
             // before the chosen break. Only a whole box that still
             // crosses the column end needs the same soft break.
@@ -684,6 +697,9 @@ impl Pieces<'_, '_> {
             cut,
             holds_break && self.tail_only,
         )?;
+        if holds_break {
+            self.resume_after_limit(container, index as usize, bottom);
+        }
         Ok(Some(PlacedChild {
             offset: point(c.offset.x, piece_top - parent_top),
             fragment: id,
