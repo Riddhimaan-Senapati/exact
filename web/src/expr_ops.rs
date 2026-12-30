@@ -95,6 +95,7 @@ pub(super) fn lower_ops(
         // A literal has no reads or checks to preserve before the writes.
         // A known value can still wrap a check.
         if defer_writes
+            && !value.const_literal
             && (!ordered || temporary_id(&value.js).is_none())
             && serde_json::from_str::<serde::de::IgnoredAny>(&value.js).is_err()
         {

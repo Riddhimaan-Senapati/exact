@@ -1059,7 +1059,11 @@ fn for_each_const_table_ident<'a>(script: &'a str, mut on_hit: impl FnMut(usize,
 }
 
 /// Rewrite in one pass so a page with many uses only copies its text once.
-fn expand(script: &str, literals: &HashMap<&str, String>) -> String {
+fn expand(
+    script: &str,
+    literals: &HashMap<&str, String>,
+    mut record: impl FnMut(usize, usize),
+) -> String {
     if literals.is_empty() || !script.contains("$ct_") {
         return script.to_owned();
     }
@@ -1070,36 +1074,46 @@ fn expand(script: &str, literals: &HashMap<&str, String>) -> String {
             out.push_str(&script[start..at]);
             out.push_str(value);
             start = at + name.len();
+            record(start, out.len());
         }
     });
     out.push_str(&script[start..]);
     out
 }
 
-/// Only the page body can be rewritten. Other readers keep their bindings.
-pub(crate) fn page_definitions(plan: &Plan, script: &mut String, extra: &[&str]) -> String {
-    emit(plan, Some(script), extra)
+/// Positions point between tokens. Only substitutions ending before a
+/// position contribute to the change in its byte offset.
+pub(crate) struct LiteralExpansion<'a> {
+    ends: Vec<(usize, usize)>,
+    literals: HashMap<&'a str, String>,
 }
 
-pub(crate) fn definitions(plan: &Plan, scripts: &[&str]) -> String {
-    emit(plan, None, scripts)
+impl LiteralExpansion<'_> {
+    pub fn position(&self, at: usize) -> usize {
+        let count = self.ends.partition_point(|&(end, _)| end <= at);
+        match self.ends[..count].last() {
+            Some(&(before, after)) => after + (at - before),
+            None => at,
+        }
+    }
+
+    pub fn rewrite(&self, script: &mut String) {
+        if script.contains("$ct_") {
+            *script = expand(script, &self.literals, |_, _| {});
+        }
+    }
 }
 
-fn emit(plan: &Plan, body: Option<&mut String>, scripts: &[&str]) -> String {
+pub(crate) fn definitions(
+    plan: &Plan,
+    script: &mut String,
+    adjust: impl FnOnce(&LiteralExpansion),
+) -> String {
     let printed = plan.facts.printed_fns.borrow();
     if printed.is_empty() {
         return String::new();
     }
-    let mut pending = scripts.to_vec();
-    let mut fixed = HashSet::new();
-    for script in scripts {
-        for_each_const_table_ident(script, |_, name| {
-            fixed.insert(name);
-        });
-    }
-    if let Some(script) = body.as_deref() {
-        pending.push(script.as_str());
-    }
+    let mut pending = vec![script.as_str()];
     let mut definitions = BTreeMap::new();
     let mut counts = HashMap::new();
     while let Some(script) = pending.pop() {
@@ -1154,10 +1168,9 @@ fn emit(plan: &Plan, body: Option<&mut String>, scripts: &[&str]) -> String {
     let mut out = String::new();
     let mut literals = HashMap::new();
     for (name, literal) in tables {
-        let value = expand(literal, &literals);
+        let value = expand(literal, &literals, |_, _| {});
         let uses = counts[name];
-        if !fixed.contains(name) && uses * value.len() <= 8 + value.len() + (uses + 1) * name.len()
-        {
+        if uses * value.len() <= 8 + value.len() + (uses + 1) * name.len() {
             literals.insert(name, value);
         } else {
             use std::fmt::Write;
@@ -1166,13 +1179,15 @@ fn emit(plan: &Plan, body: Option<&mut String>, scripts: &[&str]) -> String {
     }
     for (name, def) in definitions {
         if !name.starts_with("$ct_") {
-            out.push_str(&expand(def, &literals));
+            out.push_str(&expand(def, &literals, |_, _| {}));
         }
     }
-    if let Some(script) = body {
-        if !literals.is_empty() {
-            *script = expand(script, &literals);
-        }
+    if !literals.is_empty() {
+        let mut ends = Vec::new();
+        *script = expand(script, &literals, |before, after| {
+            ends.push((before, after))
+        });
+        adjust(&LiteralExpansion { ends, literals });
     }
     out
 }
@@ -1203,7 +1218,7 @@ fn definitions_emits_topological_const_tables() {
         },
     );
     let mut script = format!("const r = [f7(0), f7(1), {outer}, {outer}];");
-    let defs = page_definitions(&plan, &mut script, &[]);
+    let defs = definitions(&plan, &mut script, |_| {});
     let pos_inner = defs
         .find(&format!("const {inner}="))
         .expect("inner emitted");
@@ -1235,7 +1250,7 @@ fn inline_singleton_const_tables_keeps_repeated_and_inlines_singleton_outside_st
     let mut script = format!(
         r#"{protected}const msg = "{single}"; const a = {single}; const b = [{multi}, {multi}];"#
     );
-    page_definitions(&plan, &mut script, &[]);
+    definitions(&plan, &mut script, |_| {});
     assert!(script.starts_with(&protected));
     assert!(
         script.contains(&format!(r#"const msg = "{single}";"#)),
@@ -1358,7 +1373,7 @@ fn materialized_const_local_is_not_hoisted_into_const_table() {
     };
     let body = plan.actions[0].body;
     let mut js = super::lower(&plan, body, &scope).unwrap();
-    let defs = page_definitions(&plan, &mut js, &[]);
+    let defs = definitions(&plan, &mut js, |_| {});
     assert!(
         js.contains("var l0="),
         "expected materialized local l0 in lowered action: {js}"
@@ -1397,6 +1412,7 @@ fn record_projection_copies_only_the_result_fields() {
         "type Wide = {{ {} }}
 type Narrow = {{ {} }}
 component App:
+  state other = Wide({})
   state w = Wide({})
   derive a = Narrow({})
   view:
@@ -1405,7 +1421,10 @@ component App:
         ty(25),
         ty(24),
         fields(25, &|i| format!("f{i}={i}")),
-        fields(24, &|i| if i == 2 {
+        fields(25, &|i| format!("f{i}={i}")),
+        fields(24, &|i| if i == 0 {
+            "f0=other.f0".into()
+        } else if i == 2 {
             "f2=99".into()
         } else {
             format!("f{i}=w.f{i}")
@@ -1426,8 +1445,8 @@ component App:
     let helper = super::Helper::RecordUpdate.source();
     crate::tests::run_js(&format!(
         "{helper}
-const s0=Object.freeze(Array.from({{length:25}},(_,i)=>i)), result={js};
-if(result.length!==24 || result.some((v,i)=>v!==(i===2?99:i))) throw Error(result);"
+const s0=[42],s1=Object.freeze(Array.from({{length:25}},(_,i)=>i)), result={js};
+if(result.length!==24 || result.some((v,i)=>v!==(i===0?42:i===2?99:i))) throw Error(result);"
     ));
 }
 
@@ -1445,6 +1464,23 @@ fn nested_singletons_leave_no_declarations() {
             &format!("[{script},0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]"),
         );
     }
-    page_definitions(&plan, &mut script, &[]);
+    definitions(&plan, &mut script, |_| {});
     assert!(!script.contains("$ct_"), "{script}");
+}
+
+#[test]
+fn shared_strings_in_view_and_action_are_counted_together() {
+    let compiled = contract::compile("component App\n  view\n    text \"x\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    let once = intern_const_table(&plan, r#""a long string only used once in an action""#);
+    let both = intern_const_table(
+        &plan,
+        r#""a long string shared by the action and the view that pays for a binding""#,
+    );
+    let mut script =
+        format!("const view=()=>render({both});function action(){{write({once},{both})}}");
+    let defs = definitions(&plan, &mut script, |_| {});
+    assert!(defs.contains(&both));
+    assert!(!defs.contains(&once), "{defs}");
+    assert!(script.contains("only used once"));
 }

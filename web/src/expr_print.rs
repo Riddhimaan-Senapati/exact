@@ -39,11 +39,10 @@ impl Entry {
         self.binding.is_none()
             && self.subject.is_none()
             && !self.failure
-            && self
-                .value
-                .as_ref()
-                .and_then(literal)
-                .is_some_and(|lit| lit == self.js)
+            && self.value.as_ref().is_some_and(|value| {
+                self.const_literal && self.js.starts_with("$ct_")
+                    || literal(value).is_some_and(|lit| lit == self.js)
+            })
     }
 
     pub(super) fn simple_read(&self) -> bool {
@@ -443,26 +442,37 @@ pub(super) fn record_update(plan: &Plan, values: &[Entry], inline_bytes: usize) 
         let (base, id) = field.projection.as_ref()?;
         (*id as usize == index && field.js == format!("{base}[{index}]")).then_some(base.as_str())
     }
-    let base = values.iter().enumerate().find_map(projected)?;
-    if base.is_empty()
-        || !base
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
-    {
+    let mut counts = std::collections::HashMap::new();
+    let mut best = None;
+    let mut kept = 0;
+    for base in values.iter().enumerate().filter_map(projected) {
+        if base.is_empty()
+            || !base
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+        {
+            continue;
+        }
+        let count = counts.entry(base).or_insert(0);
+        *count += 1;
+        if *count > kept {
+            kept = *count;
+            best = Some(base);
+        }
+    }
+    let base = best?;
+    if kept < 5 {
         return None;
     }
     let width = values.len();
-    let mut call = format!("$ru({base},{width}");
-    let mut kept = 0;
-    for (index, field) in values.iter().enumerate() {
-        if projected((index, field)) == Some(base) {
-            kept += 1;
-        } else {
-            write!(call, ",{index},{}", field.js).unwrap();
-        }
-    }
     if kept == width {
         return Some(format!("{base}.slice(0,{width})"));
+    }
+    let mut call = format!("$ru({base},{width}");
+    for (index, field) in values.iter().enumerate() {
+        if projected((index, field)) != Some(base) {
+            write!(call, ",{index},{}", field.js).unwrap();
+        }
     }
     call.push(')');
     let helper = Helper::RecordUpdate;
@@ -471,7 +481,7 @@ pub(super) fn record_update(plan: &Plan, values: &[Entry], inline_bytes: usize) 
     } else {
         helper.source().len()
     };
-    if kept < 5 || call.len() + overhead >= inline_bytes {
+    if call.len() + overhead >= inline_bytes {
         return None;
     }
     helper.require(plan);

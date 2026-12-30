@@ -164,7 +164,7 @@ struct Entry {
     condition_taken: Option<bool>,
     subject: Option<std::rc::Rc<printer::Subject>>,
     scalar: bool,
-    /// True when `js` is a closed, side-effect-free JS literal (numbers, strings, bools, null, or lists/records thereof).
+    /// A closed literal or a reference to one. Reading it cannot fail or observe a write.
     const_literal: bool,
     option: bool,
     option_tag: Option<bool>,

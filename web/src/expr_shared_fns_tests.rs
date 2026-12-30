@@ -926,3 +926,98 @@ component App:
     assert_eq!(printed(&html, "PathParameter:"), 2);
     assert!(html.len() < in_place(&twice).unwrap().len());
 }
+
+#[test]
+fn long_initial_state_preserves_lazy_boot() {
+    let mut source = String::from(
+        r#"component App
+  state label = "abcdefghijklmnopqrstuvwxyz12"
+  state open = false
+  action change
+    label = "changed"
+    open = !open
+  view
+    column
+      button press=change
+        text label
+"#,
+    );
+    for i in 0..220 {
+        source.push_str(&format!(
+            "      if open\n        text `Visible row {i} displays the current label ${{label}}`\n"
+        ));
+    }
+    let reference = in_place(&source).unwrap();
+    assert!(
+        reference.contains("function _boot("),
+        "unshared page, {} bytes",
+        reference.len()
+    );
+    let shared = build(&source).unwrap();
+    assert!(
+        shared.contains("function _boot("),
+        "shared page, {} bytes",
+        shared.len()
+    );
+    assert!(!shared.contains("$ct_"));
+}
+
+#[test]
+fn shared_strings_fold_before_emission() {
+    let compiled = contract::compile(
+        r#"component App
+  derive same = "abcdefghijklmnopqrstuvwxyz12" == "abcdefghijklmnopqrstuvwxyz12"
+  derive different = "abcdefghijklmnopqrstuvwxyz12" != "abcdefghijklmnopqrstuvwxyz123"
+  view
+    text `${same} ${different}`
+"#,
+    )
+    .unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    for derive in &plan.derives {
+        let js = super::lower(
+            &plan,
+            derive.body,
+            &super::Scope {
+                shares_fns: true,
+                ..super::Scope::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(js, "true");
+    }
+}
+
+#[test]
+fn shared_strings_store_directly() {
+    let compiled = contract::compile(
+        r#"routes nav
+  home "/"
+  notfound
+component App
+  state label = ""
+  state count = 0
+  action step
+    label = "abcdefghijklmnopqrstuvwxyz12"
+    nav = push(nav, path("home"))
+    count = count + 1
+  view
+    button press=step
+      text `${label} ${count}`
+"#,
+    )
+    .unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let js = super::lower(
+        &plan,
+        plan.actions[0].body,
+        &super::Scope {
+            shares_fns: true,
+            turns: true,
+            ordered: true,
+            ..super::Scope::default()
+        },
+    )
+    .unwrap();
+    assert!(js.contains("write(0,$ct_"), "{js}");
+}

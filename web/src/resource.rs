@@ -1468,7 +1468,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         maximum_start,
         &crate::list_maximum::runtime(plan, false, crate::list_maximum::Carrier::Resource),
     );
-    page.activation = crate::expr::script(plan, js, false, false, census, &[])?.into();
+    page.activation = crate::expr::script(plan, js, false, false, census, None)?.into();
     Ok(())
 }
 
