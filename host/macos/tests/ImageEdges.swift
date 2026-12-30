@@ -190,6 +190,38 @@ extension MacImageLoader {
     precondition(reports.count == count && view.currentImage === bold)
   }
 
+  @MainActor static func checkSymbolModes() {
+    guard #available(iOS 26, macOS 26, *) else { return }
+    let frame = CGRect(x: 0, y: 0, width: 64, height: 64)
+    let loader = MacImageLoader()
+    let view = SceneImageView(nodeId: 7, frame: frame)
+    func pixels(_ name: String, _ level: Float, _ flags: UInt32) -> Data {
+      var style = ExactSceneImageStyle()
+      style.symbol_rendering = flags
+      view.symbolPaintConfiguration = symbolPaint(style, .red, "sf/" + name, view)
+      view.configure(
+        source: "sf/" + name, kind: 2, fit: 2, tint: .red, label: "Progress",
+        symbolPointSize: 48, symbolValue: level.bitPattern + 1, scale: 2, loader: loader,
+        onNatural: nil)
+      view.layout()
+      precondition(view.frame == frame && view.accessibilityLabel() == "Progress")
+      return view.currentImage!.dataProvider!.data! as Data
+    }
+    let draw: UInt32 = 2 << 5
+    let frames = [Float(0), 1, 0.5].map { pixels("heart", $0, draw) }
+    precondition(Set(frames).count == 3, "draw ignored progress")
+    precondition(pixels("heart", 0.5, 1 << 5) != frames.last!, "mode kept the drawn heart")
+    precondition(pixels("heart", 0.5, draw) == frames.last!, "draw did not return")
+    let wifi = pixels("wifi", 0.5, 1 << 5)
+    precondition(pixels("wifi", 0.5, draw) == wifi, "a color-only symbol lost its level")
+    for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+      view.appearance = NSAppearance(named: appearance)
+      let flat = pixels("flame.fill", 0.5, 1 << 7)
+      precondition(pixels("flame.fill", 0.5, 2 << 7) != flat, "gradient stayed flat")
+      precondition(pixels("flame.fill", 0.5, 1 << 7) == flat, "flat kept the gradient")
+    }
+  }
+
   @MainActor static func checkSymbols() {
     let loader = MacImageLoader()
     let view = SceneImageView(nodeId: 7, frame: NSMakeRect(0, 0, 24, 20))
@@ -1074,6 +1106,7 @@ MainActor.assumeIsolated {
   try! MacImageLoader.checkAppFiles()
   MacImageLoader.checkRasterChanges()
   MacImageLoader.checkSymbols()
+  MacImageLoader.checkSymbolModes()
   MacImageLoader.checkIntrinsicSymbol()
   MacImageLoader.checkSymbolLine()
   MacImageLoader.checkSymbolFit()

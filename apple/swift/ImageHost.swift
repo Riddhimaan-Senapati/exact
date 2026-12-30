@@ -139,7 +139,7 @@ extension SessionView {
       return nil
     }
     let tint = imageTint(style)
-    if let paint = symbolPaint(style, tint),
+    if let paint = symbolPaint(style, tint, source, self),
       let configured = symbol.applyingSymbolConfiguration(paint)
     {
       return (configured, nil, true)
@@ -218,7 +218,7 @@ extension SessionView {
     let rank = classifyImagePriority(frame: rect, contentRect: contentRect, inWindow: true)
     view.setImagePriority(lazy || rank == .visible ? rank : .lookahead)
     syncImageLoadSourceHook(self, id, n.generation, row?.kind ?? 0, source)
-    let paint = row?.kind == 2 ? symbolPaint(style, tint) : nil
+    let paint = row?.kind == 2 ? symbolPaint(style, tint, source, view) : nil
     if row?.kind == 2, let list = listSymbolConfiguration(snapshot, id) {
       view.listSymbol = true
       let configuration: UIImage.SymbolConfiguration? = paint.map { list.applying($0) } ?? list
@@ -343,7 +343,7 @@ private func symbolValue<T>(_ style: T?) -> UInt32 { 0 }
 @inline(__always) private func scaledSymbol<T>(_ font: T, _: UInt32) -> T { font }
 @inline(__always) private func symbolScale<T>(_ style: @autoclosure () -> T?) -> UInt32 { 0 }
 private func variableButtonSymbol<T>(_ name: String, _ style: T?) -> UIImage? { nil }
-private func symbolPaint<T>(_ style: T?, _ tint: UIColor?) -> UIImage
+private func symbolPaint<T>(_ style: T?, _ tint: UIColor?, _: String, _: AnyObject?) -> UIImage
   .SymbolConfiguration?
 { nil }
 private func symbolForeground<T>(_ style: T?) -> UIColor? { nil }

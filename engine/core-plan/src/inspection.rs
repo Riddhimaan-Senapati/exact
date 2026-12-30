@@ -1112,6 +1112,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                             | StyleId::SymbolPalette
                             | StyleId::SymbolEffect
                             | StyleId::SymbolScale
+                            | StyleId::SymbolColorRenderingMode
+                            | StyleId::SymbolVariableValueMode
                             | StyleId::SymbolValue
                     )
                 )

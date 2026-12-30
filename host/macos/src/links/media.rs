@@ -161,7 +161,7 @@ pub(super) fn emit_media_and_vector_links(
   let gen = node.generation
   let paint: ExactScenePaint? = snapshot.row(id, .paint)
   imgView.axHidden = snapshot.isAccessibilityHidden(id)
-  imgView.symbolPaintConfiguration = symbolPaint(style, tint)
+  imgView.symbolPaintConfiguration = symbolPaint(style, tint, source, imgView)
   imgView.userInterfaceLayoutDirection =
     node.flags & SceneFlag.layoutRtl != 0 ? .rightToLeft : .leftToRight
   {sync}

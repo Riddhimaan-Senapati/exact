@@ -744,6 +744,8 @@ fn image_extension_links_only_for_authored_edges() {
     for attribute in [
         "",
         " -exact-safe-area-extend=\"top start\"",
+        " -exact-symbol-variable-value-mode=\"draw\"",
+        " -exact-symbol-color-rendering-mode=\"gradient\"",
         " -exact-symbol-scale=\"small\"",
     ] {
         let plan = contract::compile(&format!(
@@ -756,6 +758,10 @@ fn image_extension_links_only_for_authored_edges() {
         assert_eq!(
             swift.contains("NSBackgroundExtensionView()"),
             attribute.contains("extend")
+        );
+        assert_eq!(
+            swift.contains("SymbolConfig(variableValueMode:"),
+            attribute.contains("-mode")
         );
         assert_eq!(
             swift.contains("func scaledSymbol("),
@@ -790,6 +796,10 @@ fn image_sources() -> String {
 #[test]
 fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
     let source = image_sources()
+        + exact_scene_images::SYMBOL_INK_SWIFT
+        + include_str!("../../../apple/image-pipeline/SymbolPaint.swift")
+        + include_str!("../../../apple/image-pipeline/SymbolModes.swift")
+        + include_str!("../../../apple/image-pipeline/SymbolValue.swift")
         + include_str!("../../../apple/image-pipeline/SymbolScale.swift")
         + "final class SessionView: NSView {}\n"
         + include_str!("../../../apple/image-pipeline/ImageArrival.swift")

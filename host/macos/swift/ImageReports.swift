@@ -56,7 +56,7 @@ private func macRightToLeft(_ symbol: NSImage) -> NSImage {
     pointSize: points, weight: macSymbolWeight(snapshot, id))
   let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
   let tint = style.flatMap { $0.tint == 1 ? macCaptionColor($0.light, $0.dark) : nil }
-  if let paint = symbolPaint(style, tint) {
+  if let paint = symbolPaint(style, tint, source, view) {
     config = config.applying(paint)
   } else if let tint {
     config = config.applying(.init(paletteColors: [tint]))
@@ -245,6 +245,8 @@ final class MacWindowImages {
 @inline(__always) private func symbolValue<T>(_ style: T?) -> UInt32 { 0 }
 @inline(__always) private func scaledSymbol<T>(_ font: T, _: UInt32) -> T { font }
 @inline(__always) private func symbolScale<T>(_ style: T?) -> UInt32 { 0 }
-@inline(__always) private func symbolPaint<T>(_ style: T?, _ tint: NSColor?) -> NSImage
+@inline(__always) private func symbolPaint<T>(
+  _ style: T?, _ tint: NSColor?, _: String = "", _: AnyObject? = nil
+) -> NSImage
   .SymbolConfiguration?
 { nil }
