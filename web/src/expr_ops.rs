@@ -24,8 +24,9 @@ pub(super) fn lower_ops(
     };
     let mut stack = Slots::default();
     let mut send_key = None;
-    let mut choices: Vec<(Entry, usize, usize, usize)> = vec![];
+    let mut choices: Vec<(Entry, usize, usize, usize, usize)> = vec![];
     let mut statements = String::new();
+    let mut checked_roots = std::collections::BTreeMap::<u32, (usize, String)>::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
     struct Join {
@@ -277,6 +278,17 @@ pub(super) fn lower_ops(
             }
         };
         close_branches()?;
+        if matches!(
+            i.op,
+            Opcode::Command
+                | Opcode::CallActionProp
+                | Opcode::MoreResource
+                | Opcode::RetryResource
+                | Opcode::Refresh
+                | Opcode::Send
+        ) {
+            checked_roots.clear();
+        }
         if let Some(shared) = fns::Call::at(plan, &mut calls, i.pc) {
             if let Some((mut value, refuses)) =
                 shared.print(plan, &locals, ordered, counted, &mut each, traps)?
@@ -371,7 +383,7 @@ pub(super) fn lower_ops(
                     };
                     locals.branch();
                     stack.branch();
-                    choices.push((test, statements.len(), base, next.get()));
+                    choices.push((test, statements.len(), base, next.get(), id as usize));
                     None
                 }
                 Opcode::Unwrap => {
@@ -402,7 +414,7 @@ pub(super) fn lower_ops(
                 }
                 Opcode::Pop => pop(&mut stack).map(|_| None)?,
                 Opcode::Jump => {
-                    let (condition, prefix, base, start) =
+                    let (condition, prefix, base, start, _) =
                         choices.pop().ok_or("resource branch")?;
                     let yes = match stack.len().checked_sub(base) {
                         Some(0) => None,
@@ -1209,7 +1221,29 @@ pub(super) fn lower_ops(
                     && !matches!(ops, [_, ret] if ret.op == Opcode::Return)
                     && crate::derive::read_may_refuse(plan, id)
                 {
-                    checked(&mut next, &mut statements);
+                    // Deferred writes leave the root's inputs unchanged. A check
+                    // inside a branch is available only up to the other arm or join.
+                    let reusable = defer_writes
+                        && plan.facts.derive_cache.get()
+                        && !plan.facts.development
+                        && !plan.facts.test_hooks
+                        && callbacks.is_empty()
+                        && crate::derive::settled_root(plan, id as usize);
+                    if let Some((_, name)) = checked_roots
+                        .get(&id)
+                        .filter(|(end, _)| reusable && i.pc < *end)
+                    {
+                        next.js.clone_from(name);
+                    } else {
+                        checked(&mut next, &mut statements);
+                        if reusable {
+                            let end = choices
+                                .last()
+                                .map_or(usize::MAX, |c| c.4)
+                                .min(joins.last().map_or(usize::MAX, |j| j.end));
+                            checked_roots.insert(id, (end, next.js.clone()));
+                        }
+                    }
                 }
                 stack.push(next);
             } else if matches!(i.op, Opcode::Str | Opcode::Number | Opcode::Bool) {

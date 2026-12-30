@@ -317,3 +317,62 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
 }}"#
     ));
 }
+
+#[test]
+fn an_action_reuses_a_checked_root_only_on_paths_that_read_it() {
+    let compiled = contract::compile(
+        r#"component App:
+  state take = false
+  state input = "page"
+  state count = 0
+  state first = ""
+  state last = ""
+  derive title = input + "!"
+  action pick:
+    count = count * 2
+    first = title
+    if take:
+      last = title + title
+    else:
+      last = title
+  action skip:
+    count = count * 2
+    if take:
+      first = title
+    else:
+      first = "skipped"
+    last = title
+  view:
+    column:
+      button "Pick" press=pick
+      button "Skip" press=skip
+      text first + last
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let action = |i: usize| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap();
+    let pick = action(0);
+    let skip = action(1);
+    assert_eq!(pick.matches("d0(").count(), 1, "{pick}");
+    crate::tests::run_js(&format!(
+        r#"
+const s2 = 3, finite = n => n, $concat = (a, b) => a + b;
+for (const s0 of [false, true]) {{
+    let reads = 0;
+    const writes = [], write = (i, v) => writes.push([i, v]);
+    const d0 = () => {{ reads++; return 'page!' }};
+    (() => {{ {pick} }})();
+    const expected = [[2, 6], [3, 'page!'], [4, s0 ? 'page!page!' : 'page!']];
+    if (reads !== 1 || JSON.stringify(writes) !== JSON.stringify(expected)) throw Error('pick');
+    writes.length = 0;
+    (() => {{ {skip} }})();
+    const first = s0 ? 'page!' : 'skipped';
+    if (writes[1][1] !== first || writes[2][1] !== 'page!') throw Error('skip');
+}}
+"#
+    ));
+}
