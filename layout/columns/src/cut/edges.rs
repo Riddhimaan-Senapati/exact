@@ -658,8 +658,8 @@ impl Cutter<'_, '_> {
         // Earlier pieces can exhaust a definite height before the last
         // child finishes. A soft break can also leave a gap that counts
         // toward that height when only the end decoration must move.
-        let end = self
-            .remaining_end(frag)
+        let rest = self.remaining_end(frag);
+        let end = rest
             .filter(|(_, end)| {
                 (*end <= self.end || !self.after.is_some_and(|at| at.forced))
                     && last_in_flow(self.ctx, frag).is_some_and(|c| {
@@ -674,16 +674,19 @@ impl Cutter<'_, '_> {
         if edge > Z {
             return end - edge <= self.end && can_defer_end(self.ctx, frag);
         }
-        // Only free space follows the nested break. A sibling in this
-        // row would still need the original block end for its margin.
-        self.last_block == Some(frag.node)
-            && definite_container(self.ctx.tree.style(frag.node))
+        // A resumed block can keep the child's end decoration before
+        // dividing the free space below it.
+        definite_container(self.ctx.tree.style(frag.node))
             && self.ctx.tree.parent(frag.node) == Some(self.ctx.node)
             && last_in_flow(self.ctx, frag).is_some_and(|c| {
                 let child = self.ctx.arena.borrow(c.fragment);
-                bottom(&child, top + c.offset.y) <= self.end
-                    && (indivisible_contents(self.ctx, &child)
-                        || last_whole_start(self.ctx, &child).is_some())
+                if bottom(&child, top + c.offset.y) > self.end {
+                    return false;
+                }
+                rest.is_some() && can_defer_end(self.ctx, &child)
+                    || self.last_block == Some(frag.node)
+                        && (indivisible_contents(self.ctx, &child)
+                            || last_whole_start(self.ctx, &child).is_some())
             })
     }
 
@@ -773,7 +776,8 @@ impl Cutter<'_, '_> {
         let Some(index) = self.adjoining_tail(fit) else {
             return;
         };
-        let remaining = self.remaining_end(frag).map_or(end, |(_, end)| end);
+        let rest = self.remaining_end(frag);
+        let remaining = rest.map_or(end, |(_, end)| end);
         let cut = &mut self.candidates[index];
         self.tallest = self.tallest.max(edge);
         if end <= self.end || remaining <= self.end {
@@ -781,6 +785,10 @@ impl Cutter<'_, '_> {
             // by the preceding columns has to fit in this one.
             cut.pos = end;
             cut.fit = end.min(self.end);
+        } else if edge == Z && rest.is_some() && self.last_block != Some(frag.node) {
+            // A following sibling starts after the space still owed
+            // to this block, measured from its unbroken end.
+            cut.pos = end - (remaining - self.end);
         } else if edge > Z
             && (ctx.tree.style(frag.node).size[1].is_auto() || can_slice_end(frag, fit - top))
         {

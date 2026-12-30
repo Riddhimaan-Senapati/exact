@@ -222,6 +222,51 @@ fn deferred_inner_padding_keeps_the_sibling_at_the_outer_edge() {
 }
 
 #[test]
+fn a_finished_child_keeps_its_break_when_the_parent_has_space_left() {
+    for (height, fill, column) in [
+        (Some(20.), ColumnFill::Auto, 20 * 64),
+        (None, ColumnFill::Balance, (61 * 64 + 2) / 3),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, height, fill));
+        for _ in 0..3 {
+            tree.insert(Some(root), contained(10.));
+        }
+        let mut relative = relative_block(Some(31.), 0.);
+        relative.margin[2] = LengthValue::Px(-3.);
+        let parent = tree.insert(Some(root), relative);
+        let mut padded = block(None);
+        padded.padding[2] = LengthValue::Px(6.);
+        let inner = tree.insert(Some(parent), padded);
+        tree.insert(Some(inner), block(Some(10.)));
+        let absolute = position_after(&mut tree, inner, contained(11.), 10.);
+        let sibling = tree.insert(Some(root), contained(8.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        let first = 10 * 64;
+        let remaining = 31 * 64 - (column - first) - column;
+        assert_eq!(job.arena().get(id).size.height.raw(), column);
+        assert_eq!(
+            geometry(&job, id, inner),
+            [
+                (0, w, first, w, column - first),
+                (1, 2 * w, 0, w, 17 * 64),
+                (2, 3 * w, 0, w, 0)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, absolute),
+            [(0, 3 * w, 0, 20 * 64, 10 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, 3 * w, remaining - 3 * 64, w, 8 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_nested_whole_child_can_move_before_the_break_in_a_fitting_parent() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, None, ColumnFill::Balance));
