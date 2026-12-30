@@ -673,6 +673,13 @@ pub(crate) fn wire(
             replace_section(&mut gates, "const state=", "rows=familyRows(f);", "const ")?;
             let answer = "rows[0].value;";
             replace_section(&mut gates, answer, "\n    });", answer)?;
+        } else if inputs || crate::expr::Helper::Equal.needed(plan) {
+            // Reuse the page's comparison. Equal records can stop at a shared
+            // reference, and signed zero still settles in one pass.
+            gates.patch(
+                "JSON.stringify(before)!==JSON.stringify(state())",
+                "!equal(before,state())",
+            )?;
         }
         // Bindings can compare a retained list by identity. Still update status in
         // familyRows on every turn, even when all answers match in order.

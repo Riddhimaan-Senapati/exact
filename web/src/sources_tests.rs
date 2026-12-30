@@ -416,44 +416,41 @@ fn a_gate_that_reads_an_item_answer_through_a_derive_checks_for_changes() {
     );
     let compiled = contract::compile(&source).unwrap();
     let plan = crate::plan::Plan::new(&compiled);
-    let runtime = crate::mutation::plan_transaction(&plan);
-    let wired = super::wire(&plan, runtime, &Default::default(), false, false).unwrap();
-    assert!(wired.contains("before=state()"));
-}
-
-#[test]
-fn bindings_keep_a_keyed_answer_until_its_values_change() {
-    let compiled = contract::compile(include_str!(
-        "../../apps/web-fixture/src3-items/app.contract"
-    ))
-    .unwrap();
-    let plan = crate::plan::Plan::new(&compiled);
     plan.facts.binding_graph.set(true);
+    crate::expr::Helper::Equal.require(&plan);
     let runtime = crate::mutation::plan_transaction(&plan);
     let wired = super::wire(&plan, runtime, &Default::default(), false, false).unwrap();
     let gates = &wired
         [wired.find("function resourceKey(").unwrap()..wired.find("function commitView(").unwrap()];
     let check = r#"
+let passes=0;
 const keys=['a','b','a'],forced=new Set();
-const family={members:[],each:true,value:[],initial:()=>0,entries:()=>keys.map(k=>[k,k]),
+const family={members:[],each:true,value:[],initial:()=>0,entries(){passes++;return keys.map(k=>[k,k]);},
   gate:()=>true,args:k=>[k],request:args=>args};
 const resources=[family];
 gates();
 const [a,b]=family.members.map(i=>resources[i]);
-a.value=1;
+a.value=[1];
+passes=0;
 gates();
+if(passes!==2)throw Error('changed answer must settle');
+let reads=0;
+Object.defineProperty(a.value,0,{get(){reads++;return 1;}});
 const answer=family.value;
 a.pending=b.pending=false;
 b.failed=true;
 b.failure=['offline'];
 gates();
+if(reads)throw Error('read an unchanged answer while settling a failure');
 if(family.pending||family.failure!==b.failure||family.value!==answer)throw Error('status');
 keys.pop();
 gates();
 if(String(family.value)!=='1,0'||String(answer)!=='1,0,1')throw Error('length');
 b.value=-0;
+passes=0;
 gates();
+if(passes!==1)throw Error('signed zero repeated a request check');
 if(!Object.is(family.value[1],-0))throw Error('changed answer');
 "#;
-    crate::tests::run_js(&format!("{gates}{check}"));
+    crate::tests::run_js(&format!("{}{gates}{check}", crate::derive::equality()));
 }
