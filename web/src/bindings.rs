@@ -878,6 +878,7 @@ fn visit_inputs(
     } else if plan.facts.can_stamp_rows.get()
         && scope.instances
         && scope.qualified_keys
+        && scope.component_def.is_none()
         && scope.visit.is_none()
         && scope.flat
         && item.parent.is_none()

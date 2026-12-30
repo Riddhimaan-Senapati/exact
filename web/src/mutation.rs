@@ -468,7 +468,7 @@ pub(crate) fn script(
     f.keeps_static
         .set(!variable_address && cold_writer && crate::tx_opt::keeps_static(plan, census));
     // A history restore can replace a kept visit without writing a local.
-    // Split scripts and component frames also have their own key layouts.
+    // Split scripts and state owned by component frames have other key layouts.
     f.can_stamp_rows.set(
         !development
             && !f.tx_split
@@ -476,7 +476,7 @@ pub(crate) fn script(
             && !cold
             && instance_slots.ordinary
             && !instance_slots.keeps()
-            && plan.component_def_frames.is_empty()
+            && plan.component_def_frames.iter().all(|df| df.slots.len == 0)
             && plan.keyed_fills().is_empty()
             && crate::bindings::grouped_rows(plan),
     );

@@ -245,12 +245,22 @@ fn a_nested_edit_reaches_its_group_and_keeps_other_groups() {
     use crate::component_factories::component_dom;
     let page = crate::expr_tests::build(
         r#"component App:
+  state sort = "Unsorted"
+  action order(label: string):
+    sort = label
   view:
     column:
       for group in ["A", "B"] key=group:
         column:
           for item in [1, 2] key=item:
             Counter(name=group)
+      Order(label="Name", choose=order)
+      Order(label="Date", choose=order)
+      text sort
+
+component Order(label: string, choose: action(string)):
+  view:
+    button label press=choose(label)
 
 component Counter(name: string):
   state count = 0
@@ -266,14 +276,16 @@ component Counter(name: string):
         &component_dom::extract_scripts(&page),
         r#"
 const assert = require('node:assert/strict');
-const [a, b, c, d] = buttons(root);
+const [a, b, c, d, byName] = buttons(root);
 const group = a.parentElement;
 const before = group._row;
 d.onclick(ev());
-assert.deepEqual(walk(root), ['A0', 'A0', 'B0', 'B1']);
+assert.deepEqual(walk(root), ['A0', 'A0', 'B0', 'B1', 'Name', 'Date', 'Unsorted']);
 assert.ok(before && group._row === before);
 b.onclick(ev());
-assert.deepEqual(walk(root), ['A0', 'A1', 'B0', 'B1']);
+assert.deepEqual(walk(root), ['A0', 'A1', 'B0', 'B1', 'Name', 'Date', 'Unsorted']);
+byName.onclick(ev());
+assert.equal(walk(root).at(-1), 'Name');
 "#,
     );
 }
