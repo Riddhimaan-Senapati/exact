@@ -183,7 +183,7 @@ impl Pieces<'_, '_> {
         // another column. Stop at the cut between the two edges.
         let divides = open.is_some_and(|b| {
             b.end
-                .uses_remaining_height(self.ctx, frag, self.row_last, self.after)
+                .uses_remaining_height(self.ctx, frag, self.row_last, self.after, self.used)
         });
         // The cut already checked whether the gap before the end edge
         // can divide. Only a chosen division of this block sets its end.
@@ -540,8 +540,13 @@ impl Pieces<'_, '_> {
         let resumed = fixed
             && open.is_some_and(|b| {
                 leaves_tail
-                    || b.end
-                        .uses_remaining_height(self.ctx, &frag, self.row_last, self.after)
+                    || b.end.uses_remaining_height(
+                        self.ctx,
+                        &frag,
+                        self.row_last,
+                        self.after,
+                        self.used,
+                    )
             });
         let bottom = if resumed {
             piece_top + (frag.size.height - used).max(Z)

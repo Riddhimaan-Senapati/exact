@@ -509,6 +509,62 @@ mod continuations;
 mod insets;
 
 #[test]
+fn a_later_sibling_cannot_hide_the_break_before_a_whole_child() {
+    for forced in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(15.));
+        let parent = tree.insert(Some(root), relative_block(Some(18.), 0.));
+        tree.insert(Some(parent), contained(10.));
+        let mut middle = contained(11.);
+        if forced {
+            middle.column_style_mut().breaks[1] = ColumnBreak::Force;
+        }
+        let middle = tree.insert(Some(parent), middle);
+        let last = tree.insert(Some(parent), block(Some(2.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        let mut pieces = vec![(0, w, 0, w, 18 * 64), (1, 2 * w, 0, w, 0)];
+        let (x, y) = if forced {
+            pieces.push((2, 3 * w, 0, w, 0));
+            (3 * w, 0)
+        } else {
+            (2 * w, 11 * 64)
+        };
+        assert_eq!(geometry(&job, id, parent), pieces);
+        assert_eq!(geometry(&job, id, middle), [(0, 2 * w, 0, w, 11 * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, x, y, w, 2 * 64)]);
+    }
+}
+
+#[test]
+fn a_later_sibling_uses_only_the_remaining_end_padding() {
+    for (lead, height, first, last, forced) in [(10, 8., 10., 1., false), (20, 18., 15., 10., true)]
+    {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(lead as f32));
+        let parent = tree.insert(Some(root), relative_block(Some(height), 5.));
+        tree.insert(Some(parent), contained(first));
+        let mut middle = contained(5.);
+        if forced {
+            middle.column_style_mut().breaks[1] = ColumnBreak::Force;
+        }
+        tree.insert(Some(parent), middle);
+        tree.insert(Some(parent), block(Some(last)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        let (x, y) = if forced { (w, 0) } else { (0, 10 * 64) };
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, x, y, w, 20 * 64 - y), (1, x + w, 0, w, 3 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_forced_break_cannot_leave_a_divided_float_in_an_uncut_block() {
     for (lead, following) in [(0., false), (55., false), (0., true)] {
         let mut tree = SimpleTree::default();

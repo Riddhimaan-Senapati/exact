@@ -72,7 +72,13 @@ impl Cutter<'_, '_> {
         if let Some((_, end)) = self.remaining_end(frag).filter(|(kind, _)| {
             *kind == BlockEnd::Following
                 || self.after.is_some_and(|at| at.owner == frag.node)
-                    && kind.uses_remaining_height(self.ctx, frag, self.row_last, self.after)
+                    && kind.uses_remaining_height(
+                        self.ctx,
+                        frag,
+                        self.row_last,
+                        self.after,
+                        self.used,
+                    )
                     && !has_out_of_flow_tail(self.ctx, frag.node, true)
         }) {
             // The last sibling may still need a cut after the containing
@@ -148,7 +154,13 @@ impl Cutter<'_, '_> {
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
         let (end, resumed_split) = match self.remaining_end(frag) {
             Some((kind, end))
-                if kind.uses_remaining_height(self.ctx, frag, self.row_last, self.after) =>
+                if kind.uses_remaining_height(
+                    self.ctx,
+                    frag,
+                    self.row_last,
+                    self.after,
+                    self.used,
+                ) =>
             {
                 // A pending forced break already carries the end decoration.
                 (
@@ -673,15 +685,20 @@ impl BlockEnd {
         frag: &Fragment,
         row_last: Option<NodeKey>,
         after: Option<Break>,
+        used: U,
     ) -> bool {
-        self == Self::Following
-            || self == Self::InFlow
-                && row_last == Some(frag.node)
-                && after.is_some_and(|b| !b.forced)
-                && last_in_flow(ctx, frag).is_some_and(|c| {
-                    let child = ctx.arena.borrow(c.fragment);
-                    monolithic(ctx.tree, child.node) || last_whole_start(ctx, &child).is_some()
-                })
+        if self != Self::InFlow || row_last != Some(frag.node) {
+            return self == Self::Following;
+        }
+        // A previous piece can already include part of the end decoration.
+        if used > Z && used >= frag.size.height - frag.padding.bottom - frag.border.bottom {
+            return true;
+        }
+        after.is_some_and(|b| !b.forced)
+            && last_in_flow(ctx, frag).is_some_and(|c| {
+                let child = ctx.arena.borrow(c.fragment);
+                monolithic(ctx.tree, child.node) || last_whole_start(ctx, &child).is_some()
+            })
     }
 }
 

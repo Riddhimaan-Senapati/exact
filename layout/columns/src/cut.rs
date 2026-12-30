@@ -933,24 +933,26 @@ pub(super) fn union(a: LayoutRect, b: LayoutRect) -> LayoutRect {
 }
 
 impl Cutter<'_, '_> {
-    /// A definite block can fit while its last size-contained child
+    /// A definite block can fit while a size-contained child
     /// crosses the column end. Keep the cut before that child available
     /// without extending the block's own height or moving a sibling.
     fn whole_child_end(&self, frag: &Fragment, top: U) -> Option<U> {
-        let cut = self.candidates.last()?;
         if !self.open.is_empty()
             || self.row_last != Some(frag.node)
             || !definite_container(self.ctx.tree.style(frag.node))
-            || cut.at.owner != frag.node
-            || cut.forced
-            || cut.fit > self.end
         {
+            return None;
+        }
+        // The scan keeps one break beyond the column to measure the shortage.
+        let cut = self.candidates.iter().rev().find(|c| c.fit <= self.end)?;
+        if cut.at.owner != frag.node || cut.forced {
             return None;
         }
         let c = frag.children.get(cut.at.ordinal as usize)?;
         let child = self.ctx.arena.borrow(c.fragment);
         let y = top + c.offset.y;
-        (y <= self.end
+        (self.start < y
+            && y <= self.end
             && self.ctx.tree.style(child.node).size_containment().is_some()
             && edges::in_flow(self.ctx, c.fragment))
         .then(|| bottom(&child, y))
