@@ -106,7 +106,7 @@ Set `"renderer": "uniform"` to let Exact draw the app's boxes, text, pictures an
 
 On Android devices with certain graphics drivers, including Huawei's, Exact automatically uses Android's drawing code. Leave `"renderer": "uniform"` in place. On Android 10 and 11, this fallback uses the system font for text without a font of its own.
 
-`exact check` refuses `"uniform"` for the web in every app. An app with a canvas, a game or a collection is refused on iOS, Android and Linux (`exact check ios` and `exact check android` do not report those build refusals), and on Linux an app with live activities, a query in Rust, signed updates or motion is refused too. `exact check windows` refuses a canvas and a box with `translate`, `rotate`, `scale` or `transform` in an app with this setting, besides [what the Windows host refuses in every app](../../docs/site/pages/platforms/windows.md#check-an-app-for-windows).
+`exact check` refuses `"uniform"` for the web in every app. An app with a canvas, a game or a collection is refused on iOS, Android and Linux (`exact check ios` and `exact check android` do not report those build refusals), and on Linux an app with live activities, a query in Rust, signed updates or motion is refused too. In an app with this setting, `exact check windows` refuses a canvas, an element with `translate`, `rotate`, `scale` or `transform`, an `animation` other than `none`, a `transition` that takes any time, and `motion(id, then=action)`. Write `"none"` for the `transition` and `animation`, and in place of `motion(id, then=action)` do what `action` does in the same action. The check also refuses [what the Windows host refuses in every app](../../docs/site/pages/platforms/windows.md#check-an-app-for-windows).
 
 In an app with this setting, `exact check ios`, `exact check macos` and the Android build refuse an `image` that has a [`placeholder` or `fadeDuration`](../../docs/site/pages/styles.md#show-something-while-a-picture-loads) (`exact check android` does not report that build refusal). Both attributes work on iOS, macOS and Android with the default renderer.
 
@@ -126,7 +126,7 @@ The app's log names each of these after `The uniform renderer leaves this out:`.
 - **On iOS and Android:** the shadow of a `text-shadow`, and on iOS that of a `drop-shadow()`. The text or the box itself is drawn.
 - **On Android:** a checkbox, a switch, a slider, a progress bar or spinner, a `select`, and `date`, `time` and `datetime-local` inputs.
 - **On Linux:** an `image`'s `placeholder` stand-in.
-- **On Windows:** text in a font that the app brings, which is drawn in Segoe UI instead.
+- **On Windows:** text in a font that the app brings (drawn in Segoe UI instead), and `scale`, `box-shadow` and `outline` in `:hover` and `:focus-visible`.
 
 ## System integration
 
@@ -996,8 +996,8 @@ The table lists declared capabilities, including ones a host refuses.
 | `media.microphone` | `@exact/media` | `startAudioRecording`, `stopAudioRecording`, the latest-value stream `audioLevel` and all three video recording operations. For live samples on standalone iOS, macOS, Android and the web, see [`local/microphone`](../../modules/AUTHORING.md#hear-the-microphone). |
 | `net.dns-sd` | `@exact/local-network` | The `nearbyServices` stream. Write a grant for each service type, such as `net.dns-sd _example._tcp` |
 | `net.listen.loopback` | `@exact/local-server` | `bindLoopback`, `closeListener` and the `requests` stream |
-| `notifications.deliver` | `@exact/notifications` | `scheduleLocal`, `cancelLocal` (iOS, macOS, Android and Linux), `notificationSettings` (iOS, macOS and Android), `setAppBadge` and `clearAppBadge` (iOS, macOS, Linux and the web), `notificationshow` (iOS, macOS and the web), `notificationclick` (iOS and macOS) and the `actions` stream (unavailable in Contract) |
-| `notifications.push` | `@exact/notifications` | `subscribePush`, `unsubscribePush`, the `pushEvents` stream (Android and the web) and the `silentPush` stream. Android requires `google-services.json` for both calls and for `pushEvents`. The web requires `config["@exact/notifications"]["web.vapidPublicKey"]` for both calls. |
+| `notifications.deliver` | `@exact/notifications` | `scheduleLocal`, `cancelLocal` (iOS, macOS, Android and Linux), `notificationStatus` and `requestNotificationPermission` (iOS, macOS, Android and the web), `notificationSettings` (iOS, macOS and Android), `setAppBadge` and `clearAppBadge` (iOS, macOS, Linux and the web), `notificationshow` and `notificationclick` (iOS, macOS and the web) and the `actions` stream (unavailable in Contract) |
+| `notifications.push` | `@exact/notifications` | `pushSubscription`, `subscribePush`, `unsubscribePush`, the `pushEvents` stream (Android and the web), the [`pushmessage`](../../modules/PACKAGES.md#register-for-push) event (standalone iOS with one window) and the `silentPush` stream (unavailable in Contract). Android requires `google-services.json` for those three calls and for `pushEvents`. The web requires `config["@exact/notifications"]["web.vapidPublicKey"]` for those three calls. |
 | `passkeys` | `@exact/passkeys` | `create`, `get`, `isSupported` and `getClientCapabilities` (iOS and macOS also need `config["@exact/passkeys"]["passkeys.rpId"]`) |
 | `photos.library` | `@exact/photos` | `queryLibrary` and `openPhoto`; picking photos (`pickMedia`) needs no grant |
 | `signin.apple` | `@exact/sign-in` | `signInWithApple` and `getAppleCredentialState` (also needs `config["@exact/sign-in"]["apple.clientId"]`) |
