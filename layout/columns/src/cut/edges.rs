@@ -1113,9 +1113,12 @@ impl Cutter<'_, '_> {
             && frag.children.len() == 1
             && !ctx.tree.style(frag.node).max_size[1].is_auto()
             && monolithic(ctx.tree, ctx.arena.borrow(id).node);
+        // A positive margin can separate the child from the padding.
+        // Defer the padding alone only if the gap also fits here.
         let defer = frag.node != ctx.node
             && self.candidates.is_empty()
-            && (fit == end - edge || overflows_edge)
+            && (fit <= end - edge || overflows_edge)
+            && end - edge <= self.end
             && self
                 .open
                 .iter()
