@@ -874,3 +874,35 @@ component App:
     assert_eq!(printed(&html, "PathParameter:"), 1);
     assert!(html.len() < in_place(&source).unwrap().len());
 }
+
+#[test]
+fn pushes_share_only_calls_with_the_same_list_budget() {
+    let source = format!(
+        r#"{ITEM_ROUTES}
+fn next(h: Router, parts: string[]) -> Router = push(h, path("item", parts.join("-")))
+
+component App:
+  state parts = ["red", "blue"]
+  action open:
+    nav = next(nav, parts)
+  action extend:
+    let longer = parts.concat(["green"])
+    nav = next(nav, longer)
+    parts = longer
+  view:
+    column:
+      button "Open" press=open
+      button "Extend" press=extend
+      text top(nav).url
+"#
+    );
+    let html = build(&source).unwrap();
+    let inline = in_place(&source).unwrap();
+    assert!(html == inline);
+
+    let twice = source.replace("next(nav, longer)", "next(next(nav, parts), longer)");
+    let html = build(&twice).unwrap();
+    assert_eq!(shared(&html).len(), 1);
+    assert_eq!(printed(&html, "PathParameter:"), 2);
+    assert!(html.len() < in_place(&twice).unwrap().len());
+}

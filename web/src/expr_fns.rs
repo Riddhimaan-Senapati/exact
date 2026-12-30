@@ -10,7 +10,8 @@ use crate::plan::Plan;
 use exact_plan::asm::Expansion;
 use exact_plan::bytecode::Instruction;
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId};
-use std::collections::{BTreeMap, HashMap};
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A body in the place where a call left it.
 #[derive(Clone)]
@@ -30,6 +31,7 @@ struct Body {
     ops: Vec<Instruction>,
     params: Vec<TypeKind>,
     result: TypeKind,
+    push_work: ListWork,
     /// The calls inside it, in order of their starts, an outer one before those inside it.
     calls: Vec<Call>,
 }
@@ -132,12 +134,14 @@ impl Body {
             ops: body,
             params: note.params.iter().map(|p| p.2).collect(),
             result: note.result,
+            push_work: ListWork::None,
             calls: outer_first(calls),
         })
     }
 
     fn equals(&self, other: &Self) -> bool {
         (&self.params, self.result) == (&other.params, other.result)
+            && self.push_work == other.push_work
             && self.ops.len() == other.ops.len()
             && self.ops.iter().zip(&other.ops).all(|(a, b)| same(a, b))
     }
@@ -160,11 +164,20 @@ fn outer_first(mut calls: Vec<Call>) -> Vec<Call> {
 }
 
 impl Bodies {
-    fn read(notes: &contract_lower::Expansions) -> Self {
+    fn read(plan: &Plan, notes: &contract_lower::Expansions) -> Self {
         let mut bodies = Self::default();
+        let actions = LazyCell::new(|| {
+            plan.actions
+                .iter()
+                .map(|a| plan.code(a.body))
+                .collect::<HashSet<_>>()
+        });
         for (code, notes) in notes {
             let ops: Result<Vec<_>, _> = exact_plan::bytecode::instructions(code).collect();
             let Ok(ops) = ops else { continue };
+            let counted = LazyCell::new(|| {
+                ops.iter().any(super::printer::joins_lists) && actions.contains(code.as_slice())
+            });
             // A body is noted when it ends, so those inside it are the last ones found.
             let mut calls: Vec<Call> = Vec::new();
             for note in notes {
@@ -187,9 +200,14 @@ impl Bodies {
                 if encodes_segment && note.result != TypeKind::String && !push {
                     continue;
                 }
-                let Some(body) = Body::new(slice, note, &calls[inner..], push) else {
+                let Some(mut body) = Body::new(slice, note, &calls[inner..], push) else {
                     continue;
                 };
+                // A push that spends list steps takes the action's counter.
+                // Count calls with and without that parameter separately.
+                if push && *counted {
+                    body.push_work = list_work(slice);
+                }
                 calls[inner..]
                     .iter_mut()
                     .for_each(|call| call.outer = false);
@@ -224,7 +242,8 @@ fn bodies<'a>(plan: &'a Plan) -> Option<&'a Bodies> {
         return None;
     }
     let notes = plan.expansions.filter(|notes| !notes.is_empty())?;
-    Some(plan.facts.view.fns.get_or_init(|| Bodies::read(notes)))
+    let fns = &plan.facts.view.fns;
+    Some(fns.get_or_init(|| Bodies::read(plan, notes)))
 }
 
 /// Whether a page prints `code` as script: an expression over constants is only in its markup.
@@ -316,12 +335,11 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
             let uses = prints[id];
             // A call without arguments is always printed in place.
             if uses > 1 && !body.params.is_empty() {
-                let length = function(&probe, bodies, id, ordered, ListWork::None)
-                    .map_or(0, |(name, _)| {
-                        probe.facts.printed_fns.borrow()[&name].definition.len()
-                    });
-                let call = "f00(),".len() + 2 * body.params.len();
-                let wrapper = "const f00=()=>;".len() + 2 * body.params.len();
+                let length = function(&probe, bodies, id, ordered, body.push_work)
+                    .map_or(0, |(_, f)| f.definition.len());
+                let args = 2 * body.params.len() + body.push_work.parameters().len();
+                let call = "f00(),".len() + args;
+                let wrapper = "const f00=()=>;".len() + args;
                 if (uses - 1) * length.saturating_sub(wrapper) > wrapper + uses * call {
                     selected[id] = Some(count);
                     count += 1;
