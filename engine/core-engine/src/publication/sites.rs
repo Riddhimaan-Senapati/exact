@@ -1,6 +1,5 @@
 //! What the plan says about an authored or a repeated site: its kind, control, caption and image.
 use super::*;
-use exact_core_plan::BindingKey;
 
 #[cfg(any(
     exact_native,
@@ -15,6 +14,16 @@ pub(crate) struct Concentric {
     pub code: Option<&'static exact_core_plan::paint::Following>,
     pub boxes: Vec<SlotId>,
     pub window: exact_core_plan::paint::WindowCorners,
+}
+
+/// A desktop host can draw the tab row and still project an aside.
+/// Keep both choices in the byte that selects how the host shows bars.
+#[derive(Clone, Copy)]
+enum Bars {
+    Native,
+    NativeWithSidebar,
+    Drawn,
+    DrawnWithSidebar,
 }
 
 pub(crate) struct Sites<const SELECT: u32> {
@@ -45,8 +54,7 @@ pub(crate) struct Sites<const SELECT: u32> {
     #[cfg(feature = "development")]
     pub(super) unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
-    pub drawn_bars: bool,
-    pub(crate) custom_sidebar: bool,
+    bars: Bars,
     pub(crate) uikit: bool,
     #[cfg(exact_dynamic_slider_text)]
     pub(super) slider_text: bool,
@@ -131,6 +139,29 @@ impl<const SELECT: u32> Sites<SELECT> {
         exact_core_plan::DIALOG_ROWS
             && SELECT & exact_core_plan::PROPERTY_WORDS != 0
             && self.dialogs
+    }
+
+    #[cfg(any(
+        exact_native,
+        not(exact_core_no_std),
+        exact_engine_development,
+        exact_phone_saves
+    ))]
+    pub(crate) fn drawn_bars(&self) -> bool {
+        matches!(self.bars, Bars::Drawn | Bars::DrawnWithSidebar)
+    }
+
+    pub(crate) fn custom_sidebar(&self) -> bool {
+        matches!(self.bars, Bars::NativeWithSidebar | Bars::DrawnWithSidebar)
+    }
+
+    pub(crate) fn set_drawn_bars(&mut self, drawn: bool) {
+        self.bars = match (drawn, self.custom_sidebar()) {
+            (true, true) => Bars::DrawnWithSidebar,
+            (false, true) => Bars::NativeWithSidebar,
+            (true, false) => Bars::Drawn,
+            (false, false) => Bars::Native,
+        };
     }
 
     pub fn new(
@@ -223,11 +254,19 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(feature = "development")]
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,
-            drawn_bars: false,
-            custom_sidebar: plan
-                .bindings
-                .iter()
-                .any(|b| b.is_prop(exact_schema::PropId::ToolbarPlacement)),
+            #[cfg(any(exact_core_product, exact_core_no_std))]
+            bars: if cfg!(all(exact_host_appkit, exact_sidebar_content)) {
+                Bars::NativeWithSidebar
+            } else {
+                Bars::Native
+            },
+            #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+            bars: if has("prop.toolbarPlacement") && exact_core_link::plan_uses_custom_sidebar(plan)
+            {
+                Bars::NativeWithSidebar
+            } else {
+                Bars::Native
+            },
             uikit,
             #[cfg(exact_dynamic_slider_text)]
             slider_text: (cfg!(exact_slider_text) || uikit)

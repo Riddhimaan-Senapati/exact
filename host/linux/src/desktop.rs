@@ -196,7 +196,7 @@ struct WindowState {
     editors: Rc<native::Editors>,
     groups: groups::Keys,
     body: gtk4::ScrolledWindow,
-    sidebar: Option<sidebar::SidebarPane>,
+    sidebar: Option<Box<sidebar::SidebarPane>>,
     card: Rc<native::DialogSlot>,
     card_background: native::Background,
     veil: native::Background,
@@ -379,7 +379,7 @@ impl WindowState {
             }
         }
         let mut extent = (320, 360);
-        let mut sidebar_extent = (sidebar::MIN_WIDTH, 1);
+        let mut sidebar_height = 1;
         let mut mounts = Vec::new();
         let mut order = Vec::new();
         #[cfg(feature = "transfers")]
@@ -632,13 +632,12 @@ impl WindowState {
             if c.pinned {
                 self.pins.add(&native.widget);
             } else if !c.modal && c.parent.is_none() {
-                let target_extent = if c.sidebar {
-                    &mut sidebar_extent
+                if c.sidebar {
+                    sidebar_height = sidebar_height.max(c.rect.y.saturating_add(c.rect.h));
                 } else {
-                    &mut extent
-                };
-                target_extent.0 = target_extent.0.max(c.rect.x.saturating_add(c.rect.w));
-                target_extent.1 = target_extent.1.max(c.rect.y.saturating_add(c.rect.h));
+                    extent.0 = extent.0.max(c.rect.x.saturating_add(c.rect.w));
+                    extent.1 = extent.1.max(c.rect.y.saturating_add(c.rect.h));
+                }
             }
             if !reuse
                 && c.enabled
@@ -837,7 +836,7 @@ impl WindowState {
             sidebar.scroll.set_visible(frame.has_sidebar);
             sidebar
                 .ground
-                .set_size_request(sidebar_extent.0, sidebar_extent.1);
+                .set_size_request(sidebar::MIN_WIDTH, sidebar_height);
         }
         ground.drawn.set(false);
         let receipt = Some(frame.receipt.id);
@@ -928,34 +927,22 @@ async fn session(
     let root = gtk4::Overlay::new();
     #[cfg(not(feature = "commands"))]
     let (input, events) = mpsc::channel();
-    let visit = Rc::new(Cell::new(None));
-    let back = entry::back_button(
-        &window,
-        options.system_titlebar,
-        input.clone(),
-        visit.clone(),
-    );
     let sidebar = options
         .custom_sidebar
-        .then(|| sidebar::SidebarPane::new(&scroll, input.clone()));
+        .then(|| Box::new(sidebar::SidebarPane::new(&scroll, input.clone())));
+    let content: &gtk4::Widget = match &sidebar {
+        Some(pane) => pane.paned.upcast_ref(),
+        None => scroll.upcast_ref(),
+    };
     #[cfg(not(feature = "uniform"))]
-    if let Some(pane) = &sidebar {
-        root.set_child(Some(&pane.paned));
-    } else {
-        root.set_child(Some(&scroll));
-    }
+    root.set_child(Some(content));
     #[cfg(feature = "uniform")]
     let stage = uniform::Stage::new(&name, &scroll);
     #[cfg(feature = "uniform")]
     {
         root.set_child(Some(&stage));
-        if let Some(pane) = &sidebar {
-            root.add_overlay(&pane.paned);
-            root.set_measure_overlay(&pane.paned, true);
-        } else {
-            root.add_overlay(&scroll);
-            root.set_measure_overlay(&scroll, true);
-        }
+        root.add_overlay(content);
+        root.set_measure_overlay(content, true);
     }
     #[cfg(feature = "origin")]
     ground
@@ -989,6 +976,13 @@ async fn session(
     if window.child().is_none() {
         window.set_child(Some(&root));
     }
+    let visit = Rc::new(Cell::new(None));
+    let back = entry::back_button(
+        &window,
+        options.system_titlebar,
+        input.clone(),
+        visit.clone(),
+    );
     let keys = gtk4::EventControllerKey::new();
     let tx = input.clone();
     let visible = visit.clone();
@@ -996,9 +990,9 @@ async fn session(
     let focused = editors.clone();
     let weak = window.downgrade();
     keys.connect_key_pressed(move |_, key, _, mods| {
-        let mask = mods & gtk4::accelerator_get_default_mod_mask();
         if (key == gdk::Key::Escape && modal.is_open())
-            || key == gdk::Key::Left && mask == gdk::ModifierType::ALT_MASK
+            || key == gdk::Key::Left
+                && (mods & gtk4::accelerator_get_default_mod_mask()) == gdk::ModifierType::ALT_MASK
         {
             if weak.upgrade().is_some_and(|w| focused.composing(&w)) {
                 return glib::Propagation::Proceed;

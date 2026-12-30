@@ -164,7 +164,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
         size = dimensions(w, h)?;
     }
     if size != host.size() {
-        host.set_viewport(size, 1.);
+        host.set_viewport(size, 1.)?;
     }
     if let Some(sb) = initial_sidebar {
         host.set_custom_sidebar(Some(sb))?;

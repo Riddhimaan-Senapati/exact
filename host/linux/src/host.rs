@@ -64,6 +64,7 @@ pub mod bar;
 pub(crate) mod pointer;
 #[cfg(feature = "shortcut-menu")]
 pub mod shortcut;
+#[cfg(feature = "custom-sidebar")]
 mod sidebar;
 mod stage;
 #[cfg(feature = "status-item")]
@@ -734,12 +735,23 @@ impl<
         if self.size != size {
             self.cancel_height()?;
         }
-        self.set_viewport(size, text_scale);
+        self.set_viewport(size, text_scale)?;
         self.settle()
     }
 
-    pub(crate) fn set_viewport(&mut self, size: (u32, u32), text_scale: f32) {
-        self.resize_viewport(size, text_scale);
+    pub(crate) fn set_viewport(&mut self, size: (u32, u32), text_scale: f32) -> Result<(), String> {
+        self.size = size;
+        self.stale = true;
+        let font = font::SIZE * text_scale;
+        #[cfg(feature = "custom-sidebar")]
+        if self.sidebar.is_some() {
+            return self.layout_sidebar(font);
+        }
+        self.engine.resize(Viewport {
+            font,
+            ..viewport(size)
+        });
+        Ok(())
     }
 
     /// Run every turn that is ready, answer the calls and the HTTP work they release, do
@@ -1005,7 +1017,6 @@ impl<
                 })
             });
             self.snapshot.apply(&revision)?;
-            let has_companion = companion.is_some();
             if let Some(companion) = companion {
                 // A later turn can replace a route before GTK paints this revision.
                 #[cfg(all(target_os = "linux", feature = "desktop"))]
@@ -1028,7 +1039,14 @@ impl<
             } else {
                 self.companion.revision = revision.header.revision;
             }
-            self.finish_sidebar_revision(revision.header.revision, has_companion);
+            self.unshown = Some(revision.header.revision);
+            #[cfg(feature = "custom-sidebar")]
+            if self.sync_custom_sidebar()? {
+                self.engine
+                    .acknowledge(self.acknowledgement(revision.header.revision));
+                self.unshown = None;
+                self.posted = true;
+            }
             // What the engine now holds as a field's value replaces what was typed into it;
             // drop entries for unmounted fields and scrollers.
             let held = &self.companion.nodes;

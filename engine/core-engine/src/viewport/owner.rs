@@ -17,6 +17,14 @@ fn measurement(([edges, frame, content], phase): ([[f32; 4]; 3], u8)) -> ScrollM
 const NO_BANDS: NativeReport<'static> = NativeReport::chain(&[]);
 
 /// Whether `row` is an authored `aside toolbarPlacement="sidebar"` without `appearance="none"`.
+#[cfg(any(
+    not(exact_core_no_std),
+    all(
+        exact_native,
+        exact_host_appkit,
+        any(not(exact_core_product), exact_sidebar_content)
+    )
+))]
 pub(crate) fn is_custom_sidebar_aside(row: &exact_core::scene_delta::TextNode) -> bool {
     row.properties
         .string(exact_core::scene_delta::StringProperty::SemanticTag)
@@ -31,18 +39,20 @@ pub(crate) fn is_custom_sidebar_aside(row: &exact_core::scene_delta::TextNode) -
         && !row.layout.is_some_and(|l| l.appearance & 0x0b == 10)
 }
 
-/// Choose the single active custom sidebar `aside` in document preorder: the first visible
-/// eligible `aside` (skipping `Display::None` subtrees), yielding to an existing native tab
-/// sidebar.
+/// Walk the published tree in document order, skipping hidden subtrees.
+#[cfg(any(
+    not(exact_core_no_std),
+    all(
+        exact_native,
+        exact_host_appkit,
+        any(not(exact_core_product), exact_sidebar_content)
+    )
+))]
 pub(crate) fn select_custom_sidebar_aside(
     core: &exact_core::CoreSession,
     numbers: &exact_core::scene_names::NodeNumbers,
     projection: &crate::publication::Projection,
 ) -> Option<u32> {
-    #[cfg(exact_native)]
-    if !projection.tables.sides.tab_bars.is_empty() {
-        return None;
-    }
     let reader = core.reader();
     let mut stack: alloc::vec::Vec<u32> = projection.tables.roots.iter().rev().copied().collect();
     while let Some(id) = stack.pop() {
@@ -73,7 +83,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Single engine-chosen custom sidebar `aside` for the currently published revision.
     #[cfg(not(exact_core_no_std))]
     pub(crate) fn selected_custom_sidebar(&self) -> Option<u32> {
-        if !self.view.sites.custom_sidebar {
+        if !self.view.sites.custom_sidebar() {
             return None;
         }
         let session = self.session.as_ref()?;
@@ -633,27 +643,27 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .is_some_and(|(item, _)| matches!(item.flags, 1024 | 2048 | 4096));
         #[cfg(not(all(exact_native, any(not(exact_core_product), exact_sidebar_content))))]
         let sidebar = false;
-        #[cfg(exact_native)]
-        let custom_sidebar = {
-            #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
-            {
-                snapshot
-                    .row::<exact_scene::TabBarItem>(owner.node)
-                    .is_some_and(|(item, _)| item.flags == crate::tab_bar::CUSTOM_SIDEBAR_FLAG)
-            }
-            #[cfg(not(all(
-                exact_host_appkit,
-                any(not(exact_core_product), exact_sidebar_content)
-            )))]
-            {
-                false
-            }
-        };
-        #[cfg(not(exact_native))]
-        let custom_sidebar = self.view.sites.custom_sidebar
-            && self.view.last.as_ref().and_then(|projection| {
-                select_custom_sidebar_aside(session.core(), &self.view.numbers, projection)
-            }) == Some(owner.node);
+        #[cfg(all(
+            exact_native,
+            exact_host_appkit,
+            any(not(exact_core_product), exact_sidebar_content)
+        ))]
+        let custom_sidebar = snapshot
+            .row::<exact_scene::TabBarItem>(owner.node)
+            .is_some_and(|(item, _)| item.flags == crate::tab_bar::CUSTOM_SIDEBAR_FLAG);
+        #[cfg(not(all(
+            exact_native,
+            exact_host_appkit,
+            any(not(exact_core_product), exact_sidebar_content)
+        )))]
+        let custom_sidebar = false;
+        #[cfg(not(exact_core_no_std))]
+        let custom_sidebar = custom_sidebar
+            || (self.view.sites.drawn_bars()
+                && self.view.sites.custom_sidebar()
+                && self.view.last.as_ref().and_then(|projection| {
+                    select_custom_sidebar_aside(session.core(), &self.view.numbers, projection)
+                }) == Some(owner.node));
         #[cfg(exact_native)]
         let mounted = mounted
             || sidebar

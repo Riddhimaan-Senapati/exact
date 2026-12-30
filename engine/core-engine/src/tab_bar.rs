@@ -39,7 +39,12 @@ impl<const SELECT: u32> Sites<SELECT> {
                 numbers,
                 positions: &projection.rows,
             };
-            publish(nav.tabbed, &rows, &mut projection.tables, !self.drawn_bars);
+            publish(
+                nav.tabbed,
+                &rows,
+                &mut projection.tables,
+                !self.drawn_bars(),
+            );
         }
         #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
         self.publish_custom_sidebar(core, numbers, projection);
@@ -52,12 +57,21 @@ impl<const SELECT: u32> Sites<SELECT> {
         numbers: &NodeNumbers,
         projection: &mut Projection,
     ) {
+        if !self.custom_sidebar() || self.drawn_bars() {
+            return;
+        }
         projection
             .tables
             .sides
             .tab_bar_items
             .retain(|_, (item, _)| item.flags != CUSTOM_SIDEBAR_FLAG);
-        if !self.custom_sidebar || self.drawn_bars {
+        if projection
+            .tables
+            .sides
+            .tab_bars
+            .values()
+            .any(|(bar, _)| bar.adaptive != 0 && bar.hidden == 0)
+        {
             return;
         }
         if let Some(id) =
@@ -68,54 +82,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                 TabBarItem::new(id, 0, 0, CUSTOM_SIDEBAR_FLAG),
             );
         }
-    }
-
-    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
-    pub(crate) fn keeps_custom_sidebar(
-        &self,
-        core: &Reader<'_>,
-        numbers: &NodeNumbers,
-        last: &Projection,
-        built: &super::publication::Built,
-    ) -> bool {
-        if !self.custom_sidebar {
-            return true;
-        }
-        let has_current = |node: u32| {
-            last.tables
-                .sides
-                .tab_bar_items
-                .get(&u64::from(node))
-                .is_some_and(|(item, _)| item.flags == CUSTOM_SIDEBAR_FLAG)
-        };
-        let reader = core.reader();
-        !built.removed.iter().any(|&(_, node, _)| has_current(node))
-            && !built.rebuilt.iter().any(|&(_, node, _, _)| {
-                has_current(node)
-                    || numbers
-                        .id(node)
-                        .and_then(|slot| reader.get(slot))
-                        .is_some_and(|row| crate::viewport::owner::is_custom_sidebar_aside(&row))
-            })
-            && !built.fresh.iter().any(|f| {
-                reader
-                    .get(f.id)
-                    .is_some_and(|row| crate::viewport::owner::is_custom_sidebar_aside(&row))
-            })
-    }
-
-    #[cfg(all(
-        exact_native,
-        not(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))
-    ))]
-    pub(crate) fn keeps_custom_sidebar(
-        &self,
-        _: &Reader<'_>,
-        _: &NodeNumbers,
-        _: &Projection,
-        _: &super::publication::Built,
-    ) -> bool {
-        true
     }
 
     /// A control outside native bars can change its disabled state without changing
@@ -772,11 +738,14 @@ fn sidebar_sections(
         })
     };
     let item = |id| &tables.items[rows.index(id).expect("published sidebar node")];
-    let Some(&column) = item(parent)
-        .children
-        .iter()
-        .find(|&&id| placed(id, "sidebar"))
-    else {
+    let Some(&column) = item(parent).children.iter().find(|&&id| {
+        placed(id, "sidebar")
+            && visible(id).is_some_and(|row| {
+                !row.properties
+                    .string(StringProperty::SemanticTag)
+                    .is_some_and(|tag| tag == "aside")
+            })
+    }) else {
         return;
     };
     let column_inert = parent_inert || item(column).node.flags & AUTHOREDINERT != 0;

@@ -49,8 +49,8 @@ enum Slot {
     Fresh(core::ops::Range<usize>),
 }
 
-pub(crate) struct Fresh {
-    pub(crate) id: SlotId,
+struct Fresh {
+    id: SlotId,
     item: Item,
 }
 
@@ -59,15 +59,15 @@ pub(crate) struct Fresh {
 pub(crate) struct Built {
     numbers: StagedNumbers,
     splices: Vec<Splice>,
-    pub(crate) fresh: Vec<Fresh>,
+    fresh: Vec<Fresh>,
     /// Created nodes have distinct numbers. Project them into shared tables just as a whole walk does.
     fresh_rows: Option<Box<Sides>>,
     /// Each rebuilt held node: its place, number, record, and optional new child list.
-    pub(crate) rebuilt: Vec<(usize, u32, Node, Option<Vec<u32>>)>,
+    rebuilt: Vec<(usize, u32, Node, Option<Vec<u32>>)>,
     /// Side-row removals emitted while rebuilding held nodes, applied on install.
     rebuilt_removals: Vec<Removal>,
     /// Each removed node's place, number and record key.
-    pub(crate) removed: Vec<(usize, u32, u64)>,
+    removed: Vec<(usize, u32, u64)>,
     entries: Rows<Entry>,
     /// Each node that becomes, stays or stops being a keyed node below an outlet.
     keyed: BTreeMap<u32, Option<(u64, u32)>>,
@@ -538,10 +538,48 @@ impl<const SELECT: u32> Sites<SELECT> {
         last: &Projection,
         built: &Built,
     ) -> bool {
+        #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+        if self.custom_sidebar() && !self.drawn_bars() {
+            use crate::viewport::owner::is_custom_sidebar_aside;
+            let reader = core.reader();
+            let current = |node: u32| {
+                last.tables
+                    .sides
+                    .tab_bar_items
+                    .get(&u64::from(node))
+                    .is_some_and(|(item, _)| item.flags == crate::tab_bar::CUSTOM_SIDEBAR_FLAG)
+            };
+            // Hiding an ancestor can promote a different aside even when both asides survive.
+            let changed = |node: u32| {
+                let hidden = last
+                    .tables
+                    .sides
+                    .roles
+                    .get(&u64::from(node))
+                    .is_some_and(|(r, _)| r.state & exact_scene::state::DISPLAYNONE != 0);
+                current(node)
+                    || numbers
+                        .id(node)
+                        .and_then(|slot| reader.get(slot))
+                        .is_some_and(|row| {
+                            row.layout.is_some_and(|l| l.display == Display::None) != hidden
+                                || is_custom_sidebar_aside(&row)
+                        })
+            };
+            if built.removed.iter().any(|&(_, node, _)| current(node))
+                || built.rebuilt.iter().any(|&(_, node, _, _)| changed(node))
+                || built.fresh.iter().any(|f| {
+                    reader
+                        .get(f.id)
+                        .is_some_and(|row| is_custom_sidebar_aside(&row))
+                })
+            {
+                return false;
+            }
+        }
         let (items, rows, removals) = (&built.items, &built.rows, &built.rebuilt_removals);
         (!self.reorder || !built.list_changed && self.keeps_lists(core, numbers, last))
             && (!self.snap || self.keeps_snap(core, numbers, last, items, rows, removals))
-            && self.keeps_custom_sidebar(core, numbers, last, built)
     }
 
     /// A paragraph owns the glyphs of its runs, including runs added or removed below it.

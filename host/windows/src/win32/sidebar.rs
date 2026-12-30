@@ -6,7 +6,8 @@ use super::*;
 use std::cell::Cell;
 use windows_sys::Win32::{
     Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW,
+        DWMWA_SYSTEMBACKDROP_TYPE,
     },
     UI::Controls::MARGINS,
 };
@@ -15,7 +16,7 @@ pub(crate) const DEFAULT_WIDTH: i32 = 220;
 const MIN_WIDTH: i32 = 160;
 const MAX_WIDTH: i32 = 320;
 const DIVIDER_SLOP: i32 = 4;
-pub(super) const ACTIVE: u32 = WM_APP + 11;
+pub(super) const ACTIVE: u32 = WM_APP + 55;
 
 pub(super) struct Sidebar {
     width: Cell<i32>,
@@ -24,20 +25,20 @@ pub(super) struct Sidebar {
 }
 
 impl Sidebar {
-    pub(super) unsafe fn new(hwnd: HWND) -> Result<Self, String> {
-        // Request Windows 11 Mica backdrop when supported; harmless no-op on older builds.
-        let backdrop: u32 = 2; // DWMSBT_MAINWINDOW
+    pub(super) unsafe fn new(hwnd: HWND) -> Self {
+        // Older versions of Windows can decline the backdrop.
+        let backdrop = DWMSBT_MAINWINDOW;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE as u32,
-            (&backdrop as *const u32).cast(),
-            std::mem::size_of::<u32>() as u32,
+            std::ptr::from_ref(&backdrop).cast(),
+            std::mem::size_of_val(&backdrop) as u32,
         );
-        Ok(Self {
+        Self {
             width: Cell::new(DEFAULT_WIDTH),
             active: Cell::new(false),
             dragging: Cell::new(false),
-        })
+        }
     }
 
     unsafe fn extend(&self, hwnd: HWND) {

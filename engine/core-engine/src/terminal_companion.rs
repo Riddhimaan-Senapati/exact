@@ -258,9 +258,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let Some(session) = self.session.as_ref() else {
             return false;
         };
-        if self.view.sites.custom_sidebar
-            && self.selected_custom_sidebar() != previous.custom_sidebar
-        {
+        if self.selected_custom_sidebar() != previous.custom_sidebar() {
             return true;
         }
         let reader = session.style_reader();
@@ -1193,8 +1191,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 site_info.and_then(|(_, site)| reader.paint(site.declaration, row, box_size));
             if let Some(scope) = paint.as_ref().and_then(|p| p.colour_scope()) {
                 companion
+                    .presentation
+                    .get_or_insert_default()
                     .scopes
-                    .get_or_insert_with(Default::default)
                     .insert(node_num, scope);
             }
             meta.navigation = navigation(row);
@@ -1305,7 +1304,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 Arc::make_mut(meta).height_owner = true;
             }
         }
-        companion.custom_sidebar = self.selected_custom_sidebar();
+        if let Some(id) = self.selected_custom_sidebar() {
+            companion
+                .presentation
+                .get_or_insert_default()
+                .custom_sidebar = Some(id);
+        }
         companion
     }
 }

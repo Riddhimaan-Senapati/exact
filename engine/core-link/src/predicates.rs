@@ -68,8 +68,14 @@ pub fn plan_uses_sidebar_tabs(p: &Plan) -> bool {
     uses_placement(p, "sidebar-adaptable") || exact_core_plan::customizable_tabs(p)
 }
 
+fn sidebar_column(p: &Plan, node: &NodesRow) -> bool {
+    node_bindings(p, node)
+        .any(|b| b.is_prop(PropId::ToolbarPlacement) && any_word(p, &b, |w| w == "sidebar"))
+        && exact_core_plan::literal_text(p, node, PropId::SemanticTag) != Some("aside")
+}
+
 pub fn plan_uses_sidebar_sections(p: &Plan) -> bool {
-    uses_placement(p, "sidebar")
+    p.nodes.iter().any(|node| sidebar_column(p, &node))
 }
 
 /// Whether `p` declares an `aside` with `toolbarPlacement="sidebar"` (without `appearance="none"`)
@@ -106,10 +112,7 @@ pub fn plan_uses_sidebar_content(p: &Plan) -> bool {
                                     .any(|w| w.eq_ignore_ascii_case("toolbar"))
                             })
                     })
-        }) && enclosing_row(p, &n).is_some_and(|id| {
-            node_bindings(p, &p.node(id))
-                .any(|b| b.is_prop(PropId::ToolbarPlacement) && any_word(p, &b, |w| w == "sidebar"))
-        })
+        }) && enclosing_row(p, &n).is_some_and(|id| sidebar_column(p, &p.node(id)))
     })
 }
 

@@ -77,6 +77,37 @@ fn lift<const HARDWARE: bool>(
     }
 }
 
+impl Painted {
+    fn empty(frame: Frame) -> Self {
+        Self {
+            frame,
+            controls: Vec::new(),
+            #[cfg(feature = "toggles")]
+            labels: Vec::new(),
+            scrollers: Vec::new(),
+            #[cfg(feature = "poses")]
+            posed: Vec::new(),
+            #[cfg(feature = "pointing")]
+            hovers: Vec::new(),
+            #[cfg(feature = "pointer-events")]
+            pointers: Vec::new(),
+            #[cfg(feature = "places")]
+            places: Vec::new(),
+            anchors: Vec::new(),
+            #[cfg(feature = "native-fields")]
+            covers: None,
+            #[cfg(feature = "pages")]
+            pages: Vec::new(),
+            #[cfg(feature = "desktop-video")]
+            video: None,
+            #[cfg(feature = "dialogs")]
+            card: None,
+            visited: 0,
+            rows: None,
+        }
+    }
+}
+
 pub(crate) fn paint_with<const HARDWARE: bool>(
     view: &View<'_>,
     sampling: crate::frame::Sampling,
@@ -123,34 +154,11 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     let controls = spare.map(|run| std::mem::take(&mut *run.spare.lock().unwrap()));
     let menus = || view.menus.into_iter().flat_map(|m| m.layers());
     let named = menus().filter_map(|m| view.companion.anchor(m.root.node));
-    let mut out = Painted {
-        frame,
-        controls: controls.unwrap_or_default(),
-        #[cfg(feature = "toggles")]
-        labels: Vec::new(),
-        scrollers: Vec::new(),
-        #[cfg(feature = "poses")]
-        posed: Vec::new(),
-        #[cfg(feature = "pointing")]
-        hovers: Vec::new(),
-        #[cfg(feature = "pointer-events")]
-        pointers: Vec::new(),
-        #[cfg(feature = "places")]
-        places: Vec::new(),
-        anchors: named
-            .map(|b| (b, Rect::default(), Rect::default()))
-            .collect(),
-        #[cfg(feature = "native-fields")]
-        covers: None,
-        #[cfg(feature = "pages")]
-        pages: Vec::new(),
-        #[cfg(feature = "desktop-video")]
-        video: None,
-        #[cfg(feature = "dialogs")]
-        card: None,
-        visited: 0,
-        rows: None,
-    };
+    let mut out = Painted::empty(frame);
+    out.controls = controls.unwrap_or_default();
+    out.anchors = named
+        .map(|b| (b, Rect::default(), Rect::default()))
+        .collect();
     let whole = Inherited {
         sampling,
         palette,
@@ -190,7 +198,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     #[cfg(feature = "custom-sidebar")]
     let aside = view
         .sidebar_host
-        .and_then(|_| view.companion.custom_sidebar);
+        .and_then(|_| view.companion.custom_sidebar());
     #[cfg(feature = "custom-sidebar")]
     let main_offset = match (view.sidebar_host, aside) {
         (Some(sidebar), Some(_)) if !sidebar.separated => {
@@ -270,38 +278,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             } else if native.separates_sidebar() {
                 // Walk into an empty scratch target so a separated host (GTK 4) projects sidebar
                 // widgets without painting onto or adding controls to the main frame.
-                let mut sidebar_out = Painted {
-                    frame: Frame {
-                        width: 0,
-                        height: 0,
-                        pixels: Vec::new(),
-                        #[cfg(feature = "drawn-tiles")]
-                        drawn: Default::default(),
-                    },
-                    controls: Vec::new(),
-                    #[cfg(feature = "toggles")]
-                    labels: Vec::new(),
-                    scrollers: Vec::new(),
-                    #[cfg(feature = "poses")]
-                    posed: Vec::new(),
-                    #[cfg(feature = "pointing")]
-                    hovers: Vec::new(),
-                    #[cfg(feature = "pointer-events")]
-                    pointers: Vec::new(),
-                    #[cfg(feature = "places")]
-                    places: Vec::new(),
-                    anchors: Vec::new(),
-                    #[cfg(feature = "native-fields")]
-                    covers: None,
-                    #[cfg(feature = "pages")]
-                    pages: Vec::new(),
-                    #[cfg(feature = "desktop-video")]
-                    video: None,
-                    #[cfg(feature = "dialogs")]
-                    card: None,
-                    visited: 0,
-                    rows: None,
-                };
+                let mut sidebar_out = Painted::empty(Frame::new(0, 0, 0));
                 let sidebar_from = Inherited {
                     palette: palette.at(scene, view.companion, scene.parent(aside_id)),
                     origin: (0.0, 0.0),

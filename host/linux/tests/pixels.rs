@@ -1099,6 +1099,32 @@ fn custom_sidebar_clears_mica_resizes_and_unmounts_cleanly() {
         Some(0xff11_2233),
         "separated mode keeps full main canvas"
     );
+
+    #[derive(Default)]
+    struct Panes {
+        sidebar: bool,
+        nodes: Vec<u32>,
+    }
+    impl exact_linux::paint::Native for Panes {
+        fn separates_sidebar(&self) -> bool {
+            true
+        }
+        fn set_sidebar(&mut self, active: bool) {
+            self.sidebar = active;
+        }
+        fn delegate(&mut self, node: u32, _: exact_scene::Kind, _: exact_linux::Rect) -> bool {
+            if self.sidebar {
+                self.nodes.push(node);
+            }
+            self.sidebar
+        }
+    }
+    let mut panes = Panes::default();
+    let painted = exact_linux::paint::paint_native(&host.view(), Default::default(), &mut panes);
+    assert!(!panes.sidebar);
+    assert!(panes.nodes.contains(&host.find("swatch").unwrap()));
+    assert!(!panes.nodes.contains(&host.find("toggle").unwrap()));
+    assert_eq!(painted.frame.pixel(10, 10), frame.pixel(10, 10));
 }
 
 #[test]
@@ -1110,8 +1136,10 @@ fn custom_sidebar_display_none_keeps_body_full_width() {
     show = !show
   view:
     row width="100%" height="100%":
-      aside toolbarPlacement="sidebar" aria-label="Sidebar" width=160 display=(show ? "flex" : "none"):
-        column width=40 height=20 background-color="#ff0000" testId="swatch"
+      aside toolbarPlacement="sidebar" appearance="none" width=0
+      column display=(show ? "flex" : "none"):
+        aside toolbarPlacement="sidebar" aria-label="Sidebar" width=160:
+          column width=40 height=20 background-color="#ff0000" testId="swatch"
       column flex=1 height="100%" background-color="#112233" testId="body":
         button press=toggle width=40 height=20 testId="toggle":
           text "T"
@@ -1141,7 +1169,7 @@ fn custom_sidebar_display_none_keeps_body_full_width() {
     assert_eq!(frame.pixel(10, 150), Some(0x0000_0000));
     assert_eq!(frame.pixel(159, 100), Some(0xffe0_e0e0));
 
-    // Hiding the aside with display=none restores full body width.
+    // Hiding the parent restores the full body width.
     host.press(host.find("toggle").unwrap()).unwrap();
     assert!(!host.has_custom_sidebar());
     let frame = host.frame().unwrap().clone();

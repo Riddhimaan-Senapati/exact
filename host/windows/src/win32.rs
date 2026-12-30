@@ -346,7 +346,7 @@ struct Port {
     #[cfg(feature = "hints")]
     hint: hints::Tooltip,
     #[cfg(feature = "shell")]
-    sidebar: Option<sidebar::Sidebar>,
+    sidebar: Option<Box<sidebar::Sidebar>>,
     hwnd: HWND,
     targets: Targets,
     tx: Sender<Message>,
@@ -530,8 +530,7 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         hint: Default::default(),
         #[cfg(feature = "shell")]
         sidebar: exact_core_link::plan_uses_custom_sidebar(app.program.app().plan())
-            .then(|| sidebar::Sidebar::new(hwnd))
-            .transpose()?,
+            .then(|| Box::new(sidebar::Sidebar::new(hwnd))),
         hwnd,
         targets: targets.clone(),
         tx,

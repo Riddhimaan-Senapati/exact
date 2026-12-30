@@ -687,7 +687,7 @@ fn node<'scene, const HARDWARE: bool>(
     let menu = meta.is_some_and(|m| m.popover.is_some()) && view.companion.menu_root(id);
     let dialog = meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"));
     #[cfg(feature = "custom-sidebar")]
-    let custom_sidebar = view.sidebar_host.is_some() && view.companion.custom_sidebar == Some(id);
+    let custom_sidebar = view.sidebar_host.is_some() && view.companion.custom_sidebar() == Some(id);
     #[cfg(not(feature = "custom-sidebar"))]
     let custom_sidebar = false;
     // The paint walk stops at hidden ancestors. A lifted layer starts a new walk.

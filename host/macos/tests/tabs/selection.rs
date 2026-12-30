@@ -251,3 +251,46 @@ fn only_section_disclosures_link_the_indicator() {
         assert!(!emit_links(&selected).1.contains(indicator));
     }
 }
+
+#[test]
+fn only_a_custom_sidebar_aside_links_custom_sidebar_projection() {
+    let config = MacosAppConfig::defaults_for("Sidebar");
+    for (attrs, expected) in [
+        ("", false),
+        (r#"toolbarPlacement="sidebar" appearance="none""#, false),
+        (r#"toolbarPlacement="sidebar""#, true),
+    ] {
+        let source = format!(
+            r#"component App:
+  view:
+    row width="100%" height="100%":
+      aside {attrs} aria-label="Sidebar":
+        text "Custom"
+      column flex=1:
+        text "Body"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.custom_sidebar, expected, "{attrs}");
+        assert!(!selected.archive_plan.mac_sidebar_sections, "{attrs}");
+        assert_eq!(selected.tab_sidebar, expected, "{attrs}");
+        assert_eq!(selected.archive_plan.sidebar_content, expected, "{attrs}");
+        let (_, links) = emit_links(&selected);
+        assert_eq!(
+            links.contains("private final class MacCustomSidebarHost"),
+            expected,
+            "{attrs}"
+        );
+        assert_eq!(
+            links.contains("let exact_session_update_owner ="),
+            expected,
+            "{attrs}"
+        );
+        assert_eq!(
+            links.contains("final class AppRoutePane"),
+            expected,
+            "{attrs}"
+        );
+    }
+}

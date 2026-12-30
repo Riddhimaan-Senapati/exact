@@ -897,8 +897,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     projections: host.projections(&controls)?,
                     controls,
-                    has_sidebar: surface.view.sidebar_host.is_some()
-                        && surface.view.companion.custom_sidebar.is_some(),
+                    // The main viewport can report its size before the sidebar does.
+                    has_sidebar: surface.view.companion.custom_sidebar().is_some(),
                     groups: *keyed.get_or_insert_with(|| exact_core_plan::key_groups(plan)),
                     back: (dialog.is_some() || surface.nav.back).then_some(active),
                     dialog,

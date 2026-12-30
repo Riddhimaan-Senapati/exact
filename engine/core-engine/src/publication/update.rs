@@ -165,7 +165,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                     return Ok(None);
                 }
                 #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
-                if self.custom_sidebar
+                if self.custom_sidebar()
                     && (row.layout.is_some_and(|l| l.display == Display::None)
                         != scene.display_none(node)
                         || last

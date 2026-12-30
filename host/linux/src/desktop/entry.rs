@@ -310,7 +310,7 @@ pub(super) fn new_window(name: &str) -> gtk4::Window {
 }
 
 // GTK needs the title bar before the window is realized. A later route
-// or dialog can need the back button even if the first frame does not.
+// or dialog can need Back even if the first frame does not.
 pub(super) fn system_titlebar(plan: &exact_plan::Plan) -> bool {
     plan.router.is_none() && !may_show_dialog(plan)
 }

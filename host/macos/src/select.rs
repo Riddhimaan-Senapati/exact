@@ -246,7 +246,7 @@ selection_flags! {
         literal_colours: true from true,
         debug_info: false from release,
         appkit_host: true from true,
-        sidebar_content: true [shown] from exact_core_link::plan_uses_custom_sidebar(plan),
+        sidebar_content: true [shown] derived(base.custom_sidebar),
         mac_margins: true from selection::appkit::container_margins(plan),
         mac_reader: false,
         reader_fetch: false [shown] derived(!base.illustrations.is_empty()),
