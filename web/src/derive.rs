@@ -288,8 +288,16 @@ pub(crate) fn binding_inputs(
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
     }
+    // Adjacent paths in this sorted set can share a guard. Equality of
+    // the whole record or list covers its fields. Keep calls in read order.
+    let mut values: Vec<_> = inputs.into_iter().collect();
+    values.dedup_by(|field, parent| {
+        field
+            .strip_prefix(parent.as_str())
+            .is_some_and(|tail| tail.starts_with("?.") && !parent.contains('('))
+    });
     Ok(BindingInputs {
-        values: inputs.into_iter().collect(),
+        values,
         separate_frame: !lexical
             && scope.flat
             && !scope.root_text

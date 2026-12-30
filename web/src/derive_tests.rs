@@ -281,6 +281,25 @@ if([0,1,2].some(id=>$work.derives[id]!==3))process.exit(1);
 }
 
 #[test]
+fn a_dynamic_index_already_tracks_the_entire_list() {
+    let compiled = contract::compile(
+        r#"component App:
+  state values = [2, 3]
+  state index = 1
+  derive sum = (values.at(index) ?? 0) + values.length + (values.at(0) ?? 0)
+  derive head = values.at(0) ?? 0
+  view:
+    text sum.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let deps = |id: usize| inputs(&plan, plan.derives[id].body, &Scope::default()).unwrap();
+    assert_eq!(deps(0), ["s0", "s1"]);
+    assert_eq!(deps(1), ["s0?.[0]"]);
+}
+
+#[test]
 fn a_route_summary_tracks_only_the_first_visit_and_the_stack_length() {
     let compiled = contract::compile(
         r#"routes nav:
