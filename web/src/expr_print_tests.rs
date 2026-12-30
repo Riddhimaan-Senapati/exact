@@ -298,10 +298,11 @@ fn nested_choices_keep_their_results_until_the_writes_run() {
     let mut scope = Scope::default();
     scope.turns = true;
     let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
-    // Each choice declares its result in both arms. The label takes one more name.
-    assert_eq!(body.matches("var ").count(), 5, "{body}");
+    // Each choice declares its result once. The label takes one more name.
+    assert_eq!(body.matches("var ").count(), 3, "{body}");
     crate::tests::run_js(&format!(
-        r#"const s0 = 12, s4 = "", finite = x => x;
+        r#""use strict";
+const s0 = 12, s4 = "", finite = x => x;
 for (const s2 of [true, false]) for (const s3 of [true, false]) {{
     const writes = [], write = (slot, value) => writes.push([slot, value]);
     const run = $concat => {{ {body} }};

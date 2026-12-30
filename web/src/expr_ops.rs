@@ -78,15 +78,15 @@ pub(super) fn lower_ops(
         format!("{prefix}{id}")
     };
     let temporary_id = |name: &str| name.strip_prefix('l')?.parse::<usize>().ok();
-    let assign = |name: &str, value: &Entry, out: &mut String| {
+    let assign = |prefix: &str, name: &str, value: &Entry, out: &mut String| {
         use std::fmt::Write;
         if name != value.js {
-            write!(out, "var {name}={};", value.js).unwrap();
+            write!(out, "{prefix}{name}={};", value.js).unwrap();
         }
     };
     let save = |value: &mut Entry, out: &mut String| {
         let name = temporary();
-        assign(&name, value, out);
+        assign("var ", &name, value, out);
         value.js = name;
     };
     let store_input = |stack: &mut Slots, out: &mut String| -> Checked<Entry> {
@@ -197,8 +197,11 @@ pub(super) fn lower_ops(
                                         names.pop();
                                         statements.push_str(&format!("var {names};"));
                                     }
-                                    assign(&name, &yes, &mut yes_statements);
-                                    assign(&name, &no, &mut no_statements);
+                                    // Both arms run in the same function. A declaration in either
+                                    // one binds the result even when the other arm runs.
+                                    let prefix = if name == no.js { "" } else { "var " };
+                                    assign(prefix, &name, &yes, &mut yes_statements);
+                                    assign("", &name, &no, &mut no_statements);
                                 }
                                 name
                             } else if pure {
