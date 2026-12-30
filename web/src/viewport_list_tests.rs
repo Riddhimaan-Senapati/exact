@@ -160,15 +160,22 @@ class Set extends globalThis.Set {
         ],
     );
 }
+fn retained_bindings() -> String {
+    crate::tests::form(crate::bindings::RUNTIME, &["viewport"])
+}
+
 #[test]
 fn retained_list_journals_restore_reused_versions_and_nested_publications() {
     let check = r#"
 const assert=Object.assign(value=>{if(!value)throw Error('cache assertion');},{equal:(actual,expected)=>{if(!Object.is(actual,expected))throw Error('cache assertion '+actual+' != '+expected);}});let version=0,value=0,calls=0;
 const read=id=>viewportList(id,'k',[version],()=>({value,calls:++calls}));read(0);read(1);
-let reads=0;
+let reads=0,lookups=0;
+const lookup=bindingCache.get.bind(bindingCache);
+bindingCache.get=key=>{lookups++;return lookup(key);};
 const inputs=Object.defineProperty([],0,{get(){reads++;return 0;}});
 viewportList(0,'k',inputs,()=>{throw Error('lost version')});
 assert.equal(reads,1);
+if(lookups!==1)throw Error('extra lookup');
 viewportBegin();version=1;value=1;read(0);viewportBegin();read(1);viewportEnd();
 viewportRollback();cacheRefuse();version=0;value=0;viewportEnd();
 const before=calls;assert.equal(read(0).value,0);assert.equal(read(1).value,0);assert.equal(calls,before);
@@ -183,15 +190,16 @@ viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.e
             format!(
                 "{}{}{runtime}{check}",
                 crate::bindings::EQUALITY,
-                crate::bindings::tests::plain_runtime()
+                retained_bindings()
             )
         },
         &[
             (
-                "cache assertion 2 != 1",
-                "bindingCache.get(identity)!==old&&",
-                "",
+                "extra lookup",
+                "compute,undefined,bound)",
+                "compute,undefined,bindingCache.get(identity))",
             ),
+            ("cache assertion 2 != 1", "bound!==old&&", ""),
             (
                 "cache assertion",
                 "for(const [identity,entry]of journal)if(entry)",
@@ -275,7 +283,7 @@ if(!Object.is(back.children[0].x,0)||back.children[3]!==mixed.children[5])throw 
         format!(
             "{}{}{RUNTIME}{src}{check}",
             crate::bindings::EQUALITY,
-            crate::bindings::tests::plain_runtime()
+            retained_bindings()
         )
     };
     check_edits(
