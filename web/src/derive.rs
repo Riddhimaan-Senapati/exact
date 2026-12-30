@@ -514,10 +514,9 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             && scope.uses_route_frames(plan)
             && !plan.facts.development
             && !plan.facts.test_hooks
-            && matches!(
-                plan.type_(d.ty).kind,
-                exact_plan::TypeKind::List | exact_plan::TypeKind::Record
-            )
+            && (matches!(plan.type_(d.ty).kind, TypeKind::List | TypeKind::Record)
+                || instructions(plan.code(d.body))
+                    .any(|op| matches!(op.unwrap().op, Opcode::Map | Opcode::Filter)))
             && !effects(plan, d.body).instance
         {
             if let Some(row) = scope
