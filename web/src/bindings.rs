@@ -1313,6 +1313,12 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
                 "fast",
                 locals && !facts.development && crate::tx_opt::fast_scopes(plan),
             ),
+            // Stable rows register their keys in the same order. After a
+            // mismatch the reverse scan must start over to include moved keys.
+            (
+                "ordered",
+                !facts.development && crate::mutation::large_view(plan),
+            ),
             ("binding-only", facts.binding_only.get()),
             ("viewport", viewport),
             (

@@ -103,6 +103,7 @@ fn turn_mechanisms_are_priced() {
         ("turn_derives", include_str!("../src/derive.js"), &[][..]),
         ("turn_bindings", include_str!("../src/bindings.js"), &cache),
         ("turn_scopes", scopes, &["locals"]),
+        ("turn_scopes", scopes, &["locals", "ordered"]),
         ("turn_members", members, &["locals"]),
         ("turn_members", members, &[]),
         ("turn_equality", include_str!("../src/cache-equal.js"), &[]),

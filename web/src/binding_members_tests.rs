@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn stable_scope_keys_need_no_membership_probes() {
+    let script = include_str!("scope-retire.js");
+    let check = r#"
+let probes=0;
+class Keys extends Set { has(key){probes++;return super.has(key)} }
+const cacheRefs=new Map(),bindingCache=new Map();
+const scope=keys=>({entries:new Keys(keys.map(key=>'b|'+key))});
+const first=scope(['a','b','c','d']),same=scope(['a','b','c','d']);
+scopeRetire(null,first);
+scopeRetire(first,same);
+if(probes)throw Error('matched keys probed');
+const longer=scope(['a','b','c','d','e']);
+scopeRetire(same,longer);
+if(probes!==1||cacheRefs.get('b|e')!==1)throw Error('wrong suffix');
+scopeRetire(longer,scope(['b','a','c','e','f']));
+if([...cacheRefs.keys()].join()!=='b|a,b|b,b|c,b|e,b|f')throw Error('wrong owners');
+"#;
+    let run = |flags: &[&str]| {
+        crate::tests::bun::run(&format!("{}{check}", crate::tests::form(script, flags)))
+    };
+    let old = run(&["binding-only"]);
+    assert!(String::from_utf8_lossy(&old.stderr).contains("matched keys probed"));
+    let result = run(&["binding-only", "ordered"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     let compiled = contract::compile(include_str!(
         "../../apps/web-fixture/navigation-shell/app.contract"
