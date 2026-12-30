@@ -1,7 +1,9 @@
 //! Semantic analysis and closure of route templates over the chunk context.
 use super::CONTEXT;
 use oxc_ast::{
-    ast::{Argument, Expression, IdentifierReference, Program},
+    ast::{
+        Argument, ArrowFunctionExpression, BindingPattern, Expression, IdentifierReference, Program,
+    },
     AstKind,
 };
 use oxc_ast_visit::Visit;
@@ -202,23 +204,45 @@ struct Action<'a, 'r> {
     required: &'r [&'r str],
     large: bool,
     shadowed: bool,
+    local: Vec<&'a str>,
     params: BTreeSet<&'a str>,
     dollars: BTreeSet<&'a str>,
     sites: Vec<(&'a IdentifierReference<'a>, oxc_span::Span)>,
 }
 
+impl Action<'_, '_> {
+    fn tracked(&self, name: &str) -> bool {
+        self.required.contains(&name)
+            || self.large && matches!(name, "routeWrite" | "routeLocal" | "finite")
+    }
+}
+
 impl<'a> Visit<'a> for Action<'a, '_> {
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        // A parameter hides the outer name throughout the arrow, including defaults.
+        let base = self.local.len();
+        for param in &arrow.params.items {
+            if let BindingPattern::BindingIdentifier(id) = &param.pattern {
+                let name = id.name.as_str();
+                if self.tracked(name) {
+                    self.local.push(name);
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_arrow_function_expression(self, arrow);
+        self.local.truncate(base);
+    }
+
     fn enter_node(&mut self, node: AstKind<'a>) {
         let name = match node {
             AstKind::BindingIdentifier(id) => {
                 let name = id.name.as_str();
-                self.shadowed |= self.required.contains(&name)
-                    || self.large && matches!(name, "routeWrite" | "routeLocal" | "finite");
+                self.shadowed |= self.tracked(name) && !self.local.contains(&name);
                 name
             }
             AstKind::IdentifierReference(id) => {
                 let name = id.name.as_str();
-                if self.required.contains(&name) {
+                if self.required.contains(&name) && !self.local.contains(&name) {
                     self.params.insert(name);
                 }
                 name
@@ -234,7 +258,9 @@ impl<'a> Visit<'a> for Action<'a, '_> {
                     }
                     _ => return,
                 };
-                self.sites.push((id, span));
+                if !self.local.contains(&id.name.as_str()) {
+                    self.sites.push((id, span));
+                }
                 return;
             }
             _ => return,

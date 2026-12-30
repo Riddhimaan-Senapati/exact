@@ -365,9 +365,13 @@ fn action_inputs_distinguish_local_bindings_from_free_calls() {
     assert_eq!(args, "e,items,k,2");
     assert_eq!(handler, body.replace("(2,", "($0,"));
 
-    let body = "((routeWrite,items)=>routeWrite(1,k,items))(f,e);routeWrite(2,k,e);";
-    let (params, args, handler) = action_call(body, &required, true).unwrap();
-    assert_eq!(params, "e,k,$0");
-    assert_eq!(args, "e,k,2");
-    assert_eq!(handler, body.replace("(2,", "($0,"));
+    for body in [
+        "((routeWrite,items)=>routeWrite(1,k,items))(f,e);routeWrite(2,k,e);",
+        "{const routeWrite=f,items=e;routeWrite(1,k,items)}routeWrite(2,k,e);",
+    ] {
+        let (params, args, handler) = action_call(body, &required, true).unwrap();
+        assert_eq!(params, "e,k,$0");
+        assert_eq!(args, "e,k,2");
+        assert_eq!(handler, body.replace("(2,", "($0,"));
+    }
 }
