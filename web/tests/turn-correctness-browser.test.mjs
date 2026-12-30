@@ -964,7 +964,7 @@ function countUnowned(source){
  const owner=source.includes('$c.acceptedScope')?'$c.':'';
  return once(source,'function cacheRefuse(){',`
   window.unowned=()=>[${owner}bindingCache,${owner}regionCache].map((cache,i)=>
-   [...cache.keys()].filter(key=>!cacheRefs.has((i?'r|':'b|')+key)).length);
+   [...cache.keys()].filter(key=>!cacheRefs.has(i?'|r'+key:key)).length);
   function cacheRefuse(){`);
 }
 async function popOnBlur(evaluate){

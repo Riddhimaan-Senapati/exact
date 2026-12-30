@@ -821,7 +821,7 @@ export function declaredSplitTests({ test, afterAll }) {
     await fixtures(variant);
     const { url } = serve('built-row-' + profile, join(root, variant, profile), source =>
       once(source, 'function routeSplitKeepsField(', `
-        window.unowned = () => [...bindingCache.keys()].filter(key => !cacheRefs.has('b|' + key));
+        window.unowned = () => [...bindingCache.keys()].filter(key => !cacheRefs.has(key));
         function routeSplitKeepsField(`));
     await withPage('chromium', 900, async page => {
       await page.goto(url.href);

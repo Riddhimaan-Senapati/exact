@@ -8,14 +8,17 @@ fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     .unwrap();
     let runtime = scope_runtime(&Plan::new(&compiled), "", None);
     let checks = r#"
-const gone='[[1,2]]',nested='[[1,2],[3,4]]',sibling='[[1,20]]';
-const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling,'d|2|'+nested]),
-             children:new Map([['n1|'+gone,{}],['n2|'+sibling,{}]])};
+const gone='[[1,2]]',nested='[[1,2],[3,"a|b"]]',sibling='[[1,20]]';
+scopeUse('b','n0|'+nested);
+scopeUse('r','1|'+sibling);
+scopeUse('d','2|'+nested);
+scopeKeep('n1|'+gone,{});
+scopeKeep('n2|'+sibling,{});
 sets=0;
-const kept=scopePrune(scope,['p|'+gone]);
+const kept=scopePrune(routeSeen,['p|'+gone]);
 if(reads!==1)throw Error('nested row checked '+reads+' times');
 if(sets!==2)throw Error('expected one path set and one retained entry set, got '+sets);
-if(kept.entries.size!==1||!kept.entries.has('r|1|'+sibling))throw Error('wrong entries');
+if(kept.entries.size!==1||!kept.entries.has('|r1|'+sibling))throw Error('wrong entries');
 if(kept.children.size!==1||!kept.children.has('n2|'+sibling))throw Error('wrong children');
 "#;
     crate::tests::run_js(&format!(
@@ -40,7 +43,7 @@ let sets=0,maps=0,writes=0;
 class Set extends globalThis.Set { constructor(...args){ super(...args); sets++; } }
 class Map extends globalThis.Map {
   constructor(...args){ super(...args); maps++; }
-  set(k,v){ if(k==='b|row')writes++; return super.set(k,v); }
+  set(k,v){ if(k==='row')writes++; return super.set(k,v); }
 }
 const routeDepth=[1],read=()=>[0],bindingCache=new Map([['row',1]]);
 function check(s,m) {
@@ -67,7 +70,7 @@ const more={children:new Map(first.children)};
 more.children.set('third',first.children.get('child0'));
 writes=0;
 scopeRetire(first,more);
-if(cacheRefs.get('b|row')!==3||writes!==(fast?1:2))throw Error('new owner writes: '+writes);
+if(cacheRefs.get('row')!==3||writes!==(fast?1:2))throw Error('new owner writes: '+writes);
 routeSeen=scopeNew();
 scopeKeep('child0',first.children.get('child0'));
 scopeRetire(more,routeSeen);
