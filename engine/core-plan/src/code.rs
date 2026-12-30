@@ -370,6 +370,7 @@ const MAX_CHOICE_DEPTH: usize = 32;
 mod domain {
     use super::{node_bindings, BindingKey, Scan};
     use crate::{direct, vocab::StyleId};
+    use alloc::borrow::Cow;
     use alloc::collections::BTreeSet;
     use alloc::vec::Vec;
     use exact_plan::{BindingsRow, Code, Opcode, Plan, SlotsId, Value};
@@ -385,15 +386,56 @@ mod domain {
     type Step = (u64, Opcode, u64);
 
     pub(super) fn decode(code: &[u8]) -> Option<(Vec<Step>, u64)> {
-        let mut r = exact_plan::bytes::Reader::new(code);
-        let mut steps = Vec::new();
-        while !r.is_empty() {
+        let (steps, ret) = decode_in(code, &mut [])?;
+        Some((steps.into_owned(), ret))
+    }
+
+    fn decode_in<'a>(code: &[u8], local: &'a mut [Step]) -> Option<(Cow<'a, [Step]>, u64)> {
+        // Decode up to the final Return. A truncated operand cannot consume it.
+        let body = code.strip_suffix(&[Opcode::Return as u8])?;
+        let ret = body.len() as u64;
+        let mut r = exact_plan::bytes::Reader::new(body);
+        let read = |r: &mut exact_plan::bytes::Reader<'_>| {
             let pc = r.position() as u64;
-            let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
-            steps.push((pc, op, args[0]));
+            let (op, args) = Opcode::read_raw(r)?;
+            Some((pc, op, args[0]))
+        };
+        let mut n = 0;
+        while n < local.len() && !r.is_empty() {
+            local[n] = read(&mut r)?;
+            n += 1;
         }
-        let (ret, op, _) = steps.pop()?;
-        (op == Opcode::Return).then_some((steps, ret))
+        if r.is_empty() {
+            return Some((Cow::Borrowed(&local[..n]), ret));
+        }
+        let mut steps =
+            Vec::with_capacity(n + (r.remaining() / 3).clamp(1, exact_plan::bytes::RESERVE));
+        steps.extend_from_slice(local);
+        while !r.is_empty() {
+            steps.push(read(&mut r)?);
+        }
+        Some((Cow::Owned(steps), ret))
+    }
+
+    #[test]
+    fn choices_keep_offsets_and_number_bits_across_spills() {
+        let bits = (-0.0_f64).to_bits();
+        let mut code = [Opcode::Number as u8; 11];
+        code[1..9].copy_from_slice(&bits.to_le_bytes());
+        code[9] = Opcode::Neg as u8;
+        code[10] = Opcode::Return as u8;
+        let mut local = [(0, Opcode::Return, 0); 2];
+        for n in 0..=2 {
+            let (steps, ret) = decode_in(&code, &mut local[..n]).unwrap();
+            assert_eq!(
+                steps.as_ref(),
+                [(0, Opcode::Number, bits), (9, Opcode::Neg, 0)]
+            );
+            assert_eq!(ret, 10);
+            assert_eq!(matches!(steps, Cow::Borrowed(_)), n == 2);
+        }
+        code[8] = Opcode::Return as u8;
+        assert!(decode_in(&code[..9], &mut local).is_none());
     }
 
     mod keywords;
@@ -805,7 +847,10 @@ mod domain {
         let expr = value_expr(p, b)?;
         let slot = nested_slot.or_else(|| direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId));
         let Some(slot) = slot else {
-            let (steps, ret) = decode(&p.code_at(expr))?;
+            // Short choices fit here. Recursive derive expansion uses the
+            // owned decoder so it need not reserve this space at every depth.
+            let mut local = [(0, Opcode::Return, 0); 12];
+            let (steps, ret) = decode_in(&p.code_at(expr), &mut local)?;
             if const { SELECT & crate::OPTIONAL_DISPLAY != 0 } && expr == b.expr && display(b) {
                 if let Some(pair) = optional_display(p, b, &steps, ret) {
                     return pair.into_iter().try_for_each(add);
