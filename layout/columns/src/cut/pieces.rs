@@ -176,7 +176,10 @@ impl Pieces<'_, '_> {
             b.end
                 .uses_remaining_height(self.ctx, frag, self.row_last, self.after)
         });
-        let end = if (divides || open.is_some_and(|b| b.end == BlockEnd::Deferred))
+        let fresh = open.is_none()
+            && self.row_last == Some(frag.node)
+            && definite_container(self.ctx.tree.style(frag.node));
+        let end = if (fresh || divides || open.is_some_and(|b| b.end == BlockEnd::Deferred))
             && self
                 .stop_at
                 .is_some_and(|at| at.owner == frag.node && at.ordinal == u32::MAX && !at.forced)

@@ -104,7 +104,7 @@ impl Cutter<'_, '_> {
             return;
         }
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
-        let (end, split_before_edge) = match self.remaining_end(frag) {
+        let (end, resumed_split) = match self.remaining_end(frag) {
             Some((kind, end))
                 if kind.uses_remaining_height(self.ctx, frag, self.row_last, self.after) =>
             {
@@ -117,6 +117,13 @@ impl Cutter<'_, '_> {
             _ => (bottom(frag, top), false),
         };
         let ceiling = end - frag.border.bottom - frag.padding.bottom;
+        // A gap after the last child offers a cut even in the first
+        // piece. A pending forced break already owns the decoration.
+        let fresh_gap = open.is_none()
+            && content_end < ceiling
+            && self.pending_tail.is_none()
+            && self.row_last == Some(frag.node)
+            && definite_container(self.ctx.tree.style(frag.node));
         // With an earlier cut available, try to reach the end of the
         // content before moving the entire block. Free space below a
         // size-contained child or a block ending in a whole box can divide.
@@ -178,7 +185,7 @@ impl Cutter<'_, '_> {
         }
         if content_end <= self.end && self.end < ceiling {
             self.push_division(frag.node, self.end, avoid);
-        } else if split_before_edge
+        } else if (resumed_split || fresh_gap)
             && self.start < ceiling
             && content_end <= self.end
             && self.end < end
@@ -1022,6 +1029,21 @@ impl Cutter<'_, '_> {
                     holds_content,
                 );
             }
+        }
+        // At the column end, keep a leading empty child with its block
+        // when the break before the block occupies the same position.
+        if !forced
+            && fit == self.end
+            && next.top == fit
+            && self.row_last == Some(parent.node)
+            && ctx.arena.borrow(id).size.height == Z
+            && self
+                .candidates
+                .last()
+                .is_some_and(|c| c.pos == fit && c.at.owner == ctx.node)
+            && definite_container(ctx.tree.style(parent.node))
+        {
+            return Ok(leading);
         }
         if !float && (!forced || leading > Z) {
             let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;

@@ -22,6 +22,36 @@ fn position_after(
 }
 
 #[test]
+fn a_gap_before_end_padding_can_keep_both_whole_children_together() {
+    for (first, last, split, column) in [(5, 11, 18, 1), (0, 15, 18, 1), (0, 20, 24, 2)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        for _ in 0..2 {
+            tree.insert(Some(root), contained(12.));
+        }
+        let parent = tree.insert(Some(root), relative_block(Some(18.), 16.));
+        let a = tree.insert(Some(parent), contained(first as f32));
+        let b = tree.insert(Some(parent), contained(last as f32));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 24 * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, w, 0, w, split * 64),
+                (1, 2 * w, 0, w, (34 - split) * 64)
+            ]
+        );
+        assert_eq!(geometry(&job, id, a), [(0, w, 0, w, first * 64)]);
+        assert_eq!(
+            geometry(&job, id, b),
+            [(0, column * w, first * 64, w, last * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_resumed_break_still_needs_room_for_the_static_position() {
     for (height, first) in [(None, contained(5.)), (Some(20.), block(Some(10.)))] {
         let mut tree = SimpleTree::default();
