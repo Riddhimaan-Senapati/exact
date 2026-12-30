@@ -71,7 +71,8 @@ fn closed(i: &Instruction, push: bool) -> bool {
         }
         Call => Stdlib::from_wire(i.args[0] as u8).is_some_and(|f| {
             f == Stdlib::EncodeRouteSegment
-                || push && matches!(f, Stdlib::Stack | Stdlib::Top | Stdlib::Push)
+                || push
+                    && (matches!(f, Stdlib::Stack | Stdlib::Top) || crate::routes::moves_router(f))
                 || matches!(super::function(f), super::Disposition::Lowered(_))
         }),
         _ => false,
@@ -85,6 +86,22 @@ fn same(a: &Instruction, b: &Instruction) -> bool {
 fn calls_stdlib(ops: &[Instruction], f: Stdlib) -> bool {
     ops.iter()
         .any(|i| i.op == Opcode::Call && i.args[0] == f as u64)
+}
+
+/// A field projection discards the scalar proof. Converting a field always
+/// keeps the segment check unless a branch can supply another operand.
+fn converts_input(ops: &[Instruction]) -> bool {
+    let joins = LazyCell::new(|| {
+        ops.iter()
+            .filter(|i| target(i.op))
+            .map(|i| i.args[0])
+            .collect::<HashSet<_>>()
+    });
+    ops.iter().enumerate().any(|(at, i)| {
+        i.op == Opcode::Call
+            && i.args[0] == Stdlib::ToString as u64
+            && (at == 0 || ops[at - 1].op != Opcode::Field || joins.contains(&(i.pc as u64)))
+    })
 }
 
 impl Body {
@@ -152,7 +169,7 @@ impl Body {
         arg.is_some_and(|a| a.number_text || a.bool_text)
             || matches!(self.params[index], TypeKind::Number | TypeKind::Bool)
                 && !arg.is_some_and(|a| a.scalar_text)
-                && calls_stdlib(&self.ops, Stdlib::ToString)
+                && converts_input(&self.ops)
     }
 }
 
@@ -189,11 +206,8 @@ impl Bodies {
                 let encodes_segment = calls_stdlib(slice, Stdlib::EncodeRouteSegment);
                 // Only count pushes in actions. A view can preview the same
                 // move but must print it inline outside the action's checks.
-                // Leave a wrapper around another call inline. If its arguments
-                // require the caller, it must not hide uses of the inner builder.
                 let push = encodes_segment
                     && note.result == TypeKind::Record
-                    && inner == calls.len()
                     && calls_stdlib(slice, Stdlib::Push)
                     && *action;
                 // A function can compare a path and return an unchecked field.
@@ -260,11 +274,10 @@ fn live(plan: &Plan, code: Code) -> bool {
 /// An interpolated segment can keep a call inline. Count only the calls that
 /// survive in the probe, where each function's number is its body index.
 fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &mut [usize]) {
-    let outer = calls.iter().filter(|call| call.outer);
     let mut uses = HashMap::new();
     let mut interpolates = false;
     let mut depth = 0;
-    if outer.clone().any(|call| call.encodes_segment) {
+    if calls.iter().any(|call| call.outer && call.encodes_segment) {
         crate::active::visit(plan, vec![code], |ops, _| {
             interpolates |= calls_stdlib(ops, Stdlib::ToString);
             for i in ops {
@@ -290,12 +303,16 @@ fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &m
             }
         }
     }
-    for call in outer {
+    // An inline wrapper can expose an inner builder. The probe tells
+    // us which call survived, even when it was nested in the plan.
+    for call in calls {
         if interpolates && call.encodes_segment {
             let Some(n) = uses.get_mut(&call.body).filter(|n| **n > 0) else {
                 continue;
             };
             *n -= 1;
+        } else if !call.outer {
+            continue;
         }
         prints[call.body] += 1;
     }
