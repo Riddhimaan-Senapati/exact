@@ -7469,7 +7469,7 @@ component A:
 ```
 
 ```text
-3:30 [lower-frame-capture-path] `captureScreenshot` writes the app's own files: an `app:/data/…`, `app:/cache/…` or `app:/tmp/…` path, not "/tmp/shot.png"
+3:30 [lower-frame-capture-path] `captureScreenshot` writes the app's own files: an `app:/data/…`, `app:/cache/…` or `app:/tmp/…` path without `%`, `\` or an empty, `.` or `..` part, not "/tmp/shot.png"
 ```
 
 ### `lower-frame-command`
@@ -8246,7 +8246,7 @@ component App:
 A command with `alternate` replaces the button directly before it while Option is held. Put both in the same menu, give that button one shortcut, and give this one the same shortcut with Alt, as in `aria-keyshortcuts="Mod+Shift+C"` and `"Mod+Alt+Shift+C"`. To list both commands, remove `alternate`
 An alternate needs the same menu bar placement as the command above it, with no separator or Dock item. To list both commands, remove `alternate`
 Write `toolbarPlacement="keyboard"` and `command="capture-text-from-camera"` as literals so the compiler can pair each button with its editor.
-`-exact-menu="selection"` on a reader requires iOS. Put a button with press and aria-controls naming the preceding iframe with sandbox="" directly after it. Remove shortcuts and other placements or omit the button.
+`-exact-menu="selection"` on a reader requires iOS or macOS. Put a button with press and aria-controls naming the preceding iframe with sandbox="" directly after it. Remove shortcuts and other placements or omit the button.
 `-exact-menu` on a button takes one standard id or `menu(Title)`, optionally with `icon`, `separator` and `only`, or with `alternate` and `only`. Use `none` for no menu, `icon` (or `dock`) for the menu of the app's icon alone, `status`, `selection` or `selection only` alone, or `search`, optionally with `separator`, for the menu of the toolbar's search field. A link takes only `icon`
 `only` gives the button's place to an item in the menu bar, so name the menu as in `-exact-menu="view only"`. To show the button in the window, remove `only`
 `only` takes the button out of the window on macOS alone. Remove it here, or put the button inside `if page.platform == "macos":`, with `page` from `exactPage()`
@@ -11252,6 +11252,7 @@ Choose one of … instead of …. …
 Declare `…` in `worlds` or remove it from `multiTouchWorlds`.
 Remove U+FEFF. This byte order mark is invisible, and iOS refuses the signature of an app whose name starts with it.
 Remove U+…. An associated domain cannot contain this character.
+Remove U+…. The property list of an iOS or macOS app cannot contain this character.
 Remove `…`. `…` opens the system's picker, which gives the app only the contacts that a person chooses and needs no permission.
 Remove the excess object members.
 Set `…` to a ….
@@ -11495,6 +11496,7 @@ app.json auth.kind `password` is not yet supported on `…`. It signs in on iOS,
 ### `target-secret-header`
 
 ```text
+Android cannot fill `…` here. Remove the header or use exactAccount() and one Authorization header with `Bearer {secret:…}` on an HTTP source without streaming. Set auth.secret to that name and auth.resource to an HTTPS URL on the source's origin. Use an ASCII DNS name (Punycode for international names) or a canonical IP address on both.
 The `…` host cannot fill the kept secret `…` for this app. Remove the header or use an account-capable host with `partition account keep-sealed` and `auth` in app.json.
 The web host cannot fill this app's source secret header with the kept secret `…`. Remove the header and use an `auth.web` cookie session with a same-origin backend that adds it.
 ```
