@@ -125,6 +125,13 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
     Some(format!(",items.map((v,i)=>i==={at}?{value}:v)"))
 }
 
+// With one node on each side, put the chosen row directly among its
+// siblings. A local initializer or a spread still needs the array.
+fn single_row(rows: &str) -> Option<&str> {
+    let row = rows.strip_prefix('[')?.strip_suffix(']')?;
+    (!row.is_empty() && !row.starts_with("...")).then_some(row)
+}
+
 #[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
 pub(super) fn emit(
     plan: &Plan,
@@ -190,6 +197,15 @@ pub(super) fn emit(
                 let (yes, no) = (side(0), side(1));
                 if yes == "[]" && no == "[]" {
                     return Ok("...[]".into());
+                }
+                if inline {
+                    if let (Some(a), Some(b)) = (single_row(&yes), single_row(&no)) {
+                        if plan.regions[id].arms.iter().all(|arm| {
+                            matches!(plan.sole_children(None, Some(arm)), Some(([_], [])))
+                        }) {
+                            return Ok(format!("({subject}?{a}:{b})"));
+                        }
+                    }
                 }
                 selects(census, &yes);
                 format!("({subject}?{yes}:{no})")
