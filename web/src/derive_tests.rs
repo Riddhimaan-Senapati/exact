@@ -1089,3 +1089,38 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_joined_row_forwards_its_record_and_list_without_comparing_them() {
+    let compiled = contract::compile(
+        r#"type Book = { title: string, pages: number[] }
+component App:
+  state books = [Book(title="A", pages=[1, 2])]
+  view:
+    column:
+      for book in books key=book.title:
+        let selected = book
+        let pages = book.pages
+        text selected.title
+        text pages.length.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    define(&plan, 0).unwrap();
+    define(&plan, 1).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+for (const pages of [[1,2],[1,2],[1,3],[]]) {{
+    const items = [["A",pages]];
+    if (!cacheEqual(d0("A",items),items[0]) || !cacheEqual(d1("A",items),pages))
+        throw Error("stale row");
+}}
+if (deriveCache.size) throw Error("cached a forwarded field");
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}

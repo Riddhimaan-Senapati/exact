@@ -222,16 +222,20 @@ pub(crate) fn store_check(plan: &Plan, ty: TypesId, site: Site) -> Option<&'stat
     store_checked(plan, ty, site).then(|| function(plan, ty))
 }
 
+pub(crate) fn checks_parts(plan: &Plan, id: u32) -> bool {
+    let row = &plan.derives[id as usize];
+    !row.unsettled
+        && !plan.str(row.name).starts_with('@')
+        && arrives(plan, row.ty, Site::Derive(id))
+}
+
 /// Check the result and count the evaluation whether the derive is inlined or cached.
 pub(crate) fn finish_derive(plan: &Plan, id: u32, body: &mut String, cached: bool) -> bool {
     let row = &plan.derives[id as usize];
     let name = plan.str(row.name);
     let guarded = !crate::expr::capture_thunk(plan, row) && crate::resource::guarded(plan, None);
     // The runner checks a component value read on demand when an action receives or stores it.
-    let parts = guarded
-        && !row.unsettled
-        && !name.starts_with('@')
-        && arrives(plan, row.ty, Site::Derive(id));
+    let parts = guarded && checks_parts(plan, id);
     // A string or boolean cannot fail the scalar number check.
     let cached = cached
         && !matches!(
