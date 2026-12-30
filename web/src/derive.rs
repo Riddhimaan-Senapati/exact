@@ -69,6 +69,13 @@ fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> 
     )
 }
 
+// A scoped calculation uses its retirement entry as the cache key.
+// The range runtime with only root values indexes the cache by number.
+pub(crate) fn root_key(plan: &Plan, id: u32) -> String {
+    let start = crate::control_emission::pick(crate::bindings::scoped(plan), "d|");
+    format!("'{start}{id}|'")
+}
+
 fn field_view(flat: PageProjection) -> String {
     format!("pageView(resources[{}],{})", flat.resource, flat.field)
 }

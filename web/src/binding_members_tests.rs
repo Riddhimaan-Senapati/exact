@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn retiring_a_row_keeps_the_root_derive_readable() {
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.binding_graph.set(true);
+    assert!(scoped(&plan));
+    let root = crate::derive::root_key(&plan, 0);
+    let scopes = scope_runtime(&plan, "", None);
+    let derives = crate::derive::runtime(true, false, false);
+    crate::tests::run_js(&format!(
+        r#"{EQUALITY}{scopes}{derives}
+derived(0,'',[],()=>1);
+derived(0,'a|b',[],()=>2);
+const first=routeSeen;
+scopeRetire(null,first);
+routeSeen=scopeNew();
+derived(0,'',[],()=>3);
+scopeRetire(first,routeSeen);
+if(deriveCache.size!==1||deriveCache.get({root})?.value!==1) throw Error('lost root or retained row');
+scopeRetire(routeSeen,null);
+if(deriveCache.size||cacheRefs.size) throw Error('stale derive');"#
+    ));
+}
+
+#[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     let compiled = contract::compile(include_str!(
         "../../apps/web-fixture/navigation-shell/app.contract"

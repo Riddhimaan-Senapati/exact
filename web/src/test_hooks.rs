@@ -76,7 +76,7 @@ pub(crate) fn runtime(plan: &Plan, reached: &[u32], root_only: bool) -> Result<S
             let key = if root_only {
                 id.to_string()
             } else {
-                format!("'{id}|'")
+                crate::derive::root_key(plan, id as u32)
             };
             expose(d.name, d.ty, format!("deriveCache.get({key})?.value"))?;
         }

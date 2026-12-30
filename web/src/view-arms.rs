@@ -398,7 +398,8 @@ pub(super) fn emit(
                     .filter(|id| plan.facts.derive_functions.borrow().contains_key(id))
                     .map(|id| {
                         plan.facts.filtered_rows.set(true);
-                        format!(",deriveCache.get('{id}|')?.value")
+                        let key = crate::derive::root_key(plan, id);
+                        format!(",deriveCache.get({key})?.value")
                     })
                     .unwrap_or_default();
                 format!(
