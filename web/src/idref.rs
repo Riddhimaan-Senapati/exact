@@ -3,6 +3,7 @@ use super::super::property_owner;
 use super::{binding, literal, Printer};
 use crate::{expr::Scope, plan::Plan, resource::quote};
 use exact_kernel_style::PropId;
+use exact_plan::bytecode::Instruction;
 use exact_plan::{ArmsId, Code, NodesId, Opcode, RegionKind, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -141,18 +142,20 @@ fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
     let n = plan.node(exact_plan::NodesId(site as u32));
     Scope::at_arm(plan, n.arm)
 }
+fn row_key(plan: &Plan, site: usize) -> Option<Code> {
+    let arm = plan.node(NodesId(site as u32)).arm?;
+    let region = plan.region(plan.arm(arm).region);
+    (region.kind == RegionKind::Each).then_some(region.key)
+}
+
 // An injective template of the list key names one possible row. Other data
 // expressions cannot prove a unique target and retain the named refusal.
 fn keyed_template(plan: &Plan, site: usize, id: PropId) -> Option<(String, String)> {
     let binding = binding(plan, site, id)?;
-    let context = arms(plan, site);
-    let region = plan.region(plan.arm(*context.last()?).region);
-    if region.kind != exact_plan::RegionKind::Each {
-        return None;
-    }
+    let key = row_key(plan, site)?;
     let scope = id_scope(plan, site);
     let value = crate::expr::lower(plan, binding.expr, &scope).ok()?;
-    let key = crate::expr::lower(plan, region.key, &scope).ok()?;
+    let key = crate::expr::lower(plan, key, &scope).ok()?;
     let literals: Vec<_> = exact_plan::bytecode::instructions(plan.code(binding.expr))
         .filter_map(|i| i.ok())
         .filter(|i| i.op == exact_plan::Opcode::Str)
@@ -177,9 +180,89 @@ fn keyed_template(plan: &Plan, site: usize, id: PropId) -> Option<(String, Strin
     }
     None
 }
+// An earlier branch can jump past the test and supply a different result.
+fn choice_arms(ops: &[Instruction], end: usize) -> Option<[&[Instruction]; 2]> {
+    use Opcode::{Jump, JumpIfFalse, JumpIfNone};
+    let skip = ops
+        .iter()
+        .position(|op| op.op == Jump && op.args[0] as usize == end)?;
+    let no = &ops[skip + 1..];
+    let target = no.first()?.pc;
+    let test = ops[..skip]
+        .iter()
+        .position(|op| op.op == JumpIfFalse && op.args[0] as usize == target)?;
+    if ops[..test].iter().any(|op| {
+        matches!(op.op, Jump | JumpIfFalse | JumpIfNone) && op.args[0] as usize > ops[test].pc
+    }) {
+        return None;
+    }
+    Some([&ops[test + 1..skip], no])
+}
+
+// A choice between strings cannot print as a plain row key with literal
+// edges. Check both results without expanding the condition. The printer
+// still has to register calls to cached derives.
+fn excludes_choice(plan: &Plan, site: usize, code: Code, name: &str) -> bool {
+    use Opcode::{Concat, Field, LoadDerive, LoadItem, Number, Return, Str};
+    if plan.facts.derive_cache.get() {
+        return false;
+    }
+    if let Some(key) = row_key(plan, site) {
+        if !matches!(
+            crate::plan::guard_ops(plan, key).as_deref(),
+            Some([(LoadItem | Number, _), (Return, _)] | [(LoadItem, _), (Field, _), (Return, _)])
+        ) {
+            return false;
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![code];
+    let mut choice = false;
+    let text = |op: &Instruction| plan.str(exact_plan::StrId(op.args[0] as u32));
+    while let Some(body) = todo.pop() {
+        let Ok(ops) = crate::plan::decode(plan, body) else {
+            return false;
+        };
+        let Some((end, expr)) = ops.split_last() else {
+            return false;
+        };
+        if end.op != Return {
+            return false;
+        }
+        let mut excludes = |arm: &[Instruction]| match arm {
+            [s] if s.op == Str => text(s) != name,
+            [s, v, c] if s.op == Str && matches!(v.op, LoadItem | LoadDerive) && c.op == Concat => {
+                !name.starts_with(text(s))
+            }
+            [d] if d.op == LoadDerive => {
+                if seen.insert(d.args[0]) {
+                    todo.push(plan.derives[d.args[0] as usize].body);
+                }
+                true
+            }
+            _ => false,
+        };
+        if let Some([yes, no]) = choice_arms(expr, end.pc) {
+            choice = true;
+            if !excludes(yes) || !excludes(no) {
+                return false;
+            }
+        } else if !excludes(expr) {
+            return false;
+        }
+    }
+    choice
+}
+
 fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
     if literal(plan, site, PropId::Id).as_deref() == Some(name) {
         return true;
+    }
+    let Some(binding) = binding(plan, site, PropId::Id) else {
+        return false;
+    };
+    if excludes_choice(plan, site, binding.expr, name) {
+        return false;
     }
     if let Some((prefix, suffix)) = keyed_template(plan, site, PropId::Id) {
         return name
@@ -187,9 +270,6 @@ fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
             .and_then(|s| s.strip_suffix(&suffix))
             .is_some();
     }
-    let Some(binding) = binding(plan, site, PropId::Id) else {
-        return false;
-    };
     let mut found = false;
     crate::expr::finite(plan, binding.expr, &id_scope(plan, site), &mut |v| {
         found |= v.text() == name;
@@ -198,6 +278,43 @@ fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
     .is_ok()
         && found
 }
+
+#[test]
+fn a_row_id_can_rule_out_a_name_without_printing_its_condition() {
+    let plan = contract::compile(
+        r#"component App:
+  state active = true
+  action flip:
+    active = !active
+  view:
+    column:
+      button "Toggle" press=flip
+      for item in ["a"] key=item:
+        let fallback = item == "b" ? "badge" : "mark"
+        text "Choice" id=((active && item != "b") ? "row-" + item : fallback)
+        text "Nested" id=(active ? "sort" : (item == "b" ? "badge" : "mark"))
+      for item in ["a"] key=(active ? "badge" : "mark"):
+        text "Key" id=(active ? "badge" : "mark")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&plan);
+    let ids: Vec<_> = (0..plan.nodes.len())
+        .filter_map(|site| Some((site, binding(&plan, site, PropId::Id)?.expr)))
+        .collect();
+    let [(choice, code), (nested, _), (key, _)] = ids[..] else {
+        panic!("three rows")
+    };
+    assert!(excludes_choice(&plan, choice, code, "sort"));
+    for name in ["row-a", "badge", "mark"] {
+        assert!(!excludes_choice(&plan, choice, code, name));
+    }
+    assert!(possible_id(&plan, nested, "sort"));
+    assert!(possible_id(&plan, key, "sort"));
+    plan.facts.derive_cache.set(true);
+    assert!(!excludes_choice(&plan, choice, code, "sort"));
+}
+
 fn existing_target(
     plan: &crate::plan::Plan,
     from: Option<usize>,
