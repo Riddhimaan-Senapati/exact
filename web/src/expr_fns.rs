@@ -658,13 +658,15 @@ fn list_names(script: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// A shared call is `fN(` or `gN(` with a decimal index. Skip property names
+/// A shared call starts with `f`, `g` or `$arm` followed by a decimal index. Skip property names
 /// and suffixes of longer identifiers.
 fn shared_calls(script: &str) -> impl Iterator<Item = &str> {
     script.match_indices('(').filter_map(|(end, _)| {
         let left = &script[..end];
         let head = left.trim_end_matches(|c: char| c.is_ascii_digit());
-        let before = head.strip_suffix(['f', 'g'])?;
+        let before = head
+            .strip_suffix(['f', 'g'])
+            .or_else(|| head.strip_suffix("$arm"))?;
         let joined =
             before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
         (!joined && head.len() < end).then_some(&left[before.len()..])
@@ -699,4 +701,25 @@ pub(crate) fn definitions(plan: &Plan, scripts: &[&str]) -> String {
 fn shared_calls_are_separate_names() {
     let script = "f0(g12(x)) + x.f1(x) + _g2(x) + $f0(x) + λg0(x) + f4g2(x) + g(x) + g3 (x)";
     assert_eq!(shared_calls(script).collect::<Vec<_>>(), ["f0", "g12"]);
+}
+
+/// Use the same name regardless of the order in which the page visits its actions.
+pub(super) fn isolate(plan: &Plan, scope: &Scope, body: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if !shares(scope) {
+        return None;
+    }
+    let (code, fields) = crate::chunk_api::statement_arm(body)?;
+    let hash = Sha256::digest(code.as_bytes());
+    let id = u64::from_le_bytes(hash[..8].try_into().ok()?);
+    let name = format!("$arm{id}");
+    let definition = format!("const {name}=function($slot){{{code}}};");
+    let mut printed = plan.facts.printed_fns.borrow_mut();
+    let known = printed.entry(name.clone()).or_insert_with(|| Function {
+        definition: definition.clone(),
+        helpers: Helpers::default(),
+        traps: false,
+        refuses: false,
+    });
+    (known.definition == definition).then(|| format!("{name}({{{fields}}});"))
 }

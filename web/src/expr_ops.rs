@@ -247,8 +247,10 @@ pub(super) fn lower_ops(
                     let isolated = join.value.is_none() && base == 0 && prior_locals.is_empty();
                     if action && staged && isolated {
                         for arm in [&mut yes_statements, &mut no_statements] {
-                            if arm.len() >= 16 * 1024 && !arm.contains("const $arm=") {
-                                *arm = format!("const $arm=function(){{{arm}}};$arm();");
+                            if arm.len() >= 16 * 1024 && !arm.contains("$arm") {
+                                *arm = fns::isolate(plan, scope, arm).unwrap_or_else(|| {
+                                    format!("const $arm=function(){{{arm}}};$arm();")
+                                });
                             }
                         }
                     }

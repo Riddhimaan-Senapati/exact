@@ -264,3 +264,76 @@ pub(crate) fn action_call(
         (params.join(","), args.join(","), out)
     })
 }
+
+/// Close one isolated statement branch over its caller. Number temporaries in
+/// source order so the same branch can appear at different instruction offsets.
+/// Getters keep reads in place, including those in a delayed write.
+pub(crate) fn statement_arm(body: &str) -> Option<(String, String)> {
+    if body.contains("$slot") || body.contains("arguments") {
+        return None;
+    }
+    module(body, |semantic| {
+        use std::fmt::Write;
+        let scope = semantic.scoping();
+        let mut names = BTreeMap::new();
+        let mut captures = BTreeMap::new();
+        let mut edits = Vec::new();
+        for node in semantic.nodes().iter() {
+            let (name, span, external) = match node.kind() {
+                AstKind::BindingIdentifier(id) => (id.name.as_str(), id.span, None),
+                AstKind::IdentifierReference(id) => {
+                    let reference = scope.get_reference(id.reference_id.get()?);
+                    let free = reference.symbol_id().is_none().then_some(reference);
+                    (id.name.as_str(), id.span, free)
+                }
+                AstKind::ObjectProperty(p) if p.shorthand => return None,
+                AstKind::AssignmentTargetPropertyIdentifier(_) | AstKind::ThisExpression(_) => {
+                    return None
+                }
+                _ => continue,
+            };
+            let change = if let Some(reference) = external {
+                // The page selects shared functions by their direct calls.
+                let number = name.strip_prefix(['f', 'g']);
+                if number.is_some_and(|n| n.parse::<usize>().is_ok()) {
+                    continue;
+                }
+                let parent = semantic.nodes().parent_kind(node.id());
+                if matches!(parent, AstKind::UnaryExpression(u) if u.operator.as_str()=="typeof") {
+                    return None;
+                }
+                let index = captures.len();
+                let (slot, written) = captures.entry(name).or_insert((index, false));
+                *written |= reference.is_write();
+                // A direct call must not acquire the context object as its receiver.
+                if reference.is_write() {
+                    format!("$slot.v{slot}")
+                } else {
+                    format!("(0,$slot.v{slot})")
+                }
+            } else {
+                let at = names.len();
+                format!("$b{}", names.entry(name).or_insert(at))
+            };
+            edits.push((span.start as usize, span.end as usize, change));
+        }
+        edits.sort_unstable();
+        let mut out = String::with_capacity(body.len());
+        let mut from = 0;
+        for (start, end, change) in edits {
+            out.push_str(body.get(from..start)?);
+            out.push_str(&change);
+            from = end;
+        }
+        out.push_str(&body[from..]);
+        let mut fields = String::new();
+        for (name, (slot, written)) in captures {
+            write!(fields, "get v{slot}(){{return {name}}},").unwrap();
+            if written {
+                write!(fields, "set v{slot}($slot){{{name}=$slot}},").unwrap();
+            }
+        }
+        Some((out, fields))
+    })
+    .ok()?
+}

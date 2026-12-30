@@ -317,3 +317,63 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
 }}"#
     ));
 }
+
+#[test]
+fn repeated_branches_capture_their_own_value_and_writes() {
+    let text = "l98".repeat(6_000);
+    let compiled = contract::compile(&format!(
+        r#"component App:
+  state take = false
+  state left = ""
+  state right = ""
+  state result = ""
+  action pick:
+    if take:
+      result = left + "{text}"
+    else:
+      result = right + "{text}"
+  view:
+    button press=pick:
+      text result
+"#
+    ))
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    scope.shares_fns = true;
+    let action = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    let helpers = crate::expr::fns::definitions(&plan, &[&action]);
+    assert_eq!(helpers.matches(&text).count(), 1);
+    assert!(!action.contains(&text));
+    crate::tests::run_js(&format!(
+        r#"{helpers}
+for (const s0 of [false,true]) {{
+    const s1="a",s2="b",writes=[],write=(slot,value)=>writes.push([slot,value]);
+    const $concat=(a,b)=>a+b;
+    {action}
+    const expected=[[3,(s0?s1:s2)+"l98".repeat(6000)]];
+    if(JSON.stringify(writes)!==JSON.stringify(expected)) throw Error("wrong branch");
+}}"#
+    ));
+}
+
+#[test]
+fn a_shared_branch_reads_the_live_value_when_a_write_runs() {
+    let source = "var l8=read();queue.push(()=>{total+=l8+next});";
+    let (body, fields) = crate::chunk_api::statement_arm(source).unwrap();
+    crate::tests::run_js(&format!(
+        r#"let total=0;
+const queue=[];
+const receiver=(function(){{return this}})();
+function read() {{
+    if (this !== receiver) throw Error("unexpected receiver");
+    return 3;
+}}
+(function($slot){{{body}}})({{{fields}}});
+const next=2;
+total=1;
+queue[0]();
+if (total !== 6) throw Error("stale read or lost write");"#
+    ));
+}
