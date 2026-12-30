@@ -282,6 +282,32 @@ impl Pieces<'_, '_> {
         Ok(())
     }
 
+    /// A resumed piece can have a different end from its unbroken box.
+    /// Check both sides of its padding and any whole child that still
+    /// needs to move, even when a maximum keeps the border edge inside.
+    pub(super) fn check_resumed_end(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        piece: std::ops::Range<U>,
+    ) -> Result<(), LayoutRefusal> {
+        let content_end = piece.end - frag.padding.bottom - frag.border.bottom;
+        let split = piece.start < content_end && content_end <= self.end && self.end < piece.end;
+        if split
+            || children.iter().any(|c| {
+                let child = self.ctx.arena.borrow(c.fragment);
+                let y = piece.start + c.offset.y;
+                y > self.start.max(piece.start)
+                    && bottom(&child, y) > self.end
+                    && edges::in_flow(self.ctx, c.fragment)
+                    && monolithic(self.ctx.tree, child.node)
+            })
+        {
+            return Err(refuse("uncut overflow inside a resumed column block"));
+        }
+        Ok(())
+    }
+
     // A direct float can resume independently of the static position.
     fn static_continuation(&self, frag: &Fragment, start: U) -> bool {
         frag.children.iter().all(|p| {

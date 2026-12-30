@@ -793,6 +793,15 @@ impl Pieces<'_, '_> {
             width: frag.size.width,
             height: maximum.map_or(height, |limit| height.min(limit)),
         };
+        if self.purpose.placing()
+            && !continues
+            && open.is_some_and(|b| b.end == BlockEnd::InFlow)
+            && self.band.is_none()
+            && style.display == Display::Block
+            && style.size[1].is_auto()
+        {
+            self.check_resumed_end(&frag, &children, piece_top..piece_top + size.height)?;
+        }
         if fixed {
             self.used = if continues { used + size.height } else { Z };
         }

@@ -1028,6 +1028,53 @@ fn a_whole_first_child_can_overflow_its_maximum_from_its_own_start() {
 }
 
 #[test]
+fn a_resumed_block_cannot_hide_a_whole_child_after_a_division() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(15.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(12.));
+    let parent = tree.insert(Some(root), relative_block(None, 0.));
+    let nested = tree.insert(Some(parent), block(None));
+    limit_height(&mut tree, nested, Some(7.));
+    tree.insert(Some(nested), block(Some(10.)));
+    let mut last = contained(20.);
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(nested), last);
+    trailing_float(&mut tree, parent);
+    tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "uncut overflow inside a resumed column block"
+        ))
+    );
+}
+
+#[test]
+fn a_resumed_block_cannot_hide_an_overflowing_end_edge() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(20.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(5.));
+    let parent = tree.insert(Some(root), block(None));
+    limit_height(&mut tree, parent, Some(30.));
+    let mut nested = block(None);
+    nested.padding[2] = LengthValue::Px(10.);
+    let nested = tree.insert(Some(parent), nested);
+    let mut first = contained(16.);
+    first.margin[2] = LengthValue::Px(-5.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(nested), first);
+    tree.insert(Some(nested), block(Some(17.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "uncut overflow inside a resumed column block"
+        ))
+    );
+}
+
+#[test]
 fn a_cut_inside_a_sibling_cannot_abandon_an_overflowing_child() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
