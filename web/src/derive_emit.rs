@@ -71,14 +71,14 @@ enum CalleeMode {
     Mixed,
 }
 
-fn parameters(modes: &[CalleeMode]) -> impl Iterator<Item = usize> + '_ {
+fn varying_callees(modes: &[CalleeMode]) -> impl Iterator<Item = usize> + '_ {
     (0..modes.len()).filter(|&i| !matches!(modes[i], CalleeMode::Fixed(_)))
 }
 
 #[derive(Clone, Copy)]
 struct Arguments<'a> {
     label_prefix: Option<&'a str>,
-    modes: &'a [CalleeMode],
+    parameters: &'a [usize],
     tabled: &'a BTreeSet<u32>,
 }
 
@@ -394,7 +394,7 @@ impl StructuredDerive {
         if self.check_fn.is_some() {
             params_len += ",$lbl".len();
         }
-        for i in parameters(callee_modes) {
+        for i in varying_callees(callee_modes) {
             params_len += 3 + digits_len(i);
         }
         for i in 0..self.route_slots.len() {
@@ -491,7 +491,7 @@ impl StructuredDerive {
         if self.check_fn.is_some() {
             out.push_str(",$lbl");
         }
-        for i in parameters(callee_modes) {
+        for i in varying_callees(callee_modes) {
             let _ = write!(out, ",$c{i}");
         }
         for i in 0..self.route_slots.len() {
@@ -587,7 +587,7 @@ impl StructuredDerive {
         if self.check_fn.is_some() {
             len += 1 + self.label_arg(args.label_prefix).len();
         }
-        for i in parameters(args.modes) {
+        for &i in args.parameters {
             let c = self.callees[i];
             len += 1 + usize::from(!args.tabled.contains(&c)) + digits_len(c as usize);
         }
@@ -603,7 +603,7 @@ impl StructuredDerive {
             out.push(',');
             out.push_str(self.label_arg(args.label_prefix));
         }
-        for i in parameters(args.modes) {
+        for &i in args.parameters {
             let c = self.callees[i];
             out.push(',');
             if !args.tabled.contains(&c) {
@@ -910,13 +910,14 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         param_arity: usize,
         extra_arity: usize,
         callee_modes: Vec<CalleeMode>,
+        parameters: Vec<usize>,
     }
 
     impl FactoredGroup<'_> {
         fn args<'a>(&'a self, tabled: &'a BTreeSet<u32>) -> Arguments<'a> {
             Arguments {
                 label_prefix: self.label_prefix,
-                modes: &self.callee_modes,
+                parameters: &self.parameters,
                 tabled,
             }
         }
@@ -949,15 +950,15 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             first.params.split(',').count()
         };
         let raw_modes = compute_callee_modes(&ids, first, &entries, &empty_tabled);
-        let extra_arity = usize::from(first.check_fn.is_some())
-            + parameters(&raw_modes).count()
-            + first.route_slots.len();
+        let parameters: Vec<_> = varying_callees(&raw_modes).collect();
+        let extra_arity =
+            usize::from(first.check_fn.is_some()) + parameters.len() + first.route_slots.len();
         let args = Arguments {
             label_prefix,
-            modes: &raw_modes,
+            parameters: &parameters,
             tabled: &empty_tabled,
         };
-        let can_table = param_arity <= 2 && extra_arity <= 6 && ids.len() >= 2;
+        let can_table = param_arity <= 2 && extra_arity <= 6;
         let ti = selected.len();
         let tpl_bytes = first.template_len(ti, label_prefix, &raw_modes);
         let wrap_bytes: usize = ids
@@ -984,6 +985,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             param_arity,
             extra_arity,
             callee_modes: raw_modes,
+            parameters,
         });
     }
 
@@ -1005,7 +1007,9 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             let DeriveEntry::Structured(first) = &entries[&g.ids[0]] else {
                 unreachable!()
             };
-            g.callee_modes = compute_callee_modes(&g.ids, first, &entries, &tabled_ids);
+            if !g.parameters.is_empty() {
+                g.callee_modes = compute_callee_modes(&g.ids, first, &entries, &tabled_ids);
+            }
             if g.use_table {
                 let wrap_bytes: usize = g
                     .ids
