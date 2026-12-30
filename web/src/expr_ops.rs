@@ -6,6 +6,16 @@ mod effects;
 mod slots;
 use slots::{checked_arm, Slots};
 
+// A function lets the browser compile an isolated arm on first use.
+// Wrap only the innermost qualifying arm.
+fn isolate(out: &mut String, start: usize) {
+    if out.len() - start >= 16 * 1024 && !out[start..].contains("const $arm=") {
+        out.insert_str(start, "const $arm=function(){");
+        out.push_str("};$arm();");
+    }
+}
+const OTHERWISE: &str = "}else{";
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_ops(
     plan: &Plan,
@@ -34,7 +44,8 @@ pub(super) fn lower_ops(
         check: std::ops::Range<usize>,
         test: Entry,
         value: Option<Entry>,
-        statements: String,
+        // None when the guard and first arm are already in the output.
+        statements: Option<String>,
         prefix: usize,
         used: usize,
         base: usize,
@@ -126,23 +137,34 @@ pub(super) fn lower_ops(
                     next.set(no_used.max(join.used));
                     let base = join.base;
                     let test = join.test;
-                    let condition = test.condition();
                     let no_check = check.take();
-                    let mut no_statements = statements.split_off(join.prefix);
-                    let mut yes_statements = join.statements;
-                    let pure = yes_statements.is_empty() && no_statements.is_empty();
-                    let staged = ordered && !pure;
                     let (local_start, prior_locals) = locals.join()?;
                     let (stack_start, prior_stack) = stack.join()?;
-                    // A branch with no result and no changed outer slots owns all its
-                    // temporaries. A function lets the browser compile it on first use.
+                    let Some(mut yes_statements) = join.statements else {
+                        reject_if(
+                            !locals.is_empty(),
+                            "resource conditional arms need equal stack and local shapes",
+                        )?;
+                        reject_if(
+                            !stack.is_empty(),
+                            "resource statement branch leaves a value",
+                        )?;
+                        if statements.len() == join.prefix {
+                            statements.truncate(join.prefix - OTHERWISE.len());
+                        } else {
+                            isolate(&mut statements, join.prefix);
+                        }
+                        statements.push('}');
+                        continue;
+                    };
+                    let condition = test.condition();
+                    let mut no_statements = statements.split_off(join.prefix);
+                    let pure = yes_statements.is_empty() && no_statements.is_empty();
+                    let staged = ordered && !pure;
                     let isolated = join.value.is_none() && base == 0 && prior_locals.is_empty();
                     if action && staged && isolated {
-                        for arm in [&mut yes_statements, &mut no_statements] {
-                            if arm.len() >= 16 * 1024 && !arm.contains("const $arm=") {
-                                *arm = format!("const $arm=function(){{{arm}}};$arm();");
-                            }
-                        }
+                        isolate(&mut yes_statements, 0);
+                        isolate(&mut no_statements, 0);
                     }
                     for (prefix, values, saved, start) in [
                         ("l", &mut locals.values[..], prior_locals, local_start),
@@ -413,9 +435,26 @@ pub(super) fn lower_ops(
                         Some(1) => Some(pop(&mut stack)?),
                         _ => return Err("resource branch stack shape".into()),
                     };
-                    let yes_statements = statements.split_off(prefix);
                     let clean_locals = locals.switch()?;
                     let clean_stack = stack.switch()?;
+                    // A statement with no incoming locals or stack and no result
+                    // needs no assignments at the join. Open its second arm now
+                    // so a chain of alternatives never copies its whole tail.
+                    let standalone =
+                        base == 0 && yes.is_none() && clean_locals && locals.is_empty();
+                    let yes_statements = if action
+                        && ordered
+                        && transactional
+                        && standalone
+                        && condition.subject.is_none()
+                    {
+                        isolate(&mut statements, prefix);
+                        statements.insert_str(prefix, &format!("if({}){{", condition.js));
+                        statements.push_str(OTHERWISE);
+                        None
+                    } else {
+                        Some(statements.split_off(prefix))
+                    };
                     let used = next.get();
                     // Merging surviving slots compares their printed expressions.
                     // Distinct values there need distinct names.
@@ -430,7 +469,7 @@ pub(super) fn lower_ops(
                         test: condition,
                         value: yes,
                         statements: yes_statements,
-                        prefix,
+                        prefix: statements.len(),
                         base,
                     });
                     None

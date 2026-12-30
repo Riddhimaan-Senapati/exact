@@ -170,8 +170,12 @@ fn large_statement_arms_keep_the_turn_and_the_join() {
   state end = ""
   state count = 0
   action pick:
+    if take:
+      count = count + 1
+    else:
+      if count == 4:
+        count = count + 2
     let first = label
-    count = count + 1
     if take:
       if take:
         label = first + "{text}"
@@ -202,7 +206,7 @@ for (const s0 of [false, true]) {{
         if (e.message !== "refused" || writes.length) throw e;
     }}
     run((a, b) => a + b);
-    const expected = [[3, 5], [1, s0 ? text : "skip"], [2, s0 ? "yes" : text]];
+    const expected = [[3, s0 ? 5 : 6], [1, s0 ? text : "skip"], [2, s0 ? "yes" : text]];
     if (JSON.stringify(writes) !== JSON.stringify(expected)) throw Error("wrong writes");
 }}"#
     ));
