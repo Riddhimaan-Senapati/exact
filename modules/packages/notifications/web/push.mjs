@@ -31,6 +31,16 @@ async function registration(create) {
   }
   return reg;
 }
+
+// One call at a time.
+function turns() {
+  let last = Promise.resolve();
+  return run => {
+    const call = last.then(run);
+    last = call.catch(() => {});
+    return call;
+  };
+}
 /*}else{*//*}registration*/
 
 /*status{*/
@@ -70,13 +80,10 @@ export function implementation(context) {
   /*}else{*//*}local*/
   let destroyed = false;/*events{*/
   const stops = new Set();/*}else{*//*}events*//*push{*/
-  // One push call at a time: a person can turn push off again while the browser still asks.
-  let last = Promise.resolve();
-  function inTurn(run) {
-    const call = last.then(run);
-    last = call.catch(() => {});
-    return call;
-  }/*}else{*//*}push*/
+  // A person can turn push off again while the browser still asks.
+  const inTurn = turns();/*}else{*//*}push*//*route{*/
+  // The page and the worker show reminders with one id. The later call replaces the earlier one.
+  const remind = turns();/*}else{*//*}route*/
   function active(signal) {
     if (destroyed || signal?.aborted) refusal("Cancelled", "The call or its notification session ended");
   }
@@ -89,19 +96,26 @@ export function implementation(context) {
     /*permission{*/async requestNotificationPermission(_, signal) {
       active(signal);
       if (!globalThis.Notification) refusal("Unavailable", "Use a secure context with notifications");
+      if (globalThis.navigator?.userActivation?.isActive === false || globalThis.document?.hidden) {
+        refusal("PermissionDenied", "Ask from a button press");
+      }
       if (Notification.permission === "default") {
-        if (navigator.userActivation?.isActive === false || globalThis.document?.hidden) {
-          refusal("PermissionDenied", "Ask from a button press");
-        }
         await Notification.requestPermission();
         active(signal);
       }
       return notificationStatus();
     },
     /*}else{*//*}permission*/
-    /*route{*/async scheduleLocal(args, signal) {
-      if (args.tapUrl == null) return local.scheduleLocal(args, signal);
+    /*route{*/scheduleLocal: (args, signal) => remind(async () => {
       active(signal);
+      const tag = "exact.app." + args.id;
+      if (args.tapUrl == null) {
+        const shown = await local.scheduleLocal(args, signal);
+        // A browser that blocks workers shows no reminder with a path.
+        const reg = await navigator.serviceWorker?.getRegistration(new URL(".", worker)).catch(() => {});
+        for (const note of await reg?.getNotifications({tag}) ?? []) note.close();
+        return shown;
+      }
       validateReminder(args);
       const path = args.tapUrl;
       if (!path.startsWith("/") || path.startsWith("//") || /[\x00-\x1f\x7f\\\s]/.test(path) ||
@@ -121,9 +135,10 @@ export function implementation(context) {
       active(signal);
       const navigate = new URL("../.." + path, worker).href;
       await reg.showNotification(args.title, {
-        body: args.body ?? "", tag: "exact.app." + args.id, data: {local: true, navigate},
+        body: args.body ?? "", tag, data: {local: true, navigate},
       });
-    },
+      if (!destroyed) local.cancelLocal(args);
+    }),
     /*}else{*//*}route*/
     /*push{*/pushSubscription: (_, signal) => inTurn(async () => {
       active(signal);

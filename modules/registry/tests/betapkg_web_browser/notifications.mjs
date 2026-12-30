@@ -398,3 +398,42 @@ test("permission follows focus and a routed reminder opens after its page closes
     await reopened.getByText("Import 42", {exact: true}).waitFor();
     await context.close();
   }), 60_000);
+
+test("a reminder replaces the one with its id, with or without a path", () =>
+  withReminders("status", async (browser, origin, site) => {
+    const page = await browser.newPage();
+    await page.goto(origin);
+    const adapter = scriptIn(site, "exact-pkg/notifications/*/push.mjs").slice(site.length);
+    expect(await page.evaluate(async path => {
+      // Headless Chromium denies notifications.
+      const open = new Set(), routed = new Map();
+      window.Notification = class {
+        static permission = "granted";
+        constructor(title) { this.title = title; open.add(this); }
+        close() { open.delete(this); }
+      };
+      Object.assign(ServiceWorkerRegistration.prototype, {
+        async showNotification(title, {tag}) {
+          await new Promise(resolve => setTimeout(resolve, 5));
+          routed.set(tag, {title, close: () => routed.delete(tag)});
+        },
+        async getNotifications({tag}) { return routed.has(tag) ? [routed.get(tag)] : []; },
+      });
+      const session = (await import(path)).implementation({});
+      const post = (id, title, tapUrl) => session.scheduleLocal({id, title, tapUrl});
+      const seen = [];
+      const look = () => seen.push([...open, ...routed.values()].map(note => note.title).sort().join());
+      await post("other", "Other");
+      await post("a", "Page");
+      await post("a", "Routed", "/imports/42");
+      look();
+      await post("a", "Page again");
+      look();
+      await Promise.all([post("a", "Routed again", "/imports/42"), post("a", "Last")]);
+      look();
+      await Promise.all([post("a", "Page last"), post("a", "Routed last", "/imports/42")]);
+      look();
+      return seen;
+    }, adapter)).toEqual(["Other,Routed", "Other,Page again", "Last,Other", "Other,Routed last"]);
+    await page.close();
+  }), 60_000);

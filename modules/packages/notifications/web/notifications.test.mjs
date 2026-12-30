@@ -636,3 +636,28 @@ test("only the current page reminder delivers its click", async () => {
   shown[1].onclick();
   expect(heard).toEqual([{id: "job", title: "Ready", body: "42", action: "", reply: "", data: "{}"}]);
 });
+
+test("a permission request without a foreground press is refused after the answer too", async () => {
+  const {implementation} = await import("./push.mjs");
+  const names = ["Notification", "navigator", "document"];
+  const saved = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+  const set = (name, value) => Object.defineProperty(globalThis, name, {value, configurable: true, writable: true});
+  try {
+    const adapter = implementation({});
+    for (const permission of ["default", "granted", "denied"]) {
+      set("Notification", {permission, requestPermission() { throw Error("prompted"); }});
+      for (const [isActive, hidden] of [[false, false], [true, true]]) {
+        set("navigator", {userActivation: {isActive}});
+        set("document", {hidden});
+        await expect(adapter.requestNotificationPermission()).rejects.toMatchObject({code: "PermissionDenied"});
+      }
+    }
+    set("document", {hidden: false});
+    expect(await adapter.requestNotificationPermission()).toEqual({available: true, state: "denied"});
+  } finally {
+    names.forEach((name, i) => {
+      if (saved[i]) Object.defineProperty(globalThis, name, saved[i]);
+      else delete globalThis[name];
+    });
+  }
+});

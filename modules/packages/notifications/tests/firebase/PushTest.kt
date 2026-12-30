@@ -152,7 +152,13 @@ fun main() {
     check(failed?.code == "Unavailable" && failed.reason == "Firebase refused the call with TIMEOUT. Try again later")
     check(FirebaseMessaging.current == "second" && "TIMEOUT" in Log.warnings.single())
     FirebaseMessaging.deletionFailure = null
+    check(open.current()?.third == "second") { "a failed deletion lost the subscription" }
+    val reads = FirebaseMessaging.asked
+    var during: Result<ByteArray>? = null
+    FirebaseMessaging.duringDeletion = { during = open.call("pushSubscription") }
     open.call("unsubscribePush").getOrThrow()
+    check(during?.isSuccess == true && FirebaseMessaging.asked == reads) { "a read during the deletion asked for a new token" }
+    FirebaseMessaging.duringDeletion = {}
     check(FirebaseMessaging.current == null && open.current() == null)
     // Firebase wraps its errors. The last one has no message.
     val installation = "dGhpcyBpcyBub3Q"

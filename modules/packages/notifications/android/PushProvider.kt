@@ -72,8 +72,15 @@ internal class PushProvider(private val reminders: ReminderProvider) {
 
     suspend fun unsubscribePush(context: ExactModuleContext) {
         val app = checkNotNull(context.androidContext).applicationContext
-        messaging(app).deleteToken().answer()
+        val active = registration(app).all["active"] == "yes"
+        // A read during the deletion would ask Firebase for a new token.
         registration(app).edit().clear().apply()
+        try {
+            messaging(app).deleteToken().answer()
+        } catch (error: Throwable) {
+            if (active) registration(app).edit().putString("active", "yes").apply()
+            throw error
+        }
     }
 
     /** Follows the messages that [PushService] gets, from now until the page stops reading. */

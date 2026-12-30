@@ -292,6 +292,39 @@ component App:
 }
 
 #[test]
+fn reading_the_push_subscription_links_the_registration() {
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    let source = r#"use PushSubscription, pushSubscription from "@exact/notifications"
+component App:
+  resource current = pushSubscription() as shape PushSubscription?
+  view:
+    text "Settings"
+"#;
+    fs::write(&entry, source).unwrap();
+    let json = serde_json::json!({
+        "app":{"name":"Reader","id":"dev.exact.reader"},
+        "packages":["@exact/notifications"], "grants":["notifications.push"]
+    });
+    fs::write(app.path().join("app.json"), json.to_string()).unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+    else {
+        panic!()
+    };
+    let package = ios(&plan, app.path()).unwrap();
+    let mut sources = package.providers[0].sources.clone();
+    package.link_notifications(true, &plan, false, false, &mut String::new(), &mut sources);
+    for name in [
+        "PushProvider.swift",
+        "PushRequest.swift",
+        "PushDelegate.swift",
+    ] {
+        assert!(sources.iter().any(|path| path.ends_with(name)), "{name}");
+    }
+}
+
+#[test]
 fn quiet_push_requires_routes_and_push_registration() {
     let app = tempfile::tempdir().unwrap();
     let entry = app.path().join("app.contract");
