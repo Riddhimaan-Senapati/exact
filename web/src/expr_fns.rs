@@ -285,7 +285,9 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
         let mut prints = vec![0usize; bodies.all.len()];
         // Measure each body with every call inside it printed as a call. The lengths and the
         // helpers that measuring selects stay out of the page.
-        let probe = plan.selection();
+        // Counting calls lowers whole actions. A command needs the same grants
+        // and mounted targets here as it has on the page.
+        let probe = plan.route_selection(false);
         let _ = probe
             .facts
             .shared_fns
