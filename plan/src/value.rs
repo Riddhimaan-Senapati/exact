@@ -508,7 +508,7 @@ impl Value {
     /// Decode one value from `r`, bounded in depth so a hostile payload cannot
     /// exhaust the stack.
     pub fn decode(r: &mut Reader<'_>) -> Result<Value, PlanError> {
-        Self::decode_depth(r, 0, &mut Pool::default(), &mut Self::unbounded)
+        Self::decode_depth(r, 0, 0, &mut Pool::default(), &mut Self::unbounded)
     }
 
     /// Decode exactly one value from `bytes`. Trailing bytes are a refusal.
@@ -545,7 +545,7 @@ impl Value {
         // Each container reserves its immediate children before allocation.
         // A present option uses the node already reserved for its payload.
         charge(1, 0)?;
-        let v = Self::decode_depth(&mut r, 0, &mut Pool::default(), &mut charge)?;
+        let v = Self::decode_depth(&mut r, 0, 0, &mut Pool::default(), &mut charge)?;
         if !r.is_empty() {
             return Err(PlanError::TrailingBytes(r.remaining()).into());
         }
@@ -557,6 +557,7 @@ impl Value {
     fn decode_depth<E: From<PlanError>>(
         r: &mut Reader<'_>,
         depth: u32,
+        end: usize,
         pool: &mut Pool,
         charge: &mut impl FnMut(u64, usize) -> Result<(), E>,
     ) -> Result<Value, E> {
@@ -571,7 +572,17 @@ impl Value {
                 }
                 Value::Number(n)
             }
-            1 => Value::Bool(r.u8()? != 0),
+            1 => {
+                // Adjacent flags share the parent's node reservation and depth.
+                // A root or an option payload has no siblings here (end is zero).
+                let mut flag = r.u8()? != 0;
+                while pool.stack.len() + 1 < end && r.peek() == Some(1) {
+                    r.u8()?;
+                    pool.stack.push(Value::Bool(flag));
+                    flag = r.u8()? != 0;
+                }
+                Value::Bool(flag)
+            }
             2 => {
                 let s = r.str()?;
                 charge(0, s.len())?;
@@ -599,7 +610,7 @@ impl Value {
         charge: &mut impl FnMut(u64, usize) -> Result<(), E>,
     ) -> Result<Value, E> {
         if tag == 5 {
-            let inner = Self::decode_depth(r, depth + 1, pool, charge)?;
+            let inner = Self::decode_depth(r, depth + 1, 0, pool, charge)?;
             let inner = pool.options.get(inner, pool.unique, r.remaining());
             pool.unique = true;
             return Ok(Value::Option(Some(inner)));
@@ -622,8 +633,10 @@ impl Value {
         pool.stack
             .reserve(r.reserve(n + headroom, 1).min(crate::bytes::RESERVE));
         let mut unique = false;
-        for _ in 0..n {
-            let item = Self::decode_depth(r, depth + 1, pool, charge)?;
+        // One decode can already have pushed preceding flags in the same run.
+        let end = start + n;
+        while pool.stack.len() < end {
+            let item = Self::decode_depth(r, depth + 1, end, pool, charge)?;
             unique |= pool.unique;
             pool.stack.push(item);
         }
@@ -989,6 +1002,7 @@ mod decode_tests {
         let result = Value::decode_depth(
             &mut Reader::new(&bytes),
             0,
+            0,
             &mut pool,
             &mut Value::unbounded,
         );
@@ -1022,6 +1036,30 @@ mod decode_tests {
                 Value::from_bytes(bad).map(Some)
             );
         }
+    }
+
+    #[test]
+    fn adjacent_flags_stop_at_each_container_boundary() {
+        let yes = Value::Bool(true);
+        let no = Value::Bool(false);
+        let row = Value::record(vec![
+            Value::some(yes.clone()),
+            no.clone(),
+            Value::list(vec![yes.clone(), no.clone()]),
+            yes,
+            no,
+        ]);
+        let bytes = row.to_bytes();
+        assert_eq!(Value::from_bytes_bounded(&bytes, (8, 0)), Ok(Some(row)));
+        assert_eq!(Value::from_bytes_bounded(&bytes, (7, 0)), Ok(None));
+        let short = &bytes[..bytes.len() - 1];
+        assert!(matches!(
+            Value::from_bytes(short),
+            Err(crate::PlanError::Truncated {
+                needed: 1,
+                available: 0
+            })
+        ));
     }
 
     fn strs(v: &Value) -> Vec<Str> {
