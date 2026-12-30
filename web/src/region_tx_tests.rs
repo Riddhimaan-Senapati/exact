@@ -1202,3 +1202,23 @@ fn standalone_date_helpers_carry_only_the_names_they_read() {
         assert!(!script.contains("Sonntag"));
     }
 }
+
+#[test]
+fn a_local_slot_rules_out_a_split_before_reading_guards() {
+    let mut source = two_pages(
+        "",
+        "",
+        "  action jump:\n    nav = go(nav, \"/second\")\n",
+        "        button \"Jump\" press=jump\n        Counter()\n",
+    );
+    source.push_str(
+        "component Counter:\n  state n = 0\n  action add:\n    n = n + 1\n  view:\n    button press=add:\n      text `${n}`\n",
+    );
+    let raw = contract::compile(&source).unwrap();
+    let plan = crate::plan::Plan::new(&raw);
+    assert!(!super::only_weight(&plan));
+    assert!(plan.facts.name_guards.get().is_none());
+    let reasons = super::blockers(&plan);
+    assert!(reasons.contains(&"A route keeps state of its own"));
+    assert!(reasons.contains(&"An action other than a link changes the route"));
+}

@@ -56,12 +56,13 @@ fn seeded_nested_closure_above_4096_and_body_span_above_225_are_refused() {
 fn counted(
     close: impl Fn(
         &BTreeMap<String, String>,
-        &str,
+        &BTreeSet<String>,
+        BTreeSet<String>,
         &mut dyn FnMut(&str, &BTreeSet<String>) -> Result<Free, String>,
     ) -> Result<(BTreeMap<String, String>, String), String>,
 ) -> (usize, BTreeMap<String, String>, String) {
     let templates: BTreeMap<_, _> = [
-        ("a", "()=>[n,k]"),
+        ("a", "()=>[n,k,x,remote]"),
         ("b", "()=>{n=k+1;return []}"),
         ("c", "()=>({n,k})"),
     ]
@@ -72,17 +73,20 @@ fn counted(
         count += 1;
         analyse(chunk, bound)
     };
-    let (modules, context) = close(&templates, "function s(){let n=0,k=2}", &mut analysed).unwrap();
+    // Only one document declares remote. Both write x.
+    let bound = BTreeSet::from(["n".into(), "k".into(), "x".into()]);
+    let written = BTreeSet::from(["x".into(), "remote".into()]);
+    let (modules, context) = close(&templates, &bound, written, &mut analysed).unwrap();
     (count, modules, context)
 }
 
 #[test]
 fn each_template_is_analysed_once_and_closed_over_every_template_s_writes() {
-    let (count, modules, context) = counted(|t, s, a| close_with(t, s, a));
+    let (count, modules, context) = counted(|t, b, w, a| close_with(t, b, w, a));
     assert_eq!(count, 3, "one analysis per template");
     assert_eq!(
         modules["a"],
-        "export default $c=>{const{k}=$c;return ()=>[$c.n,k]}"
+        "export default $c=>{const{k}=$c;return ()=>[$c.n,k,$c.x,remote]}"
     );
     assert_eq!(
         modules["b"],
@@ -92,16 +96,19 @@ fn each_template_is_analysed_once_and_closed_over_every_template_s_writes() {
         modules["c"],
         "export default $c=>{const{k}=$c;return ()=>({n:$c.n,k})}"
     );
-    assert_eq!(context, "{get n(){return n},set n($v){n=$v},k}");
+    assert_eq!(
+        context,
+        "{get n(){return n},set n($v){n=$v},get x(){return x},set x($v){x=$v},k}"
+    );
 }
 
 #[test]
 fn the_analysis_count_refuses_a_closing_that_analyses_each_template_twice() {
-    let (count, ..) = counted(|t, s, a| {
+    let (count, ..) = counted(|t, b, w, a| {
         for template in t.values() {
             a(template, &BTreeSet::new())?;
         }
-        close_with(t, s, a)
+        close_with(t, b, w, a)
     });
     assert_ne!(count, 3, "the seed analyses each template twice");
 }

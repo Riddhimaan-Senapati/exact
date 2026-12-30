@@ -932,14 +932,15 @@ fn prepare_inner(
     let preview_script = preview_head.contains("<script").then_some(&*preview_head);
     census.map_in_head = collected.site_head.moves_map() || preview_script.is_some();
     census.sdui_document = uses_sdui && census.embed.is_none();
-    let tx_split = region_tx::check_eligible(
-        &plan,
-        options,
-        census,
-        snapshot.is_some(),
-        literal_regions,
-        request_regions,
-    ) && can_split;
+    let tx_split = full_documents
+        && region_tx::check_eligible(
+            &plan,
+            options,
+            census,
+            snapshot.is_some(),
+            literal_regions,
+            request_regions,
+        );
     let account = admission::auth::declared(&plan);
     let split_shell = cache_session && snapshot.is_none();
     census.data_regions = (full_documents || split_shell)

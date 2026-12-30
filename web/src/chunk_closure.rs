@@ -123,18 +123,29 @@ pub fn close_templates(
     templates: &BTreeMap<String, String>,
     session: &str,
 ) -> Result<(BTreeMap<String, String>, String), String> {
-    close_with(templates, session, analyse)
+    let (bound, live) = session_names(session)?;
+    close_bound(templates, &bound, live)
+}
+
+/// Only names bound in every cold document can enter the context. A write
+/// in any document makes a shared name live in all the templates.
+pub(crate) fn close_bound(
+    templates: &BTreeMap<String, String>,
+    bound: &BTreeSet<String>,
+    live: BTreeSet<String>,
+) -> Result<(BTreeMap<String, String>, String), String> {
+    close_with(templates, bound, live, analyse)
 }
 
 pub(super) fn close_with(
     templates: &BTreeMap<String, String>,
-    session: &str,
+    bound: &BTreeSet<String>,
+    mut live: BTreeSet<String>,
     mut analyse: impl FnMut(&str, &BTreeSet<String>) -> Result<Free, String>,
 ) -> Result<(BTreeMap<String, String>, String), String> {
-    let (bound, mut live) = session_names(session)?;
     let mut analysed = Vec::with_capacity(templates.len());
     for (name, template) in templates {
-        let free = analyse(template, &bound)?;
+        let free = analyse(template, bound)?;
         live.extend(free.iter().filter(|(_, (w, _))| *w).map(|(n, _)| n.clone()));
         analysed.push((name, template, free));
     }

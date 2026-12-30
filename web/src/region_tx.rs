@@ -163,9 +163,9 @@ pub(crate) fn check_eligible(
         || snapshot
         || census.edit_only
         || literal_regions
-        || request_regions
-        || holds_mark(plan))
-        && blockers(plan).is_empty()
+        || request_regions)
+        && restrictions(plan, false).is_empty()
+        && !holds_mark(plan)
 }
 
 /// An app's own text can hold a marker the split replaces.
@@ -178,12 +178,16 @@ fn holds_mark(plan: &Plan) -> bool {
 
 /// Whether the split's weight is all that keeps an unsplit app off it.
 pub(crate) fn only_weight(plan: &Plan) -> bool {
-    !holds_mark(plan) && blockers(plan) == [WEIGHT]
+    restrictions(plan, false) == [WEIGHT] && !holds_mark(plan)
 }
 
 /// Every rule of the plan's own that keeps it off this splitter. The weight is measured only
 /// when nothing else blocks.
 pub(crate) fn blockers(plan: &Plan) -> Vec<&'static str> {
+    restrictions(plan, true)
+}
+
+fn restrictions(plan: &Plan, explain: bool) -> Vec<&'static str> {
     let Some(router) = plan.router.filter(|_| plan.routes.len() >= 2) else {
         return vec![ROUTE_TESTS];
     };
@@ -201,6 +205,13 @@ pub(crate) fn blockers(plan: &Plan) -> Vec<&'static str> {
             plan.slots.iter().any(|s| s.owner.is_some()),
             "A route keeps state of its own",
         ),
+    ]);
+    // Only the published report needs every reason. Once a declaration
+    // blocks the split, admission can skip the views and action bodies.
+    if !explain && !rules.is_empty() {
+        return rules;
+    }
+    rules.extend(holding([
         (
             !routes::stateful(plan) || !routes::input(plan),
             "No link or navigate handler moves between the routes",
@@ -214,7 +225,7 @@ pub(crate) fn blockers(plan: &Plan) -> Vec<&'static str> {
             moves_without_a_link(plan, router),
             "An action other than a link changes the route",
         ),
-    ]);
+    ]));
     if rules.is_empty() && !worth_splitting(plan) {
         rules.push(WEIGHT);
     }
@@ -405,7 +416,6 @@ fn split_tx(
         any_written.extend(NAV_WRITTEN.iter().map(|&s| s.to_owned()));
     }
     let common_bound = common_bound.unwrap_or_default();
-    let canonical_session = build_canonical_session(&common_bound, &any_written);
     crate::bindings::select_graph(plan);
     let scoped = crate::bindings::scoped(plan);
     // Scopes retire rows that leave the page and keep covered panes mounted.
@@ -568,7 +578,7 @@ fn split_tx(
     // 4. Close every template (plus optional deferred nav module) over the common session
     // context and hash into regions/<hash>.js.
     let (mut closed_modules, context_literal) =
-        chunk_api::close_templates(&raw_templates, &canonical_session)?;
+        chunk_api::close_bound(&raw_templates, &common_bound, any_written)?;
     const SESSION_HELPERS: &[&str] = &[
         "$art",
         "$symbolRow",
@@ -780,21 +790,6 @@ fn extract_tx_script(html: &str) -> Result<&str, String> {
             .find("})();</script>")
             .ok_or("Missing inline script closer after tx boot marker")?;
     Ok(&html[start..end])
-}
-
-fn build_canonical_session(bound: &BTreeSet<String>, written: &BTreeSet<String>) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(16 + bound.len() * 16);
-    out.push_str("function _s(){");
-    for name in bound {
-        let _ = if written.contains(name) {
-            write!(out, "let {name}=0;{name}=1;")
-        } else {
-            write!(out, "const {name}=0;")
-        };
-    }
-    out.push('}');
-    out
 }
 
 /// Extract `.e<id>{` class names already emitted in the cold document's `<style>` block.
