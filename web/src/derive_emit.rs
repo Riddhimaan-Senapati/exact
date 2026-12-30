@@ -31,7 +31,7 @@ impl CalleeCapture {
 #[derive(Debug, PartialEq)]
 pub(crate) struct StructuredDerive {
     pub(crate) params: Box<str>,
-    pub(crate) joined_frames: bool,
+    pub(crate) bind_row: bool,
     pub(crate) direct: bool,
     pub(crate) unsettled: bool,
     pub(crate) list_steps: bool,
@@ -222,7 +222,7 @@ impl StructuredDerive {
             len += 1 + self.params.len();
         }
         len += "){".len();
-        if self.joined_frames {
+        if self.bind_row {
             len += "const v=items[0];".len();
         }
         if self.direct {
@@ -290,7 +290,7 @@ impl StructuredDerive {
         use std::fmt::Write;
         let comma = if self.params.is_empty() { "" } else { "," };
         let _ = write!(out, "function d{id}(k{comma}{}){{", self.params);
-        if self.joined_frames {
+        if self.bind_row {
             out.push_str("const v=items[0];");
         }
         if self.direct {
@@ -385,7 +385,7 @@ impl StructuredDerive {
             params_len += 3 + digits_len(i);
         }
         let mut len = "function ".len() + name_len + 1 + params_len + "){".len();
-        if self.joined_frames {
+        if self.bind_row {
             len += "const v=items[0];".len();
         }
         if self.direct {
@@ -482,7 +482,7 @@ impl StructuredDerive {
             let _ = write!(out, ",$s{i}");
         }
         out.push_str("){");
-        if self.joined_frames {
+        if self.bind_row {
             out.push_str("const v=items[0];");
         }
         if self.direct {
@@ -885,7 +885,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         if let DeriveEntry::Structured(t) = entry {
             let key = (
                 &t.params,
-                t.joined_frames,
+                t.bind_row,
                 t.direct,
                 t.unsettled,
                 t.list_steps,

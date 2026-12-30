@@ -707,6 +707,7 @@ let reads = 0;
 d0 = (...args) => {{ reads++; return source(...args) }};
 function check(n, flag) {{
     const k = "row", items = [n, flag];
+    Object.defineProperty(items, 0, {{get(){{throw Error("read the unrelated inner row")}}}});
     if ({read} !== !flag) throw Error("stale flag");
 }}
 check(1, true);
@@ -1125,7 +1126,7 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
             id,
             DeriveEntry::Structured(std::sync::Arc::new(StructuredDerive {
                 params: "items".into(),
-                joined_frames: true,
+                bind_row: true,
                 direct: false,
                 unsettled: false,
                 list_steps: false,

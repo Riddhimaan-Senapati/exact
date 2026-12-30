@@ -781,6 +781,10 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 }
             }
         }
+        // Most joined readers address items directly. Only a reference to
+        // the local name needs to load the innermost row at entry.
+        let reads_row = |js: &str| joined && frames && crate::regions::data_library::word(js, "v");
+        let bind_row = reads_row(&body_template);
         if literal || scalar {
             let cap = callee_cap.borrow();
             let mut body = instantiate_callees(&body_template, &cap.callees, &cap.route_slots);
@@ -788,7 +792,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
             let mut definition = format!("function d{id}(k{comma}{params}){{");
-            definition.push_if(joined && frames, "const v=items[0];");
+            definition.push_if(bind_row, "const v=items[0];");
             for pos in route_slot_decls {
                 let i = cap.route_slots[pos];
                 definition.push_str(&format!("const s{i}=routeLocal({i},k).value;"));
@@ -802,6 +806,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         } else {
             crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
         };
+        let bind_row = bind_row || reads_row(&deps_template);
         let list_steps = crate::expr::Helper::ListSteps.needed(plan);
         let nested = mapped_groups(plan, d);
         let cap = callee_cap.borrow();
@@ -810,7 +815,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             entry.insert(DeriveEntry::Structured(std::sync::Arc::new(
                 StructuredDerive {
                     params: params.into_boxed_str(),
-                    joined_frames: joined && frames,
+                    bind_row,
                     direct,
                     unsettled: d.unsettled,
                     list_steps,
@@ -829,7 +834,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             let mut body = instantiate_callees(&body_template, &cap.callees, &cap.route_slots);
             let deps = instantiate_callees(&deps_template, &cap.callees, &cap.route_slots);
             let mut definition = format!("function d{id}(k{comma}{params}){{");
-            definition.push_if(joined && frames, "const v=items[0];");
+            definition.push_if(bind_row, "const v=items[0];");
             if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
