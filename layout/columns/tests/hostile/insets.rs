@@ -71,6 +71,31 @@ fn positioned_overflow_can_use_empty_balanced_columns() {
 }
 
 #[test]
+fn a_block_moved_whole_must_still_fit_its_bottom_inset() {
+    for (inset, height, parent_x, parent_y, y) in [(-2., 12, 300, 0, 7), (-8., 15, 0, 5, 3)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        tree.insert(Some(root), block(Some(5.)));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let child = tree.insert(Some(parent), from_bottom(5., inset));
+        let mut contained = block(Some(10.));
+        contained.size_containment_mut();
+        tree.insert(Some(parent), contained);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, parent_x * 64, parent_y * 64, w, 10 * 64)]
+        );
+        assert_eq!(geometry(&job, id, child), [(0, w, y * 64, 20 * 64, 5 * 64)]);
+    }
+}
+
+#[test]
 fn a_negative_bottom_inset_can_extend_the_last_column() {
     for (count, inset, expected) in [(2, -12., 22), (3, -12., 15), (4, -15., 15)] {
         let mut tree = SimpleTree::default();

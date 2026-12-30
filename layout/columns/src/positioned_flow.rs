@@ -89,7 +89,7 @@ pub(super) fn bottom_shortage(
         .filter_map(|c| {
             let piece = ctx.arena.borrow(c.fragment);
             let overflow = containers.get(&piece.node)?.bottom_overflow?;
-            if piece.index == 0 || overflow == ZERO {
+            if overflow == ZERO {
                 return None;
             }
             let end = c.offset.y + piece.size.height + overflow;
