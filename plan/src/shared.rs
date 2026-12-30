@@ -7,18 +7,17 @@
 //! every value, and so every record field and list item, 24 bytes.
 //!
 //! The unsafe code is the dependencies' (`triomphe` for items, `arcstr` for
-//! text: triomphe has no thin `str`); this crate keeps its ban. Both keep
-//! one count and the length before the data, 16 bytes, where a thin `Rc`
-//! (the `slice-dst` family) keeps a weak count too: 24, which malloc's
-//! 16-byte quantum makes 32 on every record, giving back half the saving
-//! (perf/value16: the heavy list's baked values 21.1 MB as `Rc<[Value]>`,
-//! 16.1 thin here, 18.8 through a thin `Rc`). Their counts are atomic;
-//! against the same two crates with plain counts, decode, boot, scroll,
-//! live ticks and the VM's map/join measured the same.
+//! text: triomphe has no thin `str`); this crate keeps its ban. Each list
+//! or record holds one additional word for the expanded size of its
+//! immutable contents. This keeps measurements local to the allocation
+//! without keeping values alive beyond their last use.
 
+use crate::bytecode::{MAX_STRING, MAX_VALUE_DEPTH, MAX_VALUE_NODES};
 use crate::Value;
+use alloc::collections::BTreeMap;
 use alloc::{string::String, vec::Vec};
 use core::borrow::Borrow;
+use core::cell::Cell;
 use core::fmt;
 use core::ops::Deref;
 
@@ -182,7 +181,165 @@ impl fmt::Debug for InlineStr {
 
 /// A list's or a record's items, shared: one thin pointer, cloned by count.
 #[derive(Clone)]
-pub struct Items(triomphe::ThinArc<(), Value>);
+pub struct Items(triomphe::ThinArc<Cell<u64>, Value>);
+
+/// The counts used to bound a value built by an expression. Each
+/// reference to a shared subtree contributes the subtree in full.
+#[derive(Clone, Copy)]
+pub struct Extent {
+    nodes: u64,
+    bytes: usize,
+    depth: usize,
+    nan: bool,
+}
+
+/// The first bound exceeded when measuring an expression value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Limit {
+    /// Too many levels of nesting.
+    Depth,
+    /// Too many nodes or bytes of text.
+    Size,
+}
+
+impl Extent {
+    /// A list or record with no children.
+    pub fn container() -> Self {
+        Self {
+            nodes: 1,
+            bytes: 0,
+            depth: 0,
+            nan: false,
+        }
+    }
+
+    /// Remaining node and text budgets for a valid container.
+    pub fn remaining(&self) -> (u64, usize) {
+        (MAX_VALUE_NODES - self.nodes, MAX_STRING - self.bytes)
+    }
+
+    /// Charge one occurrence of a child, including its level of nesting.
+    pub fn add(&mut self, child: Self) -> Result<(), Limit> {
+        self.nodes += child.nodes;
+        self.bytes = self.bytes.saturating_add(child.bytes);
+        self.depth = self.depth.max(child.depth + 1);
+        self.nan |= child.nan;
+        if self.depth > MAX_VALUE_DEPTH as usize {
+            return Err(Limit::Depth);
+        }
+        if self.nodes > MAX_VALUE_NODES || self.bytes > MAX_STRING {
+            return Err(Limit::Size);
+        }
+        Ok(())
+    }
+
+    // Zero means unmeasured. A container counts itself, and all three
+    // limits are inclusive.
+    fn pack(self) -> u64 {
+        const {
+            assert!(MAX_VALUE_NODES < 1 << 25);
+            assert!(MAX_STRING < 1 << 27);
+            assert!(MAX_VALUE_DEPTH < 1 << 7);
+        }
+        self.nodes
+            | ((self.bytes as u64) << 25)
+            | ((self.depth as u64) << 52)
+            | ((self.nan as u64) << 59)
+    }
+
+    fn unpack(bits: u64) -> Self {
+        Self {
+            nodes: bits & ((1 << 25) - 1),
+            bytes: ((bits >> 25) & ((1 << 27) - 1)) as usize,
+            depth: ((bits >> 52) & 127) as usize,
+            nan: bits >> 59 != 0,
+        }
+    }
+}
+
+impl Items {
+    /// A measured container with no NaNs needs no normalization.
+    pub fn known_without_nan(&self) -> bool {
+        let bits = self.0.header.header.get();
+        bits != 0 && !Extent::unpack(bits).nan
+    }
+}
+
+impl Value {
+    /// The expanded size of this value, counting every shared occurrence.
+    pub fn extent(&self) -> Result<Extent, Limit> {
+        // Cached subtrees can change which of two limits is encountered
+        // first. Repeat a failed walk with only its own shared subtrees.
+        self.measure(0, false, &mut None)
+            .or_else(|_| self.measure(0, false, &mut Some(BTreeMap::new())))
+    }
+
+    fn measure(
+        &self,
+        level: usize,
+        through_option: bool,
+        retry: &mut Option<BTreeMap<usize, Extent>>,
+    ) -> Result<Extent, Limit> {
+        if level > MAX_VALUE_DEPTH as usize {
+            return Err(Limit::Depth);
+        }
+        let mut out = Extent::container();
+        match self {
+            Value::Option(Some(inner)) => {
+                out.nodes = 0;
+                out.add(inner.measure(level + 1, true, retry)?)?;
+            }
+            Value::List(xs) | Value::Record(xs) => {
+                let memo = &xs.0.header.header;
+                if let Some(seen) = retry {
+                    if let Some(size) = seen.get(&xs.addr()) {
+                        return Ok(*size);
+                    }
+                } else if memo.get() != 0 {
+                    return Ok(Extent::unpack(memo.get()));
+                }
+                if !xs.is_empty() && level == MAX_VALUE_DEPTH as usize {
+                    return Err(Limit::Depth);
+                }
+                out.depth = usize::from(!xs.is_empty());
+                for item in xs.iter() {
+                    match item {
+                        Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
+                            out.add(item.measure(level + 1, false, retry)?)?;
+                            continue;
+                        }
+                        Value::Number(n) => out.nan |= n.is_nan(),
+                        _ => {
+                            out.bytes = out.bytes.saturating_add(item.text_len());
+                            if out.bytes > MAX_STRING {
+                                return Err(Limit::Size);
+                            }
+                        }
+                    }
+                    out.nodes += 1;
+                    if out.nodes > MAX_VALUE_NODES {
+                        return Err(Limit::Size);
+                    }
+                }
+                if let Some(seen) = retry {
+                    if level != 0
+                        && out.nodes >= 64
+                        && (through_option || Items::strong_count(xs) > 1)
+                    {
+                        seen.insert(xs.addr(), out);
+                    }
+                } else {
+                    memo.set(out.pack());
+                }
+            }
+            v => {
+                out.bytes = v.text_len();
+                out.nan = matches!(v, Value::Number(n) if n.is_nan());
+            }
+        }
+        Ok(out)
+    }
+}
 
 impl Items {
     /// Whether two are one allocation.
@@ -277,7 +434,7 @@ impl From<Vec<Value>> for Items {
     #[inline]
     fn from(items: Vec<Value>) -> Items {
         Items(triomphe::ThinArc::from_header_and_iter(
-            (),
+            Cell::new(0),
             items.into_iter(),
         ))
     }
@@ -288,7 +445,7 @@ impl<const N: usize> From<[Value; N]> for Items {
     #[inline]
     fn from(items: [Value; N]) -> Items {
         Items(triomphe::ThinArc::from_header_and_iter(
-            (),
+            Cell::new(0),
             items.into_iter(),
         ))
     }
@@ -298,14 +455,14 @@ impl<'a> From<alloc::vec::Drain<'a, Value>> for Items {
     /// The drained values, moved in: no vector of their own.
     #[inline]
     fn from(items: alloc::vec::Drain<'a, Value>) -> Items {
-        Items(triomphe::ThinArc::from_header_and_iter((), items))
+        Items(triomphe::ThinArc::from_header_and_iter(Cell::new(0), items))
     }
 }
 
 impl From<&[Value]> for Items {
     fn from(items: &[Value]) -> Items {
         Items(triomphe::ThinArc::from_header_and_iter(
-            (),
+            Cell::new(0),
             items.iter().cloned(),
         ))
     }
@@ -328,6 +485,36 @@ impl<'a> IntoIterator for &'a Items {
 #[cfg(test)]
 mod tests {
     use super::{Items, Value};
+
+    #[test]
+    fn a_shared_child_is_measured_once_and_charged_at_every_use() {
+        use crate::shared::Limit;
+        let page = Value::list(vec![Value::str(&"x".repeat(4096)); 64]);
+        let row = Value::record(vec![page.clone(), Value::some(page.clone())]);
+        let full = Value::list(vec![row.clone(); 128]);
+        let Value::List(items) = &page else {
+            unreachable!()
+        };
+        assert!(!items.known_without_nan());
+        assert_eq!(full.extent().unwrap().remaining().1, 0);
+        assert!(items.known_without_nan());
+        assert_eq!(
+            Value::list(vec![row; 129]).extent().err(),
+            Some(Limit::Size)
+        );
+
+        let mut nested = Value::record(vec![full, Value::Number(f64::NAN)]);
+        let Value::Record(fields) = &nested else {
+            unreachable!()
+        };
+        assert_eq!(nested.extent().unwrap().remaining().1, 0);
+        assert!(!fields.known_without_nan());
+        for _ in 0..59 {
+            nested = Value::some(nested);
+        }
+        assert!(nested.extent().is_ok());
+        assert_eq!(Value::some(nested).extent().err(), Some(Limit::Depth));
+    }
 
     #[test]
     fn fixed_fields_preserve_order_encoding_and_shared_ownership() {

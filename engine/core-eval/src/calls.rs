@@ -232,7 +232,7 @@ impl Args<'_> {
     }
     fn keep_list(&mut self, items: Vec<Value>) -> Result<Value, Trap> {
         let v = Value::list(items);
-        self.fuel.sizes.check(&v, self.pc)?;
+        crate::bounds::check(&v, self.pc)?;
         Ok(v)
     }
     fn stack(&mut self) -> Result<Value, Trap> {
@@ -272,7 +272,7 @@ impl Args<'_> {
             return Ok(self.values[0].clone());
         }
         let value = self.routing()?.value(&new);
-        self.fuel.sizes.check(&value, self.pc)?;
+        crate::bounds::check(&value, self.pc)?;
         Ok(value)
     }
     fn back(&mut self) -> Result<Value, Trap> {

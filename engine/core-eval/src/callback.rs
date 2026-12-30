@@ -189,7 +189,7 @@ fn resume<const FILTER: bool>(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> 
     if FILTER {
         match value {
             Value::Bool(true) => {
-                f.fuel.sizes.charge(&mut c.size, &items[c.index], c.pc)?;
+                c.size.add_value(&items[c.index], c.pc)?;
                 if !c.all_kept {
                     c.out
                         .push(core::mem::replace(&mut f.locals[c.locals], Value::Unit));
@@ -207,7 +207,7 @@ fn resume<const FILTER: bool>(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> 
             }
         }
     } else {
-        f.fuel.sizes.charge(&mut c.size, &value, c.pc)?;
+        c.size.add_value(&value, c.pc)?;
         c.out.push(value);
     }
     c.index += 1;

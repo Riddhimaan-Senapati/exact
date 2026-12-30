@@ -213,7 +213,7 @@ pub fn none(f: &mut Frame<'_>, _: &Step) -> Result<(), Trap> {
 }
 pub fn some(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let v = Value::some(f.pop(s.pc)?);
-    f.fuel.sizes.check(&v, s.pc)?;
+    crate::bounds::check(&v, s.pc)?;
     f.stack.push(v);
     Ok(())
 }
@@ -225,7 +225,7 @@ fn collect(
 ) -> Result<(), Trap> {
     let at = f.arguments(count).ok_or(Trap::StackUnderflow { pc })?;
     let value = build(f.stack.drain(at..).into());
-    f.fuel.sizes.check(&value, pc)?;
+    crate::bounds::check(&value, pc)?;
     f.stack.push(value);
     Ok(())
 }

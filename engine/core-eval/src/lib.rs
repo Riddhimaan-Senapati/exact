@@ -777,7 +777,7 @@ impl Scratch {
     ) -> Result<Value, Trap> {
         let mut eval = Evaluation::default();
         let result = self.evaluate(steps, plan, scope, &mut eval)?;
-        Ok(normalize(result, eval.fuel.sizes.clean()))
+        Ok(one_nan(result))
     }
 
     fn evaluate(
@@ -870,7 +870,6 @@ where
 
 #[derive(Default)]
 struct Fuel {
-    sizes: bounds::Sizes,
     lists: usize,
     calls: usize,
     /// The deepest derive call since the innermost shared body began.
@@ -1358,24 +1357,19 @@ pub fn equivalent(a: &Value, b: &Value) -> bool {
 /// allocation it was, so an item of a list is the kept item still when another item of
 /// the list holds a NaN.
 pub fn one_nan(value: Value) -> Value {
-    normalize(value, None)
-}
-
-fn normalize(value: Value, clean: Option<&exact_plan::Items>) -> Value {
-    fn other(value: &Value, clean: Option<&exact_plan::Items>) -> bool {
+    fn other(value: &Value) -> bool {
         match value {
             Value::Number(n) => n.is_nan() && n.to_bits() != ONE_NAN,
             Value::List(items) | Value::Record(items) => {
-                !clean.is_some_and(|known| exact_plan::Items::ptr_eq(known, items))
-                    && items.iter().any(|v| other(v, clean))
+                !items.known_without_nan() && items.iter().any(other)
             }
-            Value::Option(Some(inner)) => other(inner, clean),
+            Value::Option(Some(inner)) => other(inner),
             _ => false,
         }
     }
     /// `value`, which holds another NaN, with each made the one NaN.
     fn held(value: &Value) -> Value {
-        let beside = |item: &Value| match other(item, None) {
+        let beside = |item: &Value| match other(item) {
             true => held(item),
             false => item.clone(),
         };
@@ -1387,7 +1381,7 @@ fn normalize(value: Value, clean: Option<&exact_plan::Items>) -> Value {
             other => other.clone(),
         }
     }
-    if other(&value, clean) {
+    if other(&value) {
         held(&value)
     } else {
         value

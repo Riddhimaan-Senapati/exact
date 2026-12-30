@@ -130,10 +130,10 @@ fn apply<const FILTER: bool>(
     for (index, item) in items.iter().enumerate() {
         let value = body(&outer, item, index as f64)?;
         if !FILTER {
-            f.fuel.sizes.charge(&mut size, &value, s.pc).ok()?;
+            size.add_value(&value, s.pc).ok()?;
             out.push(value);
         } else if flag(&value)? {
-            f.fuel.sizes.charge(&mut size, item, s.pc).ok()?;
+            size.add_value(item, s.pc).ok()?;
             if !all_kept {
                 out.push(item.clone());
             }
@@ -214,7 +214,7 @@ pub fn record<const N: usize>(fields: [Value; N]) -> Option<Value> {
         .iter()
         .all(|v| matches!(v, Value::Number(_) | Value::Bool(_)));
     let value = Value::Record(fields.into());
-    (plain || bounds::Sizes::default().check(&value, 0).is_ok()).then_some(value)
+    (plain || bounds::check(&value, 0).is_ok()).then_some(value)
 }
 #[inline]
 pub fn rem(a: f64, b: f64) -> f64 {
