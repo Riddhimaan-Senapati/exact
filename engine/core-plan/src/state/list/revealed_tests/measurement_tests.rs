@@ -1074,6 +1074,32 @@ fn a_jump_to_the_last_cards_measures_the_short_card_before_them() {
     }
 }
 
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn a_return_from_the_last_mixed_cards_moves_nothing() {
+    // Shorter, taller and mixed cards around the estimate.
+    for heights in ["40 + i * 7 % 50", "90 + i * 37 % 110", "40 + i * 37 % 100"] {
+        let source = format!(
+            r#"component App:
+  view:
+    list virtualized=true listStyle="none" height=100 width=120 estimated-item-height=90 testId="window":
+      for i in range(40) key=i:
+        view height=({heights})
+"#
+        );
+        for tail in [0., 20.] {
+            let (mut s, id) = uikit_list(&source, 100);
+            drain(&mut s);
+            settle(&mut s, id, 0.);
+            let (_, end) = s.window_position(id).unwrap();
+            settle(&mut s, id, end - tail);
+            let (top, end) = s.window_position(id).unwrap();
+            settle(&mut s, id, top - 60.);
+            assert_eq!(s.window_position(id), Some((top - 60., end)), "{heights}");
+        }
+    }
+}
+
 #[cfg(all(target_os = "linux", not(any(exact_host_appkit, exact_core_no_std))))]
 #[test]
 fn a_long_step_away_from_either_edge_covers_the_next_step() {
