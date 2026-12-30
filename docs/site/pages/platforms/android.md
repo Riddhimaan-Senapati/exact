@@ -112,7 +112,8 @@ Check and build flag invalid width and stacking literals, including those in a c
 ## App settings
 
 - Set `host.android.applicationId` to use an existing package name. The default is `app.id` with each hyphen replaced by an underscore. `app.name` is the label under the icon.
-- Set `host.android.minSdkVersion` in `app.json` to an integer from 29 through 36 supported by your NDK. The default is Android 10 (API 29). Apps with a game under `worlds` or a canvas under `surfaces` default to API 33 and [require at least Android 11 (API 30)](../../../@main/game/GUIDE.md#android-below-api-33) and Vulkan 1.1. A direct APK with an embedded game can include both Arm ABIs. The standalone `game.apk` requires ARM64 and API 33. The target stays at API 36.
+- Set `host.android.minSdkVersion` in `app.json` to an integer from 29 through 36 supported by your NDK. The default is Android 10 (API 29). Apps with a game under `worlds` or a canvas under `surfaces` default to API 33 and [require at least Android 11 (API 30)](../../../@main/game/GUIDE.md#android-below-api-33) and Vulkan 1.1. A direct APK with an embedded game can include both Arm ABIs. The standalone `game.apk` requires ARM64 and API 33.
+- Set `host.android.targetSdkVersion` to `37` to opt into [Android 17 behavior](https://developer.android.com/about/versions/17/behavior-changes-17) without raising the minimum. The default is `36`. Keep `36` if the app uses `@exact/local-network`. The package cannot yet request local network access.
 - To open links to your website in the app, list its hosts in `host.android.appLinks`. See [Web links on Android](../../../@main/contract/reference/APP-JSON.md#web-links-on-android).
 - Every app can use the network. Other permissions come from the packages the app uses, and `app.json` names them in two places. For a standard package such as `@exact/location`, write each permission with its usage text in the top-level `permissions`. For a module of the app's own, list the names in `android.permissions`, as [Ask for access](../../../@main/modules/AUTHORING.md#ask-for-access) describes.
 - A local build shows the largest PNG in `icons` of `app.json` as its app icon, taking one with the `maskable` purpose first. Without a PNG, Android shows its default icon, and `exact check android` warns when `icons` lists only other formats, such as SVG.
@@ -128,7 +129,7 @@ Exact draws most of an Android app itself, on one canvas: boxes, text, buttons, 
 - The menu that a `select` opens (`PopupMenu`, or `ListPopupWindow` when an option has a second line)
 - The calendar of a date input (`DatePickerDialog`)
 - The clock of a time input (`TimePickerDialog`), in 12 or 24 hours as the phone is set. A date with a time opens the calendar and then the clock
-- The document picker of a file input (`ACTION_OPEN_DOCUMENT`), which needs no permission
+- The document picker of a file input (`ACTION_OPEN_DOCUMENT`), which needs no permission. [Set `accept` from state](../contract-grammar.md#records-and-lists) to change the filter between picks.
 - Pickers that a package opens, such as the photo picker
 - Web views and video
 - The share sheet, and the app that `showFile` opens
@@ -158,7 +159,7 @@ An APK holds bundled videos of up to 10 MiB each and 32 MiB together. `exact che
 
 `exact check android` refuses these, which other platforms accept:
 
-- A `webkitdirectory` or computed `accept` on `input type="file"`. The input gives the app copies. To edit a document in place, save one or open a folder, [install the documents module](../../../@main/modules/AUTHORING.md#edit-documents-in-place-on-android).
+- `webkitdirectory` on `input type="file"`. The input gives the app copies. To edit a document in place, save one or open a folder, [install the documents module](../../../@main/modules/AUTHORING.md#edit-documents-in-place-on-android).
 - A `transition` that animates `opacity` on a box with a `gesture`. Put the `opacity` and its `transition` on a `view` around that box or inside it. The box itself can animate `translate`, `scale` and, where the rotation rules below allow it, `rotate`.
 - A `transition` that animates `opacity`, `rotate`, `scale` or `translate` with an easing Android cannot play (`steps()`, `step-start`, `step-end` or `linear()`), or beside another entry Android cannot play (such as `color`). One such entry stops the whole list. See [Motion](../motion.md#animate-a-change-with-transition).
 - `transform-origin` on a box that slides, turns or has a `gesture`. Use it on a box that only scales.

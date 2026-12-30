@@ -377,8 +377,12 @@ fn window_gap<'a>(
     end: bool,
 ) -> impl Fn(&BindingsRow) -> Option<&'static str> + 'a {
     let across = runs_across(p, id);
-    let windows_across =
-        ACROSS && (has_placement(host) || links.regions.is_some_and(|r| r.hostless_lists()));
+    let presents = match host {
+        #[cfg(not(exact_core_product))]
+        AdmissionHost::Gtk => !crate::handles(p, &p.node(id), EventKind::Reorderdrop),
+        _ => has_placement(host),
+    };
+    let windows_across = ACROSS && (presents || links.regions.is_some_and(|r| r.hostless_lists()));
     let unsupported = across && !windows_across;
     let padding = places_vertical_padding(host, links);
     move |b| {
@@ -1143,7 +1147,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         #[cfg(not(exact_core_product))]
         ("handlers.gesture.swiperight", r#"Add `gesture="swipe(right)"` to the element with `swiperight`. Use `swipe(both)` for both directions"#),
         #[cfg(not(exact_core_product))]
-        ("handlers.hover-pointer", "Only the web, macOS and Linux send a `PointerEvent` on `hover`. Take `inside: bool` alone, or add `e: HoverEvent` on iOS for the element’s size and position."),
+        ("handlers.hover-pointer", "Only the web, iOS, macOS and Linux send a `PointerEvent` on `hover`. Take `inside: bool` alone."),
         #[cfg(not(exact_core_product))]
         ("handlers.pointer-target", "Linux sends no pointer events from an element inside a button or a link. Put the handlers on the button"),
         #[cfg(not(exact_core_product))]
