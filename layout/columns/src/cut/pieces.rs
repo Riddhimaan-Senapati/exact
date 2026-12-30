@@ -142,7 +142,8 @@ impl Pieces<'_, '_> {
             if let Some(open) =
                 open.filter(|_| self.ctx.tree.style(frag.node).display == Display::Block)
             {
-                // A final float doesn't add to the capped block's height.
+                // A break through a capped block can leave just its
+                // end decoration beside the float.
                 if open.end == BlockEnd::InFlow
                     && open.remaining_max.is_some()
                     && self
@@ -614,20 +615,10 @@ impl Pieces<'_, '_> {
         if let Some(open) = open {
             return Ok(open.remaining_max);
         }
-        let style = self.ctx.tree.style(frag.node);
-        if self.purpose == CutPurpose::Measure
-            || !style.size[1].is_auto()
-            || style.max_size[1].is_auto()
-        {
+        if self.purpose == CutPurpose::Measure {
             return Ok(None);
         }
-        let edges = frag.padding.top + frag.padding.bottom + frag.border.top + frag.border.bottom;
-        let maximum = resolve_length(style.max_size[1], None, self.ctx.tree.calc_table())?;
-        Ok(maximum.map(|v| {
-            style
-                .specified_border_size(v, 1, edges)
-                .max(frag.size.height)
-        }))
+        automatic_max(self.ctx, frag)
     }
 
     fn finish_piece(

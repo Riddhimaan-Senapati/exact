@@ -596,6 +596,10 @@ pub(super) fn attached_end(
 /// break. An absolute fragment can live on an ancestor, so consult
 /// the box tree even when no such child appears on the fragment.
 fn has_out_of_flow_tail(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bool {
+    tail_fits(ctx, node, fits_end, false)
+}
+
+fn tail_fits(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool, fits_max: bool) -> bool {
     let tree = ctx.tree;
     if node == ctx.node {
         return false;
@@ -623,7 +627,7 @@ fn has_out_of_flow_tail(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) ->
         if s.display != Display::Contents
             && (s.display != Display::Block
                 || !s.min_size[1].is_auto()
-                || !s.max_size[1].is_auto()
+                || !s.max_size[1].is_auto() && (!s.size[1].is_auto() || !fits_max)
                 || !fits_end && !s.size[1].is_auto())
         {
             return false;
@@ -1003,7 +1007,7 @@ impl Cutter<'_, '_> {
             && self.end < end
             && ctx.tree.style(frag.node).display == Display::Block
             && ctx.tree.style(frag.node).size[1].is_auto();
-        if (defer || has_out_of_flow_tail(ctx, frag.node, fits_end && enclosed))
+        if (defer || tail_fits(ctx, frag.node, fits_end && enclosed, fit <= self.end))
             && self.break_after_piece(id, end) == ColumnBreak::Force
         {
             self.break_before_tail(frag.node, fit, holds_content);
@@ -1205,7 +1209,12 @@ impl Cutter<'_, '_> {
         if forced
             && float
             && last_in_flow(ctx, parent).is_some_and(|last| last.fragment == id)
-            && has_out_of_flow_tail(ctx, parent.node, true)
+            && tail_fits(
+                ctx,
+                parent.node,
+                true,
+                self.float_fits_maximum(parent, id, fit)?,
+            )
         {
             // A descendant may already have forced this break before
             // end padding that will move with the float.

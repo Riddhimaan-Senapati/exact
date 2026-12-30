@@ -358,6 +358,69 @@ fn limit_height(tree: &mut SimpleTree, node: NodeKey, limit: Option<f32>) {
 }
 
 #[test]
+fn a_float_after_a_forced_break_does_not_repeat_padding_that_fit() {
+    for limit in [None, Some(21.), Some(1000.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        let mut outer = block(None);
+        outer.padding[2] = LengthValue::Px(3.);
+        let outer = tree.insert(Some(root), outer);
+        limit_height(&mut tree, outer, limit);
+        let mut inner = block(None);
+        inner.margin[2] = LengthValue::Px(-3.);
+        inner.padding[2] = LengthValue::Px(4.);
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), block(Some(5.)));
+        let mut child = contained(10.);
+        child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), child);
+        let mut float = block(Some(4.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(22.);
+        let float = tree.insert(Some(outer), float);
+        let sibling = tree.insert(Some(root), contained(5.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 19 * 64);
+        assert_eq!(
+            geometry(&job, id, outer),
+            [(0, 0, 0, w, 19 * 64), (1, w, 0, w, 0)]
+        );
+        assert_eq!(geometry(&job, id, float), [(0, w, 0, 22 * 64, 4 * 64)]);
+        assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 5 * 64)]);
+    }
+}
+
+#[test]
+fn an_unused_maximum_keeps_the_break_before_a_static_position() {
+    for (level, limit) in [(0, None), (0, Some(1000.)), (1, Some(1000.))] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+        let blocks = nested_end_margin(&mut tree, root, [0., 2.], -6., 12.);
+        limit_height(&mut tree, blocks[level], limit);
+        let position = tree.insert(Some(blocks[2]), at_static_position(10., 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        for node in blocks {
+            assert_eq!(
+                geometry(&job, id, node),
+                [
+                    (0, 0, 0, w, 20 * 64),
+                    (1, w, 0, w, 14 * 64),
+                    (2, 2 * w, 0, w, 0),
+                ]
+            );
+        }
+        assert_eq!(
+            geometry(&job, id, position),
+            [(0, 2 * w, 0, 20 * 64, 10 * 64)]
+        );
+    }
+}
+
+#[test]
 fn resumed_blocks_keep_a_negative_margin_between_deferred_edges() {
     for (limit, middle, last) in [
         (None, 18, 4),

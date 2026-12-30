@@ -91,6 +91,20 @@ fn definite_container(style: &BoxStyle) -> bool {
         && !style.size[1].is_auto()
 }
 
+fn automatic_max(ctx: &StepContext<'_>, frag: &Fragment) -> Result<Option<U>, LayoutRefusal> {
+    let style = ctx.tree.style(frag.node);
+    if !style.size[1].is_auto() || style.max_size[1].is_auto() {
+        return Ok(None);
+    }
+    let edges = frag.padding.top + frag.padding.bottom + frag.border.top + frag.border.bottom;
+    let maximum = resolve_length(style.max_size[1], None, ctx.tree.calc_table())?;
+    Ok(maximum.map(|v| {
+        style
+            .specified_border_size(v, 1, edges)
+            .max(frag.size.height)
+    }))
+}
+
 /// A break's identity, which its position alone does not give when boxes
 /// have no block size: the box it is inside, the index of the child (or
 /// line) after it, `u32::MAX` for a division of the box's own block size,
@@ -335,6 +349,31 @@ fn first_reaching(
 }
 
 impl<'a, 'b> Cutter<'a, 'b> {
+    /// A forced break before a float can keep the block's end here
+    /// when the maximum leaves room for the preceding content. An
+    /// oversized whole child can fill the column and still overflow it.
+    fn float_fits_maximum(
+        &self,
+        parent: &Fragment,
+        previous: FragmentId,
+        fit: U,
+    ) -> Result<bool, LayoutRefusal> {
+        let style = self.ctx.tree.style(parent.node);
+        if style.max_size[1].is_auto() || !style.size[1].is_auto() || fit > self.end {
+            return Ok(false);
+        }
+        let child = self.ctx.arena.borrow(previous);
+        if child.size.height > self.end - self.start
+            && edges::indivisible_contents(self.ctx, &child)
+        {
+            return Ok(false);
+        }
+        let maximum = automatic_max(self.ctx, parent)?;
+        let open = self.open.iter().find(|b| b.node == parent.node);
+        Ok(maximum.is_none_or(|m| m > parent.size.height)
+            && open.is_none_or(|b| b.remaining_max.is_none_or(|m| m >= fit - self.start)))
+    }
+
     fn new(
         ctx: &'a StepContext<'b>,
         content: &Fragment,
