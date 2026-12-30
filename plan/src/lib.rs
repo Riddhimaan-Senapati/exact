@@ -221,6 +221,61 @@ pub mod generated {
     use alloc::{string::String, vec, vec::Vec};
     include!(concat!(env!("OUT_DIR"), "/format.rs"));
 
+    #[cfg(not(any(exact_core_no_std, exact_flat_code, target_family = "wasm")))]
+    impl Plan {
+        fn check_large_actions(
+            &self,
+            code: &crate::code_pool::CodeReader<'_>,
+            check: &(impl Fn(
+                &mut crate::code_pool::CodeReader<'_>,
+                &mut JumpChecks,
+                usize,
+            ) -> Result<(), PlanError>
+                  + Sync),
+        ) -> Option<Result<(), PlanError>> {
+            use crate::code_pool::{CodeReader, PAGE_SIZE};
+            use std::thread;
+            let CodeReader::Flat(bytes) = *code else {
+                return None;
+            };
+            if bytes.len() < 2 << 20 || self.actions.len() < 128 {
+                return None;
+            }
+            let lanes = thread::available_parallelism().ok()?.get().min(4);
+            if lanes == 1 {
+                return None;
+            }
+
+            // Assign a page to one reader so repeated bodies share its validation cache.
+            let run = |lane| {
+                let mut reader = CodeReader::Flat(bytes);
+                let mut scratch = JumpChecks::default();
+                for (i, action) in self.actions.iter().enumerate() {
+                    if action.body.offset as usize / PAGE_SIZE % lanes == lane {
+                        if let Err(error) = check(&mut reader, &mut scratch, i) {
+                            return Some((i, error));
+                        }
+                    }
+                }
+                None
+            };
+            thread::scope(|scope| {
+                let mut jobs = Vec::new();
+                for i in 1..lanes {
+                    jobs.push(
+                        thread::Builder::new()
+                            .spawn_scoped(scope, move || run(i))
+                            .ok()?,
+                    );
+                }
+                // Report the same row as the serial walk regardless of completion order.
+                let rest = jobs.into_iter().filter_map(|job| job.join().unwrap());
+                let first = run(0).into_iter().chain(rest).min_by_key(|&(i, _)| i);
+                Some(first.map_or(Ok(()), |(_, error)| Err(error)))
+            })
+        }
+    }
+
     // Once all targets are known to be forward, reversing a pair marks a
     // callback. This lets both sweeps reuse the list of callback positions
     // as a stack. Report the earliest body, then its earliest crossing.

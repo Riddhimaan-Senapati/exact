@@ -1143,7 +1143,13 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         } else {
             "iter().enumerate()"
         };
-        let _ = writeln!(w, "            for (i, r) in self.{}.{rows} {{", t.name);
+        if t.name == "actions" {
+            w.push_str(r#"            let check = |code: &mut crate::code_pool::CodeReader<'_>, scratch: &mut JumpChecks, i: usize| {
+                let r = &self.actions[i];
+"#);
+        } else {
+            let _ = writeln!(w, "            for (i, r) in self.{}.{rows} {{", t.name);
+        }
         let _ = writeln!(
             w,
             "                let at = |field: &'static str| Self::bad_reference({i}, i, field);"
@@ -1164,7 +1170,24 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             }
         }
         let _ = writeln!(w, "                let _ = (&at, r);");
-        let _ = writeln!(w, "            }}");
+        if t.name == "actions" {
+            w.push_str(
+                r#"                Ok(())
+            };
+            #[cfg(any(exact_core_no_std, exact_flat_code, target_family = "wasm"))]
+            let parallel: Option<Result<(), PlanError>> = None;
+            #[cfg(not(any(exact_core_no_std, exact_flat_code, target_family = "wasm")))]
+            let parallel = self.check_large_actions(code, &check);
+            if let Some(result) = parallel {
+                result?;
+            } else {
+                for i in 0..self.actions.len() { check(code, scratch, i)?; }
+            }
+"#,
+            );
+        } else {
+            let _ = writeln!(w, "            }}");
+        }
         let _ = writeln!(
             w,
             "        }} else if !self.{}.is_empty() {{ return Err(Self::unadmitted({i})); }}",

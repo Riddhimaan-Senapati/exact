@@ -1200,3 +1200,29 @@ mod fonts;
 
 #[path = "format/static_plans.rs"]
 mod static_plans;
+
+#[test]
+fn large_action_tables_report_the_first_bad_row_in_wire_order() {
+    let mut plan = sample();
+    plan.code_mut().resize(2 << 20, Opcode::Return as u8);
+    plan.actions.resize(128, plan.actions[0].clone());
+    plan.validate().unwrap();
+
+    for (i, page) in [(47, 4), (31, 3), (17, 2), (0, 1)] {
+        let offset = page * 16384;
+        plan.code_mut()[offset] = 255;
+        plan.actions[i].body = Code {
+            offset: offset as u32,
+            len: 1,
+        };
+        assert_eq!(
+            plan.validate(),
+            Err(PlanError::BadCode {
+                table: "actions",
+                row: i as u32,
+                field: "body",
+                error: CodeError::UnknownOpcode { pc: 0, byte: 255 },
+            })
+        );
+    }
+}
