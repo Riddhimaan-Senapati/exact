@@ -1103,3 +1103,48 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn root_keys_follow_the_reader_across_scopes_and_refusals() {
+    let source = concat!(
+        "component App:\n  state enabled = true\n",
+        "  derive hidden = !enabled\n",
+        "  action toggle:\n    enabled = !enabled\n",
+        "  view:\n    text (hidden ? \"hide\" : \"show\")\n",
+    );
+    let compiled = contract::compile(source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.derive_cache.set(true);
+    plan.facts.cache_journal.set(true);
+    plan.facts.binding_graph.set(true);
+    plan.facts.binding_instances.set(true).unwrap();
+    define(&plan, 0).unwrap();
+    let script = format!(
+        r#"{}{}{}{}
+let s0=true;
+const a=routeSeen;
+if(d0('') || !a.entries.has('d|0|'))throw Error('missing root');
+const key=d0.root;
+if(!key)throw Error('no shared key');
+scopeRetire(null,a);
+routeSeen=scopeNew();
+s0=false;
+cacheUndo=[];
+if(!d0('') || d0.root!==key)throw Error('stale input');
+cacheRefuse();
+if(deriveCache.get('0|').value)throw Error('refused value');
+const b=routeSeen=scopeNew();
+if(!d0('') || !b.entries.has('d|0|'))throw Error('lost reader');
+scopeRetire(a,b);
+if(deriveCache.size!==1)throw Error('early retirement');
+scopeRetire(b,null);
+if(deriveCache.size)throw Error('late retirement');
+"#,
+        prelude(&plan),
+        crate::bindings::field_runtime(&plan, true),
+        crate::bindings::scope_runtime(&plan, "", None),
+        for_page(&plan, true, true, false)
+    );
+    crate::tests::run_js(&script);
+}

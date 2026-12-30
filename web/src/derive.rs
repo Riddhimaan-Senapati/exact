@@ -49,18 +49,28 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, false)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    let keys = scoped && !root_only && plan.facts.root_reader_keys.get();
+    cache_runtime(scoped, journal, root_only, group_lists(plan), keys)
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn reader_keys(plan: &Plan) -> bool {
+    plan.facts.release_single_session
+        && !plan.facts.tx_split
+        && !plan.facts.test_hooks
+        && crate::bindings::scoped(plan)
+}
+
+fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool, keys: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
             ("groups", groups),
+            ("flags", groups || keys),
+            ("keys", keys),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
@@ -726,7 +736,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
-            let nested = if mapped_groups(plan, d) { ",1" } else { "" };
+            let groups = mapped_groups(plan, d);
+            // A single-session reader can hold its root keys without retaining an owner or value.
+            let nested = if d.owner.is_none() && reader_keys(plan) {
+                plan.facts.root_reader_keys.set(true);
+                format!(",{},d{id}", u8::from(groups))
+            } else {
+                optional(groups, || ",1".into())
+            };
             // Without the counter, neither this derive nor one it reads takes a list step.
             let close = if crate::expr::Helper::ListSteps.needed(plan) {
                 definition.push_str(&format!("return $derive('{id}|'+k,{},$run=>", d.unsettled));

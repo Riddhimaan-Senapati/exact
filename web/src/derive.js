@@ -11,4 +11,6 @@ const deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal
   }
   return same?a:out??b;
 }
-/*}else{*//*}groups*/function derived(id,key,inputs,compute/*groups{*/,groups/*}else{*//*}groups*/){const identity=/*root{*/id/*}else{*/id+'|'+key/*}root*//*scoped{*/;scopeUse('d',identity);const /*}else{*/,/*}scoped*/old=deriveCache.get(identity);if(old&&cacheEqual(old.inputs,inputs))return old.inputs=inputs,old.value;const next=compute(),value=/*groups{*/groups&&old?shareFields(old.value,next,true):/*}else{*//*}groups*/old&&cacheEqual(old.value,next)?old.value:next;deriveCache.set(identity,{inputs,value});return value;}
+/*}else{*//*}groups*/function derived(id,key,inputs,compute/*flags{*/,groups/*}else{*//*}flags*//*keys{*/,reader/*}else{*//*}keys*/){/*keys{*/
+const root=reader&&key===''?(reader.root??={key:id+'|',tag:'d|'+id+'|'}):null;
+/*}else{*//*}keys*/const identity=/*keys{*/root?root.key:/*}else{*//*}keys*//*root{*/id/*}else{*/id+'|'+key/*}root*//*scoped{*/;/*keys{*/if(root)(routeSeen.entries??=new Set()).add(root.tag);else /*}else{*//*}keys*/scopeUse('d',identity);const /*}else{*/,/*}scoped*/old=deriveCache.get(identity);if(old&&cacheEqual(old.inputs,inputs))return old.inputs=inputs,old.value;const next=compute(),value=/*groups{*/groups&&old?shareFields(old.value,next,true):/*}else{*//*}groups*/old&&cacheEqual(old.value,next)?old.value:next;deriveCache.set(identity,{inputs,value});return value;}
