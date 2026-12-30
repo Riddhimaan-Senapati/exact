@@ -460,10 +460,31 @@ impl ValueBinding {
             return self.js;
         };
         let id = format!("\"binding:{}\"", runtime_id(plan, id));
+        let mut deps = if inputs.separate_frame {
+            format!("[{}]", inputs.values.join(","))
+        } else {
+            crate::shapes::inputs(plan, scope, inputs.values)
+        };
+        // Keep unique lists inline. Repeated sites can share code, but each
+        // call must read the current inputs under its own key and frame.
+        if deps.len() >= 96
+            && scope.flat
+            && scope.uses_route_frames(plan)
+            && !scope.root_text
+            && !scope.fixed_fields
+            && scope.visit.is_none()
+            && !census.development
+            && !census.split_regions
+            && !census.region_template
+            && !plan.facts.test_hooks
+            && !census.view_functions.input_lists.insert(deps.clone())
+        {
+            let read = census.view_functions.read(plan, scope, &deps);
+            deps = format!("{read}(items,k)");
+        }
         // The inputs already include any forwarded values. Only a miss can
         // need the enclosing rows, and only if the callback refers to them.
         if inputs.separate_frame {
-            let deps = inputs.values.join(",");
             let (params, frame) = if self.js.contains("items") {
                 ("items,k", ",items")
             } else {
@@ -472,9 +493,9 @@ impl ValueBinding {
             let compute = census
                 .view_functions
                 .declare(params, &format!("return {}", self.js));
-            return format!("kept({id},k,[{deps}],{compute}{frame})");
+            return format!("kept({id},k,{deps},{compute}{frame})");
         }
-        keep(plan, scope, &id, inputs.values, &self.js, census)
+        keep_with_inputs(plan, scope, &id, &deps, &self.js, census)
     }
 }
 

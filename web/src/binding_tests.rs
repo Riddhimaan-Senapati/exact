@@ -1415,3 +1415,36 @@ fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
         );
     }
 }
+
+#[test]
+fn wide_bindings_read_each_frame_with_the_current_key() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Count\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let mut census = crate::census::Census::default();
+    let mut emit = |id| {
+        ValueBinding {
+            js: "items[0]".into(),
+            cache: Some((
+                BindingsId(id),
+                crate::derive::BindingInputs {
+                    values: (0..24).map(|i| format!("read(k,items[{i}])")).collect(),
+                    separate_frame: true,
+                },
+            )),
+        }
+        .emit(&plan, &scope, &mut census)
+    };
+    let rows = [emit(0), emit(1), emit(2)].join(",");
+    let methods = census.view_functions.take();
+    let script = format!("{methods}
+        let calls=0;
+        const read=(k,v)=>[k,v,++calls],kept=(id,k,deps,compute,frame)=>[deps,compute(frame,k)];
+        function load(k,items){{return [{rows}]}}
+        const [[a,x],[b,y]]=load('a',[5]),[[c,z]]=load('b',[6]);
+        if(a===b||x!==5||y!==5||z!==6||a[0].join()!=='a,5,1'||c[0].join()!=='b,6,73')throw Error('stale input');");
+    assert_eq!(script.matches("read(k,items[0])").count(), 2);
+    crate::tests::run_js(&script);
+}
