@@ -25,21 +25,14 @@ fn uikit_panel_has(plan: &Plan, placed: impl Fn(&BindingsRow) -> bool) -> bool {
 }
 
 pub fn popover_range(plan: &Plan) -> bool {
-    crate::code::any_instruction(plan, |ins| {
-        ins.op == Opcode::Command
-            && ins.args[1] == 4
-            && plan.str(StrId(ins.args[0] as u32)) == "showPopover"
+    crate::queries::command_ids(plan, |name, count| {
+        count == 4 && plan.str(name) == "showPopover"
     })
 }
 
 pub fn popover_rect(plan: &Plan) -> bool {
-    crate::code::any_instruction(plan, |ins| {
-        ins.op == Opcode::Command
-            && matches!(ins.args[1], 3 | 4)
-            && matches!(
-                plan.str(StrId(ins.args[0] as u32)),
-                "showPopover" | "togglePopover"
-            )
+    crate::queries::command_ids(plan, |name, count| {
+        matches!(count, 3 | 4) && matches!(plan.str(name), "showPopover" | "togglePopover")
     })
 }
 
@@ -145,9 +138,15 @@ fn collect_commands<'a, T>(
         return Some(commands);
     }
     for row in plan.actions.iter() {
+        let body = plan.code_at(row.body);
+        if !crate::queries::body_command(&body, |name, count| {
+            (!ranges_only || count == 4) && candidate(plan.str(name))
+        })? {
+            continue;
+        }
         let mut joins = alloc::collections::BTreeSet::new();
         let mut args = [None; 2];
-        for ins in exact_plan::bytecode::instructions_of(plan.code_at(row.body)) {
+        for ins in exact_plan::bytecode::instructions_of(body) {
             let ins = ins.ok()?;
             if joins.remove(&ins.pc) {
                 args = [None; 2];

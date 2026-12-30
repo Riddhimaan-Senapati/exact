@@ -6,9 +6,36 @@ use exact_schema::{NodeType, PropId, StyleId};
 
 /// Inspect the command name and argument count, including compiled action bodies.
 pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool {
-    any_instruction(plan, |ins| {
-        ins.op == Opcode::Command && pred(plan.str(StrId(ins.args[0] as u32)), ins.args[1])
-    })
+    command_ids(plan, |id, n| pred(plan.str(id), n))
+}
+
+pub(super) fn command_ids(plan: &Plan, mut pred: impl FnMut(StrId, u64) -> bool) -> bool {
+    let mut hit = false;
+    plan.each_code(&mut |body| {
+        if !hit {
+            hit = body_command(&plan.code_at(body), &mut pred).expect("validated instruction");
+        }
+    });
+    hit
+}
+
+// An operand may contain a command byte. Follow instruction boundaries,
+// but read the arguments only at a command.
+pub(super) fn body_command(
+    mut body: &[u8],
+    mut pred: impl FnMut(StrId, u64) -> bool,
+) -> Option<bool> {
+    while let Some(&byte) = body.first() {
+        let op = Opcode::from_wire(byte)?;
+        if op == Opcode::Command {
+            let (_, args) = Opcode::read_raw(&mut exact_plan::bytes::Reader::new(body))?;
+            if pred(StrId(args[0] as u32), args[1]) {
+                return Some(true);
+            }
+        }
+        body = body.get(op.instruction_len()..)?;
+    }
+    Some(false)
 }
 
 /// Whether the plan calls the named command with any number of arguments.

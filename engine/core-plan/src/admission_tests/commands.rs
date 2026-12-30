@@ -1,4 +1,5 @@
 use super::*;
+use exact_plan::Opcode;
 
 #[test]
 fn commands_and_shortcuts_are_found_in_small_and_large_pools() {
@@ -83,4 +84,32 @@ component App:
         links.property_mask &= !HOST_COMMANDS;
         assert!(!accepts(links));
     }
+}
+
+#[test]
+fn the_command_scan_skips_operands_and_keeps_order() {
+    let name = exact_plan::StrId(42);
+    let mut asm = Asm::default();
+    asm.command(name, 1).command(name, 2);
+    let commands = asm.finish();
+    for op in Opcode::ALL {
+        if op == Opcode::Command {
+            continue;
+        }
+        let mut prefix = [Opcode::Command as u8; 25];
+        prefix[0] = op as u8;
+        let mut reader = exact_plan::bytes::Reader::new(&prefix);
+        Opcode::read_raw(&mut reader).unwrap();
+        let body = [&prefix[..reader.position()], &commands].concat();
+        let mut seen = Vec::new();
+        let hit = crate::queries::body_command(&body, |word, n| {
+            seen.push(n);
+            word == name && n == 2
+        });
+        assert_eq!((hit, seen), (Some(true), vec![1, 2]), "{op:?}");
+    }
+    assert_eq!(
+        crate::queries::body_command(&commands[..2], |_, _| true),
+        None
+    );
 }
