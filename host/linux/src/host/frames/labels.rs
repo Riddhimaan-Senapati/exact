@@ -5,8 +5,8 @@ use crate::paint::{Label, Native, Quad, Run, View};
 use crate::shaped::{ellipsize, fit, from_meta, language, Caption, Measurer};
 use exact_core_engine::TerminalNodeMeta;
 use exact_scene::{Text, TextStyle};
-use pango::prelude::FontMapExt;
-use pangocairo::{cairo, pango};
+use pangocairo::{cairo, pango, pango::prelude::FontMapExt};
+use std::collections::HashMap;
 
 #[derive(PartialEq)]
 struct Shape {
@@ -20,6 +20,7 @@ struct Shape {
 }
 
 struct Saved {
+    text: Box<str>,
     shape: Shape,
     caption: Caption,
 }
@@ -27,10 +28,12 @@ struct Saved {
 /// The labels of one session, in the font context that measured them.
 pub(super) struct Labels {
     measure: Measurer,
-    saved: [Option<Box<Saved>>; 128],
     pub grid: Grid,
     /// Why a label could not be drawn.
     pub failure: Option<String>,
+    saved: [Option<Box<Saved>>; 128],
+    stamp: (u64, u32, u32, u32),
+    bounds: HashMap<u32, (u32, i32, Rect)>,
 }
 
 /// The one text among a button's children, which has the button's font.
@@ -48,9 +51,11 @@ impl Labels {
         pangocairo::functions::context_set_font_options(&measure.context, Some(&options));
         Ok(Self {
             measure,
-            saved: std::array::from_fn(|_| None),
             grid,
             failure: None,
+            saved: std::array::from_fn(|_| None),
+            stamp: Default::default(),
+            bounds: HashMap::new(),
         })
     }
 
@@ -112,25 +117,12 @@ impl Labels {
         Caption::lay(layout, (align, &face), width, [0.; 4], room, 0.)
     }
 
-    // Positions, clips and ink belong to this draw. Only the lines of a
-    // short, plain label can stand when it moves or changes colour.
-    fn shape(&self, view: &View<'_>, label: &Label<'_>) -> Option<Shape> {
-        if label.button
-            || label.id != label.face
-            || !label.runs.is_empty()
-            || label.text.len() > 128
-            || label.field(view)
-        {
-            return None;
-        }
-        let context = &self.measure.context;
+    // A short plain label can move or change colour while its lines still fit.
+    fn shape(&self, view: &View<'_>, label: &Label<'_>) -> Shape {
         let plain = TerminalNodeMeta::plain();
         let meta = view.companion.node(label.id).unwrap_or(&plain);
-        Some(Shape {
-            fonts: (
-                context.serial(),
-                context.font_map().map_or(0, |map| map.serial()),
-            ),
+        Shape {
+            fonts: (self.stamp.2, self.stamp.3),
             run: from_meta(meta, u32::MAX, None, language(view.snapshot, label.id)),
             width: label.width,
             height: label.rect.h,
@@ -140,7 +132,7 @@ impl Labels {
                 .map_or(0, |(row, _)| row.alignment),
             whitespace: meta.white_space,
             overflow: meta.text_overflow,
-        })
+        }
     }
 
     fn draw(
@@ -149,22 +141,60 @@ impl Labels {
         frame: &mut Frame,
         label: &Label<'_>,
     ) -> Result<(), cairo::Error> {
-        let fresh;
-        let caption = if let Some(shape) = self.shape(view, label) {
-            // A node selects a slot. Reusing the node alone says nothing about its text.
-            let i = label.id as usize % self.saved.len();
-            if self.saved[i].as_ref().is_none_or(|old| {
-                old.shape != shape || old.caption.layout.text().as_str() != label.text
-            }) {
-                self.saved[i] = Some(Box::new(Saved {
-                    shape,
-                    caption: self.caption(view, label),
-                }));
+        // Glyphs may reach outside the label's box, but never outside its clip.
+        let clip = self.grid.clip(label.clip);
+        let visible = clip.rect.intersect(frame.bounds());
+        if visible.is_empty() || label.ink & 255 == 0 && label.runs.is_empty() {
+            return Ok(());
+        }
+        let area = |ink: Rect| {
+            // Antialiasing can reach one pixel beyond the ink.
+            let around = Rect::new(
+                label.rect.x + ink.x - 1,
+                label.rect.y + ink.y - 1,
+                ink.w + 2,
+                ink.h + 2,
+            );
+            self.grid.rect(around).intersect(visible)
+        };
+        // A scroll can move a label without changing its scene. The bounds
+        // table alone can tell us that a row is still outside the clip.
+        let plain = !label.button
+            && label.runs.is_empty()
+            && label.id == label.face
+            && view
+                .snapshot
+                .row::<Text>(label.id)
+                .is_some_and(|(_, text)| text == label.text);
+        if plain {
+            let scene = &view.snapshot.header;
+            let context = &self.measure.context;
+            let stamp = (
+                scene.revision,
+                scene.generation,
+                context.serial(),
+                context.font_map().map_or(0, |map| map.serial()),
+            );
+            if stamp != self.stamp {
+                self.stamp = stamp;
+                self.bounds.clear();
             }
-            &self.saved[i].as_ref().unwrap().caption
-        } else {
-            fresh = self.caption(view, label);
-            &fresh
+            if let Some(&(width, height, ink)) = self.bounds.get(&label.id) {
+                if width == label.width && height == label.rect.h && area(ink).is_empty() {
+                    return Ok(());
+                }
+            }
+        }
+        // A node selects a slot. Reuse across revisions also needs the same
+        // text, typography, space and font context.
+        let slot = label.id as usize % self.saved.len();
+        let shape = (plain && label.text.len() <= 128).then(|| self.shape(view, label));
+        let mut fresh = None;
+        let caption = match self.saved[slot].as_deref() {
+            Some(old) if Some(&old.shape) == shape.as_ref() && old.text.as_ref() == label.text => {
+                &old.caption
+            }
+            _ => fresh.insert(self.caption(view, label)),
         };
         let mut ink = caption.ink;
         if label.runs.iter().any(|run| !run.backgrounds.is_empty()) {
@@ -177,20 +207,12 @@ impl Labels {
             );
             ink = ink.span(line);
         }
-        // Antialiasing can reach one pixel beyond the ink.
-        let around = Rect::new(
-            label.rect.x + ink.x - 1,
-            label.rect.y + ink.y - 1,
-            ink.w + 2,
-            ink.h + 2,
-        );
-        let clip = self.grid.clip(label.clip);
-        let area = self
-            .grid
-            .rect(around)
-            .intersect(clip.rect)
-            .intersect(frame.bounds());
-        if area.is_empty() || label.ink & 255 == 0 && label.runs.is_empty() {
+        let area = area(ink);
+        if area.is_empty() {
+            if plain {
+                self.bounds
+                    .insert(label.id, (label.width, label.rect.h, ink));
+            }
             return Ok(());
         }
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, area.w, area.h)?;
@@ -209,6 +231,14 @@ impl Labels {
         let data = surface.data().map_err(|_| cairo::Error::SurfaceFinished)?;
         // An ARGB32 row has no padding, and its words are the frame's.
         frame.over(area, bytemuck::cast_slice(&data), clip);
+        // Offscreen rows must not evict the lines still on display.
+        if let (Some(shape), Some(caption)) = (shape, fresh) {
+            self.saved[slot] = Some(Box::new(Saved {
+                text: label.text.into(),
+                shape,
+                caption,
+            }));
+        }
         Ok(())
     }
 }
