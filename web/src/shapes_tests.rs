@@ -564,3 +564,28 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn list_snapshots_recheck_the_full_range_before_reuse() {
+    let compiled = exact_plan::Plan::default();
+    let plan = Plan::new(&compiled);
+    let mut functions = ViewFunctions::default();
+    let mut deps: Vec<_> = (0..128).map(|i| format!("$bv[{i}]")).collect();
+    deps.sort();
+    deps.push("items".into());
+    let read = encode_inputs(&plan, &Default::default(), deps, Some(&mut functions));
+    let runtime = crate::bindings::scope_runtime(&plan, "", Some(129));
+    crate::tests::run_js(&format!(
+        r#"{runtime}{}
+        const items=[3], read=()=>{read}, [a,frame]=read();
+        if(a.length!==128 || frame!==items || read()[0]!==a) throw Error('reuse');
+        $bv[128]++;
+        if(read()[0]!==a) throw Error('unrelated slot');
+        const saved=$bv.slice();
+        $bv[127]++;
+        if(a[127]!==0 || read()[0][127]!==1) throw Error('last slot');
+        $bv=saved;
+        if(read()[0][127]!==0) throw Error('rollback');"#,
+        functions.bodies.join("")
+    ));
+}

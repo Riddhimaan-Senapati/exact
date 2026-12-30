@@ -276,7 +276,22 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
     }
 }
 
-pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<String>) -> String {
+pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, deps: Vec<String>) -> String {
+    encode_inputs(plan, scope, deps, None)
+}
+
+// Wide lists can compare a whole run as one input. Bound the number of
+// snapshots per session. Colliding ranges still check every counter.
+const SNAPSHOT: &str = "const ranges=$bv.r??=[],k=s%61,a=ranges[k];\
+    if(a?.length===e-s){let i=0;while(i<a.length&&a[i]===$bv[s+i])i++;if(i===a.length)return a;}\
+    return ranges[k]=$bv.slice(s,e)";
+
+pub(crate) fn encode_inputs(
+    plan: &Plan,
+    scope: &crate::expr::Scope,
+    mut deps: Vec<String>,
+    mut lists: Option<&mut ViewFunctions>,
+) -> String {
     if scope.flat {
         deps.extend(environment(plan, scope));
     }
@@ -287,6 +302,12 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
     // the lexical frame while replacing consecutive indices with a snapshot.
     fn index(dep: &str) -> Option<usize> {
         dep.strip_prefix("$bv[")?.strip_suffix(']')?.parse().ok()
+    }
+    if lists.is_some() {
+        // Slot names sort as strings. Put only the leading counters in
+        // numeric order, leaving the reads and lexical frame after them.
+        let n = deps.iter().take_while(|dep| index(dep).is_some()).count();
+        deps[..n].sort_unstable_by_key(|dep| index(dep));
     }
     use std::fmt::Write;
     let mut inputs = String::from("[");
@@ -305,7 +326,12 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
                 return format!("$bv.slice({start},{end})");
             }
             inputs.push_if(inputs.len() > 1, ",");
-            let _ = write!(inputs, "...$bv.slice({start},{end})");
+            if let Some(functions) = lists.as_deref_mut().filter(|_| run.len() >= 16) {
+                let snapshot = functions.declare("s,e", SNAPSHOT);
+                let _ = write!(inputs, "{snapshot}({start},{end})");
+            } else {
+                let _ = write!(inputs, "...$bv.slice({start},{end})");
+            }
         }
     }
     inputs + "]"
