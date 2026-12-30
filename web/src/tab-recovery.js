@@ -23,11 +23,12 @@ const widgets='button,a[href],summary,input[type=checkbox],[data-exact-press]:no
 const inside=(n,p)=>[...n.querySelectorAll(widgets)].filter(w=>w.closest('[popover],dialog,'+groups)===p);
 /*}else{*//*}widgets*/
 /*grid{*//*grid-keys*//*}else{*//*}grid*/
+const excludeNested=':not('+groups+',:scope :is('+groups+/*dialogs{*/',dialog:modal'+/*}else{*//*}dialogs*/') *)';
 function members(p){
     /*widgets{*/if(supplied(p))return inside(p,p);/*}else{*//*}widgets*/
     const {selector,direct}=rules[p.role];
-    return [...p.querySelectorAll('button,a[href]')].filter(n=>
-        (direct?n.parentNode:group(n))===p&&n.matches(selector));
+    return [...p.querySelectorAll((direct?':scope>':'')+':is(button,a[href]):is('+selector+')'+
+        (direct?'':excludeNested))];
 }
 const eligible=n=>!n.closest(':disabled:not(fieldset),[inert],[aria-disabled=true],dialog:not([open])')&&
     n.checkVisibility({visibilityProperty:1})&&[...n.getClientRects()].some(r=>r.width*r.height);

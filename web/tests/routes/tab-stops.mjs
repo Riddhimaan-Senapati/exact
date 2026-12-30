@@ -130,12 +130,20 @@ const recovery = {
   async 'late list uses its previous order and leaves other groups alone'(p) {
     const buttons=['a','b','c','d'].map(id=>
       `<button role="tab" data-testid="${id}" data-exact-ref-aria-controls="panel-${id}">${id}</button>`);
-    const list=`<div role="tablist">${buttons.join('')}</div>`;
+    const nested='<div role="tablist"><button role="tab" data-testid="inner-probe">Inside</button></div>';
+    const list=`<div role="tablist">${buttons.join('')}${nested}</div>`;
     await p.evaluate(`document.body.insertAdjacentHTML('beforeend',${JSON.stringify(list)})`);
     await focus(p,'b');
-    await p.evaluate(`${node('b')}.replaceWith(${node('b')}.cloneNode(true))`);
+    await p.evaluate(`self.probes=0;
+      ${node('inner-probe')}.closest=function(selector){
+        probes++;
+        return Element.prototype.closest.call(this,selector);
+      };
+      ${node('b')}.replaceWith(${node('b')}.cloneNode(true))`);
     assert.equal(await active(p),'b');
     assert.equal(await index(p,'b'),'0');
+    await keyFrom(p,'a','ArrowLeft','d');
+    await focus(p,'b');
     await p.evaluate(`${node('a')}.remove();${node('b')}.remove();${node('c')}.ariaDisabled='true'`);
     assert.equal(await active(p),'d');
     assert.equal(await p.evaluate(`${node('d')}.tabIndex`),0);
@@ -143,6 +151,7 @@ const recovery = {
     await p.evaluate(`${node('c')}.ariaDisabled='false';${node('d')}.remove()`);
     assert.equal(await active(p),'after');
     assert.equal(await p.evaluate(`${node('c')}.tabIndex`),0);
+    assert.equal(await p.evaluate('probes'),0,'outer updates skip the nested list');
   },
   async 'explicit focus wins and an empty group can refill'(p) {
     await focus(p,'two');
