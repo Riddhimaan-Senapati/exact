@@ -457,3 +457,30 @@ if(!Object.is(family.value[1],-0))throw Error('changed answer');
 "#;
     crate::tests::run_js(&format!("{gates}{check}"));
 }
+
+#[test]
+fn app_lists_read_properties_directly_in_type_order() {
+    let source = r#"type Info = { pin: bool = true }
+type Item = { label: string, info: Info }
+component App:
+  resource items = load() as shape Item[] else empty()
+  view:
+    text (items.length).toString()
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let decoder = super::decode_app(&plan, plan.resources[0].ty, "items", Some("1")).unwrap();
+    assert!(decoder.contains(r#"v["label"]"#), "{decoder}");
+    crate::tests::run_js(&format!(
+        r#"{}{}
+        const read=v=>{decoder}, rows=[{{label:'A',info:{{}}}},{{label:'B',info:{{pin:false}}}}];
+        const got=JSON.stringify(read(rows));
+        if(got!=='[["A",[true]],["B",[false]]]')throw Error(got);
+        const fault=Error('label');
+        let seen,late=false;
+        try{{read([{{get label(){{throw fault}},get info(){{late=true}}}}])}}catch(e){{seen=e}}
+        if(seen!==fault||late)throw Error('getter order');"#,
+        super::helpers(&plan),
+        super::APP_FIELDS,
+    ));
+}

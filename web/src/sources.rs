@@ -131,10 +131,10 @@ pub(crate) fn decode_app(
     }
     decode_reply(plan, ty, "v", Some(path), false, app)
 }
-/// `$fields` reads the records of app.ts as a native app does, in the order of their type. Only a
+/// Read the fields of app.ts in type order, as a native app does. Only a
 /// field with a default must be the record's own. JSON has no other fields: a name that every
 /// object inherits, such as `constructor`, is missing from it.
-pub(crate) const APP_FIELDS: &str = "function $fields(value,names,app,reads,kinds,scalar){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));return names.map((n,i)=>{const decode=reads[i],kind=kinds[i],v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');try{return typeof decode==='string'?scalar(v,decode):decode(v)}catch(error){throw Error('field `'+n+'`: '+error.message)}})}";
+pub(crate) const APP_FIELDS: &str = "function $fields(value){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));}function $own(value,n,app,kind){const v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');return v}function $field(n,v,read,t){try{return read(v,t)}catch(error){throw Error('field `'+n+'`: '+error.message)}}";
 
 /// The test for a resource that app.ts answers. A package operation answers with JSON.
 pub(crate) fn app_reply(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<&'static str> {
@@ -180,11 +180,13 @@ fn decode_reply(
         strict: bool,
         page: bool,
         app: Option<&str>,
+        readers: &mut std::collections::BTreeMap<String, usize>,
     ) -> Checked<String> {
         reject_if(depth > 64, "a shape nests deeper than 64")?;
         let row = plan.type_(ty);
-        let child =
-            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, page, app);
+        let mut child = |ty, v: &str, path: Option<&str>| {
+            at(plan, ty, v, path, depth + 1, strict, page, app, readers)
+        };
         let decoded = match form(row.kind) {
             Form::Scalar("string") if !row.fields.is_empty() => {
                 let words = crate::resource::comma(
@@ -247,11 +249,6 @@ fn decode_reply(
                     app.is_none() && row.fields.iter().any(|id| plan.default_for(id).is_some());
                 let value = if has_defaults { "v" } else { input };
                 let mut defaults = String::new();
-                // Keep app record metadata in columns. A scalar needs just its type name,
-                // so a list can read each row without making a closure per scalar field.
-                let mut names = Vec::new();
-                let mut kinds = Vec::new();
-                let mut scalar = "";
                 let fields = row
                     .fields
                     .iter()
@@ -268,20 +265,30 @@ fn decode_reply(
                         } else {
                             "v".into()
                         };
-                        Ok(if app.is_some() {
+                        Ok(if let Some(app) = app {
                             let ty = plan.type_(f.ty);
-                            let optional = ty.kind == TypeKind::Option;
-                            let kind = if default.is_some() { 2 } else { optional as u8 };
-                            names.push(name);
-                            kinds.push(kind.to_string());
-                            let plain = !page && ty.fields.is_empty() && default.is_none();
-                            match form(ty.kind) {
-                                Form::Scalar(t) if plain => {
-                                    scalar = if strict { ",$scalar" } else { ",scalar" };
-                                    quote(t)
+                            // Read each property before entering its decoder. A throwing
+                            // getter stops the list there and keeps its original error.
+                            let field = if app == "1" && default.is_none() {
+                                format!("{value}[{name}]")
+                            } else {
+                                let kind = if default.is_some() {
+                                    2
+                                } else {
+                                    (ty.kind == TypeKind::Option) as u8
+                                };
+                                format!("$own({value},{name},{app},{kind})")
+                            };
+                            let read = match form(ty.kind) {
+                                Form::Scalar(t)
+                                    if !page && ty.fields.is_empty() && default.is_none() =>
+                                {
+                                    let scalar = if strict { "$scalar" } else { "scalar" };
+                                    format!("{scalar},'{t}'")
                                 }
                                 _ => format!("{param}=>{decode}"),
-                            }
+                            };
+                            format!("$field({name},{field},{read})")
                         } else if strict {
                             let optional = plan.type_(f.ty).kind == TypeKind::Option;
                             format!("[{name},{param}=>{decode},{optional}]")
@@ -293,12 +300,15 @@ fn decode_reply(
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
-                let record = if let Some(app) = app {
-                    let names = names.join(",");
-                    let kinds = kinds.join(",");
-                    let record =
-                        format!("$fields({value},[{names}],{app},[{fields}],[{kinds}]{scalar})");
-                    if page {
+                let record = if app.is_some() {
+                    let record = format!("($fields({value}),[{fields}])");
+                    if depth > 0 && !page {
+                        // Two uses of a type can have different list limits or error paths.
+                        // Share only identical readers within this reply.
+                        let next = readers.len();
+                        let slot = readers.entry(record).or_insert(next);
+                        format!("$r{slot}({value})")
+                    } else if page {
                         format!("(charge({}),{record})", row.fields.len)
                     } else {
                         record
@@ -333,7 +343,8 @@ fn decode_reply(
             decoded
         })
     }
-    at(
+    let mut readers = std::collections::BTreeMap::new();
+    let body = at(
         plan,
         ty,
         value,
@@ -342,7 +353,16 @@ fn decode_reply(
         extended(plan),
         page,
         app,
-    )
+        &mut readers,
+    )?;
+    if readers.is_empty() {
+        return Ok(body);
+    }
+    let definitions = readers
+        .into_iter()
+        .map(|(record, slot)| format!("const $r{slot}=v=>{record};"))
+        .collect::<String>();
+    Ok(format!("(()=>{{{definitions}return {body}}})()"))
 }
 pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> String {
     let pointer = plan.str(pointer);
