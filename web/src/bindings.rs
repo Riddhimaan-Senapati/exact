@@ -528,13 +528,14 @@ pub(crate) fn subtree_inputs(
 enum Version<'a> {
     Full,
     Text,
+    Visit,
     Membership(&'a [String]),
     Resource,
 }
 
 impl Version<'_> {
     fn is_view(self) -> bool {
-        matches!(self, Self::Full | Self::Text)
+        matches!(self, Self::Full | Self::Text | Self::Visit)
     }
 }
 
@@ -639,6 +640,7 @@ fn version_inputs(
     let mut choices = Vec::new();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
+    let mut records = BTreeMap::<u32, (String, BTreeSet<Option<u64>>)>::new();
     let mut seen = BTreeSet::new();
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
@@ -665,7 +667,15 @@ fn version_inputs(
                     record_count(crate::derive::call(plan, id, scope)?, presence);
                     continue;
                 }
+                // A whole read anywhere in the subtree needs the entire record.
+                let field = ops
+                    .peek()
+                    .filter(|i| !callback && i.op == Opcode::Field)
+                    .map(|i| i.args[0]);
                 if !derives.insert(id) {
+                    if let Some((_, fields)) = records.get_mut(&id) {
+                        fields.insert(field);
+                    }
                     continue;
                 }
                 let body = plan.derives[id as usize].body;
@@ -680,7 +690,12 @@ fn version_inputs(
                         pending.push(body);
                     }
                 } else if kind != Version::Resource || effects.resource {
-                    values.insert(crate::derive::call(plan, id, scope)?);
+                    let input = crate::derive::call(plan, id, scope)?;
+                    if kind == Version::Full && field.is_some() {
+                        records.insert(id, (input, BTreeSet::from([field])));
+                    } else {
+                        values.insert(input);
+                    }
                 }
                 continue;
             }
@@ -760,6 +775,23 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    // A single checked read supplies the two or three fields the view observes.
+    for (id, (input, fields)) in records {
+        let ty = plan.derives[id as usize].ty;
+        if !fields.contains(&None)
+            && matches!(fields.len(), 2 | 3)
+            && fields.len() < plan.type_(ty).fields.len as usize
+        {
+            let reads = fields
+                .into_iter()
+                .flatten()
+                .map(|i| format!("v[{i}]"))
+                .collect::<Vec<_>>();
+            values.insert(format!("(v=>[{}])({input})", reads.join(",")));
+        } else {
+            values.insert(input);
+        }
+    }
     for (index, fields) in slots {
         let slot = format!("s{index}");
         if let Some(fields) = fields {
@@ -772,7 +804,7 @@ fn version_inputs(
                     .enclosing_kept
                     .as_deref()
                     .is_some_and(|parent| narrow.clone().all(|field| parent.contains(&field))),
-                Version::Full | Version::Resource => true,
+                Version::Full | Version::Resource | Version::Visit => true,
             };
             if project {
                 values.extend(narrow);
@@ -863,7 +895,13 @@ fn visit_inputs(
     };
     let item = scope.item(plan, depth).ok_or("Missing visit scope")?;
     let resources = version_inputs(plan, all.clone(), scope, Version::Resource, false)?.values;
-    let mut deps = version_inputs(plan, all, scope, version, false)?;
+    // The guards below match resource inputs by their whole derive calls.
+    let guarded = if version == Version::Full {
+        Version::Visit
+    } else {
+        version
+    };
+    let mut deps = version_inputs(plan, all, scope, guarded, false)?;
     if resources.is_empty() {
         return Ok(deps);
     }
