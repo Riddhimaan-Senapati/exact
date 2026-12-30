@@ -25,6 +25,8 @@ function mountedDialog([command,id/*copies{*/,copy/*}else{*//*}copies*/],key){
 
 // Public IDs address unique mounts. Keep the row ID for when a second copy appears.
 const scopedIds=new WeakMap();
+// A public id write can synchronously mount another reference through a custom element.
+let refNodes;
 function mountedIds(){
   const root=r.getRootNode();
   for(const [/*form{*/name/*}else{*/id/*}form*/,{nodes}] of focusTargets){
@@ -32,11 +34,12 @@ function mountedIds(){
     const target=live.size===1?live.values().next().value:null;
     for(const node of nodes){
       const scoped=scopedIds.get(node);
-      if(scoped&&node!==target){node.id=scoped;scopedIds.delete(node);}
+      if(scoped&&node!==target){refNodes=null;node.id=scoped;scopedIds.delete(node);}
     }/*form{*/
     const id=target?.form?name.replace(/^(?:FIELD_NAMES)$/,'$&@field'):name;/*}else{*//*}form*/
     if(target&&focusRows.get(target)?.[0]&&target.id!==id&&!root.getElementById(id)){
       scopedIds.set(target,target.id);
+      refNodes=null;
       target.id=id;
     }
   }
@@ -59,7 +62,12 @@ function mountedReferences(records){
     if(!visible.has(nodes))visible.set(nodes,liveTargets(nodes));
     return visible.get(nodes);
   }
-  /*}else{*//*}covered*/for(const node of r.querySelectorAll(refSelector)){
+  /*}else{*//*}covered*/
+  // Resolve the same readers again when only target ids or pane visibility changed.
+  if(!records.length||records.some(record=>record.type==='childList'||refAttrs.includes(record.attributeName))){
+    refNodes=null;
+  }
+  for(const node of refNodes??=r.querySelectorAll(refSelector)){
     for(const [i,attr] of refAttrs.entries()){
       const raw=node.getAttribute(attr);
       if(raw===null)continue;
