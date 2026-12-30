@@ -126,7 +126,10 @@ pub(super) fn check_report(
                 let admission: Result<(), exact_linux_api::Refusals> = match host {
                     "linux" => linux::check_collection(&coll.map, coll.envelope, &coll.plan),
                     "macos" => exact_macos::admit::admit_collection(&coll).map_err(Into::into),
-                    "windows" => Err(windows::COLLECTION.into()),
+                    "windows" => {
+                        windows::check_collection(coll.map.compiled_app_root(), coll.plan.plan())
+                            .map_err(Into::into)
+                    }
                     "android" => exact_android_tool::app_code::check_android(
                         coll.map.compiled_app_root(),
                         coll.plan.plan(),
@@ -699,18 +702,6 @@ pub(super) fn check_report(
             }
         }
         if host == "windows" {
-            for (id, key) in exact_core_plan::native_tables::video_parts(&plan) {
-                let name = key.trim_start_matches("prop.");
-                let hint = format!(
-                    "Remove `{name}` or use a video on the web, iOS, macOS, Android or Linux."
-                );
-                refuse(
-                    format!("The `{host}` host cannot play part of a video. {hint}"),
-                    Some(key.into()),
-                    Some(hint),
-                    [AdmissionSite::Binding(id)].into(),
-                );
-            }
             for refusal in windows::check(
                 app_dir,
                 map,
@@ -922,7 +913,7 @@ pub(super) fn check_report(
             findings.extend(admit::missing_files(&ctx));
         }
         if request.verb == "check"
-            && matches!(host, "macos" | "ios" | "android")
+            && matches!(host, "macos" | "ios" | "android" | "linux" | "windows")
             && !findings.iter().any(is_error)
         {
             if let Err(message) = check_rust_app_code(app_dir, Some(&plan), Some(host), release) {

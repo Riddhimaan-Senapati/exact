@@ -1296,10 +1296,11 @@ component App:
 and Android keep it between 0.25 and 4. `currentTime` is a position in
 seconds. The player jumps there each time the value changes.
 
-On the web, in a standalone iOS or Mac app and on Android, a `video`
-reports `play`, `playing`, `pause`, `ended`, `error`, `timeupdate` and
-`durationchange`. They also fire when the viewer uses the playback
-controls:
+On the web, in a standalone iOS or Mac app, on Android and in a Linux
+app, a `video` reports `play`, `playing`, `pause`, `ended`, `error`,
+`timeupdate` and `durationchange`. They also fire when the viewer uses
+the playback controls, which [Linux does not
+draw](../docs/site/pages/platforms/linux.md#play-a-video):
 
 ```contract
 component App:
@@ -1403,8 +1404,8 @@ component App:
 ```
 
 `startTime` and `endTime` play one part of a video on the web, in a
-standalone iOS, Mac or Android app and in a Linux app. Windows refuses both
-settings.
+standalone iOS, Mac or Android app, and in a Linux or
+[Windows app](../docs/site/pages/platforms/windows.md#play-part-of-a-video).
 A character can keep all its moves in one file and go from one to the next.
 
 ```contract
@@ -1442,6 +1443,8 @@ without sending an error. Android and Linux play the whole file for an
 invalid range, including a start at or beyond the end of the file. A
 development build for Android logs a warning once per video. The native
 hosts treat a nonfinite time as an omitted bound.
+Windows clips the end to the length of the file and plays the whole file
+if the start is negative or the resulting part is empty.
 
 - While the video plays, a new part starts when the current one ends. A
   part that starts where the last one ended goes on without a cut.
@@ -1567,6 +1570,7 @@ four times a second while the sound plays, and once after a move and at a
 pause. `durationchange` gives the length. Both are in seconds. On the
 web, on Android and in standalone iOS and macOS apps, `fastSeek` moves
 an `audio` or a `video` each time it runs and leaves a paused one paused.
+On Linux, `fastSeek` does the same for a `video`.
 
 ```contract
 component App:
@@ -2138,7 +2142,7 @@ game](../web/AUTHORING.md#mount-a-built-game).
 `exact check` refuses `exactMIDI()` and `exactTransport()` on every
 target. On standalone iOS, macOS, Android and the web, install
 [the audio module](AUTHORING.md#schedule-short-sounds) for short timed
-sequences and [the microphone module](AUTHORING.md#hear-the-microphone)
-for live samples. On standalone iOS, Android and the web,
-[the MIDI module](AUTHORING.md#read-notes-from-a-midi-keyboard) reads
-the notes of a keyboard.
+sequences, [the microphone module](AUTHORING.md#hear-the-microphone)
+for live samples and
+[the MIDI module](AUTHORING.md#read-notes-from-a-midi-keyboard) for
+the notes and control changes of a keyboard.

@@ -26,6 +26,8 @@ macro_rules! desktop_main {
 #[cfg(feature = "web-links")]
 mod address;
 pub mod answer;
+#[cfg(feature = "app-code")]
+pub mod app_code;
 #[cfg(feature = "app-http")]
 pub mod app_files;
 #[cfg(feature = "app-http")]
@@ -58,6 +60,8 @@ mod http_agent;
 mod idle;
 pub mod keymap;
 pub mod keys;
+#[cfg(feature = "app-code-http")]
+pub mod library_http;
 #[cfg(any(
     feature = "linked-queries",
     all(target_os = "linux", feature = "queries")
@@ -115,7 +119,7 @@ pub use answer::{Answer, HttpAnswer, Typed};
 #[cfg(feature = "native-fields")]
 pub use exact_core_engine::EditorCommand;
 #[cfg(feature = "desktop-audio")]
-pub use exact_core_engine::{AudioEvent, AudioTrack};
+pub use exact_core_engine::{AudioEvent, AudioTrack, VideoPart};
 #[cfg(any(feature = "native-fields", feature = "range-text"))]
 pub use exact_core_engine::{ReplacementSelection, TextReplacement};
 pub use frame::{Frame, Picture, Rect};

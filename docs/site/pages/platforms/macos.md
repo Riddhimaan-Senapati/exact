@@ -69,6 +69,8 @@ Writes to the copy don’t trigger a rebuild. Keep the folder separate from the 
 
 Only providers that use this URL change where they store files. The flag leaves settings, Origin and other providers alone. It requires a Mac launch, so omit `--once`. The property is `nil` in release builds and when you use neither `--data-dir` nor preview setup.
 
+For a private [in-memory SQLite database](ios.md#seed-a-swift-preview), use `setup="words/threeWords:memory"`. Exact calls `threeWords(_ db: OpaquePointer)` in the app before it opens the provider. Use `context.previewDatabase` in that provider. Layout saves keep committed rows and pressing `r` restores the seed.
+
 To start each preview with its own files, give it a Swift setup function. A provider that uses `context.developmentDataDirectory` can read and write those files as usual. For example, if `Words` reads a comma-separated file called `words`, declare two previews.
 
 ```text
@@ -142,7 +144,7 @@ component App:
 
 When you relaunch a Mac app without a file or link, it normally opens only the main window. It opens centered at `width` by `height`. With [`host.macos.workspace`](#lay-out-a-window-with-panes-and-a-table), it remembers its position and size.
 
-In a standalone app with [`restore` state](../data.md#keep-a-value-with-its-window) and without Exact's sign-in, macOS can reopen the windows that were open when the app quit.
+In a standalone app with [`restore` state](../data.md#keep-a-value-with-its-window), macOS can reopen the windows that were open when the app quit. With [Exact's sign-in](../sign-in.md#keep-records-per-account), each window gets its restored values back only if the same account is still signed in.
 
 - The main window and each unnamed window, such as one opened with `openWindow` or `window="new"`, can return with their own position, size and restored values. An app with a local `collection` can restore its one window.
 - If **Close windows when quitting an application** is on in System Settings, a normal quit leaves no windows to reopen.
