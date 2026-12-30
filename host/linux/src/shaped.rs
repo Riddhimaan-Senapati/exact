@@ -424,10 +424,16 @@ impl Measurer {
             }
             entry
         } else {
-            // Drop the older half together so a reversal at the limit stays warm.
+            // Keep the newest group intact for a reversal.
             if pages[0].len() == 512 {
                 pages.swap(0, 1);
-                pages[0].clear();
+                // Give intrinsic results priority during a scan, but always
+                // reclaim at least half a group at once.
+                let scan = matches!(m.width, AxisOffer::Definite(_));
+                pages[0].retain(|_, v| scan && (v.min.is_some() || v.max.is_some()));
+                if pages[0].len() > 256 {
+                    pages[0].clear();
+                }
             }
             pages[0].entry(text.into()).or_insert_with(fresh)
         };

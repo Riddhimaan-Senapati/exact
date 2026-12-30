@@ -186,31 +186,36 @@ fn seeded_label_measurements_follow_the_run_and_font_context() {
     check(&request, false);
     check(&request, false);
     request.runs = &heavier;
-    let row = |n| {
+    let row = |n, width| {
         let item = [TextRun::new(format!("Row {n}"), style)];
         check(
             &Measurement {
                 runs: &item,
+                width,
                 ..request.clone()
             },
             false,
         );
     };
-    row(0);
-    row(1);
+    row(0, request.width);
+    row(1, request.width);
     {
         let cache = labels.borrow();
         let rows = &cache.pages[0];
         assert!(Rc::ptr_eq(&rows["Row 0"].key, &rows["Row 1"].key));
     }
     for n in 2..512 {
-        row(n);
+        row(n, request.width);
     }
     check(&request, true);
     for n in 512..1024 {
-        row(n);
+        row(n, request.width);
     }
     check(&request, false);
+    for n in 1024..2048 {
+        row(n, AxisOffer::Definite(128.));
+    }
+    check(&request, true);
 }
 
 fn list_plan(container: &str) -> exact_plan::Plan {
