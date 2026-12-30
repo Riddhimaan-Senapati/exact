@@ -16,6 +16,14 @@ component App:
   resource shared = sharedNotes(owner) as shape Note
   resource picked = pickedNotes(who) as shape Note
   resource publicNote = publicNotes() as shape Note
+  state reason = ""
+  mutation saved as shape bool
+    on failed(e):
+      saved = none
+      reason = e.message
+  action save:
+    send saved = saveNote(who)
+  resource retry = retryNotes(reason) as shape Note
   view:
     column:
       text notes.subject
@@ -23,3 +31,6 @@ component App:
       text shared.subject
       text picked.subject
       text publicNote.subject
+      text retry.subject
+      button "Pick" press=pick
+      button "Save" press=save

@@ -514,78 +514,60 @@ fn both_loopback_issue_hosts_admit_a_port() {
 
 #[test]
 fn a_bake_does_not_distribute_the_build_hosts_account() {
-    const SUBJECT: &str = "build-host-only-account-subject";
-    use exact_plan::{ResourcesId, Value};
-    struct SignedIn<'a>(&'a std::cell::RefCell<Vec<String>>);
-    impl exact_data_seam::DataSource for SignedIn<'_> {
-        fn query(
-            &mut self,
-            source: &str,
-            args: &[Value],
-        ) -> Result<Value, exact_data_seam::DataError> {
-            self.0.borrow_mut().push(source.into());
-            Ok(Value::record(match source {
-                "exactAccount" => vec![Value::str("signed-in"), Value::str(SUBJECT)],
-                "notesFor" | "sharedNotes" => {
-                    assert_eq!(args, [Value::str(SUBJECT)]);
-                    vec![Value::str(SUBJECT)]
-                }
-                "signedInNotes" => vec![Value::str(SUBJECT)],
-                "pickedNotes" => {
-                    assert_eq!(args, [Value::str("")]);
-                    vec![Value::str(SUBJECT)]
-                }
-                "publicNotes" => vec![Value::str("public")],
-                _ => panic!("unexpected source {source}"),
-            }))
+    use exact_data_seam::{DataError, DataSource};
+    use exact_plan::{builder::PlanBuilder, Plan, ResourcesId, Value};
+    use std::collections::BTreeMap;
+
+    #[derive(Clone)]
+    struct Desk(BTreeMap<&'static str, (Option<Value>, Value)>);
+    impl DataSource for &mut Desk {
+        fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
+            let (key, reply) = self.0.remove(source).expect(source);
+            assert_eq!(args, key.as_slice(), "{source}");
+            Ok(reply)
         }
     }
-    let plan = contract::compile(include_str!("fixtures/account/dependent.contract")).unwrap();
-    let subject_count = |plan: &exact_plan::Plan| {
-        plan.encode()
-            .windows(SUBJECT.len())
-            .filter(|w| *w == SUBJECT.as_bytes())
+
+    const WHO: &str = "build-host-only-account-subject";
+    let account = Value::record(vec![Value::str("signed-in"), Value::str(WHO)]);
+    let note = |s| Value::record(vec![Value::str(s)]);
+    let replies = Desk(BTreeMap::from([
+        ("exactAccount", (None, account)),
+        ("notesFor", (Some(Value::str(WHO)), note(WHO))),
+        ("sharedNotes", (Some(Value::str(WHO)), note(WHO))),
+        ("signedInNotes", (None, note(WHO))),
+        ("pickedNotes", (Some(Value::str("")), note(WHO))),
+        ("retryNotes", (Some(Value::str("")), note(WHO))),
+        ("publicNotes", (None, note("public"))),
+    ]));
+    let copies = |p: &Plan| {
+        p.encode()
+            .windows(WHO.len())
+            .filter(|w| *w == WHO.as_bytes())
             .count()
     };
-    let mut previous = exact_plan::builder::PlanBuilder::from_plan(plan.clone());
-    for (i, fields, args) in [
-        (
-            0,
-            vec![Value::str("signed-in"), Value::str(SUBJECT)],
-            vec![],
-        ),
-        (1, vec![Value::str(SUBJECT)], vec![Value::str(SUBJECT)]),
-        (2, vec![Value::str(SUBJECT)], vec![]),
-        (3, vec![Value::str(SUBJECT)], vec![Value::str(SUBJECT)]),
-        (4, vec![Value::str(SUBJECT)], vec![Value::str("")]),
-    ] {
-        previous.set_resource_initial(ResourcesId(i), &Value::record(fields));
-        previous.set_resource_initial_args(ResourcesId(i), &args);
+    let app = contract::compile(include_str!("fixtures/account/dependent.contract")).unwrap();
+    let mut old = PlanBuilder::from_plan(app.clone());
+    for (i, row) in app.resources.iter().enumerate() {
+        let (key, reply) = &replies.0[app.str(row.source)];
+        let id = ResourcesId(i as u32);
+        old.set_resource_initial(id, reply);
+        old.set_resource_initial_args(id, key.as_slice());
     }
-    let previous = previous.finish().unwrap();
-    assert_eq!(subject_count(&previous), 7);
-    for (rebake, input) in [(false, plan), (true, previous)] {
-        let asked = std::cell::RefCell::new(Vec::new());
-        let baked = contract::bake(input, SignedIn(&asked)).unwrap();
-        assert_eq!(subject_count(&baked), 0);
-        for row in &baked.resources[..5] {
-            assert_eq!((row.initial.len, row.initial_args.len), (0, 0));
+    let old = old.finish().unwrap();
+    assert_eq!(copies(&old), 8);
+
+    for (fresh, input) in [(true, app), (false, old)] {
+        let mut desk = replies.clone();
+        let delivered = contract::bake(input, &mut desk).unwrap();
+        assert_eq!(copies(&delivered), 0);
+        if fresh {
+            assert!(desk.0.is_empty(), "never asked for {:?}", desk.0.keys());
         }
-        assert_ne!(baked.resources[5].initial.len, 0);
-        if !rebake {
-            let mut asked = asked.into_inner();
-            asked.sort_unstable();
-            assert_eq!(
-                asked,
-                [
-                    "exactAccount",
-                    "notesFor",
-                    "pickedNotes",
-                    "publicNotes",
-                    "sharedNotes",
-                    "signedInNotes"
-                ]
-            );
+        for r in &delivered.resources {
+            let name = delivered.str(r.source);
+            assert_eq!(r.initial.len != 0, name == "publicNotes", "{name}");
+            assert_eq!(r.initial_args.len != 0, name == "publicNotes", "{name}");
         }
     }
 }

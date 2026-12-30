@@ -415,13 +415,17 @@ impl Plan {
                     .map(|write| (src, (slots + self.write(write).slot.0 as usize) as u32)),
             );
         }
-        for row in self.mutations.iter() {
-            if let Some(then) = row.then {
-                raw_edges.push((
-                    (slots + row.slot.0 as usize) as u32,
-                    (actions + then.0 as usize) as u32,
-                ));
-            }
+        let success = self.mutations.iter().filter_map(|m| m.then.map(|a| (m, a)));
+        let failure = self.mutation_failures.iter().filter_map(|h| {
+            let m = self.mutation(h.mutation);
+            // This table also carries rows for parameterized success handlers.
+            (Some(h.action) != m.then).then_some((m, h.action))
+        });
+        for (row, handler) in success.chain(failure) {
+            raw_edges.push((
+                (slots + row.slot.0 as usize) as u32,
+                (actions + handler.0 as usize) as u32,
+            ));
         }
         for (i, row) in self.resources.iter().enumerate() {
             if let Some(placeholder) = row.placeholder {
