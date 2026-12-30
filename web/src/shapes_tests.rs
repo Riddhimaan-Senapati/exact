@@ -596,6 +596,11 @@ fn list_inputs_compare_exact_version_runs_across_writes_and_restores() {
         assert.deepEqual(key(),initial);
         routeWrite(63,'',1);
         assert.notDeepEqual(key(),initial);
+        routeWrite(63,'',2);
+        routeWrite(63,'',3);
+        routeWrite(0,'',1);
+        assert.equal(key()[0].charCodeAt(63),3);
+        assert.equal(key()[0].charCodeAt(0),1);
         $bv=saved;
         assert.deepEqual(key(),initial);
         $bv=$bv.map(v=>v+1);
@@ -605,6 +610,7 @@ fn list_inputs_compare_exact_version_runs_across_writes_and_restores() {
         keptValue(1,'[[0,"1"]]',null,3);
         assert.notDeepEqual(key(),refreshed);
         $bv=$bv.map((v,i)=>i===64?65535:0);
+        assert.deepEqual(key(),initial);
         routeWrite(64,'',2);
         assert.deepEqual(key(),initial);
         $bv=$bv.map((v,i)=>i===0?65535:0);

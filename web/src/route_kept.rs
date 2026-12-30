@@ -303,12 +303,6 @@ pub(super) fn instances(
     startup: bool,
     slots: &InstanceSlots<'_>,
 ) -> String {
-    let positions = slots
-        .kept
-        .iter()
-        .enumerate()
-        .map(|(position, slot)| (slot.index, position))
-        .collect::<BTreeMap<_, _>>();
     let graph = plan.facts.binding_graph.get();
     let packed = plan.facts.packed_versions.get();
     let source = select_template(include_str!("route-instances.js"), "packed", packed);
@@ -318,6 +312,7 @@ pub(super) fn instances(
     if !slots.keeps() {
         return source;
     }
+    let positions: BTreeMap<_, usize> = slots.kept.iter().map(|s| s.index).zip(0..).collect();
     let runtime = select_template(include_str!("route-kept.js"), "packed", packed);
     let runtime = select_template(&runtime, "kept-work", dev);
     let runtime = select_template(&runtime, "startup", startup);
