@@ -1,5 +1,6 @@
 //! The navigation tree of a scene: its routes, their bars and the controls in them.
 use super::*;
+use alloc::rc::Rc;
 
 mod items;
 #[cfg(exact_route_flights)]
@@ -81,7 +82,7 @@ pub(crate) struct NavUpdate {
 #[derive(Clone, Default)]
 pub(crate) struct Navigation {
     column_routes: Box<[u32]>,
-    pub(crate) nodes: BTreeMap<u32, NavNode>,
+    pub(crate) nodes: Rc<BTreeMap<u32, NavNode>>,
     pub(crate) routes: BTreeMap<u32, NavRoute>,
     names: NamedNodes,
     #[cfg(exact_route_flights)]
@@ -302,7 +303,7 @@ impl Navigation {
     pub fn apply(&mut self, node: u32, update: NavUpdate) {
         #[cfg(exact_route_flights)]
         self.shared.set(node, update.shared);
-        let held = self.nodes.entry(node).or_default();
+        let held = Rc::make_mut(&mut self.nodes).entry(node).or_default();
         if held.props.name != update.props.name {
             remove_named_node(&mut self.names, held.props.name.take(), node);
             if let Some(name) = &update.props.name {
@@ -320,12 +321,39 @@ impl Navigation {
         }
     }
 
-    pub fn remove(&mut self, node: u32) {
+    fn forget(&mut self, node: u32, name: Option<String>) {
         #[cfg(exact_route_flights)]
         self.shared.set(node, None);
         self.routes.remove(&node);
-        let name = self.nodes.remove(&node).and_then(|n| n.props.name);
         remove_named_node(&mut self.names, name, node);
+    }
+
+    pub fn remove(&mut self, node: u32) {
+        let old = Rc::make_mut(&mut self.nodes).remove(&node);
+        self.forget(node, old.and_then(|n| n.props.name));
+    }
+
+    pub fn remove_many(&mut self, gone: &BTreeSet<u32>) {
+        if gone.len() <= self.nodes.len() / 4 || Rc::strong_count(&self.nodes) == 1 {
+            for &id in gone {
+                self.remove(id);
+            }
+            return;
+        }
+        // A large part of a page is leaving. Copy only the rows that
+        // stay, merging the two ordered walks while the old projection is live.
+        let held = Rc::clone(&self.nodes);
+        let mut removed = gone.iter().copied().peekable();
+        let keep = held.iter().filter_map(|(&id, row)| {
+            while removed.next_if(|&n| n < id).is_some() {}
+            if removed.next_if_eq(&id).is_some() {
+                self.forget(id, row.props.name.clone());
+                None
+            } else {
+                Some((id, row.clone()))
+            }
+        });
+        self.nodes = Rc::new(keep.collect());
     }
 
     fn detail_page(&self, route: &NavRoute) -> Option<u32> {
@@ -873,4 +901,36 @@ fn encode_chrome_spec(title: &str, symbol: &str, label: &str) -> String {
         label.len(),
         label
     )
+}
+
+#[test]
+fn replacing_rows_retires_names_only_in_the_new_navigation_tree() {
+    let mut shown = Navigation::default();
+    for node in 1..=5 {
+        let name = if node % 2 == 0 { "search" } else { "feed" };
+        shown.apply(
+            node,
+            NavUpdate {
+                props: NavProps {
+                    name: Some(name.into()),
+                    ..Default::default()
+                },
+                children: Some(vec![node + 10]),
+                route: None,
+                #[cfg(exact_route_flights)]
+                shared: Some(name.into()),
+            },
+        );
+    }
+    let mut next = shown.clone();
+    assert!(Rc::ptr_eq(&shown.nodes, &next.nodes));
+    next.remove_many(&BTreeSet::from([2, 3, 4]));
+    assert_eq!(next.nodes.len(), 2);
+    assert_eq!(next.nodes[&5].children, [15]);
+    assert_eq!(next.names["feed"], BTreeSet::from([1, 5]));
+    assert!(!next.names.contains_key("search"));
+    assert_eq!(shown.names["search"], BTreeSet::from([2, 4]));
+    assert_eq!(shown.nodes[&3].children, [13]);
+    #[cfg(exact_route_flights)]
+    assert_eq!(next.shared_name(3), None);
 }

@@ -428,16 +428,17 @@ impl Built {
         for r in self.rebuilt_removals {
             tables.sides.remove(r);
         }
-        match self.removed.as_slice() {
-            [] => {}
-            [(_, node, _)] => tables
+        let gone = if self.removed.len() > 1 {
+            self.removed.iter().map(|&(_, n, _)| n).collect()
+        } else {
+            BTreeSet::new()
+        };
+        if let [(_, node, _)] = self.removed.as_slice() {
+            tables
                 .sides
-                .remove(Removal::new((*node).into(), Table::Node as u32)),
-            removed => {
-                tables
-                    .sides
-                    .remove_nodes(&removed.iter().map(|&(_, n, _)| n).collect());
-            }
+                .remove(Removal::new((*node).into(), Table::Node as u32))
+        } else if !gone.is_empty() {
+            tables.sides.remove_nodes(&gone);
         }
         for &(i, node, _) in &self.removed {
             let id = numbers.retire(node).map_err(fault)?;
@@ -490,8 +491,10 @@ impl Built {
         #[cfg(exact_native)]
         {
             if let Some(nav) = crate::native::with_bar::<SELECT, _>(last.nav.as_mut()) {
-                for &(_, node, _) in &self.removed {
-                    nav.remove(node);
+                match self.removed.as_slice() {
+                    [] => {}
+                    [(_, node, _)] => nav.remove(*node),
+                    _ => nav.remove_many(&gone),
                 }
                 for (node, update) in self.nav_updates {
                     nav.apply(node, update);
