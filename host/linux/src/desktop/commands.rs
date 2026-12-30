@@ -221,7 +221,13 @@ impl Bindings {
             },
             Chord::authored,
         );
+        // The first owner of a chord keeps it alone, unless it can play away.
+        let mut kept = std::collections::BTreeSet::new();
         for item in &mut items {
+            item.shared.retain(|key| !kept.contains(key));
+            if !companion.can_play_away(scene, item.node) {
+                kept.extend(item.keys.iter().chain(&item.shared).cloned());
+            }
             let key = hints(item).next().filter(|_| item.help.ends_with(')'));
             if let Some(help) = key.map(|key| key.help(&item.help)) {
                 item.help = help;

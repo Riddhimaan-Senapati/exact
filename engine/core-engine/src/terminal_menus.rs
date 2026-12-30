@@ -85,6 +85,14 @@ impl TerminalCompanion {
         ancestors(scene, node).find_map(own) == Some(false)
     }
 
+    /// Whether an animation or a transition around this node can hide it while its styles show it.
+    pub fn can_play_away(&self, scene: &Snapshot, node: u32) -> bool {
+        ancestors(scene, node).any(|id| {
+            let motion = self.node(id).and_then(|meta| meta.motion.as_ref());
+            motion.is_some_and(|m| m.animation.is_some() || m.transition.is_some())
+        })
+    }
+
     /// The box that the `position-anchor` of this menu names.
     pub fn anchor(&self, menu: u32) -> Option<u32> {
         self.nodes.get(&menu)?.popover.as_ref()?.anchor

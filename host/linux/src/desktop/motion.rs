@@ -24,10 +24,8 @@ pub(super) struct Motion {
     degrees: f64,
     /// Its own `visibility`, `None` when it takes that of `within`.
     visible: Option<bool>,
-    /// The nearest element around it that can have a `visibility`.
-    within: Option<Element>,
-    /// Something in this app can show inside a hidden box.
-    nests: bool,
+    /// In an app that nests, the nearest element around it that can have a `visibility`.
+    nest: Option<Option<Element>>,
     /// `None` where neither the box nor its keyframes have a `transform`.
     list: Option<TransformList>,
     /// From the center: pixels across and down, then percentages of the box.
@@ -115,8 +113,7 @@ impl Motion {
             scale: Value::new(1., 1.),
             degrees: 0.,
             visible,
-            within: None,
-            nests: false,
+            nest: None,
             list: None,
             origin: [0.; 4],
             transitions: Transitions::NONE,
@@ -128,7 +125,7 @@ impl Motion {
     }
 
     pub fn inside(mut self: Box<Self>, within: Option<Element>, nests: bool) -> Box<Self> {
-        (self.within, self.nests) = (within, nests);
+        self.nest = nests.then_some(within);
         self
     }
 
@@ -196,8 +193,7 @@ impl Motion {
             scale: Value::new(wide, high),
             degrees: style.degrees.into(),
             visible: style.visible,
-            within: None,
-            nests: false,
+            nest: None,
             transitions: transitions
                 .transpose()
                 .map_err(|e| e.to_string())?
@@ -256,16 +252,10 @@ pub(super) struct Moved {
     /// the pointer.
     styled: [Option<Value>; 2],
     cover: native::Background,
-    /// What its `visibility` is now.
-    visible: bool,
-    /// The box that it takes its `visibility` from.
-    heir: Option<u64>,
-    /// `State::veil` decides whether it is `hidden` or `hollow`.
-    nests: bool,
     /// The `can-focus` that the widget gets back when its `visibility` no longer hides it.
     hidden: Option<bool>,
-    /// Set on a plain box in an app that nests.
-    shell: Option<Box<Shell>>,
+    /// Set in an app where something can show inside a hidden element.
+    nest: Option<Box<Nest>>,
     /// The app keeps it from a screen reader, also while it is visible.
     unread: bool,
     /// GTK last placed the widget away from its layout.
@@ -274,6 +264,16 @@ pub(super) struct Moved {
     exit: Animations,
     around: Option<Element>,
     leaving: Option<Leaving>,
+}
+
+/// `State::veil` decides whether such a box is `hidden` or `hollow`.
+struct Nest {
+    /// What its `visibility` is now.
+    visible: bool,
+    /// The box that it takes its `visibility` from.
+    heir: Option<u64>,
+    /// Set on a plain box.
+    shell: Option<Shell>,
 }
 
 /// What a hidden box loses while something in it still shows: its own look, its place under the
@@ -302,7 +302,7 @@ struct Look {
     styled: [Option<Value>; 2],
     dark: bool,
     unread: bool,
-    shell: Option<Box<Shell>>,
+    shell: Option<Shell>,
 }
 
 impl Look {
@@ -354,9 +354,10 @@ impl Moved {
 
     fn show(&mut self, slot: Slot, value: Value) {
         if slot == Slot::Visibility {
-            self.visible = value != Value::ZERO;
-            if !self.nests {
-                self.hide(!self.visible);
+            let visible = value != Value::ZERO;
+            match &mut self.nest {
+                Some(nest) => nest.visible = visible,
+                None => self.hide(!visible),
             }
             return;
         }
@@ -397,10 +398,19 @@ impl Moved {
         }
     }
 
+    fn visible(&self) -> bool {
+        (self.nest.as_ref()).map_or(self.hidden.is_none(), |nest| nest.visible)
+    }
+
+    fn shell(&self) -> Option<&Shell> {
+        self.nest.as_ref()?.shell.as_ref()
+    }
+
     /// Take away what the box itself shows, or give it back. A frame that has `placed` the box has
     /// given its widget the name and the focus again.
     fn empty(&mut self, hollow: bool, placed: bool) {
-        let Some(shell) = &mut self.shell else { return };
+        let shell = self.nest.as_mut().and_then(|nest| nest.shell.as_mut());
+        let Some(shell) = shell else { return };
         if hollow == shell.hollow && !(hollow && placed) {
             return;
         }
@@ -465,7 +475,7 @@ impl Moved {
         if scaled.is_some_and(|rest| rest != scale) {
             cover.push_str("transform: none;");
         }
-        if self.shell.as_ref().is_some_and(|s| s.hollow) {
+        if self.shell().is_some_and(|s| s.hollow) {
             cover.push_str("background: none; box-shadow: none; border-color: transparent; outline-color: transparent;");
         }
         if !cover.is_empty() {
@@ -598,12 +608,14 @@ impl State {
     }
 
     /// Pass each change of `visibility` on to the boxes that inherit it. One with a transition of
-    /// its own starts it now, as a browser does.
-    fn inherit(&mut self, now: f64) {
+    /// its own starts it `now`, as a browser does. A new state of the app has no `now`, and starts
+    /// it with the next frame.
+    fn inherit(&mut self, now: Option<f64>) {
         loop {
             let State { engine, boxes, .. } = self;
             let heirs = boxes.iter().filter_map(|(key, m)| {
-                let visible = boxes.get(&m.heir?).is_none_or(|around| around.visible);
+                let around = boxes.get(&m.nest.as_ref()?.heir?);
+                let visible = around.is_none_or(Moved::visible);
                 let value = Value::scalar(f64::from(visible));
                 (engine.target(*key, Slot::Visibility) != Some(value)).then_some((*key, value))
             });
@@ -619,7 +631,9 @@ impl State {
                     velocity: None,
                 });
             }
-            let _ = engine.present_frame(now).and_then(|_| engine.advance(now));
+            if let Some(now) = now {
+                let _ = engine.present_frame(now).and_then(|_| engine.advance(now));
+            }
             for (key, _) in heirs {
                 let value = engine.sampled_value(key, Slot::Visibility);
                 if let Some((value, moved)) = value.zip(boxes.get_mut(&key)) {
@@ -627,19 +641,19 @@ impl State {
                 }
             }
         }
-        self.veil(false);
+        self.veil(now.is_none());
     }
 
     /// Hide each box that its `visibility` hides. A plain box with something in it that still
     /// shows stays, empty. Anything else goes with all that it holds.
     fn veil(&mut self, placed: bool) {
-        let nested = |m: &&Moved| m.nests;
-        let hidden = self.boxes.values().filter(nested).filter(|m| !m.visible);
+        let nested = |m: &&Moved| m.nest.is_some();
+        let hidden = self.boxes.values().filter(nested).filter(|m| !m.visible());
         let hidden: HashMap<_, _> = hidden
-            .map(|m| (m.widget.clone(), m.shell.is_some()))
+            .map(|m| (m.widget.clone(), m.shell().is_some()))
             .collect();
         let mut kept = std::collections::HashSet::new();
-        let shown = self.boxes.values().filter(nested).filter(|m| m.visible);
+        let shown = self.boxes.values().filter(nested).filter(|m| m.visible());
         for moved in shown.filter(|_| !hidden.is_empty()) {
             let around = std::iter::successors(moved.widget.parent(), |w| w.parent());
             let around: Vec<_> = around.filter(|w| hidden.contains_key(w)).collect();
@@ -647,9 +661,9 @@ impl State {
                 kept.extend(around);
             }
         }
-        for moved in self.boxes.values_mut().filter(|m| m.nests) {
+        for moved in self.boxes.values_mut().filter(|m| m.nest.is_some()) {
             let hollow = kept.contains(&moved.widget);
-            moved.hide(!moved.visible && !hollow);
+            moved.hide(!moved.visible() && !hollow);
             moved.empty(hollow, placed);
         }
     }
@@ -816,7 +830,7 @@ impl Player {
         if state.draw() {
             self.request_pose();
         }
-        state.inherit(now);
+        state.inherit(Some(now));
         let end = |engine: &Engine, key, m: &Moved| engine.exit_end(key, m.exit.0.len());
         let gone = state.release(|engine, key, m| end(engine, key, m).is_some_and(|at| at <= now));
         state.report();
@@ -846,7 +860,7 @@ impl Player {
             self.request_pose();
         }
         let now = state.engine.now();
-        state.inherit(now);
+        state.inherit(Some(now));
     }
 
     #[cfg(test)]
@@ -954,7 +968,7 @@ impl Player {
             state.show(key);
         }
         let now = state.engine.now();
-        state.inherit(now);
+        state.inherit(Some(now));
         state.report();
         drop(state);
         discard(gone);
@@ -983,16 +997,14 @@ impl Player {
         let played = state.tracks(key);
         let mut before = state.boxes.remove(&key).filter(|m| m.widget == *widget);
         let track = before.as_mut().and_then(|m| m.list.take());
-        let hollow = (before.as_ref()).is_some_and(|m| m.shell.as_ref().is_some_and(|s| s.hollow));
+        let hollow = (before.as_ref()).is_some_and(|m| m.shell().is_some_and(|s| s.hollow));
         if let Some(shell) = &mut shell {
             shell.hollow = hollow;
         }
-        let within = motion
-            .within
-            .map(|(node, generation)| numbered(generation, node));
+        let within = (motion.nest.flatten()).map(|(node, generation)| numbered(generation, node));
         let visible = motion.visible.unwrap_or_else(|| {
             let around = within.and_then(|around| state.boxes.get(&around));
-            around.is_none_or(|around| around.visible)
+            around.is_none_or(Moved::visible)
         });
         // The viewport or the box moved it, and not the app.
         let resized = (before.as_ref()).is_some_and(|m| motion.calculation.stays(m.calculation))
@@ -1011,11 +1023,15 @@ impl Player {
                 paint,
                 styled,
                 ink,
-                visible,
-                heir: within.filter(|_| motion.visible.is_none()),
-                nests: motion.nests,
                 hidden: before.as_ref().and_then(|m| m.hidden),
-                shell,
+                nest: motion.nest.map(|_| {
+                    let heir = within.filter(|_| motion.visible.is_none());
+                    Box::new(Nest {
+                        visible,
+                        heir,
+                        shell,
+                    })
+                }),
                 unread,
                 posed: Cell::new(before.as_ref().is_some_and(|m| m.posed.get())),
                 list: track,
@@ -1102,13 +1118,13 @@ impl Play for Rc<Player> {
             }),
             dark: c.palette.dark,
             unread: c.hidden,
-            shell: (motion.nests && c.kind == Kind::Box && native::hollows(widget)).then(|| {
-                Box::new(Shell {
+            shell: (motion.nest.is_some() && c.kind == Kind::Box && native::hollows(widget)).then(
+                || Shell {
                     hollow: false,
                     name: if c.name.is_empty() { &c.title } else { &c.name }.clone(),
                     focusable: c.meta.tab_index == Some(0) && !c.hidden,
-                })
-            }),
+                },
+            ),
         };
         self.take(c.target, motion, widget, look);
     }
@@ -1121,7 +1137,7 @@ impl Play for Rc<Player> {
 
     fn shows(&self, target: Target) -> bool {
         let state = self.state.borrow();
-        state.boxes.get(&key(target)).is_none_or(|m| m.visible)
+        state.boxes.get(&key(target)).is_none_or(Moved::visible)
     }
 
     fn fade(&self, dialog: &worker::Modal, card: &Widget) {
@@ -1236,7 +1252,8 @@ impl Play for Rc<Player> {
         });
         // `place` has drawn these values.
         engine.frame();
-        state.veil(true);
+        // The window can place a fixed box before the box that it inherits from.
+        state.inherit(None);
         let State { ends, .. } = &mut *state;
         if let Some(ends) = ends {
             ends.commit(revision);

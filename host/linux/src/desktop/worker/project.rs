@@ -691,8 +691,10 @@ pub(super) fn project<const MOTION: bool>(
             parts.line_inks = line_inks;
         }
         let spills = (MOTION || hovers || fades) && !clips;
-        // A box that has lost its last child still holds that child's exit.
-        if rect.is_empty() && !(group && (fades || spills && kind == Kind::Box)) {
+        // A box that has lost its last child still holds that child's exit, and what the window
+        // puts elsewhere still inherits from a box without an area.
+        let heads = nests && (visible.is_some() || motion.is_some());
+        if rect.is_empty() && !(group && (fades || heads || spills && kind == Kind::Box)) {
             return true;
         }
         let mut ancestor = scene.parent(node).filter(|_| !root);
@@ -779,8 +781,8 @@ pub(super) fn project<const MOTION: bool>(
             .row::<exact_scene::TextStyle>(style_node)
             .map(|(r, _)| *r);
         // `visibility` comes from the element around it, also where the window puts a fixed box
-        // elsewhere. The other boxes hide with the widget that holds them.
-        let within = (MOTION && !root && (nests || lifted)).then(|| {
+        // elsewhere. In an app that nests nothing, the boxes hide with the widget that holds them.
+        let within = (MOTION && !root && nests).then(|| {
             let around = std::iter::successors(scene.parent(node), |&id| scene.parent(id));
             let mut around = around.take_while(|&id| Some(id) != card && !companion.menu_root(id));
             let has = |id: &u32| {

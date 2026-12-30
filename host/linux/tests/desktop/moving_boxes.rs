@@ -517,6 +517,36 @@ component Part:
     admit(&blinks).unwrap();
 }
 
+/// Only a scroller between a visible element and the hidden box around it counts, at each use of a
+/// shared component.
+#[test]
+fn a_scroller_beside_the_hidden_box_leaves_a_shared_element_visible() {
+    let admits = |uses: [&str; 2]| {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+{}{}
+component Part:
+  view:
+    row visibility="visible":
+      text "Save"
+"#,
+            uses[0], uses[1]
+        );
+        assert_eq!(contract::compile(&source).unwrap().component_uses.len(), 2);
+        admit(&source)
+    };
+    let hidden = "      column visibility=\"hidden\":\n        Part()\n";
+    let beside = "      scroll height=40:\n        column:\n          Part()\n";
+    let inside = "      column visibility=\"hidden\":\n        scroll height=40:\n          column:\n            Part()\n";
+    for [one, other] in [[0, 1], [1, 0]] {
+        let order = |uses: [&'static str; 2]| [uses[one], uses[other]];
+        admits(order([hidden, beside])).unwrap();
+        assert!(admits(order([hidden, inside])).is_err());
+    }
+}
+
 #[test]
 fn seeded_hidden_dialog_is_refused_and_a_hidden_sample_keeps_its_room() {
     let source = r#"component App:

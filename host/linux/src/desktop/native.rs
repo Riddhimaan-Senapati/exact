@@ -368,6 +368,7 @@ pub(super) fn hollows(widget: &Widget) -> bool {
 pub(super) fn hollow(widget: &Widget, on: bool, name: &str, focusable: bool) {
     if let Some(group) = widget.downcast_ref::<Group>() {
         group.imp().hollow.set(on);
+        group.queue_draw();
     }
     if focusable {
         if on && widget.is_focus() {

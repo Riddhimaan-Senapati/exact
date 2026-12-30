@@ -706,6 +706,44 @@ fn seeded_hidden_scroller_takes_its_slow_child_along() {
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_fixed_box_hides_with_the_element_around_it() {
+    let plain = ["width=100 height=40", "", ""];
+    for [panel, between, pinned] in [
+        plain,
+        // The box between them plays something else.
+        [plain[0], "transition=\"opacity 300ms\"", ""],
+        // The window places the fixed box first.
+        [plain[0], "", "z-index=-1"],
+        ["width=0 height=0 overflow=\"hidden\"", "", ""],
+    ] {
+        let source = format!(
+            r##"component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    column width=400 height=300:
+      button "Toggle" testId="go" press=toggle height=40
+      column {panel} visibility=(open ? "visible" : "hidden"):
+        column testId="between" {between}:
+          button "Pinned" testId="pinned" press=toggle position="fixed" top=200 left=200 width=100 height=40 {pinned}
+"##
+        );
+        println!("{panel} {between} {pinned}");
+        let mut nest = Nest::open(&source, &["go", "pinned"], 2);
+        nest.expect(&["pinned"], &[]);
+        nest.0.next();
+        nest.0.wait();
+        nest.expect(&[], &["pinned"]);
+        nest.0.next();
+        nest.0.wait();
+        nest.expect(&["pinned"], &[]);
+    }
+}
+
+/// A grouped row draws the line below it over its content, and not in its style.
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_hidden_row_takes_its_line_along() {
     let source = r##"component App:
   state open = true
   action toggle:
@@ -713,17 +751,53 @@ fn seeded_fixed_box_hides_with_the_element_around_it() {
   view:
     column width=400 height=300:
       button "Toggle" testId="go" press=toggle height=40
-      column testId="panel" width=100 height=40 visibility=(open ? "visible" : "hidden"):
-        button "Pinned" testId="pinned" press=toggle position="fixed" top=200 left=200 width=100 height=40
+      list listStyle="inset-grouped" width=400 height=200:
+        section:
+          row testId="row" height=40 visibility=(open ? "visible" : "hidden"):
+            button "Stays" testId="stays" press=toggle visibility="visible" width=100 height=30
+          row height=40:
+            text "Below"
 "##;
-    let mut nest = Nest::open(source, &["go", "pinned"], 2);
-    nest.expect(&["pinned"], &[]);
-    nest.0.next();
-    nest.0.wait();
-    nest.expect(&[], &["pinned"]);
-    nest.0.next();
-    nest.0.wait();
-    nest.expect(&["pinned"], &[]);
+    let mut nest = Nest::open(source, &["go", "row", "stays"], 2);
+    for shown in [true, false, true] {
+        nest.expect(&["stays"], &[]);
+        let row = nest.widget("row");
+        let [x, foot] = [row.width() - 20, row.height() - 1];
+        let at = |y: i32| {
+            let page = nest.0.state.window.child().unwrap();
+            let place = row.compute_point(&page, &Point::new(x as f32, y as f32));
+            let place = place.unwrap();
+            opacity::shot(&nest.0.state)(place.x() as usize, place.y() as usize)
+        };
+        assert_eq!(at(foot) != at(foot - 10), shown, "line");
+        if nest.0.frames.len() > 0 {
+            nest.0.next();
+            nest.0.wait();
+        }
+    }
+}
+
+/// A command follows the `visibility` of its own button, and not that of the box around it.
+#[test]
+fn a_visible_button_in_a_hidden_box_keeps_its_shortcut() {
+    let source = NEST
+        .replace(
+            "press=toggle width=100",
+            "press=toggle aria-keyshortcuts=\"Control+P\" width=100",
+        )
+        .replace(
+            "visibility=\"visible\" width=100",
+            "visibility=\"visible\" aria-keyshortcuts=\"Control+S\" width=100",
+        );
+    let mut host = boot(&source);
+    let keys = |host: &Host<(), _>| -> Vec<_> {
+        let all = host.commands(|key| Some(key.to_owned()));
+        all.into_iter().flat_map(|c| c.keys).collect()
+    };
+    assert_eq!(keys(&host), ["Control+P", "Control+S"]);
+    host.press(host.find("go").unwrap()).unwrap();
+    host.frame().unwrap();
+    assert_eq!(keys(&host), ["Control+S"]);
 }
 
 /// The window moves these elements itself, and their `visibility` hides them all the same.
