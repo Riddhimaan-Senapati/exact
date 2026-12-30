@@ -151,7 +151,7 @@ pub(super) fn merge_entries(
     yes: Vec<Entry>,
     start: usize,
     test: &Condition,
-    mut arms: Option<(&mut String, &mut String, String)>,
+    mut arms: Option<(&mut String, &mut String, impl Fn(usize) -> String)>,
     scope: &super::Scope,
 ) -> Checked<()> {
     if no.len() != start + yes.len() {
@@ -165,10 +165,11 @@ pub(super) fn merge_entries(
         let (yes_js, no_js) = (source(&yes), source(no));
         if yes_js != no_js {
             scope.spend(test.printed_len() + yes_js.len() + no_js.len())?;
-            let js = if let Some((yes, no, prefix)) = arms.as_mut() {
-                let name = format!("{prefix}{}", index + start);
-                yes.push_str(&format!("var {name}={yes_js};"));
-                no.push_str(&format!("var {name}={no_js};"));
+            let js = if let Some((yes, no, name)) = arms.as_mut() {
+                use std::fmt::Write;
+                let name = name(index + start);
+                write!(yes, "var {name}={yes_js};").unwrap();
+                write!(no, "var {name}={no_js};").unwrap();
                 name
             } else {
                 test.select(yes_js, no_js)

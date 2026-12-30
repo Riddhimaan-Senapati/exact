@@ -148,9 +148,9 @@ pub(super) fn lower_ops(
                         ("l", &mut locals.values[..], prior_locals, local_start),
                         ("b", &mut stack.values[..base], prior_stack, stack_start),
                     ] {
-                        let name = || format!("{prefix}{}_", i.pc);
+                        let name = |slot| format!("{prefix}{}_{slot}", i.pc);
                         let arms =
-                            staged.then(|| (&mut yes_statements, &mut no_statements, name()));
+                            staged.then_some((&mut yes_statements, &mut no_statements, name));
                         merge_entries(values, saved, start, &condition, arms, scope)?;
                     }
                     let mut emit_branch = staged || join.value.is_none();
