@@ -45,6 +45,38 @@ fn scalar(v: &Value) -> Size {
     }
 }
 
+const SHARE_AT: u64 = 64;
+
+// Count a field and its scalar children by arity. Leave the caller's
+// total unchanged when a field needs the recursive walk.
+fn charge_shallow(mut size: Size, field: &Value) -> Option<Size> {
+    size.depth = size.depth.max(1);
+    size.nodes += 1;
+    let children = match field {
+        Value::List(xs) | Value::Record(xs) => {
+            if xs.len() as u64 + 1 >= SHARE_AT {
+                return None;
+            }
+            size.nodes += xs.len() as u64;
+            xs.as_slice()
+        }
+        // Some adds depth, but only its payload contributes a node.
+        Value::Option(Some(v)) => core::slice::from_ref(v.as_ref()),
+        _ => {
+            size.bytes = size.bytes.saturating_add(field.text_len());
+            return Some(size);
+        }
+    };
+    for child in children {
+        size.depth = 2;
+        match child {
+            Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => return None,
+            _ => size.bytes = size.bytes.saturating_add(child.text_len()),
+        }
+    }
+    Some(size)
+}
+
 /// Keep the largest shared container measured during one evaluation.
 /// Holding the allocation prevents a later value from reusing its address.
 #[derive(Default)]
@@ -109,7 +141,21 @@ impl Sizes {
                 if !xs.is_empty() && level == MAX_VALUE_DEPTH as usize {
                     return Err(Trap::ValueTooDeep { pc });
                 }
-                for item in xs.iter() {
+                let mut fields = xs.as_slice();
+                if fields.len() < SHARE_AT as usize && level + 2 <= MAX_VALUE_DEPTH as usize {
+                    while let Some((first, rest)) = fields.split_first() {
+                        let Some(more) = charge_shallow(out, first) else {
+                            break;
+                        };
+                        out = more;
+                        fields = rest;
+                    }
+                    // Report an oversized prefix before descending into a later field.
+                    if out.nodes > MAX_VALUE_NODES || out.bytes > MAX_STRING {
+                        return Err(Trap::ValueTooLarge { pc });
+                    }
+                }
+                for item in fields {
                     let child = match item {
                         Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
                             self.measure(item, level + 1, false, seen, pc)?
@@ -120,7 +166,7 @@ impl Sizes {
                 }
                 // A repeated parent reuses its own size. An option can share
                 // its contents without increasing the child's reference count.
-                if out.nodes >= 64 && (through_option || Items::strong_count(xs) > 1) {
+                if out.nodes >= SHARE_AT && (through_option || Items::strong_count(xs) > 1) {
                     if self
                         .largest
                         .as_ref()
