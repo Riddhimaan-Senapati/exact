@@ -1196,3 +1196,47 @@ if(deriveCache.size)throw Error("cached label");"#,
         prelude(&plan),
     ));
 }
+
+#[test]
+fn repeated_row_reads_follow_rollback_and_retirement() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Catalog\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.cache_journal.set(true);
+    let check = r#"
+const assert=require('node:assert/strict');
+let visits=0,computes=0;
+const lookup=deriveCache.get.bind(deriveCache);
+deriveCache.get=k=>{visits++;return lookup(k)};
+function row(id,key,n){
+  return derived(id,key,[n],()=>{computes++;return [id,key,n]});
+}
+const first=row(7,'a',1);
+const seen=routeSeen;
+routeSeen=scopeNew();
+visits=0;
+assert.equal(row(7,'a',1),first);
+assert.equal(visits,0);
+assert.deepEqual(routeSeen.entries,seen.entries);
+cacheUndo=[];
+assert.deepEqual(row(7,'b',1),[7,'b',1]);
+assert.deepEqual(row(519,'a',1),[519,'a',1]);
+assert.deepEqual(row(7,'a',2),[7,'a',2]);
+cacheRefuse();
+assert.equal(row(7,'a',1),first);
+assert.equal(computes,4);
+scopeRetire(null,seen);
+scopeRetire(seen,null);
+assert.equal(deriveCache.size,0);
+assert.notEqual(row(7,'a',1),first);
+deriveCache.clear();
+row(7,'a',1);
+assert.equal(computes,6);
+"#;
+    crate::tests::run_js(&format!(
+        "{}{}{}{}{check}",
+        crate::bindings::EQUALITY,
+        crate::bindings::field_runtime(&plan, true),
+        crate::bindings::scope_runtime(&plan, "", None),
+        for_page(&plan, true, true, false),
+    ));
+}
