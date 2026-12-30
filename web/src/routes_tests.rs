@@ -581,6 +581,13 @@ function testSize(n) {{
     const chosen = routeTab(nav.tabs, target);
     if (chosen[0] !== target) throw Error('select mismatch');
   }}
+  if(nav[0]!==nav.tab||nav[1]!==tabs||nav[2]!==n)throw Error('stale router fields');
+  const saved = structuredClone(nav);
+  if(0 in saved||1 in saved||2 in saved||saved.stack.at(-1)[1]!==saved.tab)throw Error('router history shape');
+  saved[0] = 'stale';
+  if(routeShape(saved)!==saved||saved[0]!==saved.tab)throw Error('restored router fields');
+  const stack = v => Object.getOwnPropertyDescriptor(v, 'stack');
+  if(stack(nav).get!==stack(saved).get||stack(nav).set!==stack(saved).set)throw Error('per-visit accessors');
   return findCalls;
 }}
 const counts = [8, 64, 512].map(testSize);
