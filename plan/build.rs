@@ -1137,7 +1137,7 @@ fn main() {
             singular.to_string()
         };
         if LENT_TABLES.contains(&t.name.as_str()) {
-            let _ = writeln!(w, "    #[inline] pub fn {accessor}(&self, id: {p}Id) -> {p}Row {{ self.{}.get(id.0 as usize).expect(\"validated row id\") }}", t.name);
+            let _ = writeln!(w, "    #[inline] pub fn {accessor}(&self, id: {p}Id) -> {p}Row {{ self.{}.at(id.0 as usize) }}", t.name);
         } else {
             let _ = writeln!(
                 w,

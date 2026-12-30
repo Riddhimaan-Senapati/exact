@@ -34,16 +34,11 @@ mod rows {
         }
 
         #[inline]
-        fn get(&self, i: usize) -> Option<usize> {
-            match self {
-                Self::U8(ids) => ids.get(i).map(|&id| id as usize),
-                Self::U16(ids) => ids.get(i).map(|&id| id as usize),
-            }
-        }
-
-        #[inline]
         fn at(&self, i: usize) -> usize {
-            self.get(i).expect("binding index in range")
+            match self {
+                Self::U8(ids) => ids[i] as usize,
+                Self::U16(ids) => ids[i] as usize,
+            }
         }
     }
 
@@ -330,18 +325,19 @@ mod rows {
         /// Read one row by index.
         #[inline]
         pub fn get(&self, i: usize) -> Option<R> {
-            match &self.storage {
-                Storage::Owned(rows) => rows.get(i).copied(),
-                Storage::Indexed(table) => Some(table.values[table.ids.get(i)?]),
-                Storage::Lent(bytes) => {
-                    let start = i.checked_mul(R::WIDTH)?;
-                    bytes.get(start..start.checked_add(R::WIDTH)?).map(R::read)
-                }
-                Storage::Copied(bytes) => {
-                    let start = i.checked_mul(R::WIDTH)?;
-                    bytes.get(start..start.checked_add(R::WIDTH)?).map(R::read)
-                }
-            }
+            (i < self.len()).then(|| self.at(i))
+        }
+
+        /// A validated id must name a row. Keep the bounds check at the read.
+        #[inline]
+        pub(super) fn at(&self, i: usize) -> R {
+            let bytes: &[u8] = match &self.storage {
+                Storage::Owned(rows) => return rows[i],
+                Storage::Indexed(table) => return table.values[table.ids.at(i)],
+                Storage::Lent(bytes) => bytes,
+                Storage::Copied(bytes) => bytes,
+            };
+            R::read(bytes.chunks_exact(R::WIDTH).nth(i).expect("validated row id"))
         }
 
         /// Read rows in table order.

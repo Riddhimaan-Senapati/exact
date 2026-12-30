@@ -298,7 +298,15 @@ fn mapped_decode_only_allocates_the_owned_table_vectors() {
     assert_eq!(static_plan.encode(), bytes);
     assert_eq!(mapped.structure(), owned.structure());
 
-    assert_eq!(mapped.node(NodesId(17)), owned.node(NodesId(17)));
+    for p in [&plan, &**mapped, &**owned, &static_plan] {
+        assert_eq!(p.node(NodesId(17)), plan.nodes.iter().nth(17).unwrap());
+        assert_eq!(
+            p.binding(exact_plan::BindingsId(17)),
+            plan.bindings.iter().nth(17).unwrap()
+        );
+        assert_eq!(p.nodes.get(p.nodes.len()), None);
+        assert_eq!(p.bindings.get(usize::MAX), None);
+    }
     assert_eq!(mapped.derive(DerivesId(17)), owned.derive(DerivesId(17)));
     assert_eq!(mapped.region(RegionsId(17)), owned.region(RegionsId(17)));
     assert_eq!(mapped.arm(ArmsId(17)), owned.arm(ArmsId(17)));
