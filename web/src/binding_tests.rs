@@ -153,9 +153,11 @@ assert.equal(builds, 2);
 fn a_list_tracks_the_result_of_a_mode_test() {
     let raw = contract::compile(
         r#"type Settings = { mode: string, stamp: number }
+type Panel = { settings: Settings, caption: string }
 component App:
   state mode = "small"
   state settings = Settings(mode="small", stamp=0)
+  state panel = Panel(settings=Settings(mode="small", stamp=0), caption="Home")
   derive detail = mode == "detail"
   derive plain = mode != "detail"
   derive large = mode == "large"
@@ -163,7 +165,11 @@ component App:
   derive full = settings.mode == "detail"
   derive caption = settings.mode
   derive group = settings
+  derive title = panel.settings.mode
+  derive stamp = panel.settings.stamp
+  derive both = panel.settings
   action show:
+    panel = Panel(settings=Settings(mode="detail", stamp=1), caption="Detail")
     mode = "detail"
     settings = Settings(mode="detail", stamp=1)
   view:
@@ -192,6 +198,11 @@ component App:
     assert_eq!(read(&[4]), [r#"s1?.[0]==="detail""#]);
     assert_eq!(read(&[4, 5]), ["s1?.[0]"]);
     assert_eq!(read(&[4, 6]), ["s1"]);
+    assert_eq!(read(&[7]), ["s2?.[0]?.[0]"]);
+    assert_eq!(read(&[8]), ["s2?.[0]?.[1]"]);
+    assert_eq!(read(&[7, 8]), ["s2?.[0]"]);
+    assert_eq!(read(&[9, 7]), ["s2?.[0]"]);
+    assert_eq!(read(&[7, 9]), ["s2?.[0]"]);
 }
 
 #[test]

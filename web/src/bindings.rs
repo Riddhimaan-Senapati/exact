@@ -721,6 +721,10 @@ fn version_inputs(
                         let slot = &plan.slots[id as usize];
                         let root = slot.owner.is_none();
                         let field = ops.next_if(|i| root && i.op == Opcode::Field);
+                        let child = ops
+                            .peek()
+                            .filter(|i| i.op == Opcode::Field)
+                            .map(|i| i.args[0]);
                         // Equality and inequality against the same text change
                         // together. A second literal needs the original value.
                         if let Some(text) = ops
@@ -738,9 +742,13 @@ fn version_inputs(
                                 continue;
                             }
                         }
-                        let entry = slots.entry(index).or_insert_with(|| Some(BTreeSet::new()));
+                        let entry = slots.entry(index).or_insert_with(|| Some(BTreeMap::new()));
                         if let (Some(fields), Some(read)) = (&mut *entry, field) {
-                            fields.insert(read.args[0]);
+                            // Keep a nested field only when every read takes that same path.
+                            let shared = fields.entry(read.args[0]).or_insert(child);
+                            if *shared != child {
+                                *shared = None;
+                            }
                             if fields.len() == 1
                                 || fields.len() <= 3
                                     && fields.len() < plan.type_(slot.ty).fields.len as usize
@@ -763,7 +771,14 @@ fn version_inputs(
     for (index, fields) in slots {
         let slot = format!("s{index}");
         if let Some(fields) = fields {
-            let narrow = fields.iter().map(|key| format!("{slot}?.[{key}]"));
+            let narrow = fields.iter().map(|(key, child)| {
+                let field = format!("{slot}?.[{key}]");
+                match child {
+                    Some(id) if !matches!(kind, Version::Membership(view) if view.contains(&field)) =>
+                        format!("{field}?.[{id}]"),
+                    _ => field,
+                }
+            });
             // Keep the covered inputs a suffix of the visible ones. A text
             // leaf can share its parent's cache if the projections match.
             let project = match kind {
