@@ -1,20 +1,31 @@
 //! Semantic analysis and closure of route templates over the chunk context.
 use super::CONTEXT;
+use oxc_ast::ast::{
+    Argument, ArrowFunctionExpression, BindingPattern, Expression, IdentifierReference, Program,
+};
 use oxc_ast::AstKind;
-use oxc_span::GetSpan;
+use oxc_ast_visit::{walk, Visit};
+use oxc_semantic::IsGlobalReference;
+use oxc_span::{GetSpan, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Parses a chunk as a module, as the browser will, and reads its semantics.
-fn module<T>(source: &str, read: impl FnOnce(&oxc_semantic::Semantic) -> T) -> Result<T, String> {
+/// Parse every chunk as a module, as the browser will.
+fn parse<T>(source: &str, read: impl FnOnce(&Program) -> T) -> Result<T, String> {
     let allocator = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::mjs()).parse();
     if let Some(error) = parsed.diagnostics.first() {
         return Err(format!("A chunk does not parse as a module: {error:?}"));
     }
-    let built = oxc_semantic::SemanticBuilder::new()
-        .with_build_nodes(true)
-        .build(&parsed.program);
-    Ok(read(&built.semantic))
+    Ok(read(&parsed.program))
+}
+
+fn module<T>(source: &str, read: impl FnOnce(&oxc_semantic::Semantic) -> T) -> Result<T, String> {
+    parse(source, |program| {
+        let built = oxc_semantic::SemanticBuilder::new()
+            .with_build_nodes(true)
+            .build(program);
+        read(&built.semantic)
+    })
 }
 
 /// The names the first function of a session module binds in its own scope, and
@@ -184,48 +195,96 @@ fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> 
     missing
 }
 
+/// A candidate name that the action never declares is free wherever it occurs.
+/// Keep simple arrow parameters on a stack. Any other declaration of a
+/// candidate leaves the decision to the scope builder.
+#[derive(Default)]
+struct Captures<'a, 'r> {
+    required: &'r [&'r str],
+    params: Vec<&'a str>,
+    names: BTreeSet<&'a str>,
+    shadowed: bool,
+    sites: Vec<(&'a IdentifierReference<'a>, Span)>,
+}
+
+impl<'a> Visit<'a> for Captures<'a, '_> {
+    fn enter_node(&mut self, node: AstKind<'a>) {
+        match node {
+            AstKind::BindingIdentifier(id) => {
+                self.shadowed |= self.required.contains(&id.name.as_str())
+            }
+            AstKind::IdentifierReference(id) => {
+                let name = id.name.as_str();
+                if self.required.contains(&name) && !self.params.contains(&name) {
+                    self.names.insert(name);
+                }
+            }
+            AstKind::CallExpression(call) => {
+                let Expression::Identifier(id) = &call.callee else {
+                    return;
+                };
+                let span = match (id.name.as_str(), call.arguments.as_slice()) {
+                    ("routeLocal" | "routeWrite", [Argument::NumericLiteral(n), ..]) => n.span,
+                    // Shared state has one label. Lifted locals have names such as count#2.
+                    ("finite", [_, Argument::StringLiteral(s), ..]) if s.value.contains('#') => {
+                        s.span
+                    }
+                    _ => return,
+                };
+                self.sites.push((id, span));
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        let outer = self.params.len();
+        if arrow.params.rest.is_some()
+            || arrow.params.items.iter().any(|p| {
+                p.initializer.is_some()
+                    || !matches!(p.pattern, BindingPattern::BindingIdentifier(_))
+            })
+        {
+            return walk::walk_arrow_function_expression(self, arrow);
+        }
+        for p in &arrow.params.items {
+            if let BindingPattern::BindingIdentifier(id) = &p.pattern {
+                self.params.push(id.name.as_str());
+            }
+        }
+        self.visit_arrow_function_body(&arrow.body);
+        self.params.truncate(outer);
+    }
+}
+
 /// Share large routed actions across state slots. Move only literal addresses
 /// and diagnostic labels to the caller. The values and writes stay in order.
 pub(crate) fn action_call(
     body: &str,
     required: &[&str],
 ) -> Result<(String, String, String), String> {
-    use oxc_ast::ast::Argument;
-    module(body, |semantic| {
-        let mut params = missing(semantic, required);
-        let unchanged = || {
-            let params = params.join(",");
-            (params.clone(), params, body.to_owned())
+    parse(body, |program| {
+        let mut captures = Captures {
+            required,
+            ..Default::default()
         };
-        if body.len() < super::HOIST_THRESHOLD_BYTES {
-            return unchanged();
+        captures.visit_program(program);
+        let unchanged = |params: String| (params.clone(), params, body.to_owned());
+        let lift = body.len() >= super::HOIST_THRESHOLD_BYTES && !captures.sites.is_empty();
+        if !lift && !captures.shadowed {
+            return unchanged(captures.names.into_iter().collect::<Vec<_>>().join(","));
         }
-        let scope = semantic.scoping();
-        let nodes = semantic.nodes();
-        let mut sites = Vec::new();
-        for (name, refs) in scope.root_unresolved_references() {
-            let position = match name.as_str() {
-                "routeLocal" | "routeWrite" => 0,
-                "finite" => 1,
-                _ => continue,
-            };
-            for &id in refs {
-                let node = scope.get_reference(id).node_id();
-                let AstKind::CallExpression(call) = nodes.parent_kind(node) else {
-                    continue;
-                };
-                if call.callee.span() != nodes.kind(node).span() {
-                    continue;
-                }
-                let span = match (position, call.arguments.get(position)) {
-                    (0, Some(Argument::NumericLiteral(n))) => n.span,
-                    // Shared state has one label. Lifted locals have names such as count#2.
-                    (1, Some(Argument::StringLiteral(s))) if s.value.contains('#') => s.span,
-                    _ => continue,
-                };
-                sites.push((span.start as usize, span.end as usize));
-            }
+
+        // The visitor already found the call sites. The scope builder can
+        // resolve their references without indexing every node by its id.
+        let built = oxc_semantic::SemanticBuilder::new().build(program);
+        let mut params = missing(&built.semantic, required);
+        if !lift {
+            return unchanged(params.join(","));
         }
+        let scope = built.semantic.scoping();
+        let mut sites = captures.sites;
+        sites.retain(|(id, _)| id.is_global_reference(scope));
 
         // Values saved for deferred writes are also named $0, $1 and so on. A parameter
         // takes a name that no scope of the action declares and that the action does not
@@ -236,12 +295,13 @@ pub(crate) fn action_call(
         };
         // Use first occurrence order so the same pattern shares one body. A name this
         // short rarely costs a handler without a twin any bytes.
-        sites.sort_unstable();
+        sites.sort_unstable_by_key(|(_, span)| span.start);
         let mut args = params.clone();
         let mut slots = BTreeMap::new();
         let mut out = String::with_capacity(body.len());
         let mut from = 0;
-        for (start, end) in sites {
+        for (_, span) in sites {
+            let (start, end) = (span.start as usize, span.end as usize);
             let value = &body[start..end];
             if slots.len() >= 8 && !slots.contains_key(value) {
                 continue;

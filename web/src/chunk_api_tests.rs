@@ -355,3 +355,32 @@ fn chunk_api_fits_its_source_ceiling() {
         "LLP 1191 S3 limits the chunk API to 180 lines, found {lines}"
     );
 }
+
+#[test]
+fn action_captures_follow_the_callback_scope() {
+    let required = &["k", "items", "p0", "e"];
+    for (body, expected) in [
+        ("(items=>items.map(k=>k+e.x))(p0);", "e,p0"),
+        ("(items=>items.map(k=>k+e.x))(items);k();", "e,items,k"),
+        ("const e=items; (k=>k(e))(p0);", "items,p0"),
+        ("((k=p0,{x:items})=>k(items))(e);", "e,p0"),
+        (r#"const label="items"; const args={k,p0};"#, "k,p0"),
+    ] {
+        let (params, args, emitted) = action_call(body, required).unwrap();
+        assert_eq!(
+            (params.as_str(), args.as_str(), emitted.as_str()),
+            (expected, expected, body)
+        );
+    }
+}
+
+#[test]
+fn only_free_route_calls_lift_their_addresses() {
+    let body = format!(
+        r#"(routeWrite=>routeWrite(3,k))(f);routeWrite(8,k);/*{}*/"#,
+        "x".repeat(HOIST_THRESHOLD_BYTES)
+    );
+    let (params, args, emitted) = action_call(&body, &["k"]).unwrap();
+    assert_eq!((params.as_str(), args.as_str()), ("k,$0", "k,8"));
+    assert_eq!(emitted, body.replace("8,k", "$0,k"));
+}
