@@ -293,13 +293,17 @@ impl Pieces<'_, '_> {
             && later
             && !earlier
             && top < self.start
-            && !(after_break
-                && (self.stop_forced || self.after.is_some_and(|at| at.ordinal != u32::MAX))
-                || self.first
-                || self.lifted)
+            && !self.first
+            && !self.lifted
             && self.stop_at.is_some_and(|at| at.owner == parent)
         {
-            return Err(refuse("a box that starts beside the rest of a cut one"));
+            let sibling = self.after.is_some_and(|at| at.ordinal != u32::MAX);
+            let forced = self.stop_forced
+                && (style.float != FloatSide::None
+                    || !self.holds_split_margin(container, start)?);
+            if !after_break || !(sibling || forced) {
+                return Err(refuse("a box that starts beside the rest of a cut one"));
+            }
         }
         // A box of a class the cutter cannot divide, moved whole to the
         // next column only because it crosses this one's end, is divided

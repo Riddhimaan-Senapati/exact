@@ -31,6 +31,29 @@ fn displaced_empty_scroller(
 }
 
 impl Pieces<'_, '_> {
+    /// End decoration can keep a divided child's negative margin
+    /// inside the piece before a forced break. A −5 px margin can
+    /// shorten that piece to 15 px in a 20 px column.
+    pub(super) fn holds_split_margin(
+        &self,
+        parent: &Fragment,
+        start: Option<Boundary>,
+    ) -> Result<bool, LayoutRefusal> {
+        let Some(Boundary::Inside(i)) = start else {
+            return Ok(false);
+        };
+        if parent.node == self.ctx.node || parent.padding.bottom + parent.border.bottom == Z {
+            return Ok(false);
+        }
+        let child = self
+            .ctx
+            .arena
+            .borrow(parent.children.get(i).unwrap().fragment);
+        Ok(child.end_margin_strut.negative < Z
+            || self.after.is_some_and(|at| at.owner == child.node)
+                && margins::end_margin(self.ctx, parent, child.node)? < Z)
+    }
+
     pub(super) fn check_boundary(
         &self,
         frag: &Fragment,

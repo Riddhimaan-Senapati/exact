@@ -1028,6 +1028,47 @@ fn a_whole_first_child_can_overflow_its_maximum_from_its_own_start() {
 }
 
 #[test]
+fn end_padding_holds_a_split_childs_negative_margin_at_a_forced_break() {
+    for (lead, height, padding) in [(12., 30., 4.), (5., 17., 4.), (5., 17., 0.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(lead));
+        let mut parent = block(None);
+        parent.max_size[1] = LengthValue::Px(45.);
+        parent.padding[2] = LengthValue::Px(3.);
+        let parent = tree.insert(Some(root), parent);
+        let mut nested = block(None);
+        nested.padding[2] = LengthValue::Px(padding);
+        let nested = tree.insert(Some(parent), nested);
+        let mut child = block(Some(height));
+        child.margin[2] = LengthValue::Px(-5.);
+        child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(nested), child);
+        tree.insert(Some(nested), block(Some(1.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if padding == 0. {
+            let w = 150 * 64;
+            assert_eq!(
+                geometry(&job, result.unwrap(), nested),
+                [
+                    (0, 0, 5 * 64, w, 15 * 64),
+                    (1, w, 0, w, 20 * 64),
+                    (2, 2 * w, 0, w, 64),
+                ]
+            );
+        } else {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "a box that starts beside the rest of a cut one"
+                ))
+            );
+        }
+    }
+}
+
+#[test]
 fn a_float_cannot_delay_a_sibling_beside_an_overflowing_child() {
     for limit in [13., 31., 32.] {
         let mut tree = SimpleTree::default();
