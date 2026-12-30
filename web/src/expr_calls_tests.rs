@@ -822,3 +822,24 @@ s0.push(1);
 expect(double, 'IterationLimit', []);"#
     ));
 }
+
+#[test]
+fn a_string_choice_needs_two_bounds_to_skip_a_length_check() {
+    let compiled = contract::compile(
+        r#"component App:
+  state sale = false
+  state labels: string[3] = []
+  action show(name: string):
+    labels = ["Price: " + (sale ? "半額" : "Full"), (sale ? name : "Full") + "!", (sale ? "半額" : name) + "!"]
+  view:
+    button press=show("Regular"):
+      text labels.join(",")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let action = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert_eq!(action.matches("$concat(").count(), 2, "{action}");
+}
