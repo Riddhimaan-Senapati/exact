@@ -317,3 +317,28 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
 }}"#
     ));
 }
+
+#[test]
+fn a_fixed_boolean_outcome_still_evaluates_its_guard() {
+    let compiled = contract::compile(
+        r#"component App:
+  state ready = false
+  derive first = (ready && false) ? "hidden" : "closed"
+  derive second = (ready || true) ? "open" : "hidden"
+  derive nested = (ready ? (ready && false) : false) ? "hidden" : "closed"
+  derive live = ready ? "open" : "closed"
+  view:
+    text (first + second + nested + live)
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let read = |i: usize| crate::expr::expr(&plan, plan.derives[i].body).unwrap();
+    for (i, label, reads) in [(0, "closed", 1), (1, "open", 1), (2, "closed", 2)] {
+        let js = read(i);
+        assert!(js.contains(label) && !js.contains("hidden"), "{js}");
+        assert_eq!(js.matches("s0").count(), reads, "{js}");
+    }
+    let js = read(3);
+    assert!(js.contains("open") && js.contains("closed"), "{js}");
+}
