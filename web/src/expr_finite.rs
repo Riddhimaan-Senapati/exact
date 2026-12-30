@@ -560,13 +560,21 @@ pub(super) fn unfold(
     Ok(())
 }
 
+/// A style can share the outer test, but each arm still supplies its own CSS.
+pub(crate) struct StyleChoice {
+    pub test: String,
+    pub yes: String,
+    pub no: String,
+}
+
 /// Evaluate `expr::finite()` with on-demand lazy derive unfolding for value leaves
 /// while keeping branch conditions as short `dN(...)` calls.
-pub(super) fn finite_lower(
+pub(crate) fn finite_lower(
     plan: &Plan,
     code: Code,
     scope: &Scope,
     map: &mut impl FnMut(&Value) -> Checked<String>,
+    choice: Option<&mut Option<Box<StyleChoice>>>,
 ) -> Checked<(String, bool)> {
     if scope.string_choices {
         if let Some(value) = crate::bindings::fixed_value(plan, code) {
@@ -578,6 +586,7 @@ pub(super) fn finite_lower(
         code: Code,
         scope: &'a Scope,
         traps: &'a mut bool,
+        choice: Option<&'a mut Option<Box<StyleChoice>>>,
         unfolded_cache: HashMap<(u32, u32), Entry>,
     }
 
@@ -595,6 +604,8 @@ pub(super) fn finite_lower(
     ) -> Checked<String> {
         let numeric = value.style_type != Some(StyleType::Text) || value.template.is_some();
         if let Some((condition, yes, no)) = value.choice.as_deref() {
+            // Only the first choice can enclose the whole declaration.
+            let outer = cx.choice.take();
             let cond_key = condition.key();
             if let Some(taken) = condition.taken {
                 let chosen = visit(if taken { yes } else { no }, dimension, path, cx, map)?;
@@ -619,7 +630,15 @@ pub(super) fn finite_lower(
             // A cached derive can still double the result at each join.
             cx.scope
                 .spend(condition.printed_len() + printed_len(&yes) + printed_len(&no))?;
-            Ok(condition.select(&yes, &no))
+            let js = condition.select(&yes, &no);
+            if let Some(outer) = outer.filter(|_| condition.subject.is_none()) {
+                *outer = Some(Box::new(StyleChoice {
+                    test: condition.js.clone(),
+                    yes,
+                    no,
+                }));
+            }
+            Ok(js)
         } else if let Some(value) = &value.value {
             map(value)
         } else if let Some((id, owner)) = value.lazy_derive {
@@ -712,6 +731,7 @@ pub(super) fn finite_lower(
         code,
         scope: &scope,
         traps: &mut traps,
+        choice,
         unfolded_cache: HashMap::new(),
     };
     let js = if scope.string_choices {
