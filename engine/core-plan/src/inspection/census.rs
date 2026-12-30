@@ -5,17 +5,22 @@ use exact_core::vm::KeyTable;
 use exact_plan::{Code, CodeSlice, StrId};
 use AdmissionHost::AppKit;
 
+pub(super) struct Bodies<'p> {
+    pub(super) counts: KeyTable<usize>,
+    pub(super) modals: BTreeSet<&'p str>,
+}
+
 /// Returns how often the plan uses each body of code. `pooled` says that `code_at` reads from
 /// one block and does not copy.
-pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
-    p: &Plan,
+pub(super) fn count<'a, 'p, const DATA: bool, const SELECT: u32>(
+    p: &'p Plan,
     links: Links,
     host: AdmissionHost,
     scan: &mut code::Scan,
     (pooled, code_at): (bool, &impl Fn(Code) -> CodeSlice<'a>),
     site: &mut impl FnMut(AdmissionSite, &str),
     record: &mut impl FnMut(&str, usize),
-) -> KeyTable<usize> {
+) -> Bodies<'p> {
     let preview = links.preview(host);
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     let silent = links
@@ -115,6 +120,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     let keep_codes = links.product.is_some() && links.body.admits.is_some();
     let mut opcodes = [0; Opcode::WIRE_COUNT];
     let mut calls = [0; Stdlib::ALL.len()];
+    let mut modals = BTreeSet::new();
     let mut code_counts = KeyTable::<usize>::new();
     p.each_step_body(&mut |body| {
         if !keep_codes && pooled {
@@ -128,13 +134,27 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
         code_counts.bump_pair(body.offset, body.len);
     });
     for (offset, len, count) in code_counts.iter_pairs() {
-        scan.walk(&code_at(Code { offset, len }), |i| {
+        let bytes = code_at(Code { offset, len });
+        scan.walk(&bytes, |i| {
             opcodes[i.op as usize] += count;
             if i.op == Opcode::Call {
                 calls[i.args[0] as usize] += count;
             }
             if i.op == Opcode::Command {
                 let name = p.str(StrId(i.args[0] as u32));
+                // A literal modal target must end in a string load just before the
+                // command. An operand or jump can imitate that load. Verify hits
+                // with the action reader before reporting an unsupported target.
+                if cfg!(not(any(exact_core_product, exact_core_no_std))) && name == "showModal" {
+                    if let [.., op, a, b, c, d] = bytes[..i.pc] {
+                        if op == Opcode::Str as u8 {
+                            let id = u32::from_le_bytes([a, b, c, d]);
+                            if let Some(word) = p.strings.get(id as usize) {
+                                modals.insert(word);
+                            }
+                        }
+                    }
+                }
                 let copy = i.args[1] == 1
                     && admits_clipboard(ClipboardSite::Command(name))
                     && (apple || name != COPY_IMAGE || p.module_named(name).is_some());
@@ -198,5 +218,8 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     if let (true, Some(sources)) = (DATA, sources.as_ref()) {
         resources::completions(p, sources, controls(), site, record);
     }
-    code_counts
+    Bodies {
+        counts: code_counts,
+        modals,
+    }
 }

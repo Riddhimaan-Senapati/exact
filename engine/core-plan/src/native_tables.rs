@@ -1033,6 +1033,7 @@ pub(crate) fn check_dialog_bindings(
     sheet_host: crate::AdmissionHost,
     admission: &mut crate::Admission,
     _site: &mut impl FnMut(crate::AdmissionSite, &str),
+    _modals: &alloc::collections::BTreeSet<&str>,
 ) {
     #[cfg(not(exact_native))]
     if admission.used.contains_key("prop.navigationDetent")
@@ -1051,20 +1052,33 @@ pub(crate) fn check_dialog_bindings(
     #[cfg(not(exact_core_product))]
     if supports_sheets(sheet_host) && admission.used.contains_key("prop.popover") {
         use crate::sites::{dialog_block, literal_text};
-        let Some(calls) = panel_commands(plan, true).filter(|c| !c.is_empty()) else {
+        if _modals.is_empty() {
             return;
-        };
-        let names: alloc::collections::BTreeSet<_> = calls.iter().map(|c| c.target).collect();
+        }
+        let calls = core::cell::OnceCell::new();
         for (index, node) in plan.nodes.iter().enumerate() {
             let ordinary = |b: BindingsRow| {
                 !b.is_prop(PropId::AccessibilityRole)
                     || crate::code::word_domain::<true>(plan, &b, |s| !is_alertdialog_role(s))
             };
-            if literal_text(plan, &node, PropId::Id).is_some_and(|id| names.contains(id))
+            let Some(id) = literal_text(plan, &node, PropId::Id) else {
+                continue;
+            };
+            if _modals.contains(id)
                 && !dialog_block(plan, &node)
                 && node_bindings(plan, &node).all(ordinary)
                 && node_bindings(plan, &node).any(|b| b.is_prop(PropId::Popover))
             {
+                let names = calls.get_or_init(|| {
+                    panel_commands(plan, true)
+                        .into_iter()
+                        .flatten()
+                        .map(|c| c.target)
+                        .collect::<alloc::collections::BTreeSet<_>>()
+                });
+                if !names.contains(id) {
+                    continue;
+                }
                 let key = "command.showModal.target";
                 admission.count_str(key, 1, false);
                 _site(crate::AdmissionSite::Node(NodesId(index as u32)), key);

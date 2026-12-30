@@ -84,3 +84,42 @@ component App:
         assert!(!accepts(links));
     }
 }
+
+#[test]
+fn only_a_proven_literal_modal_target_rejects_a_popover() {
+    for (target, refused) in [
+        (r#""m""#, true),
+        (r#""other""#, false),
+        (r#"flag ? "other" : "m""#, false),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  state flag = true
+  action open
+    showModal({target})
+  view
+    column
+      button "Open" press=open
+      button "Panel" popovertarget="m"
+      column id="m" popover="auto" aria-label="Choices"
+        text "Item"
+"#
+        ))
+        .unwrap();
+        for host in [
+            AdmissionHost::AndroidCanvas,
+            AdmissionHost::UIKit,
+            AdmissionHost::AppKit,
+        ] {
+            let mut sites = 0;
+            let key = "command.showModal.target";
+            let report = DYNAMIC
+                .admit_on(host, &plan, |_, reason| {
+                    sites += usize::from(reason == key);
+                })
+                .unwrap();
+            assert_eq!(sites, usize::from(refused), "{target}");
+            assert_eq!(report.missing.contains_key(key), refused, "{target}");
+        }
+    }
+}
