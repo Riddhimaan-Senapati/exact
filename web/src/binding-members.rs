@@ -101,6 +101,7 @@ fn simple_guard(plan: &Plan, code: Code) -> bool {
             | Opcode::Str
             | Opcode::LoadItem
             | Opcode::LoadIndex
+            | Opcode::Field
             | Opcode::Eq
             | Opcode::Ne
             | Opcode::Not
@@ -157,10 +158,20 @@ pub(super) fn tree(
         .regions_at(parent, arm)
         .filter(|(_, r)| crate::regions::included(plan, r.parent, r.arm))
     {
-        let subject = match plan.baked_arms().get(&RegionsId(id as u32)) {
-            Some(&branch) => (branch == 0).to_string(),
-            None => lower(plan, region.subject, scope)?,
+        let selected = plan.route_arm(id as u32);
+        let included = |n| selected.is_none_or(|index| index == n);
+        let collect = |arm, members: &mut Membership| {
+            let inner = scope.clone().in_arm(plan, arm);
+            tree(plan, None, Some(arm), &inner, members)
         };
+        // A fixed choice contributes only the chosen arm's members and inputs.
+        if let Some(&n) = plan.baked_arms().get(&RegionsId(id as u32)) {
+            if let Some(arm) = region.arms.iter().nth(n).filter(|_| included(n)) {
+                rows.extend(collect(arm, membership)?);
+            }
+            continue;
+        }
+        let subject = lower(plan, region.subject, scope)?;
         let v = scope.next(joined);
         let x = indexed.then(|| format!("x{}", v.trim_start_matches('v')));
         let mut arms = Vec::new();
@@ -181,17 +192,12 @@ pub(super) fn tree(
                 (depth == shell_depth).then(|| crate::resource::quote(plan.str(row.name)))
             });
         for (n, arm) in region.arms.iter().enumerate() {
-            if !plan.baked_arm(arm)
-                || plan
-                    .route_arm(id as u32)
-                    .is_some_and(|selected| selected != n)
-            {
+            if !included(n) {
                 arms.push(None);
                 continue;
             }
-            let inner = scope.clone().in_arm(plan, arm);
             let start = membership.codes.len();
-            let body = tree(plan, None, Some(arm), &inner, membership)?;
+            let body = collect(arm, membership)?;
             if let Some(guard) = guard
                 .as_ref()
                 .filter(|_| n == 0 && membership.codes.len() > start)
