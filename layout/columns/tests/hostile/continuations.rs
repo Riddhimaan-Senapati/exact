@@ -142,3 +142,35 @@ fn a_zero_height_positioned_child_fits_at_the_preceding_column_end() {
         );
     }
 }
+
+#[test]
+fn a_wrapper_cannot_repeat_a_break_inside_a_previous_piece() {
+    for own in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(10.), ColumnFill::Auto));
+        let wrapper = tree.insert(Some(root), block(None));
+        let mut parent = block(Some(15.));
+        if own {
+            parent.column_style_mut().breaks[1] = ColumnBreak::Force;
+        }
+        let parent = tree.insert(Some(wrapper), parent);
+        let mut first = block(Some(6.));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let mut next = block(Some(5.));
+        next.margin[0] = LengthValue::Px(8.);
+        let next = tree.insert(Some(root), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        let pieces = geometry(&job, id, next);
+        if own {
+            assert_eq!(
+                pieces,
+                [(0, 2 * w, 8 * 64, w, 2 * 64), (1, 3 * w, 0, w, 3 * 64)]
+            );
+        } else {
+            assert_eq!(pieces, [(0, 2 * w, 0, w, 5 * 64)]);
+        }
+    }
+}

@@ -414,6 +414,15 @@ fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bo
 /// block-end edge, with what its first or last in-flow child carries there
 /// (CSS Fragmentation 3 §3.1): a forced value wins, then avoid.
 pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> ColumnBreak {
+    edge_break_until(ctx, id, side, None)
+}
+
+fn edge_break_until(
+    ctx: &StepContext<'_>,
+    id: FragmentId,
+    side: usize,
+    through: Option<NodeKey>,
+) -> ColumnBreak {
     let mut value = ColumnBreak::Auto;
     let mut enclosed = true;
     let mut frag = ctx.arena.borrow(id);
@@ -427,7 +436,7 @@ pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> 
             _ => ColumnBreak::Auto,
         };
         current = None;
-        if frag.lines.is_some() || monolithic(ctx.tree, node) {
+        if through == Some(node) || frag.lines.is_some() || monolithic(ctx.tree, node) {
             break;
         }
         let edge = {
@@ -597,19 +606,14 @@ impl Cutter<'_, '_> {
 
     /// A cut in the last child's trailing space leaves its descendants
     /// in earlier pieces. Until the end fits, the cut can still move.
-    /// Once it fits, only the child's own break can move a following
-    /// sibling or a trailing static position.
+    /// Once it fits, propagate breaks from that child and its ancestors
+    /// only. Descendant breaks belonged to the earlier piece.
     fn break_after_piece(&self, id: FragmentId, end: U) -> ColumnBreak {
-        if let Some(at) = self.after {
-            if end <= self.end
-                && at.ordinal == u32::MAX
-                && !at.forced
-                && at.owner == self.ctx.arena.borrow(id).node
-            {
-                return self.ctx.tree.style(at.owner).column_style().breaks[1];
-            }
-        }
-        edge_break(self.ctx, id, 1)
+        let through = self
+            .after
+            .filter(|at| end <= self.end && at.ordinal == u32::MAX && !at.forced)
+            .map(|at| at.owner);
+        edge_break_until(self.ctx, id, 1, through)
     }
 
     /// Resolve adjoining break properties once, even when the preceding
