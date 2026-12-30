@@ -105,11 +105,10 @@ impl Cutter<'_, '_> {
         }
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
         let (end, following) = match self.remaining_end(frag) {
-            Some((BlockEnd::Following, end)) => (end, true),
-            Some((BlockEnd::InFlow, end))
-                if soft_gap(self.ctx, frag, self.last_block, self.after) =>
+            Some((kind, end))
+                if kind.uses_remaining_height(self.ctx, frag, self.row_last, self.after) =>
             {
-                (end, false)
+                (end, kind == BlockEnd::Following)
             }
             _ => (bottom(frag, top), false),
         };
@@ -126,7 +125,7 @@ impl Cutter<'_, '_> {
                 let child = self.ctx.arena.borrow(c.fragment);
                 self.ctx.tree.style(child.node).size_containment().is_some()
                     || indivisible_contents(self.ctx, &child)
-                    || self.last_block == Some(frag.node)
+                    || self.row_last == Some(frag.node)
                         && ceiling == end
                         && last_whole_start(self.ctx, &child).is_some()
             })
@@ -590,19 +589,26 @@ pub(super) struct Sibling {
     pub float_end: Option<U>,
 }
 
-// A following sibling still uses the unbroken edge for its margins.
-pub(super) fn soft_gap(
-    ctx: &StepContext<'_>,
-    frag: &Fragment,
-    last_block: Option<NodeKey>,
-    after: Option<Break>,
-) -> bool {
-    last_block == Some(frag.node)
-        && after.is_some_and(|b| !b.forced)
-        && last_in_flow(ctx, frag).is_some_and(|c| {
-            let child = ctx.arena.borrow(c.fragment);
-            monolithic(ctx.tree, child.node) || last_whole_start(ctx, &child).is_some()
-        })
+impl BlockEnd {
+    /// A soft break before a whole child can leave a gap that counts
+    /// toward the definite height. A following box still needs the
+    /// unbroken edge for its margins.
+    pub(super) fn uses_remaining_height(
+        self,
+        ctx: &StepContext<'_>,
+        frag: &Fragment,
+        row_last: Option<NodeKey>,
+        after: Option<Break>,
+    ) -> bool {
+        self == Self::Following
+            || self == Self::InFlow
+                && row_last == Some(frag.node)
+                && after.is_some_and(|b| !b.forced)
+                && last_in_flow(ctx, frag).is_some_and(|c| {
+                    let child = ctx.arena.borrow(c.fragment);
+                    monolithic(ctx.tree, child.node) || last_whole_start(ctx, &child).is_some()
+                })
+    }
 }
 
 fn last_whole_start(ctx: &StepContext<'_>, frag: &Fragment) -> Option<U> {
@@ -643,10 +649,10 @@ impl Cutter<'_, '_> {
         if child_end == self.end && indivisible_contents(self.ctx, child) {
             return true;
         }
-        // On a finite first piece, the last whole box can straddle the
-        // parent's end. Keep its forced break pending if an earlier
-        // sibling can stay behind. No following block needs the old end.
-        self.last_block == Some(parent.node)
+        // When the last whole box straddles its parent's end, a finite
+        // column can leave an earlier sibling behind. The balance floor
+        // and unbounded measurement runs have no such cut.
+        self.row_last == Some(parent.node)
             && self.end != U::MAX
             && end <= self.end
             && last_whole_start(self.ctx, child).is_some_and(|start| {
@@ -684,7 +690,7 @@ impl Cutter<'_, '_> {
                     return false;
                 }
                 rest.is_some() && can_defer_end(self.ctx, &child)
-                    || self.last_block == Some(frag.node)
+                    || self.row_last == Some(frag.node)
                         && (indivisible_contents(self.ctx, &child)
                             || last_whole_start(self.ctx, &child).is_some())
             })
@@ -785,7 +791,7 @@ impl Cutter<'_, '_> {
             // by the preceding columns has to fit in this one.
             cut.pos = end;
             cut.fit = end.min(self.end);
-        } else if edge == Z && rest.is_some() && self.last_block != Some(frag.node) {
+        } else if edge == Z && rest.is_some() && self.row_last != Some(frag.node) {
             // A following sibling starts after the space still owed
             // to this block, measured from its unbroken end.
             cut.pos = end - (remaining - self.end);

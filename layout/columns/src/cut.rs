@@ -248,7 +248,9 @@ struct Cutter<'a, 'b> {
     /// The content's top-level children this cut may take: the run between
     /// two column spanners.
     segment: std::ops::Range<usize>,
-    last_block: Option<NodeKey>,
+    /// The last top-level box between spanners, including floats.
+    /// A following box can still need its predecessor's unbroken edge.
+    row_last: Option<NodeKey>,
 }
 
 fn refuse(reason: &'static str) -> LayoutRefusal {
@@ -324,7 +326,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
     ) -> Self {
         let after = resume.and_then(|r| r.after);
         let cap = resume.map_or(0, |_| segment.len().min(128));
-        let last_block = segment
+        let row_last = segment
             .clone()
             .next_back()
             .and_then(|i| content.children.get(i))
@@ -336,7 +338,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             adjoining: None,
             band: None,
             segment,
-            last_block,
+            row_last,
             ctx,
             start,
             end,
@@ -872,7 +874,7 @@ struct ChildCut {
 
 struct Pieces<'a, 'b> {
     used: U,
-    last_block: Option<NodeKey>,
+    row_last: Option<NodeKey>,
     single_row: bool,
     ctx: &'a StepContext<'b>,
     start: U,
@@ -1043,7 +1045,7 @@ pub fn column_in(
     });
     let mut pieces = Pieces {
         used: resume.used,
-        last_block: cutter.last_block,
+        row_last: cutter.row_last,
         single_row: segment.start == 0 && segment.end == content.children.len(),
         ctx,
         band,
