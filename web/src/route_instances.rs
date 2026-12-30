@@ -151,6 +151,23 @@ pub(crate) fn instances(
         };
         runtime.patch("function routeLocal(slot,key){", signature)?;
         runtime.patch("{value:read()[slot]}", value)?;
+        let rows = plan.facts.local_rows.borrow();
+        if !rows.is_empty() {
+            // Store the cells under one owner so a hidden field survives a
+            // render but is retired with its row. Keep the same scope and
+            // transaction machinery for that owner.
+            runtime.patch(signature, "function routeEntry(slot,key,init){")?;
+            runtime.push_str("const localRows={");
+            for (slot, owner) in rows.iter() {
+                runtime.push_str(&format!("{slot}:[{owner},()=>s{slot}],"));
+            }
+            runtime.push_str(concat!(
+                "};function routeLocal(slot,key,init){const cell=localRows[slot];",
+                "if(!cell)return routeEntry(slot,key,init);",
+                "const row=routeEntry(cell[0],key,()=>({})).value;",
+                "return row[slot]??={value:cell[1]()};}"
+            ));
+        }
     }
     if !plan.component_def_timers.is_empty() {
         let mounts = crate::component_factories::mounts_tasks(plan, slots);

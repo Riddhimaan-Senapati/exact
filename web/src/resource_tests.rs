@@ -156,3 +156,51 @@ component Editor:
     );
     assert!(html.contains("function routeLocal(slot,key){"));
 }
+
+#[test]
+fn wide_rows_create_only_the_fields_read_and_retire_them_together() {
+    use std::fmt::Write;
+    let mut source = String::from(
+        r#"component App:
+  view:
+    column:
+      for item in [1, 2] key=item:
+        Shelf()
+component Shelf:
+"#,
+    );
+    for i in 0..32 {
+        writeln!(source, "  state x{i} = {i}").unwrap();
+    }
+    for i in 0..32 {
+        writeln!(source, "  action add{i}:\n    x{i} = x{i} + 1").unwrap();
+    }
+    source.push_str("  view:\n    column:\n");
+    for i in 0..32 {
+        writeln!(source, "      button x{i}.toString() press=add{i}").unwrap();
+    }
+    let html = publish_with_fields(480, &source);
+    let start = html.find("function routeEntry(").expect("row storage");
+    let end = html[start..].find("};}").unwrap() + start + 3;
+    let runtime = &html[start..end];
+    crate::tests::run_js(&format!(
+        r#"
+        const s480=0,s511=31,routeDepth=Array(512).fill(1);
+        const routeSeen={{}},cacheEqual=Object.is,$bv=Array(512).fill(0);
+        let routeLocals=new Map();
+        {runtime}
+        const a='[[0,1]]',b='[[0,2]]';
+        routeLocal(480,a);
+        const saved=structuredClone(routeLocals);
+        if(Object.keys(saved.values().next().value.value).length!==1)throw Error('eager');
+        routeWrite(511,a,42);
+        if(routeLocal(511,b).value!==31||routeLocal(511,a).value!==42)throw Error('alias');
+        if(routeLocals.size!==2||routeSeen.locals.size!==2)throw Error('scope');
+        routeLocals=saved;
+        if(routeLocal(511,a).value!==31)throw Error('rollback');
+        routeWrite(511,b,9);
+        routeLocals.clear();
+        if(routeLocal(511,b).value!==31)throw Error('retired');
+    "#
+    ));
+}
