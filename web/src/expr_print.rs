@@ -663,6 +663,7 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
 
 /// A standard call, folded where its arguments are constant, else printed by its disposition.
 /// With a `budget`, a call on a list counts its steps; the flag is that of [`list_budget`].
+#[allow(clippy::too_many_arguments)]
 pub(super) fn call(
     plan: &Plan,
     stack: &mut Vec<Entry>,
@@ -671,6 +672,7 @@ pub(super) fn call(
     ordered: bool,
     budget: Option<bool>,
     analysed: Option<&Entry>,
+    scope: &Scope,
 ) -> Checked<Entry> {
     let args = stack.split_off(stack.len().checked_sub(f.arity()).ok_or("call arguments")?);
     if let Some(page) = budget.filter(|_| stdlib_list_stepped(f)) {
@@ -814,7 +816,11 @@ pub(super) fn call(
                 e.scalar = true;
                 Ok(e)
             } else {
-                Ok(entry(crate::routes::call(plan, f, &args)?, false))
+                // Proofs discard the script. Both helper names cost the same
+                // against the proof budget, so only emission needs the scan.
+                let capture =
+                    || scope.proof_kind.is_none() && crate::routes::declared(plan).capture_on_write;
+                Ok(entry(crate::routes::call(plan, f, &args, capture)?, false))
             }
         }
         _ => Err(format!("resource standard function:{f:?}")),

@@ -802,11 +802,12 @@ pub(crate) fn call(
     plan: &Plan,
     f: exact_plan::Stdlib,
     args: &[impl AsRef<str>],
+    capture: impl Fn() -> bool,
 ) -> Result<String, String> {
     use exact_plan::Stdlib::*;
     let arg = |i: usize| args.get(i).map(AsRef::as_ref).ok_or("route argument");
     let first = arg(0)?;
-    let step = || choose(declared(plan).capture_on_write, "routeNext", "routeMove");
+    let step = || choose(capture(), "routeNext", "routeMove");
     Ok(match f {
         EncodeRouteSegment => {
             plan.facts.route_encode.set(true);

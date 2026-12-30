@@ -675,11 +675,26 @@ component App:
 
 #[test]
 fn search_param_lowering_preserves_embedded_question_and_equals() {
-    let source = "routes nav\n  home \"/\"\ncomponent App\n  view\n    text searchParam(top(nav), \"next\")\n";
+    let source = r#"routes nav:
+  home "/"
+component App:
+  view:
+    text searchParam(top(push(nav, "/?next=start")), "next")
+"#;
     let compiled = contract::compile(source).unwrap();
     let plan = Plan::new(&compiled);
+    let query = plan.bindings.iter().next().unwrap().expr;
+    assert!(crate::expr::constant(&plan, query, &Default::default()).is_none());
+    assert!(plan.facts.route_ops.get().is_none());
+
     let mut stack = vec!["routeTop()".to_string(), "\"next\"".to_string()];
-    let emitted = call(&plan, exact_plan::Stdlib::SearchParam, &mut stack).unwrap();
+    let emitted = call(
+        &plan,
+        exact_plan::Stdlib::SearchParam,
+        &mut stack,
+        || unreachable!(),
+    )
+    .unwrap();
     let probe = format!(
         "const routeTop=()=>[0,0,'/new?next=a+b%2Bc?d=e&next=later#end'];if({emitted}!=='a b+c?d=e')throw Error('query');"
     );

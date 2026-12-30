@@ -993,6 +993,7 @@ pub(super) fn lower_ops(
                             ordered,
                             budget,
                             known.as_ref(),
+                            scope,
                         )?
                     };
                     // An immediate mapping checks the range and produces the
