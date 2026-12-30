@@ -161,6 +161,40 @@ class Set extends globalThis.Set {
     );
 }
 #[test]
+fn repeated_inputs_recheck_each_level_of_a_previous_difference() {
+    let bindings = crate::tests::form(crate::bindings::RUNTIME, &["shaped", "repeat"]);
+    let check = r#"
+let probes=0;
+const cacheEqual=(a,b)=>{probes++;return Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b))};
+const a=Array.from({length:64},()=>Array(64).fill(0)),b=a.map(row=>row.slice());
+b[61][52]=-0;
+if(cacheEqual(a,b))throw Error('lost update');
+probes=0;
+if(cacheEqual(a,b)||probes>3)throw Error('walked unchanged rows');
+b[61][52]=0;
+if(!cacheEqual(a,b))throw Error('stale difference');
+b[61]=[];
+if(cacheEqual(a,b))throw Error('lost resize');
+b[61]=a[61];
+b[0][0]=1;
+if(cacheEqual(a,b))throw Error('missed earlier change');
+"#;
+    check_edits(
+        &bindings,
+        |code| format!("{code}{check}"),
+        &[
+            ("walked unchanged rows", "wideEnd=pathSize", "wideEnd=0"),
+            ("stale difference", "if(Object.is(x,y))break;", ""),
+            (
+                "missed earlier change",
+                "if(Object.is(x,y))break;",
+                "if(Object.is(x,y))return true;",
+            ),
+        ],
+    );
+}
+
+#[test]
 fn retained_list_journals_restore_reused_versions_and_nested_publications() {
     let check = r#"
 const assert=Object.assign(value=>{if(!value)throw Error('cache assertion');},{equal:(actual,expected)=>{if(!Object.is(actual,expected))throw Error('cache assertion '+actual+' != '+expected);}});let version=0,value=0,calls=0;
