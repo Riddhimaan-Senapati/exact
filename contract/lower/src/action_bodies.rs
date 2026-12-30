@@ -1,7 +1,7 @@
 //! An expanded call contains its callee's statements (LLP 1089 D8). Only a
 //! dispatch from a plan row needs a separate entry for a lifted action.
 
-use crate::Sites;
+use crate::{sharing::FnvBuildHasher, Sites};
 use exact_plan::{bytecode::instructions, ActionsId, Opcode, Plan};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -145,11 +145,11 @@ fn renumber<T>(calls: &mut BTreeMap<(ActionsId, usize), T>, ids: &[Option<Action
 
 fn compact(plan: &mut Plan, ids: &[Option<ActionsId>]) {
     // Parameters, writes and code can be shared with a retained row. Copy
-    // each referenced range once, in order of first use.
+    // each referenced range once.
     let params = std::mem::take(&mut plan.params);
     let writes = std::mem::take(&mut plan.writes);
-    let mut starts = HashMap::new();
-    let mut write_starts = HashMap::new();
+    let mut starts = HashMap::with_hasher(FnvBuildHasher);
+    let mut write_starts = HashMap::with_hasher(FnvBuildHasher);
     for action in &mut plan.actions {
         let p = &mut action.params;
         p.start = *starts.entry(*p).or_insert_with(|| {
@@ -167,20 +167,44 @@ fn compact(plan: &mut Plan, ids: &[Option<ActionsId>]) {
         });
     }
     let code = std::mem::take(plan.code_mut());
-    let mut bytes = Vec::new();
-    let mut offsets = HashMap::new();
-    let has_action_props = !plan.component_use_actions.is_empty();
+    // Use the offset as a temporary index. Each row then needs only one
+    // hash lookup, even for a body shared by thousands of rows.
+    let mut indices = HashMap::with_hasher(FnvBuildHasher);
+    let mut bodies = Vec::new();
+    let mut size = 0;
     plan.each_code_mut(&mut |c| {
         if c.len != 0 {
-            c.offset = *offsets.entry(*c).or_insert_with(|| {
+            let index = *indices.entry(*c).or_insert_with(|| {
+                size += c.len as usize;
+                bodies.push((*c, 0u32));
+                bodies.len() - 1
+            });
+            bodies[index].1 += 1;
+            c.offset = index as u32;
+        }
+    });
+    drop(indices);
+
+    // Put frequently shared bodies on the same pages. Preserve the order
+    // of first use within each group to keep the output deterministic.
+    let mut bytes = Vec::with_capacity(size);
+    let has_action_props = !plan.component_use_actions.is_empty();
+    for shared in [true, false] {
+        for (c, uses) in &mut bodies {
+            if (*uses >= 4) == shared {
                 let offset = bytes.len();
                 let body = &code[c.offset as usize..(c.offset + c.len) as usize];
                 bytes.extend_from_slice(body);
                 if has_action_props && body.contains(&(Opcode::CallActionProp as u8)) {
                     remap_calls(body, &mut bytes[offset..], ids);
                 }
-                offset as u32
-            });
+                c.offset = offset as u32;
+            }
+        }
+    }
+    plan.each_code_mut(&mut |c| {
+        if c.len != 0 {
+            *c = bodies[c.offset as usize].0;
         }
     });
     plan.replace_code(bytes);
@@ -195,5 +219,25 @@ fn remap_calls(body: &[u8], copy: &mut [u8], ids: &[Option<ActionsId>]) {
             let id = ids[op.args[0] as usize].expect("retained action prop");
             copy[op.pc + 1..op.pc + 5].copy_from_slice(&id.0.to_le_bytes());
         }
+    }
+}
+
+#[test]
+fn compaction_groups_shared_bodies_and_preserves_every_read() {
+    use exact_plan::{builder::PlanBuilder, TypeKind, Value};
+
+    let mut builder = PlanBuilder::new(0, 0);
+    let number = builder.primitive(TypeKind::Number);
+    for (i, value) in [1., 2., 3., 1., 2., 2., 2., 1.].into_iter().enumerate() {
+        let init = builder.constant(&Value::Number(value));
+        builder.slot(&format!("s{i}"), number, init);
+    }
+    let before = builder.finish().unwrap();
+    let mut plan = before.clone();
+    compact(&mut plan, &[]);
+    assert_eq!(plan.slots[1].init.offset, 0);
+    assert_eq!(plan.code_len(), before.code_len());
+    for (old, new) in before.slots.iter().zip(&plan.slots) {
+        assert_eq!(before.code(old.init), plan.code(new.init));
     }
 }
