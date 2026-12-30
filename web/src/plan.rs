@@ -297,7 +297,7 @@ pub(crate) struct Facts {
     pub(crate) anchor_rows: OnceCell<Option<BTreeSet<ArmsId>>>,
     pub(crate) fixed_ancestors: OnceCell<BTreeSet<NodesId>>,
     pub(crate) replies: crate::live_replies::Replies,
-    pub(crate) early_input: OnceCell<std::rc::Rc<crate::control::admission::Admission>>,
+    pub(crate) early_input: OnceCell<Arc<crate::control::admission::Admission>>,
     pub(crate) early_presses: OnceCell<crate::control::large_presses::Presses>,
     pub(crate) drawings: crate::drawing::Drawings,
     pub(crate) worlds: crate::world::Worlds,
@@ -659,6 +659,7 @@ macro_rules! view_worker_delta {
             local_insets: u32,
             outer_item_reads: BTreeMap<(RegionsId, RegionsId), BTreeSet<Option<u64>>>,
             live_rows: crate::projection::nodes::LiveRows,
+            commands: [bool; 3],
         }
 
         impl Facts {
@@ -673,6 +674,8 @@ macro_rules! view_worker_delta {
                     local_insets: self.local_insets.take(),
                     outer_item_reads: self.outer_item_reads.take(),
                     live_rows: self.live_rows.take(),
+                    commands: (self.commands.get())
+                        .map_or_else(Default::default, crate::commands::Selection::take_lowered),
                 }
             }
 
@@ -692,6 +695,9 @@ macro_rules! view_worker_delta {
                     reads.entry(lists).or_default().extend(fields);
                 }
                 self.live_rows.borrow_mut().include(delta.live_rows);
+                if let Some(commands) = self.commands.get() {
+                    commands.include_lowered(delta.commands);
+                }
             }
         }
     };
@@ -829,18 +835,44 @@ impl<'p> Plan<'p> {
         plan
     }
 
-    /// Make plans in which worker threads emit parts of this page's view as this plan does. A cache
-    /// that is not copied here only costs the worker its own computation.
-    pub(crate) fn view_worker(&self) -> impl Fn() -> Plan<'p> + Send + Sync + use<'p> {
-        let base = self.facts.worker();
-        let plan = self.plan;
-        let (idref_sources, places) = (self.idref_sources, self.places);
-        let (event_fields, expansions, moved) = (self.event_fields, self.expansions, self.moved);
-        let timers = self.timers;
+    /// Make the plan with which a worker thread emits a part of this page's view as this plan does.
+    /// A cache that is not copied here only costs the worker its own computation.
+    pub(crate) fn view_worker(&self) -> impl FnOnce() -> Plan<'p> + Send + use<'p> {
+        // Each of these scans the whole plan. The page needs them too, so it scans once for all.
+        crate::control::admission::for_plan(self);
+        crate::active::reached(self);
+        crate::commands::selected(self);
+        crate::routes::joined(self);
+        crate::visit_writes::finite_writes::prepare(self);
+        crate::resource_heading::outlet_key(self);
+        crate::bindings::dead_length_arms(self);
         let page = &self.facts;
-        let (flat_view, each_prefix) = (page.flat_view.get(), page.each_prefix.get());
-        let (binding_graph, derive_cache) = (page.binding_graph.get(), page.derive_cache.get());
-        let embed_non_doc = page.embed_non_doc.get();
+        page.ink_boundaries
+            .get_or_init(|| crate::mode::ink_reach(self).map(Arc::new));
+
+        let base = page.worker();
+        let Self {
+            plan,
+            idref_sources,
+            places,
+            event_fields,
+            expansions,
+            moved,
+            timers,
+            ..
+        } = *self;
+        let early_input = page.early_input.clone();
+        let reached = page.reached.clone();
+        let commands = page.commands.clone();
+        let (joined, keyed_stack) = (page.joined.clone(), page.keyed_stack.clone());
+        let guarded = OnceCell::clone(&page.guarded);
+        let finite_writes = page.finite_writes.clone();
+        let outlet_key = page.outlet_key.clone();
+        let dead_length_arms = OnceCell::clone(&page.dead_length_arms);
+        let ink_boundaries = page.ink_boundaries.clone();
+        let (flat_view, each_prefix) = (page.flat_view.clone(), page.each_prefix.clone());
+        let (binding_graph, derive_cache) = (page.binding_graph.clone(), page.derive_cache.clone());
+        let embed_non_doc = page.embed_non_doc.clone();
         let (local_actions, mounted_turn) = (page.local_actions, page.mounted_turn);
         let (live_length, late_popovers) = (page.live_length, page.late_popovers);
         let (variable_address, split_navigation) = (page.variable_address, page.split_navigation);
@@ -849,53 +881,51 @@ impl<'p> Plan<'p> {
         let undrawn_routes = page.undrawn_routes.clone();
         let scroll_keys = page.scroll_keys.clone();
         let tx_constant_derives = page.tx_constant_derives.clone();
-        let dialog_row_ids = page.dialog_row_ids.borrow().clone();
-        let dialog_row_handlers = page.dialog_row_handlers.borrow().clone();
-        let dialog_copies = page.dialog_copies.get().cloned();
-        // Each of these scans the whole plan, so the workers share the answer.
-        let ink_boundaries = page
-            .ink_boundaries
-            .get_or_init(|| crate::mode::ink_reach(self).map(Arc::new))
-            .clone();
-        let dead_length_arms = crate::bindings::dead_length_arms(self).clone();
-        let outlet_key = crate::resource_heading::outlet_key(self);
-        move || Plan {
-            idref_sources,
-            places,
-            event_fields,
-            expansions,
-            moved,
-            timers,
-            ..Plan::with_facts(
-                plan,
-                Facts {
-                    flat_view: flat_view.into(),
-                    each_prefix: each_prefix.into(),
-                    binding_graph: binding_graph.into(),
-                    derive_cache: derive_cache.into(),
-                    embed_non_doc: embed_non_doc.into(),
-                    local_actions,
-                    mounted_turn,
-                    live_length,
-                    late_popovers,
-                    variable_address,
-                    split_navigation,
-                    route_inputs: route_inputs.clone(),
-                    route_arms: route_arms.clone().into(),
-                    undrawn_routes: undrawn_routes.clone(),
-                    scroll_keys: scroll_keys.clone(),
-                    tx_constant_derives: tx_constant_derives.clone(),
-                    dialog_row_ids: dialog_row_ids.clone().into(),
-                    dialog_row_handlers: dialog_row_handlers.clone().into(),
-                    dialog_copies: dialog_copies
-                        .clone()
-                        .map_or_else(OnceCell::new, OnceCell::from),
-                    ink_boundaries: ink_boundaries.clone().into(),
-                    dead_length_arms: Rc::new(dead_length_arms.clone().into()),
-                    outlet_key: outlet_key.into(),
-                    ..base()
-                },
-            )
+        let dialog_row_ids = page.dialog_row_ids.clone();
+        let dialog_row_handlers = page.dialog_row_handlers.clone();
+        let dialog_copies = page.dialog_copies.clone();
+        move || {
+            let facts = Facts {
+                early_input,
+                reached,
+                commands,
+                joined,
+                keyed_stack,
+                guarded: Rc::new(guarded),
+                finite_writes,
+                outlet_key,
+                dead_length_arms: Rc::new(dead_length_arms),
+                ink_boundaries,
+                flat_view,
+                each_prefix,
+                binding_graph,
+                derive_cache,
+                embed_non_doc,
+                local_actions,
+                mounted_turn,
+                live_length,
+                late_popovers,
+                variable_address,
+                split_navigation,
+                route_inputs,
+                route_arms: route_arms.into(),
+                undrawn_routes,
+                scroll_keys,
+                tx_constant_derives,
+                dialog_row_ids,
+                dialog_row_handlers,
+                dialog_copies,
+                ..base()
+            };
+            Plan {
+                idref_sources,
+                places,
+                event_fields,
+                expansions,
+                moved,
+                timers,
+                ..Plan::with_facts(plan, facts)
+            }
         }
     }
 

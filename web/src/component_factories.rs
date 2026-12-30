@@ -217,7 +217,6 @@ fn parallel_preemit_defs_impl(
         return Ok(0);
     }
     let _ = plan.children_all(None, None);
-    let make_plan = plan.view_worker();
     let scope_shares_fns = scope.shares_fns;
     let scope_turns = scope.turns;
     let scope_flat = scope.flat;
@@ -249,7 +248,7 @@ fn parallel_preemit_defs_impl(
             .into_iter()
             .map(|items| {
                 let all_defs = &all_defs;
-                let (make_plan, make_census) = (&make_plan, &make_census);
+                let (make_plan, make_census) = (plan.view_worker(), &make_census);
                 std::thread::Builder::new()
                     .stack_size(16 * 1024 * 1024)
                     .spawn_scoped(s, move || -> Result<_, String> {

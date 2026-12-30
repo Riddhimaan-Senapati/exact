@@ -250,3 +250,16 @@ fn a_small_page_starts_no_worker() {
     assert_eq!(envelope.exit_code, 0, "{envelope:?}");
     assert!(page.threads.is_empty());
 }
+
+#[test]
+fn a_command_that_only_a_worker_lowers_is_known_to_the_page() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"a\"\n").unwrap();
+    let page = crate::plan::Plan::new(&compiled);
+    let worker = page.view_worker()();
+    let lowered = |plan| crate::commands::selected(plan).field_command.get();
+    crate::commands::selected(&worker).field_command.set(true);
+    let delta = worker.facts.take_view_worker_delta();
+    assert!(!lowered(&worker) && !lowered(&page));
+    page.facts.merge_view_worker_delta(delta);
+    assert!(lowered(&page));
+}
