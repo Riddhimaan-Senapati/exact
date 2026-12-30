@@ -586,14 +586,24 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
 // Read a checked record in the body, where a refusal belongs. Caching
 // one field separately would pull the record's dependencies all over again.
 fn checked_field(plan: &Plan, body: Code) -> bool {
-    let Some([read, field]) = crate::plan::pair(plan, body) else {
+    use Opcode::{
+        BindLocal, DropLocal, Field, Jump, JumpIfNone, LoadDerive, LoadLocal, Pop, Return, Str,
+        Unwrap,
+    };
+    let mut ops = instructions(plan.code(body)).map(Result::unwrap);
+    let Some(read) = ops.next().filter(|i| i.op == LoadDerive) else {
         return false;
     };
-    read.op == Opcode::LoadDerive
-        && field.op == Opcode::Field
-        && plan.facts.derive_cache.get()
-        && lazy_input(plan, read.args[0] as u32)
-        && !effects(plan, body).instance
+    let mut tail = ops.map(|i| i.op);
+    let field = match tail.next() {
+        Some(Field) => tail.eq([Return]) && lazy_input(plan, read.args[0] as u32),
+        // Matching an optional record reads it once. The other arm is a literal.
+        Some(JumpIfNone) => tail.eq([
+            Unwrap, BindLocal, LoadLocal, Field, DropLocal, Jump, Pop, Str, Return,
+        ]),
+        _ => false,
+    };
+    field && plan.facts.derive_cache.get() && !effects(plan, body).instance
 }
 
 // A body needs only the names of its callees. Queue them in read order so

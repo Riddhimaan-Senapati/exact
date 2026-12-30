@@ -1089,3 +1089,35 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn optional_row_labels_share_the_record_cache() {
+    let compiled = contract::compile(
+        r#"type Entry = { id: number, label: string }
+component App:
+  state entries = [Entry(id=1, label="One")]
+  view:
+    column:
+      for n in [1, 2] key=n:
+        let chosen = entries.find(x => x.id==n)
+        let title = match chosen { case some(x) => x.label, case none => "Empty" }
+        text title
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    define(&plan, 1).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0 = [[1,"One"]];
+if (d1("a", [1]) !== "One" || d1("b", [2]) !== "Empty") throw Error("initial labels");
+s0 = [[2,"Two"]];
+if (d1("a", [1]) !== "Empty" || d1("b", [2]) !== "Two") throw Error("changed labels");
+if (deriveCache.size !== 2) throw Error("cached labels: " + deriveCache.size);
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
