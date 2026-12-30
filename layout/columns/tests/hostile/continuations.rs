@@ -750,6 +750,32 @@ fn a_static_break_leaves_nested_end_padding_whole() {
     }
 }
 
+#[test]
+fn a_deferred_edge_keeps_the_margin_between_unfinished_blocks() {
+    for (margin, height) in [(-3., 3), (2., 8)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let outer = tree.insert(Some(root), relative_block(None, 0.));
+        let mut middle = block(None);
+        middle.padding[2] = LengthValue::Px(2.);
+        let middle = tree.insert(Some(outer), middle);
+        let mut inner = block(None);
+        inner.padding[2] = LengthValue::Px(4.);
+        inner.margin[2] = LengthValue::Px(margin);
+        let inner = tree.insert(Some(middle), inner);
+        position_after(&mut tree, inner, contained(8.), 3.);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        for (node, end) in [(inner, 4), (middle, height), (outer, height)] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [(0, 0, 0, w, 8 * 64), (1, w, 0, w, end * 64)]
+            );
+        }
+    }
+}
+
 fn two_floats(tree: &mut SimpleTree, parent: NodeKey, height: f32) -> [NodeKey; 2] {
     let mut first = left_float(height);
     first.size[0] = LengthValue::Px(40.);

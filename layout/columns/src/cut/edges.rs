@@ -337,14 +337,14 @@ pub(super) fn last_piece_end(
     frag: &Fragment,
     children: &[PlacedChild],
     piece: std::ops::Range<U>,
-    deferred: bool,
+    shifted: bool,
 ) -> Result<U, LayoutRefusal> {
     let decoration = frag.border.bottom + frag.padding.bottom;
     if let Some(c) = children.iter().rfind(|c| in_flow(ctx, c.fragment)) {
         let end = c.offset.y + ctx.arena.borrow(c.fragment).size.height;
         // An automatic block can carry a descendant's deferred edge.
         // The unbroken offset can include space already used by its parent.
-        if deferred && ctx.tree.style(frag.node).size[1].is_auto() {
+        if shifted && ctx.tree.style(frag.node).size[1].is_auto() {
             return Ok(piece.start + end.max(Z) + decoration);
         }
         if let Some(margin) = collapsed_end_margin(ctx, frag, c.fragment)? {

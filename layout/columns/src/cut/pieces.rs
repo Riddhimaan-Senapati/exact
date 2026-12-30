@@ -145,9 +145,12 @@ impl Pieces<'_, '_> {
                 {
                     return Ok(piece.start + frag.padding.bottom + frag.border.bottom);
                 }
-                let deferred =
-                    open.end == BlockEnd::Deferred && self.after.is_some_and(Break::leaves_tail);
-                return edges::last_piece_end(self.ctx, frag, children, piece, deferred);
+                // Only a finished enclosing block can move the break away
+                // from the unbroken edge that includes the child's margin.
+                let shifted = open.end == BlockEnd::Deferred
+                    && self.after.is_some_and(Break::leaves_tail)
+                    && self.open.last().is_some_and(|b| b.end == BlockEnd::Placed);
+                return edges::last_piece_end(self.ctx, frag, children, piece, shifted);
             }
             return Ok(piece.end);
         }
