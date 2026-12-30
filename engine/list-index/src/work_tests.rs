@@ -278,19 +278,27 @@ fn capture_anchor_matches_prefix_bit_for_bit_in_one_tree_descent() {
 #[test]
 fn growing_either_end_keeps_the_membership_in_place() {
     let mut index = super::SizeIndex::new(44.).unwrap();
-    index.replace_keys(vec!["old".into()], None).unwrap();
+    index
+        .replace_keys((0..1000).map(|i| i.to_string().into()).collect(), None)
+        .unwrap();
     let key = index.members.get(0).unwrap().key.clone();
     let before = index.fingerprint();
     let owners = super::Rc::strong_count(&key);
     for push in [super::SizeIndex::push_back, super::SizeIndex::push_front] {
         index.arm();
-        push(&mut index, super::Rc::from("new")).unwrap();
+        let start = entries();
+        for i in 1000..1050 {
+            push(&mut index, i.to_string().into()).unwrap();
+        }
+        // Crossing 1024 leaves should need only one rebuild for this page.
+        let visits = entries() - start;
+        assert!(visits < 16_000, "{visits} entries for 50 rows");
         assert_eq!(super::Rc::strong_count(&key), owners);
         index.rollback();
         assert_eq!(index.fingerprint(), before);
     }
     index
-        .replace_keys(vec!["first".into(), "old".into()], None)
+        .replace_keys(vec!["first".into(), "0".into()], None)
         .unwrap();
     assert!(super::Rc::ptr_eq(&key, &index.members.get(1).unwrap().key));
 }

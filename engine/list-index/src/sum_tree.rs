@@ -131,7 +131,9 @@ impl SumTree {
         journal: Option<&mut Journal>,
     ) -> Result<(), IndexError> {
         if (front && self.head == 0) || (!front && self.head + self.len == self.base) {
-            self.resize(self.len + 2, journal)?;
+            // Leave space at both ends in proportion to the row count. Otherwise
+            // a page near capacity can save a full tree for rollback every few rows.
+            self.resize(self.len + (self.len / 16).max(2), journal)?;
         }
         let raw = if front {
             self.head - 1
