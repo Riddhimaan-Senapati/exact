@@ -163,14 +163,14 @@ function sample(price){
   const row=pair();
   Object.defineProperty(row,1,{get(){reads++;return [1,2,3]}});
   row[32]=Array(64).fill(0);
-  row[32][28]=price;
+  row[32][28]=[0,[[price]]];
   return row;
 }
 const a=sample(0), b=sample(-0);
 if(shapeSameInputs(a,b))throw Error("missed signed zero");
 reads=0;
 if(shapeSameInputs(sample(-0),sample(0))||reads)throw Error("repeated prefix");
-b[32][28]=0;
+b[32][28][1][0][0]=0;
 if(!shapeSameInputs(a,b))throw Error("stale position");
 a[39]=1;
 if(shapeSameInputs(a,b))throw Error("missed tail");
