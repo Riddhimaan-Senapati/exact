@@ -1229,6 +1229,9 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            // Siblings can capture the same immutable outer list. Keep the last
+            // wide pair until this preparation commits or rolls back.
+            ("pairs", journal && viewport && facts.flat_view.get()),
             ("shaped", shaped),
             (
                 "frame",

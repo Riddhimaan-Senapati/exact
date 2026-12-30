@@ -1466,3 +1466,26 @@ assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
 "#,
     );
 }
+
+#[test]
+fn siblings_compare_their_shared_list_once_per_turn() {
+    let runtime = crate::tests::form(RUNTIME, &["shaped", "journal", "pairs"]);
+    crate::tests::run_js(&format!(
+        r#"{EQUALITY}
+let cacheUndo=[];
+const cacheTrack=x=>x;
+{runtime}
+const assert=require('node:assert/strict'),a=Array(64).fill(0),b=a.slice();
+let reads=0;
+Object.defineProperty(a,63,{{get(){{reads++;return -0}}}});
+for(let i=0;i<3;i++)assert.equal(shapeSameInputs([i,a],[i,b]),false);
+assert.equal(reads,1);
+cacheUndo=[];
+assert.equal(shapeSameInputs([a],[b]),false);
+assert.equal(reads,2);
+const c=b.slice();c[63]=-0;
+assert.equal(shapeSameInputs([a],[c]),true);
+assert.equal(shapeSameInputs([b],[c]),false);
+"#
+    ));
+}
