@@ -53,13 +53,24 @@ struct MacSidebarLists {
     // A list with `bind=` that is no sidebar.
     swift_sources!(swift; selected.list_keys() && !selected.sidebar_list => [r#"@MainActor struct MacSidebarColumn {
   var rows: [UInt32] { [] }
-  func move(_: SessionView, up: Bool, toEnd: Bool, at: TimeInterval) -> NSView? { nil }
+  func typedText(_: NSEvent) -> String? { nil }
+  func move(_: SessionView, event: NSEvent, text: String?) -> NSView? { nil }
 }
 extension MacSidebarLists {
   @inline(__always) func column(_: UInt32) -> MacSidebarColumn? { nil }
 }
 "#]);
     if selected.list_keys() {
+        swift_sources!(swift; selected.list_paste => [
+            include_str!("../swift/ListPaste.swift")
+        ] else r#"extension FlippedDocumentView {
+  var hearsPaste: Bool { false }
+  var offersPaste: Bool { false }
+}
+"#);
+        swift_sources!(swift; selected.private_paste => [
+            include_str!("../../../apple/scene/PrivatePaste.swift")
+        ]);
         swift_sources!(swift; selected.list_menus && selected.shortcuts => [
             include_str!("../swift/ListClipboard.swift")
         ] else r#"extension FlippedDocumentView {

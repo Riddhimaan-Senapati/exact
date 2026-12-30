@@ -247,6 +247,11 @@ impl Host {
             .any(|node| super::bridge_events(plan, &node).next().is_some());
         let commands = sharing::select(plan, false, false, false)
             .map_err(|(_, reason)| Failure::check(reason))?;
+        if exact_core_plan::confirms_leave(plan) {
+            return Err(Failure::check(
+                "Use the standalone UIKit app builder to present `-exact-confirm-leave`.",
+            ));
+        }
         if commands.show_picker {
             return Err(Failure::check(
                 "command.showPicker requires the iOS product builder to link the native picker controls",
@@ -340,7 +345,7 @@ impl Host {
         let scrolls = selection::native(plan, "Scroll");
         need.scroll_touch = scrolls && presses;
         need.scroll = scrolls || host.scroll_touch;
-        need.native_hints = selection::uikit_native_hints(plan, true)
+        need.native_hints = selection::native_hints(plan)
             || need.needs_native_hints(plan)
             || host.needs_native_hints(plan)
             || flags.field_policy
