@@ -633,53 +633,19 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
             let enclosing = attached.filter(|_| !float);
             let keeps_edges = enclosing.is_some() && style.size_containment().is_some();
+            let next = edges::Sibling {
+                index,
+                fragment: c.fragment,
+                top: child_top,
+            };
             let mut leading = (child_top - self.run_start).min(Z);
             if !float
                 && (std::mem::take(&mut self.resume_static)
                     || resumes && self.after.is_some_and(|b| b.forced))
             {
-                // If the margin fills the column, an empty first child
-                // leaves no content before the next unforced break.
-                if child_top >= self.end {
-                    let limit = self.end - self.start;
-                    self.required_growth = if leading::divisible(ctx, &child) {
-                        let target = leading::fit(child_top - self.start, child.size.height, limit);
-                        (target > limit).then_some(target - limit)
-                    } else {
-                        following_margin(ctx, frag, c.fragment)?
-                            .first_whole
-                            .map(|height| child_top + height - self.end)
-                            .filter(|&needed| needed > Z)
-                    };
-                }
-                // The preceding box can end above the resumed scan. The
-                // remaining margin may still take a column of its own.
-                self.push(
-                    Candidate {
-                        pos: child_top,
-                        fit: self.start,
-                        appeal: LAST_RESORT,
-                        forced: false,
-                        at: Break {
-                            owner: frag.node,
-                            ordinal: index as u32,
-                            forced: false,
-                        },
-                    },
-                    false,
-                );
+                self.after_forced_break(frag, next)?;
             } else if let Some(previous) = previous {
-                leading = self.between_siblings(
-                    frag,
-                    previous,
-                    edges::Sibling {
-                        index,
-                        fragment: c.fragment,
-                        top: child_top,
-                    },
-                    avoid,
-                    attached.is_some(),
-                )?;
+                leading = self.between_siblings(frag, previous, next, avoid, attached.is_some())?;
             }
             if self.done {
                 return Ok(());
@@ -761,50 +727,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 }
             }
         }
-        if let Some((id, fit, holds_content)) = previous {
-            let end = bottom(frag, top);
-            let enclosed =
-                fit <= end || ctx.tree.parent(frag.node) == Some(ctx.node) && fit <= self.end;
-            if edges::trailing_position(ctx, frag.node, fits_end && enclosed)
-                && self.break_after_piece(id, end) == ColumnBreak::Force
-            {
-                self.push(
-                    Candidate {
-                        pos: fit,
-                        fit,
-                        appeal: PERFECT,
-                        forced: true,
-                        at: Break {
-                            owner: frag.node,
-                            ordinal: u32::MAX,
-                            forced: true,
-                        },
-                    },
-                    holds_content,
-                );
-            }
-            // Keep the end edge here if it fits. Otherwise resume before
-            // the edge, even when the static position is in a descendant.
-            if frag.node != ctx.node && fit <= self.end {
-                if let Some(cut) = self
-                    .candidates
-                    .last_mut()
-                    .filter(|c| c.at.leaves_static_position() && c.fit == fit)
-                {
-                    let edge = frag.padding.bottom + frag.border.bottom;
-                    self.tallest = self.tallest.max(edge);
-                    if end <= self.end {
-                        cut.pos = end;
-                        cut.fit = end;
-                    } else if edge > Z
-                        && (ctx.tree.style(frag.node).size[1].is_auto()
-                            || edges::reaches_decoration(frag, fit - top))
-                    {
-                        cut.pos = end - edge;
-                        cut.fit = self.end.min(cut.pos);
-                    }
-                }
-            }
+        if let Some(previous) = previous {
+            self.trailing_break(frag, top, previous, fits_end);
         }
         self.block_end(frag, top, content_end, avoid);
         Ok(())

@@ -257,7 +257,7 @@ fn last_in_flow<'a>(ctx: &StepContext<'_>, frag: &'a Fragment) -> Option<&'a Pla
 /// A definite block can leave its decoration for the next column when
 /// its last child reaches that edge. The cut must leave some height
 /// before the decoration, even if the child extends into the padding.
-pub(super) fn reaches_decoration(frag: &Fragment, end: U) -> bool {
+fn reaches_decoration(frag: &Fragment, end: U) -> bool {
     let edge = frag.padding.bottom + frag.border.bottom;
     let start = frag.size.height - edge;
     edge > Z && start > Z && (start..=frag.size.height).contains(&end)
@@ -353,7 +353,7 @@ pub(super) fn attached_end(
 /// A final absolute child keeps a place after a forced break even
 /// when its fragment lives on an ancestor. A definite height must
 /// finish its content before leaving the end edge for that piece.
-pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bool {
+fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bool {
     let tree = ctx.tree;
     if node == ctx.node {
         return false;
@@ -472,11 +472,108 @@ pub(super) struct Sibling {
     pub top: U,
 }
 
+/// The candidate at the end of the last in-flow child is shared only
+/// until another break or an intervening end edge separates the boxes.
+fn adjoining_static(cuts: &mut [Candidate], fit: U) -> Option<&mut Candidate> {
+    cuts.last_mut()
+        .filter(|c| c.at.leaves_static_position() && c.fit == fit)
+}
+
 impl Cutter<'_, '_> {
+    pub(super) fn trailing_break(
+        &mut self,
+        frag: &Fragment,
+        top: U,
+        (id, fit, holds_content): (FragmentId, U, bool),
+        fits_end: bool,
+    ) {
+        let ctx = self.ctx;
+        let end = bottom(frag, top);
+        let enclosed =
+            fit <= end || ctx.tree.parent(frag.node) == Some(ctx.node) && fit <= self.end;
+        if trailing_position(ctx, frag.node, fits_end && enclosed)
+            && self.break_after_piece(id, end) == ColumnBreak::Force
+        {
+            self.push(
+                Candidate {
+                    pos: fit,
+                    fit,
+                    appeal: PERFECT,
+                    forced: true,
+                    at: Break {
+                        owner: frag.node,
+                        ordinal: u32::MAX,
+                        forced: true,
+                    },
+                },
+                holds_content,
+            );
+        }
+        // Keep the end edge here if it fits. Otherwise resume before
+        // the edge, even when the static position is in a descendant.
+        if frag.node == ctx.node || fit > self.end {
+            return;
+        }
+        let Some(cut) = adjoining_static(&mut self.candidates, fit) else {
+            return;
+        };
+        let edge = frag.padding.bottom + frag.border.bottom;
+        self.tallest = self.tallest.max(edge);
+        if end <= self.end {
+            cut.pos = end;
+            cut.fit = end;
+        } else if edge > Z
+            && (ctx.tree.style(frag.node).size[1].is_auto() || reaches_decoration(frag, fit - top))
+        {
+            cut.pos = end - edge;
+            cut.fit = self.end.min(cut.pos);
+        }
+    }
+
+    pub(super) fn after_forced_break(
+        &mut self,
+        parent: &Fragment,
+        next: Sibling,
+    ) -> Result<(), LayoutRefusal> {
+        let ctx = self.ctx;
+        // If the margin fills the column, an empty first child
+        // leaves no content before the next unforced break.
+        if next.top >= self.end {
+            let limit = self.end - self.start;
+            let child = ctx.arena.borrow(next.fragment);
+            self.required_growth = if leading::divisible(ctx, &child) {
+                let target = leading::fit(next.top - self.start, child.size.height, limit);
+                (target > limit).then_some(target - limit)
+            } else {
+                following_margin(ctx, parent, next.fragment)?
+                    .first_whole
+                    .map(|height| next.top + height - self.end)
+                    .filter(|&needed| needed > Z)
+            };
+        }
+        // The preceding box can end above the resumed scan. The
+        // remaining margin may still take a column of its own.
+        self.push(
+            Candidate {
+                pos: next.top,
+                fit: self.start,
+                appeal: LAST_RESORT,
+                forced: false,
+                at: Break {
+                    owner: parent.node,
+                    ordinal: next.index as u32,
+                    forced: false,
+                },
+            },
+            false,
+        );
+        Ok(())
+    }
+
     /// A cut in the last child's trailing space leaves its descendants
     /// in earlier pieces. Only the child's own break can still move
     /// a following sibling or a trailing static position.
-    pub(super) fn break_after_piece(&self, id: FragmentId, end: U) -> ColumnBreak {
+    fn break_after_piece(&self, id: FragmentId, end: U) -> ColumnBreak {
         if let Some(at) = self.after {
             if end <= self.end
                 && at.ordinal == u32::MAX
@@ -515,10 +612,11 @@ impl Cutter<'_, '_> {
         } else {
             edge_break(ctx, next.fragment, 0)
         };
-        let shared = self
-            .candidates
-            .last_mut()
-            .filter(|c| !float && c.at.leaves_static_position() && c.fit == fit);
+        let shared = if float {
+            None
+        } else {
+            adjoining_static(&mut self.candidates, fit)
+        };
         let forced =
             shared.is_some() || before == ColumnBreak::Force || after == ColumnBreak::Force;
         let mut leading = (next.top - self.run_start).min(Z);
