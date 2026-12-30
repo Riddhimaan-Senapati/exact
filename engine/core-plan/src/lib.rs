@@ -1143,13 +1143,13 @@ impl Links {
     }
 
     pub fn admit(self, p: &Plan) -> Result<Admission, String> {
-        self.admit_with_sites(p, |_, _| {})
+        self.admit_with_sites(p, ignore_site)
     }
 
     /// The build tool runs outside the target archive. Use the same host
     /// admission as the AppKit session compiled with exact_host_appkit.
     pub fn admit_appkit(self, p: &Plan) -> Result<Admission, String> {
-        self.admit_on(AdmissionHost::AppKit, p, |_, _| {})
+        self.admit_on(AdmissionHost::AppKit, p, ignore_site)
     }
 
     /// Inspect a plan using the target presenter's rules, including when cross-compiling.
@@ -1305,6 +1305,8 @@ mod admission_support;
 pub(crate) use admission_support::boot_refused;
 use admission_support::inspect_selected;
 pub use admission_support::AdmissionSite;
+
+fn ignore_site(_: AdmissionSite, _: &str) {}
 pub use admission_support::{needs_data, needs_failure_records, require_supported, uses_data};
 
 mod tabs;
