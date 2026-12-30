@@ -66,7 +66,7 @@ pub(super) fn lower_ops(
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
-    let mut deferred_stores: Vec<String> = Vec::new();
+    let mut deferred_stores = String::new();
     // Both arms can use the same function-scoped variables. At a join reserve
     // the larger range so later assignments cannot overwrite a captured value.
     let next = std::cell::Cell::new(0usize);
@@ -88,18 +88,6 @@ pub(super) fn lower_ops(
         let name = temporary();
         assign(&name, value, out);
         value.js = name;
-    };
-    let store_input = |stack: &mut Slots, out: &mut String| -> Checked<Entry> {
-        let mut value = pop(stack)?;
-        // A literal has no reads or checks to preserve before the writes.
-        // A known value can still wrap a check.
-        if defer_writes
-            && (!ordered || temporary_id(&value.js).is_none())
-            && serde_json::from_str::<serde::de::IgnoredAny>(&value.js).is_err()
-        {
-            save(&mut value, out);
-        }
-        Ok(value)
     };
     let checked = |value: &mut Entry, out: &mut String| {
         let start = out.len();
@@ -1036,34 +1024,51 @@ pub(super) fn lower_ops(
                     statements.push_str(&effect);
                     None
                 }
-                Opcode::StoreSlot if plan.router.is_some_and(|r| r.0 == id) => {
-                    let value = store_input(&mut stack, &mut statements)?;
-                    if let Some(nav) = navigation.as_mut() {
-                        nav.forwards = Some(
-                            nav.forwards.is_none()
-                                && value.forwards
-                                && callbacks.is_empty()
-                                && choices.is_empty()
-                                && joins.is_empty(),
-                        );
-                    }
-                    let store = if crate::routes::declared(plan).capture_on_write {
-                        format!("nav=routeStore({})", value.js)
-                    } else {
-                        format!("nav={}", value.js)
-                    };
-                    if straight_stores {
-                        deferred_stores.push(format!("{store};"));
-                    } else if defer_writes {
-                        statements.push_str(&format!("$stores.push(()=>{store});"));
-                    } else {
-                        statements.push_str(&format!("{store};"));
-                    }
-                    None
-                }
                 Opcode::StoreSlot => {
+                    let mut value = pop(&mut stack)?;
+                    // A literal has no reads or checks to preserve before the writes.
+                    // A known value can still wrap a check.
+                    if defer_writes
+                        && (!ordered || temporary_id(&value.js).is_none())
+                        && serde_json::from_str::<serde::de::IgnoredAny>(&value.js).is_err()
+                    {
+                        save(&mut value, &mut statements);
+                    }
+                    let router = plan.router.is_some_and(|r| r.0 == id);
+                    if !router && !transactional && !statements.is_empty() {
+                        return Err("resource action has several writes".into());
+                    }
+                    let mut store = |value: std::fmt::Arguments<'_>| {
+                        use std::fmt::Write;
+                        if straight_stores {
+                            write!(deferred_stores, "{value};")
+                        } else if !defer_writes {
+                            write!(statements, "{value};")
+                        } else if router {
+                            write!(statements, "$stores.push(()=>{value});")
+                        } else {
+                            write!(statements, "$stores.push(()=>{{{value};}});")
+                        }
+                        .unwrap();
+                    };
+                    if router {
+                        if let Some(nav) = navigation.as_mut() {
+                            nav.forwards = Some(
+                                nav.forwards.is_none()
+                                    && value.forwards
+                                    && callbacks.is_empty()
+                                    && choices.is_empty()
+                                    && joins.is_empty(),
+                            );
+                        }
+                        if crate::routes::declared(plan).capture_on_write {
+                            store(format_args!("nav=routeStore({})", value.js));
+                        } else {
+                            store(format_args!("nav={}", value.js));
+                        }
+                        return Ok(None);
+                    }
                     let slot = &plan.slots[id as usize];
-                    let value = store_input(&mut stack, &mut statements)?;
                     let value =
                         crate::list_maximum::write(plan, slot.ty, value.js, plan.str(slot.name));
                     let site = finite_writes::Site::Store(code, i.pc);
@@ -1071,39 +1076,27 @@ pub(super) fn lower_ops(
                         Some(check) => format!("{check}({value},{})", quote(plan.str(slot.name))),
                         None => value,
                     };
-                    if !transactional && !statements.is_empty() {
-                        return Err("resource action has several writes".into());
-                    }
                     let value = match slot.persist {
                         true => crate::web_persist::forget(plan, &ops[at + 1..], state()?, value),
                         false => value,
                     };
-                    let store = match transactional {
+                    match transactional {
                         _ if plan
                             .conditional_mutations()
                             .get(&id)
                             .is_some_and(|&i| plan.mutation_status(i).is_some()) =>
                         {
                             let index = plan.conditional_mutations()[&id];
-                            format!("write(~mutationInstance({index},k),{value});")
+                            store(format_args!("write(~mutationInstance({index},k),{value})"))
                         }
                         _ if (scope.instances || scope.component_def.is_some())
                             && plan.instance_value(id) =>
                         {
-                            format!("routeWrite({},k,{value});", state()?)
+                            store(format_args!("routeWrite({},k,{value})", state()?))
                         }
-                        false => format!("s{}={value};", state()?),
-                        true => format!("write({},{value});", state()?),
+                        false => store(format_args!("s{}={value}", state()?)),
+                        true => store(format_args!("write({},{value})", state()?)),
                     };
-                    if defer_writes {
-                        if straight_stores {
-                            deferred_stores.push(store);
-                        } else {
-                            statements.push_str(&format!("$stores.push(()=>{{{store}}});"));
-                        }
-                    } else {
-                        statements.push_str(&store);
-                    }
                     None
                 }
                 Opcode::Return => None,
@@ -1243,7 +1236,7 @@ pub(super) fn lower_ops(
         match (statements.is_empty(), stack.len()) {
             // Every input can be a literal, leaving only the deferred writes.
             (_, 0) if straight_stores => {
-                statements.extend(deferred_stores);
+                statements.push_str(&deferred_stores);
                 Ok(entry(statements, false))
             }
             // Writes and effects emit statements. Ordered lowering also emits
