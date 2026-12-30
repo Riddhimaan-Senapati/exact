@@ -109,6 +109,23 @@ impl Cutter<'_, '_> {
             _ => None,
         };
         let end = following.unwrap_or_else(|| bottom(frag, top));
+        let ceiling = end - frag.border.bottom - frag.padding.bottom;
+        // Once the last whole child fits, the column can end anywhere
+        // in the free space below it. This is the next opportunity when
+        // the current trial moved the block to a fresh column.
+        if self.end < content_end
+            && content_end < ceiling
+            && !self.candidates.is_empty()
+            && definite_container(self.ctx.tree.style(frag.node))
+            && self.ctx.tree.parent(frag.node) == Some(self.ctx.node)
+            && last_in_flow(self.ctx, frag).is_some_and(|c| {
+                let child = self.ctx.arena.borrow(c.fragment);
+                self.ctx.tree.style(child.node).size_containment().is_some()
+            })
+        {
+            self.push_division(frag.node, content_end, avoid);
+            return;
+        }
         if floor >= self.end {
             // A later forced break can be the only candidate even
             // though the first block had no room to start. Include its
@@ -132,7 +149,6 @@ impl Cutter<'_, '_> {
             }
             return;
         }
-        let ceiling = end - frag.border.bottom - frag.padding.bottom;
         // After a break inside an automatic block, prefer to grow the
         // column over leaving only the end decoration for another piece.
         // A definite column limit can still require that last cut.

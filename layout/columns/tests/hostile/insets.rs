@@ -244,6 +244,72 @@ fn positioned_overflow_can_move_a_whole_block_back_to_the_first_column() {
 }
 
 #[test]
+fn a_definite_block_can_move_back_before_a_spanner_to_fit_its_overflow() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(45.), ColumnFill::Auto));
+    tree.insert(Some(root), block(Some(18.)));
+    let parent = tree.insert(Some(root), relative_block(Some(16.), 0.));
+    tree.insert(Some(parent), contained(16.));
+    let child = tree.insert(Some(parent), from_top(35., 48., 0.));
+    let span = tree.insert(Some(root), spanner());
+    tree.insert(Some(root), contained(4.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, span),
+        [(0, 0, 34 * 64, 600 * 64, 5 * 64)]
+    );
+    assert_eq!(geometry(&job, id, parent), [(0, 0, 18 * 64, w, 16 * 64)]);
+    assert_eq!(
+        geometry(&job, id, child),
+        [
+            (0, w, 32 * 64, 20 * 64, 2 * 64),
+            (1, 2 * w, 0, 20 * 64, 33 * 64)
+        ]
+    );
+}
+
+#[test]
+fn a_definite_block_can_divide_in_the_space_after_its_whole_child() {
+    for (count, lead, height, top, extent) in [(2, 18, 16., 8., 17.), (4, 8, 12., 0., 35.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        tree.insert(Some(root), block(Some(lead as f32)));
+        let parent = tree.insert(Some(root), relative_block(Some(height), 0.));
+        tree.insert(Some(parent), contained(4.));
+        let child = tree.insert(Some(parent), from_top(extent, top, 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(job.arena().get(id).size.height.raw(), (lead + 4) * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, lead * 64, w, 4 * 64),
+                (1, w, 0, w, (height as i32 - 4) * 64)
+            ]
+        );
+        if count == 2 {
+            assert_eq!(
+                geometry(&job, id, child),
+                [(0, w, 4 * 64, 20 * 64, 17 * 64)]
+            );
+        } else {
+            assert_eq!(
+                geometry(&job, id, child),
+                [
+                    (0, 0, 8 * 64, 20 * 64, 4 * 64),
+                    (1, w, 0, 20 * 64, 12 * 64),
+                    (2, 2 * w, 0, 20 * 64, 12 * 64),
+                    (3, 3 * w, 0, 20 * 64, 7 * 64)
+                ]
+            );
+        }
+    }
+}
+
+#[test]
 fn an_empty_position_at_the_row_end_can_use_the_last_in_flow_column() {
     for (lead, trailing, top, height, column, y) in [
         (4., false, 8., 8, 1, 4),

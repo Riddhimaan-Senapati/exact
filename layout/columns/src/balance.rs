@@ -78,9 +78,10 @@ impl Fit {
         self.least = Some(self.least.map_or(amount, |least| least.min(amount)));
     }
 
-    /// A whole block can move to a later column, leaving less room for
-    /// positioned overflow. After a split, only a bottom inset still
-    /// measures from the last piece. Other positions can start earlier.
+    /// A block can move to a later column, leaving less room for
+    /// positioned overflow. A soft break in a definite block keeps its
+    /// inset origin on the first piece. A bottom inset in an automatic
+    /// block measures from the last piece.
     fn positioned_overflow(
         &mut self,
         ctx: &StepContext<'_>,
@@ -95,19 +96,26 @@ impl Fit {
             let Some(container) = containers.get(&piece.node) else {
                 continue;
             };
-            let Some(insets) = &container.insets else {
+            let insets = &container.insets;
+            if insets.overflow == ZERO {
                 continue;
-            };
-            let overflow = insets.overflow;
-            let origin = c.offset.y + piece.size.height;
-            if overflow == ZERO
-                || origin + overflow <= height
-                || !column.holds_end(from, piece.node)
-            {
+            }
+            let whole = c.fragment == container.source.fragment;
+            let first = !whole
+                && piece.index == 0
+                && !ctx.tree.style(piece.node).size[1].is_auto()
+                && column.next.as_ref().is_some_and(|b| !b.forced());
+            let origin = c.offset.y
+                + if first {
+                    ctx.arena.borrow(container.source.fragment).size.height
+                } else {
+                    piece.size.height
+                };
+            if origin + insets.overflow <= height || !first && !column.holds_end(from, piece.node) {
                 continue;
             }
             for child in &insets.children {
-                if !child.from_bottom && c.fragment != container.source.fragment {
+                if !child.from_bottom && !whole && !first {
                     continue;
                 }
                 let top = origin + child.offset;
@@ -165,9 +173,11 @@ impl RowOverflow {
                 height = height.max(end);
                 let block = container
                     .get_or_insert_with(|| positioned_flow::FlowContainer::new(source, child.node));
-                let from_bottom = positioned_flow::from_bottom(child_style);
-                if style.size[1].is_auto() && (from_bottom || end > frag.size.height) {
-                    let insets = block.insets.get_or_insert_default();
+                let from_bottom =
+                    style.size[1].is_auto() && positioned_flow::from_bottom(child_style);
+                if from_bottom || end > frag.size.height {
+                    let insets = &mut block.insets;
+                    insets.track_end |= from_bottom;
                     insets.overflow = insets.overflow.max(end - frag.size.height);
                     insets.children.push(positioned_flow::InsetChild {
                         offset: positioned_flow::offset_from_end(frag, c),

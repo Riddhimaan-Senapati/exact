@@ -74,9 +74,7 @@ pub(super) struct FlowContainer {
     last_end: (u32, U),
     /// Column and signed shift of the inset origin across its forced break.
     shift_after: Option<(u32, U)>,
-    /// Automatic blocks track positioned overflow and bottom insets.
-    /// A bottom inset needs the final piece even when the child fits.
-    pub insets: Option<Insets>,
+    pub insets: Insets,
 }
 
 impl FlowContainer {
@@ -86,7 +84,7 @@ impl FlowContainer {
             first_positioned,
             last_end: (0, ZERO),
             shift_after: None,
-            insets: None,
+            insets: Insets::default(),
         }
     }
 
@@ -112,6 +110,9 @@ impl FlowContainer {
 #[derive(Default)]
 pub(super) struct Insets {
     pub overflow: U,
+    /// An automatic block with a bottom inset needs the final piece
+    /// even when the positioned child fits inside the block.
+    pub track_end: bool,
     /// Each trial needs the offset from the block end and the child's
     /// height. A shorter child can supply the smallest shortage.
     pub children: Vec<InsetChild>,
@@ -259,7 +260,7 @@ impl PositionedRuns {
         for &c in children {
             let f = ctx.arena.borrow(c.fragment);
             if let Some(container) = containers.get(&f.node) {
-                if container.insets.is_some() || from.continues_after_tail(f.node) {
+                if container.insets.track_end || from.continues_after_tail(f.node) {
                     self.ends
                         .insert((f.node, index), c.offset.y + f.size.height);
                 }
@@ -296,7 +297,7 @@ impl PositionedRuns {
                     // includes the containing block's definite height.
                     let end = if let Some(&end) = self.ends.get(&(node, run)) {
                         end
-                    } else if container.insets.is_some() {
+                    } else if container.insets.track_end {
                         ZERO
                     } else {
                         let bottom = c.offset.y + parent.size.height;
@@ -524,7 +525,7 @@ impl Columns {
                         let base = self.record.len() - (self.column as usize + 1);
                         start.resolve(&self.record[base..], unbroken.offset.y + child.offset.y)
                     } else if from_bottom(style)
-                        && container.insets.is_some()
+                        && container.insets.track_end
                         && container.last_end.0 != original
                     {
                         let (column, end) = container.last_end;
