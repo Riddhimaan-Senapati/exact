@@ -109,6 +109,48 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 }
 
 #[test]
+fn repeated_root_reads_share_a_registration_per_scope() {
+    let compiled = Default::default();
+    let plan = Plan::new(&compiled);
+    let keyed = for_page(&plan, true, false, false);
+    assert!(!keyed.contains("deriveIds"));
+    assert!(keyed.contains("scopeUse('d',identity)"));
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
+    let script = r#"
+let adds = 0;
+class Set extends globalThis.Set {
+  add(value) { adds++; return super.add(value); }
+}
+"#;
+    let checks = r#"
+const a=scopeNew(), b=scopeNew();
+for (const scope of [a,b]) {
+  routeSeen=scope;
+  for (const n of [1,2]) {
+    for (const id of [32,63,32]) {
+      if (derived(id,'',[n],()=>n)!==n) throw Error('stale input');
+    }
+  }
+  if (scope.entries.size!==2) throw Error('lost owner');
+}
+if (adds!==4) throw Error('root registrations '+adds);
+routeSeen=a;
+for (const [id,key] of [[64,''],[63,'[[0,1]]'],[32,'[[0,2]]']]) {
+  derived(id,key,[3],()=>3);
+  if (!a.entries.has('d|'+id+'|'+key)) throw Error('wrong key');
+}
+scopeRetire(null,a);
+scopeRetire(a,b);
+if (deriveCache.size!==2) throw Error('lost shared entry');
+scopeRetire(b,null);
+if (deriveCache.size||cacheRefs.size) throw Error('unreleased derive');
+"#;
+    let equality = crate::bindings::EQUALITY;
+    let runtime = runtime(true, false, false);
+    crate::tests::run_js(&format!("{script}{scopes}{equality}{runtime}{checks}"));
+}
+
+#[test]
 fn a_replacement_list_is_compared_by_content_only_once() {
     let plain = runtime(false, false, false);
     let bindings = crate::bindings::tests::plain_runtime();

@@ -49,17 +49,26 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, scoped && !root_only)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    // A page with only keyed components keeps its existing reader.
+    let root_keys = scoped && !root_only && plan.derives.iter().any(|d| d.owner.is_none());
+    cache_runtime(scoped, journal, root_only, group_lists(plan), root_keys)
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn cache_runtime(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    groups: bool,
+    root_keys: bool,
+) -> String {
     select(
         include_str!("derive.js"),
         &[
+            ("root-keys", root_keys),
             ("groups", groups),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
