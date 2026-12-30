@@ -31,7 +31,8 @@ next[3][3][1]=-0;
 next[7][2]=next[8][2];
 const result=$retain(old,next);
 if(!Object.is(result[3][3][1],-0)||result[7][3][0]!==24)throw Error('lost update');
-if(result[0]!==old[31]||result[8]!==old[23])throw Error('rebuilt row');
+const longer=$retain(old,Array.from({length:48},(_,i)=>row(i-16)));
+if(result[0]!==old[31]||result[8]!==old[23]||longer[47]!==old[31])throw Error('rebuilt row');
 "#;
     crate::tests::run_js(&format!("{script}{check}"));
 }
