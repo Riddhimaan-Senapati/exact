@@ -113,12 +113,12 @@ impl Fit {
             let auto = ctx.tree.style(piece.node).size[1].is_auto();
             let soft_split = first && !whole && next.is_some_and(|b| !b.forced());
             let at_end = next.is_some_and(|b| b.divides_end(piece.node));
-            // A nested break can leave only free space in a definite
-            // block. The static position still starts in the next column.
+            // The run starts at the forced break even when the next piece
+            // also contains end padding or another in-flow sibling.
             let starts_run = match next.and_then(|b| b.forced_end(piece.node)) {
-                Some(cut::BlockEnd::InFlow) => true,
+                Some(cut::BlockEnd::InFlow | cut::BlockEnd::Deferred) => true,
                 Some(cut::BlockEnd::Placed) => at_end || auto || column.tail_only,
-                Some(cut::BlockEnd::Following) => !auto && column.tail_only,
+                Some(cut::BlockEnd::Following) => !auto,
                 _ => false,
             };
             let holds_end = column.holds_end(from, piece.node);
@@ -136,7 +136,9 @@ impl Fit {
                     {
                         height
                     }
-                    InsetAnchor::AfterBreak { offset, .. } if whole || soft_split => {
+                    // In an automatic block the unbroken offset can still
+                    // include a margin discarded by a later forced break.
+                    InsetAnchor::AfterBreak { offset, .. } if whole || soft_split && !auto => {
                         c.offset.y + offset
                     }
                     _ => continue,
