@@ -163,8 +163,16 @@ pub(crate) fn fixed_value(plan: &Plan, code: Code) -> Option<exact_plan::Value> 
     if let Some(value) = plan.facts.fixed_values.borrow().get(&key) {
         return value.clone();
     }
-    let slots = crate::active::access(plan, code, Opcode::LoadSlot);
-    let value = (!slots.is_empty() && slots.iter().all(|&id| fixed_slot(plan, id)))
+    // One changing read rules out a fixed binding, even through a derive.
+    let mut reads_slot = false;
+    let live = plan.any_instruction(vec![code], |op| {
+        if op.op != Opcode::LoadSlot {
+            return false;
+        }
+        reads_slot = true;
+        !fixed_slot(plan, op.args[0] as u32)
+    });
+    let value = (reads_slot && !live)
         .then(|| constants::evaluate(plan, code))
         .flatten();
     plan.facts

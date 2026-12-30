@@ -1065,6 +1065,36 @@ component Card(shown: bool):
     }
 }
 
+#[test]
+fn one_live_read_rules_out_a_fixed_binding() {
+    let compiled = contract::compile(
+        r#"component App:
+  state base = 10
+  state extra = 0
+  derive size = base + extra
+  derive width = size + 2
+  derive height = base + 2
+  action grow:
+    extra = extra + 1
+  view:
+    button "Grow" width=width height=height press=grow
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let width = plan.derives[1].body;
+    assert_eq!(fixed_value(&plan, width), None);
+    assert!(!plan
+        .facts
+        .slot_reads
+        .borrow()
+        .contains_key(&(width.offset, width.len)));
+    assert_eq!(
+        fixed_value(&plan, plan.derives[2].body),
+        Some(exact_plan::Value::Number(12.))
+    );
+}
+
 /// Each use of a component starts its own state, so only a literal start value stands for the slot
 /// on the whole page. A state that starts from another keeps its value once it has started, but its
 /// owner can mount after that other one changed.
