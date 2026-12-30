@@ -690,10 +690,7 @@ mod domain {
             _ => None,
         };
         if let Some(value) = value {
-            if !values.iter().any(|held| match (held, &value) {
-                (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-                _ => held == &value,
-            }) {
+            if !values.iter().any(|held| same(held, &value)) {
                 values.push(value);
             }
             return Some(());
@@ -756,6 +753,39 @@ mod domain {
     }
 
     #[test]
+    fn literal_arms_preserve_bits_and_require_both_joins() {
+        let p = exact_plan::builder::PlanBuilder::new(0, 0)
+            .finish()
+            .unwrap();
+        let mut a = exact_plan::asm::Asm::new();
+        let other = a.label();
+        let end = a.label();
+        a.load_derive(exact_plan::DerivesId(0))
+            .jump_if_false(other)
+            .number(0.)
+            .jump(end)
+            .place(other)
+            .number(-0.)
+            .place(end);
+        let bytes = a.finish();
+        let pair = derived_pair(&p, &bytes).unwrap();
+        assert!(!same(&pair[0], &pair[1]));
+        assert!(same(&pair[1], &pair[1]));
+        let bits = pair.map(|v| match v {
+            Value::Number(n) => n.to_bits(),
+            _ => unreachable!(),
+        });
+        assert_eq!(bits, [0, (-0f64).to_bits()]);
+        for i in exact_plan::bytecode::instructions(&bytes).map(Result::unwrap) {
+            if matches!(i.op, Opcode::Jump | Opcode::JumpIfFalse) {
+                let mut changed = bytes.clone();
+                changed[i.pc + 1] ^= 1;
+                assert!(derived_pair(&p, &changed).is_none());
+            }
+        }
+    }
+
+    #[test]
     fn shared_derive_is_expanded_once_per_depth() {
         let p =
             contract::compile("component App:\n  derive label = \"a\"\n  view:\n    text label\n")
@@ -794,6 +824,37 @@ mod domain {
         Some(expr)
     }
 
+    fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+            _ => a == b,
+        }
+    }
+
+    // A single derive can select two literals without storing a step list.
+    fn derived_pair(p: &Plan, code: &[u8]) -> Option<[Value; 2]> {
+        use Opcode::{Jump, JumpIfFalse, LoadDerive, Return};
+        if code.first().copied()? != LoadDerive as u8 || code.get(5).copied()? != JumpIfFalse as u8
+        {
+            return None;
+        }
+        let mut r = exact_plan::bytes::Reader::new(code);
+        Opcode::read_raw(&mut r)?;
+        let (_, [other, ..]) = Opcode::read_raw(&mut r)?;
+        let (yes, [a, ..]) = Opcode::read_raw(&mut r)?;
+        let (Jump, [end, ..]) = Opcode::read_raw(&mut r)? else {
+            return None;
+        };
+        if r.position() as u64 != other {
+            return None;
+        }
+        let (no, [b, ..]) = Opcode::read_raw(&mut r)?;
+        if r.position() as u64 != end || r.u8().ok()? != Return as u8 || !r.is_empty() {
+            return None;
+        }
+        Some([literal(p, yes, a)?, literal(p, no, b)?])
+    }
+
     pub(crate) fn values<const SELECT: u32>(
         p: &Plan,
         b: &BindingsRow,
@@ -805,7 +866,28 @@ mod domain {
         let expr = value_expr(p, b)?;
         let slot = nested_slot.or_else(|| direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId));
         let Some(slot) = slot else {
-            let (steps, ret) = decode(&p.code_at(expr))?;
+            let single = |multiple| {
+                let repeated_policy = b.kind == exact_plan::BindingKind::Style
+                    && (b.id == StyleId::SafeArea as u16 && multiple
+                        || b.id == StyleId::Transition as u16);
+                let single = allow_identical_arms
+                    || crate::paint::rotates(b)
+                    || b.is_style(StyleId::BackgroundImage)
+                    || b.is_style(StyleId::PositionArea)
+                    || b.is_style(StyleId::PressHaptic)
+                    || b.is_style(StyleId::Filter);
+                single || repeated_policy
+            };
+            let code = p.code_at(expr);
+            if let Some([first, second]) = derived_pair(p, &code) {
+                if same(&first, &second) {
+                    single(true).then_some(())?;
+                    return add(first);
+                }
+                add(first)?;
+                return add(second);
+            }
+            let (steps, ret) = decode(&code)?;
             if const { SELECT & crate::OPTIONAL_DISPLAY != 0 } && expr == b.expr && display(b) {
                 if let Some(pair) = optional_display(p, b, &steps, ret) {
                     return pair.into_iter().try_for_each(add);
@@ -813,16 +895,7 @@ mod domain {
             }
             let mut values = Vec::new();
             branch::<SELECT>(p, b, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
-            let repeated_policy = b.kind == exact_plan::BindingKind::Style
-                && (b.id == StyleId::SafeArea as u16 && steps.len() > 1
-                    || b.id == StyleId::Transition as u16);
-            let single = allow_identical_arms
-                || crate::paint::rotates(b)
-                || b.is_style(StyleId::BackgroundImage)
-                || b.is_style(StyleId::PositionArea)
-                || b.is_style(StyleId::PressHaptic)
-                || b.is_style(StyleId::Filter);
-            if values.len() < 2 && !single && !repeated_policy {
+            if values.len() < 2 && !single(steps.len() > 1) {
                 return None;
             }
             return values.into_iter().try_for_each(add);
