@@ -466,6 +466,39 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> Projec
     view
 }
 
+// A component can repeat a label through different names for the same flags.
+// Compare copies of the bodies with the flags numbered by their shared readers.
+// Only a label independent of the row reaches here, so its inputs are too.
+fn shared_reader(plan: &Plan, id: u32, depth: usize) -> u32 {
+    let row = &plan.derives[id as usize];
+    let key = (row.body, row.ty, row.unsettled);
+    if let Some(&reader) = plan.facts.shared_derives.borrow().get(&key) {
+        return reader;
+    }
+    let bytes = plan.code(row.body);
+    let mut body = bytes.to_vec();
+    for op in instructions(bytes).map(Result::unwrap) {
+        if op.op == Opcode::LoadDerive && depth != 0 {
+            let source = op.args[0] as u32;
+            let input = &plan.derives[source as usize];
+            if input.owner.is_some()
+                && matches!(plan.type_(input.ty).kind, TypeKind::Bool | TypeKind::String)
+            {
+                let reader = shared_reader(plan, source, depth - 1);
+                body[op.pc + 1..op.pc + 5].copy_from_slice(&reader.to_le_bytes());
+            }
+        }
+    }
+    let reader = *plan
+        .facts
+        .shared_bodies
+        .borrow_mut()
+        .entry((body, row.ty, row.unsettled))
+        .or_insert(id);
+    plan.facts.shared_derives.borrow_mut().insert(key, reader);
+    reader
+}
+
 // An instance slot needs only the key to find its value. Row reads
 // need the surrounding arrays on a joined release page.
 fn needs_frames(plan: &Plan, body: Code) -> bool {
@@ -576,12 +609,8 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             exact_plan::TypeKind::Bool | exact_plan::TypeKind::String
         )
     {
-        id = *plan
-            .facts
-            .shared_derives
-            .borrow_mut()
-            .entry((d.body, d.ty, d.unsettled))
-            .or_insert(id);
+        // Bound the compiler stack. Deeper readers keep their declared ids.
+        id = shared_reader(plan, id, 16);
     }
     if !functions.borrow().contains_key(&id) {
         if let Some(pending) = &scope.pending_derives {

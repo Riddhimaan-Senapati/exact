@@ -663,14 +663,18 @@ component App:
         let third = active ? "On" : "Muted"
         let left = row
         let right = row
+        let a = first == "On"
+        let b = second == "On"
+        let c = third == "On"
         text (first + second + third + left + right)
+        text (a && b && c ? "Yes" : "No")
 "#;
     let compiled = contract::compile(source).unwrap();
     for dev in [true, false] {
         let mut plan = Plan::new(&compiled);
         plan.facts.development = dev;
         plan.facts.derive_cache.set(true);
-        let reads = (0..5)
+        let reads = (0..8)
             .map(|id| {
                 let scope = Scope::at_arm(&plan, plan.derives[id].owner);
                 call(&plan, id as u32, &scope).unwrap()
@@ -679,6 +683,8 @@ component App:
         assert_ne!(reads[3], reads[4]);
         assert_ne!(reads[0], reads[2]);
         assert_eq!(reads[0] == reads[1], !dev, "{reads:?}");
+        assert_eq!(reads[5] == reads[6], !dev, "{reads:?}");
+        assert_ne!(reads[5], reads[7]);
     }
 }
 
