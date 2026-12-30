@@ -169,14 +169,19 @@ impl Scope for Item<'_> {
         pc: usize,
         depth: usize,
     ) -> Result<Option<Value>, Trap> {
-        let value = match self.context.component_prop(derive) {
-            Some(value) => Some(value.clone()),
-            None => self.outer.component_prop(plan, derive, pc, depth)?,
+        // Forward the result through intermediate frames. Only the window
+        // tracking its inputs needs to inspect a successful lookup.
+        let result = match self.context.component_prop(derive) {
+            Some(value) => Ok(Some(value.clone())),
+            None if self.track.is_none() => {
+                return self.outer.component_prop(plan, derive, pc, depth)
+            }
+            None => self.outer.component_prop(plan, derive, pc, depth),
         };
-        if let (Some(_), Some(record)) = (&value, self.track) {
+        if let (Some(record), Ok(Some(_))) = (self.track, &result) {
             record(template::WindowRead::Prop(derive));
         }
-        Ok(value)
+        result
     }
     forward_frame!();
     fn cut(&self, region: Option<u32>) -> Option<u16> {
