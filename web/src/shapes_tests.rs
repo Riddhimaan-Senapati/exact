@@ -34,6 +34,27 @@ fn document(app: &tempfile::TempDir, development: bool) -> String {
 }
 
 #[test]
+fn shared_bodies_keep_parameter_names_and_declaration_order() {
+    let mut f = ViewFunctions::default();
+    let label = f.literal("'A long label to share'");
+    let body = format!("return {label}");
+    assert_eq!(f.declare("x", "return x"), "j0");
+    assert_eq!(f.declare("x", &body), "j1");
+    assert_eq!(f.constant("7", None), "j2");
+    assert_eq!(f.declare("x,y", "return x"), "j3");
+    let mut view = label;
+    f.share_literals(&mut view);
+    assert_eq!(view, "j4");
+    assert_eq!(f.declare("x", &body), "j1");
+    assert_eq!(f.declare("x", "return x"), "j0");
+    assert_eq!(
+        f.take(),
+        "function j0(x){return x}function j1(x){return j4}const j2=7;\
+         function j3(x,y){return x}const j4='A long label to share';"
+    );
+}
+
+#[test]
 fn live_choices_share_their_colours_across_different_conditions() {
     let mut source = String::from(
         r#"component App:

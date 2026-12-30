@@ -32,7 +32,7 @@ pub(crate) struct Shapes {
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
-    interned: HashMap<(String, String), String>,
+    interned: HashMap<String, HashMap<String, (usize, String)>>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -111,13 +111,22 @@ impl ViewFunctions {
     }
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
-        let key = (params.to_owned(), body.to_owned());
-        if let Some(existing) = self.interned.get(&key) {
-            return existing.clone();
+        if let Some((_, name)) = self.interned.get(params).and_then(|group| group.get(body)) {
+            return name.clone();
         }
-        let name = format!("j{}", self.bodies.len());
-        self.declare_named(&name, params, body);
-        self.interned.insert(key, name.clone());
+        let index = self.bodies.len();
+        let name = format!("j{index}");
+        // Only marked declarations need a copy for literal substitution.
+        // Reserve an empty slot for each body emitted directly from the index.
+        if body.contains('\0') || params.contains('\0') {
+            self.declare_named(&name, params, body);
+        } else {
+            self.bodies.push(String::new());
+        }
+        self.interned
+            .entry(params.into())
+            .or_default()
+            .insert(body.into(), (index, name.clone()));
         name
     }
 
@@ -221,7 +230,16 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let mut functions = std::mem::take(self);
+        for (params, group) in functions.interned {
+            for (body, (index, name)) in group {
+                let slot = &mut functions.bodies[index];
+                if slot.is_empty() {
+                    *slot = ["function ", &name, "(", &params, "){", &body, "}"].concat();
+                }
+            }
+        }
+        functions.bodies.concat()
     }
 }
 
