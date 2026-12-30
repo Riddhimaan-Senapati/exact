@@ -554,55 +554,38 @@ pub(super) fn joins_lists(i: &Instruction) -> bool {
     i.op == Opcode::Call && i.args[0] == Stdlib::Concat as u64
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ListWork {
-    None,
-    Steps,
-    Callbacks,
+pub(super) fn spends_steps(ops: &[Instruction]) -> bool {
+    ops.iter().any(|i| {
+        matches!(i.op, Opcode::Map | Opcode::Filter)
+            || i.op == Opcode::Call
+                && Stdlib::from_wire(i.args[0] as u8).is_some_and(stdlib_list_stepped)
+    })
 }
 
-pub(super) fn list_work(ops: &[Instruction]) -> ListWork {
-    let mut work = ListWork::None;
-    for i in ops {
-        if matches!(i.op, Opcode::Map | Opcode::Filter) {
-            return ListWork::Callbacks;
-        }
-        if i.op == Opcode::Call
-            && Stdlib::from_wire(i.args[0] as u8).is_some_and(stdlib_list_stepped)
-        {
-            work = ListWork::Steps;
-        }
+// Actions count steps when they join lists. A resource page also limits the size of each value.
+pub(super) fn list_budget(plan: &Plan, ops: &[Instruction], page: bool) -> String {
+    if !page {
+        Helper::ActionSteps.require(plan);
+        return format!("const $step=$steps({MAX_LIST_STEPS});");
     }
-    work
-}
-
-// Each evaluation gets one counter, shared by calls and their nested callbacks. Only a page of
-// a resource has a limit on the size of a value.
-pub(super) fn list_budget(plan: &Plan, ops: &[Instruction], page: bool, each: bool) -> String {
-    let mut out = String::new();
-    let work = list_work(ops);
-    if work != ListWork::None {
-        out.push_str(
-            "let $left=pageSteps;const $step=n=>{if(($left-=n)<0)throw Error('IterationLimit');};",
-        );
+    if !spends_steps(ops) {
+        return String::new();
     }
-    if work == ListWork::Callbacks && each {
-        if page {
-            out.push_str(concat!(
-                "const $each=(items,filter,fn)=>{let size;const kept=[];",
-                "for(let i=0;i<items.length;i++){$step(1);const v=fn(items[i],i);",
-                "if(filter&&!v)continue;const item=filter?items[i]:v;",
-                "size=pageSize(item,size);kept.push(item)}return kept};"
-            ));
-        } else {
-            Helper::ActionEach.require(plan);
-            out.push_str("const $each=(a,f,g)=>$ae($step,a,f,g);");
-        }
+    let mut out = String::from(
+        "let $left=pageSteps;const $step=n=>{if(($left-=n)<0)throw Error('IterationLimit');};",
+    );
+    if ops
+        .iter()
+        .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter))
+    {
+        out.push_str(concat!(
+            "const $each=(items,filter,fn)=>{let size;const kept=[];",
+            "for(let i=0;i<items.length;i++){$step(1);const v=fn(items[i],i);",
+            "if(filter&&!v)continue;const item=filter?items[i]:v;",
+            "size=pageSize(item,size);kept.push(item)}return kept};"
+        ));
     }
-    if page {
-        return out;
-    }
-    out.replace("pageSteps", &MAX_LIST_STEPS.to_string())
+    out
 }
 
 fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Checked<Entry> {

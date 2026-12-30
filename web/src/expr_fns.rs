@@ -4,7 +4,7 @@
 //! begins and ends, so equal bodies are found again here, printed once and called.
 //!
 //! A long constant list that several `map`s or `filter`s read is printed once too, and named.
-use super::printer::{list_work, ListWork};
+use super::printer::spends_steps;
 use super::{entry, lower_ops, Checked, Entry, Helpers, Scope};
 use crate::plan::Plan;
 use exact_plan::asm::Expansion;
@@ -31,7 +31,7 @@ struct Body {
     ops: Vec<Instruction>,
     params: Vec<TypeKind>,
     result: TypeKind,
-    push_work: ListWork,
+    counted_push: bool,
     /// The calls inside it, in order of their starts, an outer one before those inside it.
     calls: Vec<Call>,
 }
@@ -134,14 +134,14 @@ impl Body {
             ops: body,
             params: note.params.iter().map(|p| p.2).collect(),
             result: note.result,
-            push_work: ListWork::None,
+            counted_push: false,
             calls: outer_first(calls),
         })
     }
 
     fn equals(&self, other: &Self) -> bool {
         (&self.params, self.result) == (&other.params, other.result)
-            && self.push_work == other.push_work
+            && self.counted_push == other.counted_push
             && self.ops.len() == other.ops.len()
             && self.ops.iter().zip(&other.ops).all(|(a, b)| same(a, b))
     }
@@ -207,7 +207,7 @@ impl Bodies {
                 // A push that spends list steps takes the action's counter.
                 // Count calls with and without that parameter separately.
                 if push && *counted {
-                    body.push_work = list_work(slice);
+                    body.counted_push = spends_steps(slice);
                 }
                 calls[inner..]
                     .iter_mut()
@@ -336,9 +336,9 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
             let uses = prints[id];
             // A call without arguments is always printed in place.
             if uses > 1 && !body.params.is_empty() {
-                let length = function(&probe, bodies, id, ordered, body.push_work)
+                let length = function(&probe, bodies, id, ordered, body.counted_push)
                     .map_or(0, |(_, f)| f.definition.len());
-                let args = 2 * body.params.len() + body.push_work.parameters().len();
+                let args = 2 * body.params.len() + counter(body.counted_push).len();
                 let call = "f00(),".len() + args;
                 let wrapper = "const f00=()=>;".len() + args;
                 if (uses - 1) * length.saturating_sub(wrapper) > wrapper + uses * call {
@@ -355,13 +355,11 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
     })
 }
 
-impl ListWork {
-    fn parameters(self) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::Steps => "$step,",
-            Self::Callbacks => "$step,$each,",
-        }
+fn counter(counted: bool) -> &'static str {
+    if counted {
+        "$step,"
+    } else {
+        ""
     }
 }
 
@@ -371,11 +369,10 @@ fn function(
     bodies: &Bodies,
     id: usize,
     ordered: bool,
-    work: ListWork,
+    counted: bool,
 ) -> Option<(String, Function)> {
     let place = selected(plan).get(id).copied().flatten()?;
     let body = &bodies.all[id];
-    let counted = work != ListWork::None;
     let refuses = counted
         || ordered
             && body
@@ -435,9 +432,9 @@ fn function(
         .strip_prefix("(()=>")
         .and_then(|js| js.strip_suffix(")()"));
     let js = statements.filter(|_| refuses).unwrap_or(&js);
-    let counters = work.parameters();
+    let counter = counter(counted);
     let function = Function {
-        definition: format!("const {name}=({counters}{params})=>{js};"),
+        definition: format!("const {name}=({counter}{params})=>{js};"),
         helpers: used,
         traps,
         refuses,
@@ -507,7 +504,6 @@ impl Call {
         locals: &[Entry],
         ordered: bool,
         counted: bool,
-        each: &mut bool,
         traps: &mut bool,
     ) -> Checked<Option<(Entry, bool)>> {
         use std::fmt::Write;
@@ -543,20 +539,15 @@ impl Call {
             return Ok(None);
         }
         // The expanded body includes nested calls and all their list operations.
-        let work = if counted {
-            list_work(&body.ops)
-        } else {
-            ListWork::None
-        };
-        let Some((name, function)) = function(plan, bodies, self.body, ordered, work) else {
+        let counted = counted && spends_steps(&body.ops);
+        let Some((name, function)) = function(plan, bodies, self.body, ordered, counted) else {
             return Ok(None);
         };
-        *each |= work == ListWork::Callbacks;
         *traps |= function.traps;
         let helpers = &plan.facts.expr_helpers;
         helpers.set(helpers.get().union(function.helpers));
         Ok(Some((
-            typed(format!("{name}({}{args})", work.parameters()), body.result),
+            typed(format!("{name}({}{args})", counter(counted)), body.result),
             function.refuses,
         )))
     }

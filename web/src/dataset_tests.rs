@@ -27,7 +27,8 @@ impl Helper {
             // Only development pages count evaluations and list steps.
             Helper::DeriveWork | Helper::ListSteps => return None,
             // Only an action or a development page that counts its list steps calls these.
-            Helper::ActionEach
+            Helper::ActionSteps
+            | Helper::ActionEach
             | Helper::CountedRange
             | Helper::CountedJoin
             | Helper::CountedSum

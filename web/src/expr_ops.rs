@@ -63,7 +63,6 @@ pub(super) fn lower_ops(
         scope.inherits_steps || scope.page || action && ops.iter().any(printer::joins_lists);
     let mut calls = if counted && !ordered { &[] } else { calls };
     let budget = counted.then_some(scope.page);
-    let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
     let mut deferred_stores: Vec<String> = Vec::new();
@@ -281,7 +280,7 @@ pub(super) fn lower_ops(
         close_branches()?;
         if let Some(shared) = fns::Call::at(plan, &mut calls, i.pc) {
             if let Some((mut value, refuses)) =
-                shared.print(plan, &locals, ordered, counted, &mut each, traps)?
+                shared.print(plan, &locals, ordered, counted, traps)?
             {
                 if refuses {
                     save(&mut value, &mut statements);
@@ -462,10 +461,13 @@ pub(super) fn lower_ops(
                     if plan.facts.development {
                         Helper::ListSteps.require(plan);
                     }
-                    let call = if counted || plan.facts.development {
-                        each = true;
-                        format!("$each({list},{},", i.op == Opcode::Filter)
-                    } else if i.op == Opcode::Filter {
+                    let filter = i.op == Opcode::Filter;
+                    let call = if counted && !scope.page {
+                        Helper::ActionEach.require(plan);
+                        format!("$ae($step,{list},{},", u8::from(filter))
+                    } else if scope.page || plan.facts.development {
+                        format!("$each({list},{filter},")
+                    } else if filter {
                         // A join can supply a different list to the same first().
                         let end = id as usize;
                         if !joins.last().is_some_and(|j| j.end == end)
@@ -503,7 +505,7 @@ pub(super) fn lower_ops(
                         std::mem::take(&mut stack),
                         call,
                         statements.len(),
-                        i.op == Opcode::Filter,
+                        filter,
                     ));
                     None
                 }
@@ -1231,7 +1233,7 @@ pub(super) fn lower_ops(
             return Err("unclosed resource branch".into());
         }
         if let Some(page) = budget.filter(|_| !scope.inherits_steps) {
-            statements.insert_str(0, &printer::list_budget(plan, ops, page, each));
+            statements.insert_str(0, &printer::list_budget(plan, ops, page));
         }
         if !callback_reads.is_empty() {
             let declarations = callback_reads
