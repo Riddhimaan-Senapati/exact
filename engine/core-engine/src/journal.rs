@@ -1,5 +1,22 @@
 use super::*;
 
+#[cfg(not(exact_core_no_std))]
+impl TurnLog {
+    /// Password masking searches the text and development tools display it immediately.
+    pub(super) fn can_hold(&self) -> bool {
+        #[cfg(any(exact_native, exact_engine_development))]
+        if cfg!(exact_engine_development) || self.passwords.is_some() {
+            return false;
+        }
+        exact_core::keyed::tree::REFRESHES
+    }
+
+    pub(super) fn hold(&mut self, held: Held) {
+        let index = self.next_index();
+        self.frames.get_or_insert_default().held.push((index, held));
+    }
+}
+
 pub(super) fn initial_writes<const DATA: bool, const SELECT: u32>(
     plan: &Plan,
     session: &Session<DATA, SELECT>,
@@ -20,10 +37,14 @@ pub(super) fn initial_writes<const DATA: bool, const SELECT: u32>(
 }
 
 pub(super) fn write(plan: &Plan, slot: SlotsId, value: &Value) -> Write {
+    named(plan, plan.slot(slot).name, value)
+}
+
+pub(super) fn named(plan: &Plan, name: exact_plan::StrId, value: &Value) -> Write {
     let mut text = String::new();
     exact_core_plan::untyped(value, &mut text);
     Write {
-        slot: plan.str(plan.slot(slot).name).into(),
+        slot: plan.str(name).into(),
         value: text,
         source: None,
     }
@@ -50,12 +71,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.sample_passwords();
     }
 
-    /// Keep the values that the next recorded turn wrote, if nothing needs their text now:
-    /// hiding a password searches it, and a development build shows it.
     #[cfg(not(exact_core_no_std))]
     pub(super) fn hold_writes(&mut self, slots: &[SlotsId]) -> bool {
-        #[cfg(any(exact_native, exact_engine_development))]
-        if cfg!(exact_engine_development) || self.log.passwords.is_some() {
+        if !self.log.can_hold() {
             return false;
         }
         if slots.is_empty() {
@@ -64,9 +82,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let session = self.session.as_ref().expect("committed session");
         let value = |slot| session.slot(slot).expect("committed slot").clone();
         let held = slots.iter().map(|&slot| (slot, value(slot))).collect();
-        let index = self.log.next_index();
-        let frames = self.log.frames.get_or_insert_default();
-        frames.held.push((index, held));
+        self.log.hold(Held::Slots(held));
         true
     }
 

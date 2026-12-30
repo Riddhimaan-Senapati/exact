@@ -407,15 +407,24 @@ impl HostConfig {
     }
 }
 
-/// What an app that runs with the display's frames keeps. No other app allocates it.
+/// Values kept in their original form until a reader asks for the turn.
+#[cfg(not(exact_core_no_std))]
+pub(super) enum Held {
+    Slots(Vec<(SlotsId, Value)>),
+    Reply {
+        at: usize,
+        name: exact_plan::StrId,
+        value: Value,
+    },
+}
+
 #[cfg(not(exact_core_no_std))]
 #[derive(Default)]
 pub(super) struct Frames {
     /// The display's frame interval, or zero while no display paces the frame timers.
     pub(super) interval_ms: f64,
-    /// The values that each kept clock turn wrote, by turn index. They become text only for a
-    /// reader: an app that moves a long list each frame records it each frame.
-    pub(super) held: Vec<(u64, Vec<(SlotsId, Value)>)>,
+    /// Clock and reply writes, ordered by turn index.
+    pub(super) held: Vec<(u64, Held)>,
 }
 
 /// Recorded turn history and refusal diagnostics.
@@ -474,14 +483,23 @@ impl TurnLog {
 
     #[cfg(not(exact_core_no_std))]
     fn with_held(&self, plan: &Plan, mut turns: Vec<Turn>) -> Vec<Turn> {
-        let Some(frames) = &self.frames else {
+        let (Some(frames), Some(first)) = (&self.frames, turns.first()) else {
             return turns;
         };
-        let written = |index| frames.held.iter().find(|(turn, _)| *turn == index);
-        for turn in &mut turns {
-            let held = written(turn.index).into_iter().flat_map(|(_, held)| held);
-            let held = held.map(|(slot, value)| journal::write(plan, *slot, value));
-            turn.writes.extend(held);
+        let start = first.index;
+        let from = frames.held.partition_point(|(i, _)| *i < start);
+        for (index, held) in &frames.held[from..] {
+            let writes = &mut turns[(index - start) as usize].writes;
+            match held {
+                Held::Slots(slots) => writes.extend(
+                    slots
+                        .iter()
+                        .map(|(slot, value)| journal::write(plan, *slot, value)),
+                ),
+                Held::Reply { at, name, value } => {
+                    writes.insert(*at, journal::named(plan, *name, value))
+                }
+            }
         }
         turns
     }

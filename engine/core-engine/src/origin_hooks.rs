@@ -964,8 +964,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.push_input(event, secure, false, None, clock_arm::PostedOrder::Arrival)
     }
 
-    /// Kept turn records starting at `from` or the oldest record still kept. A clock turn's
-    /// writes are only in `turns`.
+    /// Kept turn heads starting at `from` or the oldest record still kept.
+    /// Use `turns` for the full writes of a clock or delivery turn.
     pub fn call_turn_heads(&self, from: u64) -> impl Iterator<Item = &Turn> + '_ {
         self.call_turns(from)
     }

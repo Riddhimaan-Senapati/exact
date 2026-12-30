@@ -1200,9 +1200,16 @@ fn shared_reply_bytes_still_need_the_declared_type() {
     let calls = engine.take_calls();
     let cap = |name| &calls.iter().find(|c| c.source == name).unwrap().capability;
     let reply = Reply::Called(Ok(Value::list(vec![Value::Number(7.); 256]).to_bytes()));
-    for name in ["firstRows", "nextRows"] {
-        assert_eq!(engine.deliver(cap(name), reply.clone()), Verdict::Accepted);
-    }
+    let start = engine.next_turn_index();
+    assert_eq!(
+        engine.deliver(cap("firstRows"), reply.clone()),
+        Verdict::Accepted
+    );
+    engine.forget_turns(start);
+    assert_eq!(
+        engine.deliver(cap("nextRows"), reply.clone()),
+        Verdict::Accepted
+    );
     let list = |name| match engine.resource_by_name(name).unwrap() {
         Value::List(rows) => rows,
         _ => panic!("expected rows"),
@@ -1210,4 +1217,22 @@ fn shared_reply_bytes_still_need_the_declared_type() {
     assert!(exact_plan::Items::ptr_eq(list("a"), list("b")));
     assert_eq!(engine.deliver(cap("labels"), reply), Verdict::ReplyRefused);
     assert!(engine.call_refusal(cap("labels").ticket()).is_some());
+    let turns = engine.turns(start);
+    let encoded = serde_json::to_string(&vec![7; 256]).unwrap();
+    for (turn, name) in turns.iter().zip(["a", "b"]) {
+        let [write] = turn.writes.as_slice() else {
+            panic!("one resource write")
+        };
+        assert_eq!(write.slot, name);
+        assert_eq!(write.value, encoded);
+    }
+    assert!(turns[2].writes.is_empty());
+    let held = |engine: &CoreEngine| engine.log.frames.as_ref().map_or(0, |f| f.held.len());
+    let lazy = usize::from(!cfg!(exact_engine_development));
+    assert_eq!(held(&engine), lazy);
+    engine.forget_turns(start + 1);
+    assert_eq!(engine.turns(start), turns[1..]);
+    assert_eq!(held(&engine), lazy);
+    engine.forget_turns(start + 2);
+    assert_eq!(held(&engine), 0);
 }

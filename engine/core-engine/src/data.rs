@@ -726,7 +726,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 windows.append(self.project_changes(&slots, false));
                 let mut writes = Vec::new();
                 #[cfg(not(exact_core_no_std))]
-                let held = exact_core::keyed::tree::REFRESHES && self.hold_writes(&slots);
+                let held = self.hold_writes(&slots);
                 #[cfg(exact_core_no_std)]
                 let held = false;
                 if !held {
@@ -1362,6 +1362,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             .pagination(exact_plan::ResourcesId(index as u32))
                             .is_some() =>
                 {
+                    None
+                }
+                #[cfg(not(exact_core_no_std))]
+                // A host keeping its whole history can export the same record many times.
+                WorkTarget::Resource(index) if self.log.forgotten() != 0 && self.log.can_hold() => {
+                    // Host actions can append more writes while recording this turn.
+                    self.log.hold(Held::Reply {
+                        at: receipt.writes.len(),
+                        name: self.plan.resources[index].name,
+                        value: answer.clone(),
+                    });
                     None
                 }
                 _ => resource.inspect(|_| exact_core_plan::untyped(answer, &mut value)),
