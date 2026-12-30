@@ -55,6 +55,9 @@ fn a_list_count_does_not_retain_the_items() {
   derive copies = [1].map(tag => tags).length
   derive many = tags.length > 1
   derive any = ids.length != 0
+  derive atLeastTwo = tags.length >= 2
+  derive one = tags.length == 1
+  derive others = tags.length != 1
   action add:
     tags = tags.concat([2])
   view:
@@ -86,7 +89,10 @@ fn a_list_count_does_not_retain_the_items() {
     assert_eq!(read(&[4, 5]), ["d3('')"]);
     assert_eq!(read(&[5, 4]), ["d3('')"]);
     assert_eq!(read(&[6]), ["s0"]);
-    assert_eq!(read(&[7]), ["s0?.length"]);
+    assert_eq!(read(&[7, 9]), ["s0?.length>1"]);
+    assert_eq!(read(&[10, 11]), ["s0?.length===1"]);
+    assert_eq!(read(&[0, 7]), ["s0?.length"]);
+    assert_eq!(read(&[7, 2]), ["s0"]);
     assert_eq!(read(&[8]), ["d3('')?.length>0"]);
 }
 
@@ -1394,6 +1400,7 @@ fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
     for (read, input) in [
         ("next.length", "?undefined:d0('')?.length"),
         ("next.isEmpty()", "?undefined:d0('')?.length>0"),
+        ("next.length > 1", "?undefined:d0('')?.length>1"),
     ] {
         let source = include_str!("../tests/fixtures/reply-visits.contract")
             .replace(

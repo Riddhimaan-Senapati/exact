@@ -389,35 +389,52 @@ fn check_read(plan: &Plan, id: u32) -> bool {
             && lower_scalar().map_or(true, |lowered| !lowered.value.finite_by_construction())
 }
 
-// A direct length comparison with zero observes only whether the list is empty.
-// Consume only the count and an optional zero. Neither reads another input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Count {
+    Length,
+    Above(u32),
+    Is(u32),
+}
+
+impl Count {
+    pub(crate) fn field(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Length => "?.length".into(),
+            Self::Above(0) => "?.length>0".into(),
+            Self::Above(n) => format!("?.length>{n}").into(),
+            Self::Is(n) => format!("?.length==={n}").into(),
+        }
+    }
+}
+
+// Complementary tests change together. Consume only the count and an
+// optional constant so the caller still visits every other input.
 pub(crate) fn count_input(
     ops: &mut std::iter::Peekable<impl Iterator<Item = Instruction>>,
-) -> Option<bool> {
+) -> Option<Count> {
+    use Count::*;
+    use Opcode::{Call, Eq, Ge, Gt, Le, Lt, Ne, Number};
     let call = ops.next_if(|i| {
-        i.op == Opcode::Call
+        i.op == Call
             && matches!(
                 Stdlib::from_wire(i.args[0] as u8),
                 Some(Stdlib::Length | Stdlib::IsEmpty)
             )
     })?;
-    Some(
-        call.args[0] == Stdlib::IsEmpty as u64
-            || ops
-                .next_if(|i| i.op == Opcode::Number && i.number == 0.0)
-                .is_some()
-                && ops.peek().is_some_and(|i| {
-                    matches!(i.op, Opcode::Gt | Opcode::Le | Opcode::Eq | Opcode::Ne)
-                }),
-    )
-}
-
-pub(crate) fn count_field(presence: bool) -> &'static str {
-    if presence {
-        "?.length>0"
-    } else {
-        "?.length"
+    if call.args[0] == Stdlib::IsEmpty as u64 {
+        return Some(Above(0));
     }
+    let Some(i) = ops.next_if(|i| i.op == Number && i.number == f64::from(i.number as u32)) else {
+        return Some(Length);
+    };
+    let n = i.number as u32;
+    Some(match ops.peek().map(|op| op.op) {
+        Some(Gt | Le) => Above(n),
+        Some(Ge | Lt) if n > 0 => Above(n - 1),
+        Some(Eq | Ne) if n == 0 => Above(0),
+        Some(Eq | Ne) => Is(n),
+        _ => Length,
+    })
 }
 
 // A direct projection carries exactly the value read. A row index is a nonnegative
@@ -439,8 +456,8 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> Projec
         return view;
     }
     let stack = view.suffix == "nav" && reads.next_if(|i| calls(i, Stdlib::Stack)).is_some();
-    let field = if let Some(presence) = count_input(&mut reads) {
-        count_field(presence)
+    let field = if let Some(count) = count_input(&mut reads) {
+        &*count.field()
     } else if reads.next_if(|i| calls(i, Stdlib::First)).is_some() {
         "?.[0]"
     } else {

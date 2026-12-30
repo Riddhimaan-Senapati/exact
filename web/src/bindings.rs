@@ -632,8 +632,13 @@ fn version_inputs(
     }
     let mut router = navigation && plan.router.is_some();
     let mut counts = BTreeMap::new();
-    // One exact count anywhere in the view needs the full length.
-    let mut record_count = |value, presence| *counts.entry(value).or_insert(true) &= presence;
+    // Different comparisons on the same list need the full length.
+    let mut record_count = |value, count| {
+        let prior = counts.entry(value).or_insert(count);
+        if *prior != count {
+            *prior = crate::derive::Count::Length;
+        }
+    };
     let mut slots = BTreeMap::new();
     let mut comparisons = BTreeMap::new();
     let mut choices = Vec::new();
@@ -661,11 +666,11 @@ fn version_inputs(
                 None
             };
             if i.op == Opcode::LoadDerive {
-                if let Some(presence) = count.filter(|_| {
+                if let Some(count) = count.filter(|_| {
                     plan.type_(plan.derives[id as usize].ty).kind == TypeKind::List
                         && crate::derive::validates(plan, id)
                 }) {
-                    record_count(crate::derive::call(plan, id, scope)?, presence);
+                    record_count(crate::derive::call(plan, id, scope)?, count);
                     continue;
                 }
                 if !derives.insert(id) {
@@ -713,11 +718,11 @@ fn version_inputs(
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
                         format!("$bv[{index}]")
-                    } else if let Some(presence) = count.filter(|_| {
+                    } else if let Some(count) = count.filter(|_| {
                         plan.slots[id as usize].owner.is_none()
                             && plan.type_(plan.slots[id as usize].ty).kind == TypeKind::List
                     }) {
-                        record_count(format!("s{index}"), presence);
+                        record_count(format!("s{index}"), count);
                         continue;
                     } else {
                         // Avoid watching unrelated fields. For wide or complete
@@ -804,11 +809,11 @@ fn version_inputs(
     }
     // A whole-list read covers the count. Membership also reuses a whole
     // list from the visible view so its inputs stay a suffix of that view.
-    for (value, presence) in counts {
+    for (value, count) in counts {
         if matches!(kind, Version::Membership(view) if view.contains(&value)) {
             values.insert(value);
         } else if !values.contains(&value) {
-            values.insert(format!("{value}{}", crate::derive::count_field(presence)));
+            values.insert(format!("{value}{}", count.field()));
         }
     }
     // A direct read anywhere in the subtree already invalidates the row on every move.
@@ -884,11 +889,11 @@ fn visit_inputs(
         }
     }
     for dep in &mut deps.values {
-        // A count or an empty test follows the reply of its list.
-        let list = [true, false]
-            .into_iter()
-            .find_map(|presence| dep.strip_suffix(crate::derive::count_field(presence)));
-        if let Some(names) = excluded.get(list.unwrap_or(dep)) {
+        // A count and any comparison on it follow the reply of the list.
+        let input = dep
+            .split_once("?.length")
+            .map_or(dep.as_str(), |(list, _)| list);
+        if let Some(names) = excluded.get(input) {
             // Replace can change the name while keeping the visit's key.
             let guard = names
                 .iter()
