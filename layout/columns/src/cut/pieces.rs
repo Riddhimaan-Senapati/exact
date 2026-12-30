@@ -386,6 +386,10 @@ impl Pieces<'_, '_> {
                         return Err(refuse("overflow across a following column sibling"));
                     }
                     y = origin + c.offset.y;
+                } else if !positioned(style) {
+                    // Later floats follow this block after any start
+                    // margin was discarded, keeping their own margins.
+                    float_origin = (shift != Z).then_some(top + shift);
                 }
             }
             if self.stop.is_some_and(|end| y > end)

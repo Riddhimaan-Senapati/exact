@@ -843,6 +843,31 @@ fn a_float_and_the_next_block_follow_an_empty_continuation() {
 }
 
 #[test]
+fn a_later_float_follows_the_start_margin_kept_by_its_preceding_block() {
+    for (limit, y, gap) in [(15., 0, 0), (15., 0, -10), (15., 0, 3), (16., 6, 0)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        lifted_child(&mut tree, root, limit, 2.);
+        let mut next = contained(2.);
+        next.margin[0] = LengthValue::Px(6.);
+        let next = tree.insert(Some(root), next);
+        let mut float = block(Some(3.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(10.);
+        float.margin[0] = LengthValue::Px(gap as f32);
+        let float = tree.insert(Some(root), float);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(geometry(&job, id, next), [(0, w, y * 64, w, 2 * 64)]);
+        assert_eq!(
+            geometry(&job, id, float),
+            [(0, w, (y + 2 + gap) * 64, 10 * 64, 3 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_direct_static_position_follows_the_last_piece_with_height_left() {
     for (limit, height, x, y) in [(10., 15., 0, 10), (15., 5., 0, 15), (16., 5., 150, 0)] {
         let mut tree = SimpleTree::default();
