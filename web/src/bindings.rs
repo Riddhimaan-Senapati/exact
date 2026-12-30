@@ -633,6 +633,7 @@ fn version_inputs(
     // One exact count anywhere in the view needs the full length.
     let mut record_count = |value, presence| *counts.entry(value).or_insert(true) &= presence;
     let mut slots = BTreeMap::new();
+    let mut labels = BTreeMap::new();
     let mut choices = Vec::new();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
@@ -664,6 +665,23 @@ fn version_inputs(
                 }) {
                     record_count(crate::derive::call(plan, id, scope)?, presence);
                     continue;
+                }
+                // A single label test needs only the result of the comparison.
+                // A second label or a direct read keeps the full value.
+                if kind != Version::Resource && !callback && count.is_none() {
+                    if let Some(text) = ops.next_if(|i| i.op == Opcode::Str) {
+                        let label = plan.str(exact_plan::StrId(text.args[0] as u32));
+                        if !label.is_empty()
+                            && ops
+                                .peek()
+                                .is_some_and(|i| matches!(i.op, Opcode::Eq | Opcode::Ne))
+                            && plan.type_(plan.derives[id as usize].ty).kind == TypeKind::String
+                            && crate::derive::validates(plan, id)
+                            && *labels.entry(id).or_insert(label) == label
+                        {
+                            continue;
+                        }
+                    }
                 }
                 if !derives.insert(id) {
                     continue;
@@ -773,6 +791,16 @@ fn version_inputs(
             values.insert(value);
         } else if !values.contains(&value) {
             values.insert(format!("{value}{}", crate::derive::count_field(presence)));
+        }
+    }
+    for (id, label) in labels {
+        if !derives.contains(&id) {
+            let value = crate::derive::call(plan, id, scope)?;
+            if matches!(kind, Version::Membership(view) if view.contains(&value)) {
+                values.insert(value);
+            } else {
+                choices.push((crate::resource::quote(label), value));
+            }
         }
     }
     // A direct read anywhere in the subtree already invalidates the row on every move.
