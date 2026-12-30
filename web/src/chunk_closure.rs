@@ -264,3 +264,152 @@ pub(crate) fn action_call(
         (params.join(","), args.join(","), out)
     })
 }
+
+/// One use of an isolated statement branch, inside a hoisted action.
+struct Branch {
+    action: usize,
+    range: std::ops::Range<usize>,
+    arguments: String,
+}
+
+#[derive(Default)]
+pub(crate) struct Branches(BTreeMap<String, Vec<Branch>>);
+
+impl Branches {
+    pub fn collect(&mut self, action: usize, source: &str) -> Result<(), String> {
+        const OPEN: &str = "const $arm=function(){";
+        const CLOSE: &str = "};$arm();";
+        if !source.contains(OPEN) || source.contains('\0') {
+            return Ok(());
+        }
+        module(source, |semantic| {
+            let scope = semantic.scoping();
+            let mut nodes = semantic.nodes().iter();
+            'arms: while let Some(node) = nodes.next() {
+                let AstKind::VariableDeclaration(decl) = node.kind() else {
+                    continue;
+                };
+                let start = decl.span.start as usize;
+                let Some(body) = decl
+                    .span
+                    .source_text(source)
+                    .strip_prefix(OPEN)
+                    .and_then(|text| text.strip_suffix("};"))
+                else {
+                    continue;
+                };
+                let end = start + OPEN.len() + body.len();
+                if !source[end..].starts_with(CLOSE) {
+                    continue;
+                }
+                let mut args = Vec::new();
+                let mut locals = BTreeMap::new();
+                let mut changes = vec![];
+                for child in nodes.by_ref() {
+                    let span = child.kind().span();
+                    if span.start as usize >= end {
+                        break;
+                    }
+                    if (span.start as usize) < start + OPEN.len() {
+                        continue;
+                    }
+                    let symbol = match child.kind() {
+                        AstKind::IdentifierReference(id) => {
+                            if matches!(id.name.as_str(), "$arm" | "arguments" | "eval") {
+                                continue 'arms;
+                            }
+                            let r = scope.get_reference(id.reference_id());
+                            let Some(symbol) = r.symbol_id() else {
+                                if id.name.starts_with("$input") || id.name.starts_with("$v") {
+                                    continue 'arms;
+                                }
+                                continue;
+                            };
+                            if !decl.span.contains_inclusive(scope.symbol_span(symbol)) {
+                                // A queued store may read the capture after the branch returns.
+                                if r.is_write() {
+                                    continue 'arms;
+                                }
+                                let name = id.name.as_str();
+                                let index =
+                                    args.iter().position(|n| *n == name).unwrap_or_else(|| {
+                                        args.push(name);
+                                        args.len() - 1
+                                    });
+                                if index >= 32 {
+                                    continue 'arms;
+                                }
+                                changes.push((span, format!("$input{index}()")));
+                                continue;
+                            }
+                            symbol
+                        }
+                        AstKind::BindingIdentifier(id) => id.symbol_id(),
+                        AstKind::ObjectProperty(p) if p.shorthand => continue 'arms,
+                        AstKind::AssignmentTargetPropertyIdentifier(_)
+                        | AstKind::NewExpression(_) => continue 'arms,
+                        _ => continue,
+                    };
+                    // Number temporaries by first use. The original names include
+                    // the instruction offset, which differs between actions.
+                    let next = locals.len();
+                    let index = *locals.entry(symbol).or_insert(next);
+                    changes.push((span, format!("$v{index}")));
+                }
+                let params = (0..args.len())
+                    .map(|i| format!("$input{i}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut def = format!("({params}){{");
+                let mut at = start + OPEN.len();
+                changes.sort_unstable_by_key(|(span, _)| span.start);
+                for (span, name) in changes {
+                    def.push_str(&source[at..span.start as usize]);
+                    def.push_str(&name);
+                    at = span.end as usize;
+                }
+                def.push_str(&source[at..=end]);
+                let arguments = args
+                    .iter()
+                    .map(|name| format!("()=>{name}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                self.0.entry(def).or_default().push(Branch {
+                    action,
+                    range: start..end + CLOSE.len(),
+                    arguments,
+                });
+            }
+        })
+    }
+
+    pub fn share(self, bodies: &mut Vec<String>) {
+        let mut edits = Vec::new();
+        for (definition, sites) in self.0 {
+            if sites.len() < 2 {
+                continue;
+            }
+            let name = format!("j{}", bodies.len());
+            let bytes: usize = sites.iter().map(|site| site.range.len()).sum();
+            let calls: usize = sites
+                .iter()
+                .map(|site| name.len() + site.arguments.len() + "();".len())
+                .sum();
+            if "function ".len() + name.len() + definition.len() + calls >= bytes {
+                continue;
+            }
+            bodies.push(format!("function {name}{definition}"));
+            for site in sites {
+                edits.push((
+                    site.action,
+                    site.range,
+                    format!("{name}({});", site.arguments),
+                ));
+            }
+        }
+        edits.sort_unstable_by_key(|(index, range, _)| (*index, range.start));
+        for (index, range, call) in edits.into_iter().rev() {
+            bodies[index].replace_range(range, &call);
+        }
+    }
+}

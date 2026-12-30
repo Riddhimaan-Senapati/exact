@@ -390,6 +390,40 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
 }
 
 #[test]
+fn shared_branches_read_captures_when_the_store_runs() {
+    let mut branches = crate::chunk_api::Branches::default();
+    let mut bodies = Vec::new();
+    for (handler, local, capture) in [("a", "l7", "left"), ("b", "l9", "right")] {
+        let body = format!(
+            r#"function {handler}({capture},open){{
+                const queue=[];
+                if(open){{const $arm=function(){{var {local}={capture}+1;
+                if({local}<0)throw Error("refused");
+                queue.push(()=>save({local},{capture}));/*{}*/}};$arm();}}
+                {capture}=0;
+                for(const run of queue)run();
+            }}"#,
+            "x".repeat(16 * 1024)
+        );
+        branches.collect(bodies.len(), &body).unwrap();
+        bodies.push(body);
+    }
+    branches.share(&mut bodies);
+    let js = bodies.concat();
+    assert_eq!(js.matches("save(").count(), 1);
+    crate::tests::run_js(&format!(
+        r#"const writes=[];
+function save(...values){{writes.push(values)}}
+{js}
+a(1,true);
+b(3,true);
+a(-5,false);
+try{{b(-5,true);throw Error("accepted")}}catch(e){{if(e.message!=="refused")throw e}}
+if(JSON.stringify(writes)!=='[[2,0],[4,0]]')throw Error(JSON.stringify(writes));"#
+    ));
+}
+
+#[test]
 fn a_shared_action_keeps_its_addresses_beside_deferred_values() {
     let body = format!(
         r#"var $0=routeLocal(7,k).value+1;

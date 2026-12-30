@@ -36,6 +36,7 @@ pub(crate) struct ViewFunctions {
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
+    branches: crate::chunk_api::Branches,
 }
 
 /// Share a literal or callback only when its uses pay for the declaration.
@@ -159,7 +160,12 @@ impl ViewFunctions {
         let names = action_names(plan, scope, action);
         let required: Vec<_> = names.iter().map(String::as_str).collect();
         let (params, args, body) = crate::chunk_api::action_call(&body, &required)?;
-        Ok(format!("{}({args});", self.declare(&params, &body)))
+        let index = self.bodies.len();
+        let name = self.declare(&params, &body);
+        if self.bodies.len() != index {
+            self.branches.collect(index, &self.bodies[index])?;
+        }
+        Ok(format!("{name}({args});"))
     }
 
     pub fn callback(&mut self, plan: &Plan, scope: &crate::expr::Scope, expr: &str) -> String {
@@ -221,7 +227,9 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let mut view = std::mem::take(self);
+        view.branches.share(&mut view.bodies);
+        view.bodies.concat()
     }
 }
 
