@@ -38,7 +38,7 @@ fn repeatable(call: Stdlib) -> bool {
 
 /// A lone load in an ordinary binding cannot reuse its result. A load in
 /// a callback, an arm or another derive can run again at the same site.
-fn readers(plan: &Plan) -> Vec<Option<bool>> {
+fn readers(plan: &Plan) -> Vec<u8> {
     use exact_core::vm::KeyTable;
     use exact_plan::{bytecode::instructions, Code};
     let mut loads = alloc::vec![0u8; plan.derives.len()];
@@ -65,6 +65,11 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
     for (offset, len, sites) in long.iter_pairs() {
         count(Code { offset, len }, sites.min(u8::MAX as usize) as u8);
     }
+    loads
+}
+
+fn ordinary(plan: &Plan, mut visit: impl FnMut(usize)) {
+    use exact_plan::bytecode::instructions;
     for node in plan.nodes.iter().filter(|n| n.arm.is_none()) {
         for id in node.bindings.iter() {
             let code = plan.code_at(plan.binding(id).expr);
@@ -73,27 +78,29 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
                 if matches!(step.op, Opcode::Map | Opcode::Filter) {
                     end = end.max(step.args[0] as usize);
                 } else if step.op == Opcode::LoadDerive && step.pc >= end {
-                    if let Some(n @ 1) = loads.get_mut(step.args[0] as usize) {
-                        *n = 0;
-                    }
+                    visit(step.args[0] as usize);
                 }
             }
         }
     }
-    loads
-        .into_iter()
-        .map(|n| (n == 0).then_some(false))
-        .collect()
 }
 
 /// Whether a plan has a derive whose value readers can share.
 pub fn shares(plan: &Plan) -> bool {
+    if !plan.derives.iter().any(|d| d.unsettled) {
+        return false;
+    }
+    let mut loads = readers(plan);
+    ordinary(plan, |id| {
+        if let Some(n @ 1) = loads.get_mut(id) {
+            *n = 0;
+        }
+    });
     let mut checked = CheckedInputs::default();
-    plan.derives.iter().any(|d| d.unsettled)
-        && readers(plan)
-            .iter()
-            .enumerate()
-            .any(|(i, v)| v.is_none() && candidate(plan, i as u32, &mut checked))
+    loads
+        .into_iter()
+        .enumerate()
+        .any(|(i, n)| n != 0 && candidate(plan, i as u32, &mut checked))
 }
 
 #[cfg(exact_shared_derives)]
@@ -114,8 +121,15 @@ mod cache {
     #[derive(Default)]
     pub struct Shareable(RefCell<Option<Box<Eligibility>>>);
 
+    #[derive(Clone, Copy)]
+    enum Reader {
+        Unchecked,
+        Ordinary,
+        Known(bool),
+    }
+
     struct Eligibility {
-        found: Vec<Option<bool>>,
+        found: Vec<Reader>,
         checked: CheckedInputs,
     }
 
@@ -124,13 +138,39 @@ mod cache {
             let mut cache = self.0.borrow_mut();
             let Eligibility { found, checked } = cache
                 .get_or_insert_with(|| {
+                    let mut found = alloc::vec![Reader::Unchecked; plan.derives.len()];
+                    ordinary(plan, |id| {
+                        if let Some(reader) = found.get_mut(id) {
+                            *reader = Reader::Ordinary;
+                        }
+                    });
                     Box::new(Eligibility {
-                        found: readers(plan),
+                        found,
                         checked: CheckedInputs::default(),
                     })
                 })
                 .as_mut();
-            *found[derive as usize].get_or_insert_with(|| candidate(plan, derive, checked))
+            let id = derive as usize;
+            if let Reader::Known(result) = found[id] {
+                return result;
+            }
+            let mut result = candidate(plan, derive, checked);
+            // Execution proves one reader. Only a shareable body read by an
+            // ordinary binding needs a second. Settle those together once.
+            if result && matches!(found[id], Reader::Ordinary) {
+                for (reader, count) in found.iter_mut().zip(readers(plan)) {
+                    if matches!(reader, Reader::Ordinary) {
+                        *reader = if count > 1 {
+                            Reader::Unchecked
+                        } else {
+                            Reader::Known(false)
+                        };
+                    }
+                }
+                result = matches!(found[id], Reader::Unchecked);
+            }
+            found[id] = Reader::Known(result);
+            result
         }
     }
 
