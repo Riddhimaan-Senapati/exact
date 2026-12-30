@@ -116,21 +116,36 @@ mod cache {
 
     struct Eligibility {
         found: Vec<Option<bool>>,
+        counted: bool,
         checked: CheckedInputs,
     }
 
     impl Shareable {
-        fn get(&self, plan: &Plan, derive: u32) -> bool {
+        fn get(&self, plan: &Plan, derive: u32, ordinary: bool) -> bool {
             let mut cache = self.0.borrow_mut();
-            let Eligibility { found, checked } = cache
-                .get_or_insert_with(|| {
-                    Box::new(Eligibility {
-                        found: readers(plan),
-                        checked: CheckedInputs::default(),
-                    })
+            let state = cache.get_or_insert_with(|| {
+                Box::new(Eligibility {
+                    found: alloc::vec![None; plan.derives.len()],
+                    counted: false,
+                    checked: CheckedInputs::default(),
                 })
-                .as_mut();
-            *found[derive as usize].get_or_insert_with(|| candidate(plan, derive, checked))
+            });
+            let id = derive as usize;
+            if let Some(share) = state.found[id] {
+                return share;
+            }
+            let share = candidate(plan, derive, &mut state.checked);
+            // An executing load in a derive, callback or arm already proves
+            // reuse is possible. Only a plain binding needs a second site.
+            if share && ordinary && !state.counted {
+                for (known, reader) in state.found.iter_mut().zip(readers(plan)) {
+                    if known.is_none() {
+                        *known = reader;
+                    }
+                }
+                state.counted = true;
+            }
+            *state.found[id].get_or_insert(share)
         }
     }
 
@@ -185,7 +200,12 @@ mod cache {
         cut: u16,
         body: impl FnOnce(&mut Frame<'_>) -> Result<Value, Trap>,
     ) -> Result<Value, Trap> {
-        if !f.scope.shareable().is_some_and(|s| s.get(f.plan, derive)) {
+        let ordinary = region.is_none() && cut == 0 && f.depth == 0 && f.callbacks.is_empty();
+        if !f
+            .scope
+            .shareable()
+            .is_some_and(|s| s.get(f.plan, derive, ordinary))
+        {
             return body(f);
         }
         if let Some(value) = kept(f, derive, region, cut) {
