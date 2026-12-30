@@ -184,6 +184,24 @@ struct Projection {
     row_depth: Option<u64>,
 }
 
+impl Projection {
+    // A nested lookup or a count can ignore part of a field.
+    fn record_width(&self, plan: &Plan, id: u32) -> Option<usize> {
+        if plan.facts.development || plan.facts.test_hooks || self.row_depth.is_some() {
+            return None;
+        }
+        self.suffix
+            .strip_prefix("?.[")?
+            .strip_suffix(']')?
+            .parse::<u32>()
+            .ok()?;
+        let derive = &plan.derives[id as usize];
+        let ty = plan.type_(derive.ty);
+        (derive.owner.is_none() && !derive.unsettled && ty.kind == TypeKind::Record)
+            .then_some(ty.fields.len as usize)
+    }
+}
+
 impl InputBody {
     fn new(plan: &Plan, code: Code) -> Self {
         #[cfg(test)]
@@ -220,7 +238,7 @@ pub(crate) fn binding_inputs(
     code: Code,
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
-    let mut inputs = BTreeSet::new();
+    let mut inputs = BTreeMap::new();
     let root = InputBody::new(plan, code);
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
     // Keep instruction adjacency while traversing conditional derives. Pulling
@@ -289,7 +307,17 @@ pub(crate) fn binding_inputs(
                         pending.push((body, offset, reads));
                         continue;
                     }
-                    call(plan, id, scope)?
+                    let value = call(plan, id, scope)?;
+                    if let Some(width) = projection.record_width(plan, id) {
+                        if let Some((_, fields)) = inputs
+                            .entry(value)
+                            .or_insert_with(|| Some((width, BTreeSet::new())))
+                        {
+                            fields.insert(projection.suffix.as_str());
+                        }
+                        continue;
+                    }
+                    value
                 }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,
@@ -301,15 +329,32 @@ pub(crate) fn binding_inputs(
             if let Some(depth) = projection.row_depth.filter(|_| rows) {
                 value.push_str(&format!("?.[{}]", index(depth)?));
             }
-            inputs.insert(value);
+            inputs.insert(value, None);
         }
     }
     // A direct reader outside a cached derive needs the whole frame.
     if lexical && !scope.flat {
-        inputs.extend(scope.values(plan));
+        inputs.extend(scope.values(plan).into_iter().map(|value| (value, None)));
+    }
+    let mut values = Vec::with_capacity(inputs.len());
+    for (value, fields) in inputs {
+        let Some((width, fields)) = fields else {
+            values.push(value);
+            continue;
+        };
+        // The cache compares records field by field. For a partial read,
+        // group only enough fields to cover the cost of the projection.
+        if fields.len() == width && width > 1 {
+            values.push(value);
+        } else if fields.len() >= 4 && value.ends_with("('')") {
+            let paths = fields.into_iter().collect::<Vec<_>>().join(",r");
+            values.push(format!("(r=>[r{paths}])({value})"));
+        } else {
+            values.extend(fields.into_iter().map(|path| format!("{value}{path}")));
+        }
     }
     Ok(BindingInputs {
-        values: inputs.into_iter().collect(),
+        values,
         separate_frame: !lexical
             && scope.flat
             && !scope.root_text
