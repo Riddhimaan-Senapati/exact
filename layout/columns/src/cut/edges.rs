@@ -613,12 +613,19 @@ fn deferred_overflow(ctx: &StepContext<'_>, block: &Fragment, space: U) -> Optio
     (at <= block.size.height.min(space)).then_some(end)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct AttachedEnd {
+    pub index: usize,
+    pub space: U,
+    pub limit: Option<U>,
+}
+
 /// The last child carries its block's trailing margin space and decorations
 /// only when there is no break or free block space to divide after it.
 pub(super) fn attached_end(
     ctx: &StepContext<'_>,
     frag: &Fragment,
-) -> Result<Option<(usize, U)>, LayoutRefusal> {
+) -> Result<Option<AttachedEnd>, LayoutRefusal> {
     let mut children = (0..frag.children.len()).rev().filter_map(|i| {
         let c = frag.children.get(i)?;
         let child = ctx.arena.borrow(c.fragment);
@@ -643,7 +650,11 @@ pub(super) fn attached_end(
     let alone = children.next().is_none();
     if !alone {
         if let Some(margin) = collapsed_end_margin(ctx, frag, last.fragment)? {
-            return Ok(Some((index, decoration + margin)));
+            return Ok(Some(AttachedEnd {
+                index,
+                space: decoration + margin,
+                limit: None,
+            }));
         }
     }
     if !alone && end < decoration {
@@ -666,10 +677,9 @@ pub(super) fn attached_end(
             return Ok(None);
         }
     }
-    // Moving the last whole child consumes a column at least as tall
-    // as that child. Only the space left after both pieces can keep
-    // the end decoration attached to it.
-    if !alone
+    // Moving the last whole child spends a column before the decoration
+    // can attach. A later sibling can still raise that column's height.
+    let limit = if !alone
         && end == decoration
         && end > Z
         && ctx
@@ -678,13 +688,17 @@ pub(super) fn attached_end(
             .size_containment()
             .is_some()
     {
-        if let Some(limit) = automatic_max(ctx, frag)? {
-            return Ok(Some((index, end.min((limit - height - height).max(Z)))));
-        }
-    }
+        automatic_max(ctx, frag)?
+    } else {
+        None
+    };
     // Overflow can occupy some or all of an ancestor's trailing edge.
     // Keep the signed distance until the whole path has been measured.
-    Ok(Some((index, end)))
+    Ok(Some(AttachedEnd {
+        index,
+        space: end,
+        limit,
+    }))
 }
 
 /// A trailing float or absolute child keeps a place after a forced

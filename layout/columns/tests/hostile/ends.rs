@@ -509,9 +509,20 @@ fn a_float_waits_for_the_last_piece_of_an_overflowing_child() {
 
 #[test]
 fn the_balancing_floor_uses_only_the_padding_left_under_the_maximum() {
-    for (limit, height, rest) in [(45., 30, 19), (56., 30, 30), (57., 31, 30), (60., 34, 30)] {
+    for (limit, height, rest, sibling) in [
+        (45., 30, 19, None),
+        (56., 30, 30, None),
+        (57., 31, 30, None),
+        (60., 34, 30, None),
+        (60., 32, 32, Some(0)),
+        (60., 32, 32, Some(1)),
+        (64., 34, 34, Some(1)),
+    ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        if sibling == Some(0) {
+            tree.insert(Some(root), contained(32.));
+        }
         let mut outer = relative_block(None, 0.);
         outer.padding[2] = LengthValue::Px(3.);
         let outer = tree.insert(Some(root), outer);
@@ -525,17 +536,24 @@ fn the_balancing_floor_uses_only_the_padding_left_under_the_maximum() {
         whole.column_style_mut().breaks[1] = ColumnBreak::Force;
         tree.insert(Some(inner), whole);
         let float = trailing_float(&mut tree, outer);
+        if sibling == Some(1) {
+            tree.insert(Some(root), contained(32.));
+        }
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
         let w = 150 * 64;
         assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
-        let first = [(0, 0, 0, w, height * 64), (1, w, 0, w, rest * 64)];
+        let x = if sibling == Some(0) { w } else { 0 };
+        let first = [(0, x, 0, w, height * 64), (1, x + w, 0, w, rest * 64)];
         assert_eq!(geometry(&job, id, inner), first);
         assert_eq!(
             geometry(&job, id, outer),
-            [first[0], first[1], (2, 2 * w, 0, w, 0)]
+            [first[0], first[1], (2, x + 2 * w, 0, w, 0)]
         );
-        assert_eq!(geometry(&job, id, float), [(0, 2 * w, 0, 22 * 64, 4 * 64)]);
+        assert_eq!(
+            geometry(&job, id, float),
+            [(0, x + 2 * w, 0, 22 * 64, 4 * 64)]
+        );
     }
 }
 

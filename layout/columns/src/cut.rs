@@ -286,6 +286,11 @@ impl RowEnd {
     }
 }
 
+struct CappedEnd {
+    decorated: U,
+    limit: U,
+}
+
 struct Cutter<'a, 'b> {
     ctx: &'a StepContext<'b>,
     depth: u32,
@@ -300,6 +305,7 @@ struct Cutter<'a, 'b> {
     band: Option<Band>,
     done: bool,
     tallest: U,
+    capped_ends: Vec<CappedEnd>,
     required_growth: Option<U>,
     /// A break below a float can free space for this block's end edge.
     /// Ancestors can still need a taller column for their own edges.
@@ -464,6 +470,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             end,
             done: false,
             tallest: Z,
+            capped_ends: Vec::new(),
             required_growth: None,
             cleared_block: None,
             run_start: start,
@@ -794,9 +801,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
         // If all the content ends above the column, the remaining piece
         // includes the end decoration but none of the lifted boxes.
         if let Some([lead, trail]) = attached {
-            if last.is_some_and(|(index, _)| {
-                let c = frag.children.get(index).unwrap();
-                index <= reaching
+            if last.is_some_and(|edge| {
+                let c = frag.children.get(edge.index).unwrap();
+                edge.index <= reaching
                     && bottom(&ctx.arena.borrow(c.fragment), top + c.offset.y) <= self.start
             }) {
                 self.tallest = self
@@ -859,20 +866,30 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
             // Slicing keeps the enclosing block's edges with its first and last
             // pieces (CSS Fragmentation 3 §5.4).
+            let final_edge = last.filter(|edge| edge.index == index);
             let kept = enclosing.map(|[before, after]| {
                 let lead = if previous.is_none() {
                     before + c.offset.y
                 } else {
                     leading
                 };
-                let trail = last
-                    .filter(|(last, _)| *last == index)
-                    .map_or(Z, |(_, space)| space + after);
+                let trail = final_edge.map_or(Z, |edge| {
+                    let full = edge.space + after;
+                    if let Some(limit) = edge.limit {
+                        self.capped_ends.push(CappedEnd {
+                            decorated: lead + child.size.height + full.max(Z),
+                            limit: limit + lead + after,
+                        });
+                        after
+                    } else {
+                        full
+                    }
+                });
                 [lead, trail]
             });
             if parallel || monolithic(ctx.tree, child.node) {
                 let [lead, trail] = kept.filter(|_| keeps_edges).unwrap_or([Z; 2]);
-                if keeps_edges && last.is_some_and(|(last, _)| last == index) {
+                if keeps_edges && final_edge.is_some() {
                     self.tallest = self.tallest.max(frag.padding.bottom + frag.border.bottom);
                 }
                 // When the enclosing block fits in the child's height, the
@@ -979,7 +996,12 @@ pub fn balance_floor(
     if cutter.nested {
         return Err(refuse("a nested multi-column container in a balanced row"));
     }
-    Ok(cutter.tallest)
+    // Use the same trial height for each remaining limit so the order
+    // of siblings cannot change the space available for end decoration.
+    let trial = cutter.tallest;
+    Ok(cutter.capped_ends.into_iter().fold(trial, |height, edge| {
+        height.max(edge.decorated.min(edge.limit - trial))
+    }))
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
