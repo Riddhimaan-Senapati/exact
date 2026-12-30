@@ -923,6 +923,40 @@ fn a_later_sibling_uses_only_the_remaining_end_padding() {
 }
 
 #[test]
+fn a_nested_static_position_needs_a_column_after_its_forced_break() {
+    for forced in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        let outer = tree.insert(Some(root), block(None));
+        let mut parent = block(None);
+        parent.max_size[1] = LengthValue::Px(30.);
+        parent.padding[2] = LengthValue::Px(1.);
+        let parent = tree.insert(Some(outer), parent);
+        let mut child = contained(30.);
+        if forced {
+            child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        }
+        tree.insert(Some(parent), child);
+        let absolute = tree.insert(Some(parent), at_static_position(5., 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if forced {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "static position of a nested box or subtree past the first column"
+                ))
+            );
+        } else {
+            assert_eq!(
+                geometry(&job, result.unwrap(), absolute),
+                [(0, 0, 30 * 64, 20 * 64, 5 * 64)]
+            );
+        }
+    }
+}
+
+#[test]
 fn a_maximum_cannot_hide_a_break_before_an_overflowing_whole_child() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, None, ColumnFill::Balance));

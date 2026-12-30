@@ -834,8 +834,12 @@ impl Columns {
                     && tree
                         .parent(e.node)
                         .is_some_and(|p| tree.style(p).display == Display::Block);
-                let (column, local) = if self.forced {
-                    let Some(anchor) = starts.get(&e.node) else {
+                let anchor = starts.get(&e.node);
+                let after = !direct
+                    && auto(0, 2)
+                    && matches!(anchor, Some(positioned_flow::StaticStart::After(_)));
+                let (column, local) = if self.forced || after {
+                    let Some(anchor) = anchor else {
                         return refuse_step(
                             "static position inside a block split by a forced break",
                         );

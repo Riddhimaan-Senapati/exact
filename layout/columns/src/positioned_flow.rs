@@ -353,7 +353,14 @@ impl PositionedRuns {
 impl Columns {
     pub(super) fn static_starts(&self, ctx: &StepContext<'_>) -> StaticStarts {
         let content = ctx.arena.borrow(self.content.unwrap());
-        let exported = self.segments.len() == 1 && self.forced && !content.out_of_flow.is_empty();
+        // A final in-flow sibling can force a nested static position
+        // into a new column even when no in-flow piece resumes there.
+        let exported = self.segments.len() == 1
+            && content.out_of_flow.iter().any(|e| {
+                self.forced
+                    || ctx.tree.parent(e.node) != Some(ctx.node)
+                        && automatic(ctx.tree.style(e.node))
+            });
         if !exported && self.placed_containers.is_empty() {
             return StaticStarts::new();
         }
