@@ -816,3 +816,20 @@ component Item:
     assert_eq!(script.keys, Some(Keys::Roving));
     assert!(script.fieldset);
 }
+
+#[test]
+fn a_wrapped_menu_that_already_takes_arrows_needs_no_target_search() {
+    let raw = group_beside_a_radio(
+        r#"column keydown=hear:
+        button "Open" popovertarget="sort"
+        column role="menu" popover="auto" id="sort":
+          button "Name"
+          button "Date"
+      button "Filter" keyup=hear"#,
+    );
+    let plan = Plan::new(&raw);
+    let script = select(&plan).script.unwrap();
+    assert_eq!(script.keys, Some(Keys::Menus));
+    assert!(script.own_groups);
+    assert!(plan.facts.id_declarations.get().is_none());
+}

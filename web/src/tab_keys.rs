@@ -353,6 +353,9 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
     let mut group_keys = BTreeSet::new();
     let mut wrapped = BTreeSet::new();
     let check_openers = !automatic.is_empty() && !key_sites.is_empty();
+    // Without guards or shared paths, only the final choice of listener needs the
+    // target. Resolving one name can lower every computed ID on the page.
+    let guards = !keyup_sites.is_empty() || !vertical_sites.is_empty();
     let mut wrapped_openers = BTreeSet::new();
     let mut fieldset = false;
     // A single fixed menu item has no arrow destination.
@@ -370,7 +373,19 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         let has = |prop| props::binding(plan, id, prop).is_some();
         let indexed = has(PropId::TabIndex);
         let node = plan.node(NodesId(id as u32));
-        let opener = check_openers && opens_menu(plan, id, &automatic);
+        let needs_target = || {
+            !callers.is_empty()
+                && plan.arm_path(node.arm).last().is_some_and(|(root, _)| {
+                    callers.contains_key(&root) || plan.fill_call(root).is_some()
+                })
+                || guards
+                    && crate::mode::ancestry(plan, Some(NodesId(id as u32))).any(|site| {
+                        keyup_sites.contains(&site.0) || vertical_sites.contains(&site.0)
+                    })
+        };
+        let opener = check_openers
+            && (has(PropId::Commandfor) || has(PropId::Popovertarget))
+            && (!needs_target() || opens_menu(plan, id, &automatic));
         let guarded = opener && keyup_sites.contains(&(id as u32));
         if guarded {
             guarded_openers.insert(id as u32);
@@ -562,9 +577,10 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
     automatic.retain(|id| seen_menus.contains(id) && !authored.contains(id));
     if !automatic.is_empty() {
         keys = Some(Keys::Menus);
-        own_groups |= wrapped_openers.into_iter().any(|(id, groups)| {
-            groups.iter().all(|g| !authored.contains(g)) && opens_menu(plan, id, &automatic)
-        });
+        own_groups = own_groups
+            || wrapped_openers.into_iter().any(|(id, groups)| {
+                groups.iter().all(|g| !authored.contains(g)) && opens_menu(plan, id, &automatic)
+            });
     } else {
         guarded_openers.clear();
     }
