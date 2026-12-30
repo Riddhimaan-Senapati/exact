@@ -511,8 +511,9 @@ impl Columns {
                         if matches!(start, StaticStart::In(_)) {
                             _budget.layout_work.column_position_probes += 1;
                         }
-                        // Static positions count from this row. The record
-                        // retains earlier rows for baseline alignment.
+                        // When positioned children are placed, each column
+                        // through self.column has one entry. Earlier rows
+                        // count for baselines, but static positions start at zero.
                         let base = self.record.len() - (self.column as usize + 1);
                         start.resolve(&self.record[base..], unbroken.offset.y + child.offset.y)
                     } else if from_bottom(style)

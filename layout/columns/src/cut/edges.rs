@@ -589,6 +589,8 @@ impl Cutter<'_, '_> {
                 && can_defer_end(self.ctx, frag)
     }
 
+    // Siblings meet at the resume position, even when only part of
+    // the preceding block's height had to fit in this column.
     fn adjoining_tail(&self, edge: U) -> Option<usize> {
         self.adjoining.filter(|&i| self.candidates[i].pos == edge)
     }

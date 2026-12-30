@@ -78,50 +78,54 @@ fn spanner() -> BoxStyle {
 }
 
 #[test]
-fn a_positioned_sibling_after_a_spanner_keeps_the_nested_break() {
-    for earlier in [false, true] {
-        let mut tree = SimpleTree::default();
-        let mut columns = container(2, Some(50.), ColumnFill::Auto);
-        columns.size[0] = LengthValue::Px(200.);
-        let root = tree.insert(None, columns);
-        tree.insert(Some(root), spanner());
-        let parent = tree.insert(Some(root), relative_block(None, 0.));
-        let mut inset = from_top(40., 0., 0.);
-        inset.size[0] = LengthValue::Px(10.);
-        let child = earlier.then(|| tree.insert(Some(parent), inset.clone()));
-        let mut wrapper = block(None);
-        wrapper.padding[2] = LengthValue::Px(20.);
-        let inner = tree.insert(Some(parent), wrapper);
-        let mut first = contained(30.);
-        first.column_style_mut().breaks[1] = ColumnBreak::Force;
-        tree.insert(Some(inner), first);
-        let mut float = block(Some(5.));
-        float.float = FloatSide::Left;
-        float.size[0] = LengthValue::Px(10.);
-        let tail = tree.insert(Some(inner), float);
-        let child = child.unwrap_or_else(|| tree.insert(Some(parent), inset));
+fn a_positioned_sibling_keeps_the_nested_break_in_its_row() {
+    for (height, row_start) in [(45., 0), (50., 5)] {
+        for earlier in [false, true] {
+            let mut tree = SimpleTree::default();
+            let mut columns = container(2, Some(height), ColumnFill::Auto);
+            columns.size[0] = LengthValue::Px(200.);
+            let root = tree.insert(None, columns);
+            if row_start > 0 {
+                tree.insert(Some(root), spanner());
+            }
+            let parent = tree.insert(Some(root), relative_block(None, 0.));
+            let mut inset = from_top(40., 0., 0.);
+            inset.size[0] = LengthValue::Px(10.);
+            let child = earlier.then(|| tree.insert(Some(parent), inset.clone()));
+            let mut wrapper = block(None);
+            wrapper.padding[2] = LengthValue::Px(20.);
+            let inner = tree.insert(Some(parent), wrapper);
+            let mut first = contained(30.);
+            first.column_style_mut().breaks[1] = ColumnBreak::Force;
+            tree.insert(Some(inner), first);
+            let mut float = block(Some(5.));
+            float.float = FloatSide::Left;
+            float.size[0] = LengthValue::Px(10.);
+            let tail = tree.insert(Some(inner), float);
+            let child = child.unwrap_or_else(|| tree.insert(Some(parent), inset));
 
-        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-        let id = run(&mut job, root).0.unwrap();
-        let w = 100 * 64;
-        let y = 5 * 64;
-        for node in [parent, inner] {
-            assert_eq!(
-                geometry(&job, id, node),
-                [(0, 0, y, w, 30 * 64), (1, w, y, w, 20 * 64)]
-            );
-        }
-        assert_eq!(geometry(&job, id, tail), [(0, w, y, 10 * 64, 5 * 64)]);
-        if earlier {
-            assert_eq!(geometry(&job, id, child), [(0, 0, y, 10 * 64, 40 * 64)]);
-        } else {
-            assert_eq!(
-                geometry(&job, id, child),
-                [
-                    (0, 0, 20 * 64, 10 * 64, 30 * 64),
-                    (1, w, y, 10 * 64, 10 * 64)
-                ]
-            );
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let id = run(&mut job, root).0.unwrap();
+            let w = 100 * 64;
+            let y = row_start * 64;
+            for node in [parent, inner] {
+                assert_eq!(
+                    geometry(&job, id, node),
+                    [(0, 0, y, w, 30 * 64), (1, w, y, w, 20 * 64)]
+                );
+            }
+            assert_eq!(geometry(&job, id, tail), [(0, w, y, 10 * 64, 5 * 64)]);
+            if earlier {
+                assert_eq!(geometry(&job, id, child), [(0, 0, y, 10 * 64, 40 * 64)]);
+            } else {
+                assert_eq!(
+                    geometry(&job, id, child),
+                    [
+                        (0, 0, y + 15 * 64, 10 * 64, 30 * 64),
+                        (1, w, y, 10 * 64, 10 * 64)
+                    ]
+                );
+            }
         }
     }
 }
