@@ -392,3 +392,34 @@ component Card(mode: Mode):
     assert_eq!(plan.component_uses.len(), 2);
     assert!(map.unwrap().unpruned().is_none());
 }
+
+/// Without the call in its excluded arm, `Details` is used once and expands.
+#[test]
+fn an_excluded_call_does_not_keep_its_component_shared() {
+    let source = r#"component App:
+  view:
+    column:
+      Card(big=false, label="one")
+      Card(big=false, label="two")
+component Card(big: bool, label: string):
+  view:
+    column:
+      if big:
+        Details(label=label)
+      else:
+        text label
+component Details(label: string):
+  view:
+    column:
+      text label
+"#;
+    let (plan, map) =
+        contract::compile_path_source_all("card.contract".as_ref(), source, true).unwrap();
+    let map = map.unwrap();
+    let (full, _) = map.unpruned().unwrap();
+    assert_eq!(
+        (full.component_uses.len(), plan.component_uses.len()),
+        (3, 2)
+    );
+    assert!(plan.encode().len() < full.encode().len());
+}

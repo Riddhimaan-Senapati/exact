@@ -213,7 +213,11 @@ fn open_when<'a>(
         let excluded = if taken { otherwise } else { then };
         !excluded.is_empty() && settled(written).is_none()
     });
-    ctx.decided_arms |= !prunes && decided.is_some();
+    if let Some(taken) = decided.filter(|_| !prunes) {
+        ctx.decided_arms = true;
+        let excluded = if taken { otherwise } else { then };
+        ctx.excluded_calls |= Node::walk(excluded).any(|n| matches!(n, Node::Use { .. }));
+    }
     let (then, otherwise): (&[Node], &[Node]) = match decided.filter(|_| prunes) {
         Some(true) => (then, &[]),
         Some(false) => (&[], otherwise),

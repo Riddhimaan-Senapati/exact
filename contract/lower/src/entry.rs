@@ -531,8 +531,9 @@ fn lower_expanded<'a>(
     }
     // Collection origins keep both arms.
     let ordinary = origin.is_none();
-    // Folding an owning arm can make separate copies cheaper than a shared body.
+    // Without an arm's calls or its declarations, separate copies can be cheaper than a shared body.
     let excluded = full_ex.folded_arms
+        || full_ex.excluded_calls
         || full_ex.decided_arms
             && selective
                 .as_ref()
