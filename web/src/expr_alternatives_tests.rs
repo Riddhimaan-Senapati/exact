@@ -142,7 +142,7 @@ fn cached_derives_charge_expanded_ids_and_alternatives() {
     }
     source.push_str("  view:\n    column id=a10:\n      text \"Title\" id=b10\n");
     let raw = contract::compile(&source).unwrap();
-    let plan = Plan::new(&raw);
+    let mut plan = Plan::new(&raw);
     plan.facts.derive_cache.set(true);
     let mut ids = plan
         .bindings
@@ -160,6 +160,33 @@ fn cached_derives_charge_expanded_ids_and_alternatives() {
     let finite = crate::expr::finite(&plan, b, &short, &mut |v| Ok(v.text().into()));
     assert!(id.is_none());
     assert_eq!(finite.unwrap_err(), EXHAUSTED);
+
+    // Inlining also pays for every copy. Leave one byte less than the
+    // unshared expansion needs, so no leaf can reach the caller.
+    plan.facts.derive_cache.set(false);
+    let full = Scope::default().probe();
+    lower_checked(&plan, b, &full, None, &mut false, None).unwrap();
+    let spent = full.budget.unwrap().get();
+    let short = Scope::default().probe();
+    short.spend(BUDGET - spent + 1).unwrap();
+    let result = crate::expr::finite(&plan, b, &short, &mut |_| panic!("early leaf"));
+    assert_eq!(result.unwrap_err(), EXHAUSTED);
+
+    // A list operation can enable step counting between reads of the
+    // same derive. Its children then need their own evaluation counters.
+    plan.facts.development = true;
+    let mut shared = Scope::default().probe();
+    shared.inlines = Some(Default::default());
+    let read = |scope: &Scope| {
+        lower_checked(&plan, b, scope, None, &mut false, None)
+            .unwrap()
+            .js
+    };
+    let first = read(&shared);
+    crate::expr::Helper::ListSteps.require(&plan);
+    let counted = read(&shared);
+    assert!(counted != first);
+    assert!(counted == read(&Scope::default().probe()));
 }
 
 #[test]

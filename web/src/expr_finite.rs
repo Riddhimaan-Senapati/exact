@@ -13,6 +13,47 @@ use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 
+// An uncached condition may read the same derive in both arms at every
+// level. Within one probe a root derive has the same scope and trap flag.
+// Retain its body and charge each copy as if it were lowered again.
+#[derive(Default)]
+pub(super) struct Inlines(RefCell<HashMap<(u32, bool), (usize, Entry)>>);
+
+impl Inlines {
+    pub(super) fn read(
+        &self,
+        plan: &Plan,
+        scope: &Scope,
+        id: u32,
+        traps: &mut bool,
+    ) -> Checked<Entry> {
+        // A list operation can turn on step counting during development.
+        // Reads after that point must use the counted spelling.
+        let key = (id, super::Helper::ListSteps.needed(plan));
+        if let Some((cost, value)) = self.0.borrow().get(&key) {
+            scope.spend(*cost)?;
+            return Ok(value.clone());
+        }
+        let spent = scope.budget.as_ref().expect("finite probe");
+        let before = spent.get();
+        let value = lower_checked(
+            plan,
+            plan.derives[id as usize].body,
+            scope,
+            None,
+            traps,
+            None,
+        )?;
+        let cost = spent.get() - before;
+        // Skip cheap reads and keep at most 2 MiB of printed bodies.
+        let mut entries = self.0.borrow_mut();
+        if cost >= 256 && entries.len() < 64 && value.js.len() <= 32 * 1024 {
+            entries.insert(key, (cost, value.clone()));
+        }
+        Ok(value)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct StyleFacts {
     const_derives: OnceCell<Vec<Cell<Option<bool>>>>,
@@ -737,6 +778,13 @@ pub(super) fn finite_lower(
     #[cfg(not(test))]
     let use_lazy = true;
     scope.lazy_conditions = use_lazy;
+    scope.inlines = (!plan.derives.is_empty()
+        && !plan.facts.derive_cache.get()
+        && !scope.string_choices
+        && scope.numeric_style.is_none()
+        && scope.svg_length.is_none()
+        && scope.component_def.is_none())
+    .then(Default::default);
     scope.pending_derives = (use_lazy && plan.facts.derive_cache.get()).then(Default::default);
     let mut traps = false;
     let value = lower_checked(plan, code, &scope, None, &mut traps, None)?;

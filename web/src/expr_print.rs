@@ -457,7 +457,12 @@ pub(super) fn inline_derive(
         return super::analysis::proof_read(plan, scope, kind, id, option);
     }
     let owner = scope.owner(plan, d.owner)?;
-    let mut value = super::lower_checked(plan, d.body, &owner, errors, traps, None)?;
+    let mut value = match &scope.inlines {
+        Some(inlines) if d.owner.is_none() && errors.is_none() => {
+            inlines.read(plan, &owner, id, traps)?
+        }
+        _ => super::lower_checked(plan, d.body, &owner, errors, traps, None)?,
+    };
     if scope.string_choices && value.condition_key.is_none() {
         value.condition_key = Some(value.js.clone());
     }

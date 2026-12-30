@@ -90,6 +90,7 @@ pub(crate) struct Scope {
     pub(crate) inherits_steps: bool,
     initializing: bool,
     pub turns: bool,
+    inlines: Option<std::rc::Rc<finite_eval::Inlines>>,
     proofs: Option<std::rc::Rc<analysis::ProofCache>>,
     proof_kind: Option<analysis::ProofKind>,
     pub(crate) pending_derives: Option<crate::derive::Pending>,
