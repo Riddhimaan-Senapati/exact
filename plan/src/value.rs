@@ -299,6 +299,9 @@ impl Value {
                 if plan.list_length_violation(ty, items.len()).is_some() {
                     return false;
                 }
+                if items.is_empty() {
+                    return true;
+                }
                 let elem_row = plan.type_(e);
                 match elem_row.kind {
                     TypeKind::Number => items
@@ -308,85 +311,8 @@ impl Value {
                     TypeKind::String if elem_row.fields.is_empty() => {
                         items.iter().all(Value::is_str)
                     }
-                    TypeKind::Record if elem_row.fields.len <= 16 => {
-                        #[derive(Clone, Copy)]
-                        enum Spec {
-                            Num,
-                            Bool,
-                            Str,
-                            EnumStr(FieldsRange),
-                            OptStr,
-                            OptNum,
-                            OptBool,
-                            StrList(TypesId),
-                            Other(TypesId),
-                        }
-                        let start = elem_row.fields.start as usize;
-                        let count = elem_row.fields.len as usize;
-                        let mut specs = [Spec::Bool; 16];
-                        for (dst, f) in specs[..count]
-                            .iter_mut()
-                            .zip(&plan.fields[start..start + count])
-                        {
-                            let fr = plan.type_(f.ty);
-                            *dst = match fr.kind {
-                                TypeKind::Number => Spec::Num,
-                                TypeKind::Bool => Spec::Bool,
-                                TypeKind::String if fr.fields.is_empty() => Spec::Str,
-                                TypeKind::String => Spec::EnumStr(fr.fields),
-                                TypeKind::Option => match fr.elem.map(|oe| plan.type_(oe)) {
-                                    Some(o)
-                                        if o.kind == TypeKind::String && o.fields.is_empty() =>
-                                    {
-                                        Spec::OptStr
-                                    }
-                                    Some(o) if o.kind == TypeKind::Number => Spec::OptNum,
-                                    Some(o) if o.kind == TypeKind::Bool => Spec::OptBool,
-                                    _ => Spec::Other(f.ty),
-                                },
-                                TypeKind::List
-                                    if fr.elem.is_some_and(|le| {
-                                        let l = plan.type_(le);
-                                        l.kind == TypeKind::String && l.fields.is_empty()
-                                    }) =>
-                                {
-                                    Spec::StrList(f.ty)
-                                }
-                                _ => Spec::Other(f.ty),
-                            };
-                        }
-                        let specs = &specs[..count];
-                        items.iter().all(|item| {
-                            let Value::Record(values) = item else {
-                                return false;
-                            };
-                            values.len() == count
-                                && specs.iter().zip(values.iter()).all(|(&s, v)| match (s, v) {
-                                    (Spec::Num, Value::Number(n)) => !finite || n.is_finite(),
-                                    (Spec::Bool, Value::Bool(_)) => true,
-                                    (Spec::Str, Value::HeapStr(_) | Value::InlineStr(_)) => true,
-                                    (Spec::EnumStr(r), Value::HeapStr(_) | Value::InlineStr(_)) => {
-                                        v.conforms_string(plan, r)
-                                    }
-                                    (
-                                        Spec::OptStr | Spec::OptNum | Spec::OptBool,
-                                        Value::Option(None),
-                                    ) => true,
-                                    (Spec::OptStr, Value::Option(Some(x))) => x.is_str(),
-                                    (Spec::OptNum, Value::Option(Some(x))) => {
-                                        matches!(&**x, Value::Number(n) if !finite || n.is_finite())
-                                    }
-                                    (Spec::OptBool, Value::Option(Some(x))) => {
-                                        matches!(&**x, Value::Bool(_))
-                                    }
-                                    (Spec::StrList(lty), Value::List(xs)) => {
-                                        plan.list_length_violation(lty, xs.len()).is_none()
-                                            && xs.iter().all(Value::is_str)
-                                    }
-                                    (Spec::Other(fty), _) => v.conforms_finite(plan, fty, finite),
-                                    _ => false,
-                                })
-                        })
+                    TypeKind::Record if items.len() >= 2 || elem_row.fields.len <= 16 => {
+                        Self::records(items, plan, e, elem_row.fields, finite)
                     }
                     _ => items.iter().all(|v| v.conforms_finite(plan, e, finite)),
                 }
@@ -401,6 +327,130 @@ impl Value {
             }
             _ => false,
         }
+    }
+
+    // Each record owns a contiguous slice. Its children share the remaining
+    // space. When a child does not fit it keeps the ordinary recursive check.
+    fn records(
+        items: &[Value],
+        plan: &Plan,
+        elem: TypesId,
+        range: FieldsRange,
+        finite: bool,
+    ) -> bool {
+        #[derive(Clone, Copy)]
+        enum Check {
+            Num,
+            Bool,
+            Str,
+            OptNum,
+            OptBool,
+            OptStr,
+            StrList,
+            Child(u8),
+            Other,
+        }
+
+        fn prepare(
+            plan: &Plan,
+            fields: FieldsRange,
+            checks: &mut [Check],
+            used: &mut usize,
+        ) -> Option<u8> {
+            let start = *used;
+            let end = start + fields.len as usize;
+            if end > checks.len() {
+                return None;
+            }
+            *used = end;
+            for (at, id) in (start..end).zip(fields.iter()) {
+                let row = plan.type_(plan.field(id).ty);
+                checks[at] = match row.kind {
+                    TypeKind::Number => Check::Num,
+                    TypeKind::Bool => Check::Bool,
+                    TypeKind::String if row.fields.is_empty() => Check::Str,
+                    TypeKind::Record => {
+                        prepare(plan, row.fields, checks, used).map_or(Check::Other, Check::Child)
+                    }
+                    TypeKind::Option => match row.elem.map(|e| plan.type_(e)) {
+                        Some(o) if o.kind == TypeKind::String && o.fields.is_empty() => {
+                            Check::OptStr
+                        }
+                        Some(o) if o.kind == TypeKind::Number => Check::OptNum,
+                        Some(o) if o.kind == TypeKind::Bool => Check::OptBool,
+                        _ => Check::Other,
+                    },
+                    TypeKind::List
+                        if row.elem.is_some_and(|e| {
+                            let ty = plan.type_(e);
+                            ty.kind == TypeKind::String && ty.fields.is_empty()
+                        }) =>
+                    {
+                        Check::StrList
+                    }
+                    _ => Check::Other,
+                };
+            }
+            Some(start as u8)
+        }
+
+        fn valid(
+            item: &Value,
+            plan: &Plan,
+            fields: FieldsRange,
+            checks: &[Check],
+            start: usize,
+            finite: bool,
+        ) -> bool {
+            let Value::Record(values) = item else {
+                return false;
+            };
+            if values.len() != fields.len as usize {
+                return false;
+            }
+            let spec = &checks[start..start + values.len()];
+            spec.iter()
+                .zip(values.iter())
+                .enumerate()
+                .all(|(i, (&check, v))| {
+                    let ty = || plan.fields[fields.start as usize + i].ty;
+                    match (check, v) {
+                        (Check::Num, Value::Number(n)) => !finite || n.is_finite(),
+                        (Check::Bool, Value::Bool(_)) => true,
+                        (Check::Str, _) => v.is_str(),
+                        (Check::OptStr | Check::OptNum | Check::OptBool, Value::Option(None)) => {
+                            true
+                        }
+                        (Check::OptStr, Value::Option(Some(x))) => x.is_str(),
+                        (Check::OptNum, Value::Option(Some(x))) => {
+                            matches!(&**x, Value::Number(n) if !finite || n.is_finite())
+                        }
+                        (Check::OptBool, Value::Option(Some(x))) => matches!(&**x, Value::Bool(_)),
+                        (Check::StrList, Value::List(xs)) => {
+                            plan.list_length_violation(ty(), xs.len()).is_none()
+                                && xs.iter().all(Value::is_str)
+                        }
+                        (Check::Child(at), _) => valid(
+                            v,
+                            plan,
+                            plan.type_(ty()).fields,
+                            checks,
+                            at as usize,
+                            finite,
+                        ),
+                        (Check::Other, _) => v.conforms_finite(plan, ty(), finite),
+                        _ => false,
+                    }
+                })
+        }
+
+        let mut checks = [Check::Other; 96];
+        if prepare(plan, range, &mut checks, &mut 0).is_none() {
+            return items.iter().all(|v| v.conforms_finite(plan, elem, finite));
+        }
+        items
+            .iter()
+            .all(|item| valid(item, plan, range, &checks, 0, finite))
     }
 
     /// Bump when the canonical bytes or their interpretation change.

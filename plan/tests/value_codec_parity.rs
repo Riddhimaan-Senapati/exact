@@ -207,3 +207,29 @@ fn record_lists_keep_optional_numbers_and_bounded_enums_strict() {
         assert!(!bad.conforms(&plan, rows));
     }
 }
+
+#[test]
+fn sibling_records_use_their_own_field_checks() {
+    let mut b = PlanBuilder::new(0, 1);
+    let flag = b.primitive(TypeKind::Bool);
+    let number = b.primitive(TypeKind::Number);
+    let device = b.record("Device", &[("on", flag)]);
+    let reading = b.record("Reading", &[("value", number)]);
+    let row = b.record("Sample", &[("device", device), ("reading", reading)]);
+    let rows = b.list(row);
+    let plan = b.finish().unwrap();
+    let page = |value| {
+        let sample = |v| {
+            Value::record(vec![
+                Value::record(vec![Value::Bool(true)]),
+                Value::record(vec![v]),
+            ])
+        };
+        Value::list(vec![sample(Value::Number(1.0)), sample(value)])
+    };
+    assert!(page(Value::Number(2.0)).conforms(&plan, rows));
+    assert!(!page(Value::Bool(false)).typed(&plan, rows));
+    let nan = page(Value::Number(f64::NAN));
+    assert!(nan.typed(&plan, rows));
+    assert!(!nan.conforms(&plan, rows));
+}
