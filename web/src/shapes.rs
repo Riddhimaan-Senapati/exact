@@ -314,8 +314,15 @@ pub(crate) fn version_inputs(
                 return format!("$bv.slice({start},{end})");
             }
             inputs.push_if(inputs.len() > 1, ",");
-            inputs.push_if(positional, "...");
-            let _ = write!(inputs, "$bv.slice({start},{end})");
+            // Keep ordinary keys free of the bitmap. A run of 16 or more
+            // always has room to distinguish six pairs from a full snapshot.
+            if !positional && deps.len() >= 256 && run.len() >= 16 {
+                plan.facts.sparse_versions.set(true);
+                let _ = write!(inputs, "$snapshot({start},{end})");
+            } else {
+                inputs.push_if(positional, "...");
+                let _ = write!(inputs, "$bv.slice({start},{end})");
+            }
         }
     }
     inputs + "]"

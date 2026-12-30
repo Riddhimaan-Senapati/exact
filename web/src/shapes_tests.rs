@@ -572,3 +572,55 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn sparse_versions_track_only_the_selected_counters_across_restores() {
+    let compiled = exact_plan::Plan::default();
+    let plan = Plan::new(&compiled);
+    let scope = crate::expr::Scope::default();
+    let deps = std::iter::once("0".to_string())
+        .chain((17..271).map(|i| format!("$bv[{i}]")))
+        .chain(["frame".to_string()])
+        .collect::<Vec<_>>();
+    assert!(!inputs(&plan, &scope, deps[..255].to_vec()).contains("$snapshot"));
+    let full = version_inputs(&plan, &scope, deps.clone(), true);
+    assert!(!plan.facts.sparse_versions.get());
+    let key = inputs(&plan, &scope, deps);
+    let instance = form(
+        include_str!("route-instances.js"),
+        &["graph", "route-locals", "ordinary-local", "sparse"],
+    );
+    let kept = form(
+        include_str!("route-kept.js"),
+        &["kept-bindings", "startup", "sparse"],
+    );
+    let runtime = crate::bindings::scope_runtime(&plan, &(instance + &kept), Some(288));
+    assert!(runtime.contains("function $snapshot("));
+    crate::tests::run_js(&format!(
+        r#"{runtime}{}
+        const frame=['blue'], currentKey=()=>{key}, reference=()=>{full};
+        const read=()=>Array(288).fill(0), routeDepth=read(), routeOwn=read();
+        const initial=currentKey();
+        if(initial.length!==3||initial[1]!==0||initial[2]!==frame)throw Error("frame");
+        for(const i of [16,271,31,32,63,64,270,17,31,18,19]){{
+            const before=currentKey(), exact=reference();
+            routeWrite(i,"[]",$bv[i]+1);
+            if(cacheEqual(before,currentKey())!==cacheEqual(exact,reference()))throw Error(i);
+        }}
+        if(currentKey()[1].length!==254)throw Error("dense");
+        $bv=$bv.map(()=>0);
+        const prior=currentKey();
+        routeDepth[75]=1;
+        keptValue(75,'[[0,1]]',null,9);
+        if(cacheEqual(prior,currentKey())||currentKey()[1].length!==2)throw Error("kept");
+        const saved=$bv.slice(), restored=currentKey();
+        $bv=$bv.map(x=>x+1);
+        if(cacheEqual(restored,currentKey()))throw Error('reset');
+        $bv=saved;
+        if(!cacheEqual(restored,currentKey()))throw Error('restore');
+        $bv=$bv.map(()=>0);
+        if(!cacheEqual(initial,currentKey()))throw Error('empty');
+        "#,
+        crate::bindings::EQUALITY,
+    ));
+}

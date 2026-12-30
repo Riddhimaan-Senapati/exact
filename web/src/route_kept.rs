@@ -303,20 +303,18 @@ pub(super) fn instances(
     startup: bool,
     slots: &InstanceSlots<'_>,
 ) -> String {
-    let positions = slots
-        .kept
-        .iter()
-        .enumerate()
-        .map(|(position, slot)| (slot.index, position))
-        .collect::<BTreeMap<_, _>>();
+    let positions: BTreeMap<_, usize> = slots.kept.iter().map(|s| s.index).zip(0..).collect();
     let graph = plan.facts.binding_graph.get();
-    let source = select_template(include_str!("route-instances.js"), "graph", graph);
+    let sparse = plan.facts.sparse_versions.get();
+    let source = select_template(include_str!("route-instances.js"), "sparse", sparse);
+    let source = select_template(&source, "graph", graph);
     let source = select_template(&source, "mixed-kept", slots.ordinary);
     let source = select_template(&source, "owner-kept", slots.keeps());
     if !slots.keeps() {
         return source;
     }
-    let runtime = select_template(include_str!("route-kept.js"), "kept-work", dev);
+    let runtime = select_template(include_str!("route-kept.js"), "sparse", sparse);
+    let runtime = select_template(&runtime, "kept-work", dev);
     let runtime = select_template(&runtime, "startup", startup);
     let runtime = select_template(&runtime, "kept-initializer", delayed);
     let runtime = select_template(&runtime, "kept-bindings", graph);

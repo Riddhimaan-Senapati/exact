@@ -1372,7 +1372,13 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
-        Some(slots) => format!("{scopes}let $bv=Array({slots}).fill(0);{instances}"),
+        Some(slots) => {
+            let sparse = facts.sparse_versions.get();
+            // The bitmap belongs to the counter array. A restore or account
+            // change replaces that array, so its first read rebuilds the bits.
+            let helper = pick(sparse, include_str!("version-range.js"));
+            format!("{scopes}let $bv=Array({slots}).fill(0);{helper}{instances}")
+        }
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }
 }
