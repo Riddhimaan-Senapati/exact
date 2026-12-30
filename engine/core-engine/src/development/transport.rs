@@ -170,6 +170,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     rate,
                     pan,
                     looped,
+                    ambient: _,
                 } => {
                     if recorder.history.len() == HITS {
                         refusal.get_or_insert("a test records at most 65536 sounds; split it");

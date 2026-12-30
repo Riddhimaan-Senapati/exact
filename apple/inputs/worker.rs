@@ -149,9 +149,11 @@ enum WorkerSignal {
     #[cfg(exact_button_metrics)]
     Buttons(exact_apple_session::button_metrics::Snapshot),
     #[cfg(exact_delivery_check)]
-    Delivery(u8, u64, bool),
+    Delivery(exact_apple_session::DeliveryStatus, u64, bool),
     Deadline(ArmedDeadline, f64),
     Frames(f64),
+    #[cfg(any(exact_frame_counts, test))]
+    FrameCounts(exact_apple_session::FrameCounts),
     #[cfg(exact_wall_clock)]
     WallClock,
     #[cfg(any(exact_page, test))]
@@ -167,6 +169,8 @@ enum WorkerSignal {
     ImageSizes(Vec<exact_apple_session::ImageSize>),
     #[cfg(exact_mac_reader)]
     ReaderSize(mac::ReaderSize),
+    #[cfg(all(exact_mac_calls, exact_live_queries))]
+    Reread,
 }
 
 fn admit_signal<T>(
@@ -233,6 +237,9 @@ impl WorkerCore {
         }
         #[cfg(exact_mac_calls)]
         if let Some(ticket) = &capability.app_call {
+            #[cfg(any(exact_live_queries, exact_app_library))]
+            (self.meta.0.lock().unwrap().appkit.asked)
+                .retain(|cap| cap.ticket() != capability.ticket);
             return self.loaded.engine.deliver(ticket, reply);
         }
         let_or_return!(Some(exchange) = self.live_exchanges.remove(&capability.ticket) => Verdict::Dropped);
@@ -378,6 +385,13 @@ impl WorkerCore {
                 Some(WorkerSignal::Deadline(arm, now_ms)) => {
                     self.loaded.engine.post_deadline(arm, now_ms)
                 }
+                #[cfg(any(exact_frame_counts, test))]
+                Some(WorkerSignal::FrameCounts(counts)) => {
+                    match self.loaded.engine.attach_frame_counts(counts) {
+                        Ok(()) => Verdict::Accepted,
+                        Err(_) => Verdict::CommitRefused,
+                    }
+                }
                 Some(WorkerSignal::Frames(interval_ms)) => {
                     self.loaded.engine.present_frames(interval_ms)
                 }
@@ -385,6 +399,13 @@ impl WorkerCore {
                 Some(WorkerSignal::ImageSizes(sizes)) => self.loaded.engine.image_sizes(&sizes),
                 #[cfg(exact_mac_reader)]
                 Some(WorkerSignal::ReaderSize(size)) => size.apply(&mut self.loaded.engine),
+                #[cfg(all(exact_mac_calls, exact_live_queries))]
+                Some(WorkerSignal::Reread) => {
+                    if self.loaded.engine.refresh_app_sources() {
+                        self.settle_and_forget();
+                    }
+                    Verdict::Accepted
+                }
                 None => Verdict::Dropped,
             },
             Event::Shown {
@@ -591,6 +612,8 @@ impl Engine for WorkerCore {
         self.advance_loader_clock();
         #[cfg(all(exact_mac_calls, not(exact_mac_modules)))]
         self.publish_calls();
+        #[cfg(all(exact_mac_calls, any(exact_live_queries, exact_app_library)))]
+        self.retire_calls();
         let pending = self.loaded.take_work();
         // Every handover takes work, including batches behind an unread frame.
         self.refresh_meta();
@@ -959,24 +982,6 @@ impl WorkerSession {
                 None
             }
         }
-    }
-}
-
-impl Drop for WorkerSession {
-    fn drop(&mut self) {
-        let old_wake = {
-            let mut m = self.meta.0.lock().unwrap();
-            m.closed = true;
-            self.meta.1.notify_all();
-            m.wake.take()
-        };
-        // Dropping the handle signals stop. The AppKit worker owns every
-        // callback context, so the window never needs to wait for the join.
-        #[cfg(not(exact_host_appkit))]
-        if let Some(worker) = self.worker.take() {
-            worker.stop_and_join();
-        }
-        drop(old_wake);
     }
 }
 
@@ -1435,26 +1440,6 @@ pub unsafe extern "C" fn exact_worker_free(raw: *mut c_void) {
     }
 }
 
-/// # Safety
-/// The session handle is exclusive. The immutable snapshot transfers even on queue refusal.
-#[cfg(exact_button_metrics)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_button_metrics(
-    raw: *mut c_void,
-    generation: u64,
-    context: *mut c_void,
-    measure: exact_apple_session::button_metrics::Measure,
-    symbol: Option<exact_apple_session::button_metrics::Symbol>,
-    release: unsafe extern "C" fn(*mut c_void),
-) -> bool {
-    let snapshot = exact_apple_session::button_metrics::Snapshot::take(
-        generation, context, measure, symbol, release,
-    );
-    (*raw.cast::<WorkerSession>())
-        .queue_signal(WorkerSignal::Buttons(snapshot))
-        .is_ok()
-}
-
 #[cfg(target_os = "macos")]
 #[path = "worker_boot.rs"]
 mod boot;
@@ -1485,6 +1470,15 @@ pub use native::exact_worker_native;
 mod carrier_ffi;
 pub use carrier_ffi::*;
 
+#[cfg(all(test, exact_mac_calls, exact_app_library))]
+#[path = "worker_library_tests.rs"]
+mod library_tests;
+#[cfg(all(test, exact_mac_calls, exact_live_queries))]
+#[path = "worker_queries_tests.rs"]
+mod queries_tests;
+#[cfg(all(test, exact_mac_calls, any(exact_live_queries, exact_app_library)))]
+#[path = "worker_window_tests.rs"]
+mod window;
 #[cfg(all(test, not(feature = "shown-archive"), not(exact_core_product)))]
 #[path = "worker_tests.rs"]
 mod worker_tests;
