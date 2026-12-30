@@ -164,6 +164,7 @@ fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
         let scopes = form(include_str!("binding-scopes.js"), &["shaped", "locals"]);
         let leaf = form(include_str!("leaf-updates.js"), &["shaped"]);
         let program = r#"
+if(shapeSameInputs([0],[-0]))throw Error('comparison treated signed zeros as identical');
 const inputs=[NaN,[1],0];
 if(!shapeSameInputs(inputs,[NaN,[1],0])||shapeSameInputs(inputs,[NaN,[1],-0]))
   throw Error('comparison skipped the input after a matching record');
