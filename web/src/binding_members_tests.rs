@@ -2,12 +2,15 @@ use super::*;
 
 #[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
-    let compiled = contract::compile(include_str!(
-        "../../apps/web-fixture/navigation-shell/app.contract"
-    ))
+    let fields = (0..64)
+        .map(|n| format!("  derive field{n} = count + {n}\n"))
+        .collect::<String>();
+    let source = include_str!("../../apps/web-fixture/tabs/app.contract");
+    let compiled = contract::compile(
+        &source.replace("  action increment:", &(fields + "  action increment:")),
+    )
     .unwrap();
     let plan = Plan::new(&compiled);
-    plan.facts.cached_row_derive.set(true);
     let runtime = scope_runtime(&plan, "", None);
     let derives = crate::derive::runtime(true, false, false);
     let checks = r#"

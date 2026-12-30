@@ -62,11 +62,10 @@ pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool
     )
 }
 
-// A scalar projection may print a function without ever calling the cache.
-// A split session also serves functions printed in sibling modules.
+// The extra table and scope decoder cost about 160 bytes. Reserve them for
+// plans with many declarations and row paths. Sibling views share this choice.
 pub(crate) fn cached_rows(plan: &Plan) -> bool {
-    plan.facts.cached_row_derive.get()
-        || plan.facts.tx_split && plan.derives.iter().any(|d| d.owner.is_some())
+    plan.derives.len() >= 64 && plan.derives.iter().any(|d| d.owner.is_some())
 }
 
 fn cache_runtime(
@@ -686,9 +685,6 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             }
             definition.push_str(&format!("return {body};"));
         } else {
-            if d.owner.is_some() {
-                plan.facts.cached_row_derive.set(true);
-            }
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
