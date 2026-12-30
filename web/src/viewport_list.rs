@@ -501,7 +501,6 @@ pub(crate) fn preserve(
     // As in `CLAIM_ROWS`, elements without a row leave before the first row is placed.
     let anchor = "let cursor=viewportCursor(parent,parent.firstChild)";
     let wanted = concat!(
-        "const wanted=new Set();",
         "for(const item of rows){",
         "wanted.add(item.key);",
         "if(item.group&&!old.has(item.key))",
@@ -526,19 +525,47 @@ pub(crate) fn preserve(
         "node.remove();".into()
     };
     let retire = pick(!hooks.holds_leaving, hooks.retire.as_str());
-    let open = choose(reuse, "if(!ordered&&old.size){", "if(old.size){");
+    let prefix = !reuse && hooks.holds_leaving;
+    let prune = if prefix {
+        format!(
+            "if(old.size&&(!ordered||old.size>rows.length)){{{count}let i=0,wanted;\
+             if(!ordered){{wanted=new Set();{wanted}}}\
+             for(const key of old.keys())if(ordered?i++>=rows.length:!wanted.has(key)){{const node=old.get(key);"
+        )
+    } else {
+        let open = choose(reuse, "if(!ordered&&old.size){", "if(old.size){");
+        format!("{open}{count}const wanted=new Set();{wanted}for(const [key,node]of old)if(!wanted.has(key)){{")
+    };
     let source = crate::active::events::replace_once(
         &source,
         anchor,
-        &format!(
-            "{open}{count}{wanted}for(const [key,node]of old)if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}{anchor}"
-        ),
+        &format!("{prune}{retire}{leave}old.delete(key);}}}}{anchor}"),
     )?;
     if reuse {
         ordered(source)
+    } else if prefix {
+        retain_prefix(source)
     } else {
         Ok(source)
     }
+}
+
+// On an append or trim, a refused patch must still find the siblings
+// it hasn't visited. Keep their map and check physical placement as usual.
+fn retain_prefix(mut source: String) -> Checked<String> {
+    source.patch_all(&[
+        (
+            "const old=viewportOld(parent),next=new Map();",
+            "const old=viewportOld(parent),ordered=parent._slots&&viewportPrefix(old,rows),next=ordered?old:new Map();",
+        ),
+        ("const fresh=!unit;old.delete(row.key);", "const fresh=!unit;if(!ordered)old.delete(row.key);"),
+        ("next.set(row.key,unit);", "if(!ordered||fresh)next.set(row.key,unit);"),
+        // A new range at the end has no markup to adopt from the retained prefix.
+        ("if(old.size)for(const child", "if(old!==parent._slots&&old.size)for(const child"),
+    ])?;
+    source.patch_all(ORDERED_ELEMENTS)?;
+    source.push_str("function viewportPrefix(old,rows){let i=0;for(const key of old.keys()){if(i===rows.length)break;if(key!==rows[i++].key)return false;}return true;}");
+    Ok(source)
 }
 
 // The accepted slot map already names each element and group. Reuse it
@@ -569,6 +596,8 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
             "if(row.group){if(ordered){viewportGroup(old.get(row.key),row);continue;}"
         ),
     ),
+];
+const ORDERED_ELEMENTS: &[(&str, &str)] = &[
     (
         "if(node)next.set(row.key,node);const fresh=!node;old.delete(row.key);",
         "const fresh=!node;if(!ordered&&node){old.delete(row.key);next.set(row.key,node);}",
@@ -577,6 +606,7 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
 ];
 fn ordered(mut source: String) -> Checked<String> {
     source.patch_all(ORDERED_HOOKS)?;
+    source.patch_all(ORDERED_ELEMENTS)?;
     let place = "if(node===cursor||";
     if source.matches(place).count() != 2 {
         return Err("ordered viewport rows need both placement hooks".into());

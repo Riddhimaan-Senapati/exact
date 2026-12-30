@@ -39,6 +39,7 @@ component App:
         }
         for anchor in ORDERED_HOOKS
             .iter()
+            .chain(ORDERED_ELEMENTS)
             .map(|h| h.0)
             .chain(["if(node===cursor||"])
         {
@@ -460,4 +461,50 @@ component App:
     plan.facts.binding_graph.set(true);
     plan.facts.flat_view.set(true);
     assert!(!enabled(&plan));
+}
+
+#[test]
+fn a_refused_viewport_append_keeps_unvisited_controls() {
+    let compiled = contained_plan();
+    let plan = Plan::new(&compiled);
+    let hooks = crate::control_emission::RowHooks {
+        holds_leaving: true,
+        ..crate::control_emission::RowHooks::plain()
+    };
+    let raw = hooks.runtime("", "", "").unwrap();
+    let indexed = crate::bindings::dom(&raw, false, "", false, hooks.placement()).unwrap();
+    let script = preserve(&plan, dom(&plan, indexed, "").unwrap(), &hooks).unwrap();
+    let check = r#"
+const gone=[],viewportLeave=(_,node,key)=>gone.push(key);
+const document={createElement:()=>({dataset:{}})};
+const parent={children:[],insertBefore(){}};
+const row=key=>({key,text:key,attrs:{}});
+patch(parent,[row('x'),row('y')]);
+const first=parent._slots,x=first.get('x'),y=first.get('y');
+let refused=false;
+try{
+  patch(parent,[{key:'x',get attrs(){throw Error('refused')}},row('y'),row('z')]);
+}catch(e){if(e.message!=='refused')throw e;refused=true;}
+patch(parent,[row('x'),row('y')]);
+if(!refused||parent._slots.get('y')!==y)throw Error('lost sibling');
+patch(parent,[row('x'),row('y'),row('z')]);
+if(first!==parent._slots||first.size!==3)throw Error('append');
+patch(parent,[row('x'),row('y')]);
+if(first!==parent._slots||first.size!==2||gone.join()!=='z')throw Error('truncate');
+patch(parent,[row('y'),row('x')]);
+if(first===parent._slots||parent._slots.get('x')!==x)throw Error('reorder');
+"#;
+    check_edits(
+        &script,
+        |code| format!("{code}{check}"),
+        &[
+            (
+                "lost sibling",
+                "next=ordered?old:new Map()",
+                "next=new Map()",
+            ),
+            ("truncate", "i++>=rows.length", "i++>rows.length"),
+            ("reorder", "if(key!==rows[i++].key)return false;", "i++;"),
+        ],
+    );
 }
