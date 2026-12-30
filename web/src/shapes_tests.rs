@@ -154,6 +154,34 @@ fn shared_environment_layout_keeps_keyed_lists_on_ordinary_rows() {
 }
 
 #[test]
+fn a_repeated_difference_can_skip_a_long_equal_list() {
+    let bindings = form(crate::bindings::RUNTIME, &["shaped", "wide-record"]);
+    let check = r#"
+const pair=()=>Array(40).fill(0);
+let reads=0;
+function sample(price){
+  const row=pair();
+  Object.defineProperty(row,1,{get(){reads++;return [1,2,3]}});
+  row[32]=Array(64).fill(0);
+  row[32][28]=price;
+  return row;
+}
+const a=sample(0), b=sample(-0);
+if(shapeSameInputs(a,b))throw Error("missed signed zero");
+reads=0;
+if(shapeSameInputs(sample(-0),sample(0))||reads)throw Error("repeated prefix");
+b[32][28]=0;
+if(!shapeSameInputs(a,b))throw Error("stale position");
+a[39]=1;
+if(shapeSameInputs(a,b))throw Error("missed tail");
+"#;
+    crate::tests::run_js(&format!(
+        "{}{bindings}{check}",
+        crate::bindings::SHAPE_EQUALITY
+    ));
+}
+
+#[test]
 fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
     for scoped in [false, true] {
         let scoped_form = if scoped { "scoped" } else { "" };
