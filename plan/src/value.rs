@@ -1285,24 +1285,44 @@ pub fn quote_json(s: &str, out: &mut String) {
 
 /// Format a plan value as JSON with no type to hand: records positional.
 pub fn untyped_json(v: &Value, out: &mut String) {
-    match v {
-        Value::Number(n) => push_json_number(*n, out),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        v @ str_value!() => quote_json(v.text(), out),
-        Value::Unit | Value::Option(None) => out.push_str("null"),
-        Value::Option(Some(inner)) => untyped_json(inner, out),
-        Value::List(items) | Value::Record(items) => {
-            out.reserve(items.len().saturating_mul(4).saturating_add(2));
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                untyped_json(item, out);
+    fn sequence(items: &[Value], out: &mut String) {
+        out.reserve(items.len().saturating_mul(4).saturating_add(2));
+        out.push('[');
+        for item in items {
+            field(item, out, true);
+        }
+        // Each field includes its comma. Replace the last one with the closing bracket.
+        if !items.is_empty() {
+            out.pop();
+        }
+        out.push(']');
+    }
+
+    #[inline(always)]
+    fn field(v: &Value, out: &mut String, comma: bool) {
+        match v {
+            Value::Number(n) => push_json_number(*n, out),
+            Value::Bool(true) => return out.push_str(if comma { "true," } else { "true" }),
+            Value::Bool(false) => return out.push_str(if comma { "false," } else { "false" }),
+            x @ str_value!() if x.text_len() == 0 => {
+                return out.push_str(if comma { "\"\"," } else { "\"\"" })
             }
-            out.push(']');
+            x @ str_value!() => quote_json(x.text(), out),
+            Value::Unit | Value::Option(None) => {
+                return out.push_str(if comma { "null," } else { "null" })
+            }
+            Value::Option(Some(inner)) => untyped_json(inner, out),
+            Value::List(items) | Value::Record(items) if items.is_empty() => {
+                return out.push_str(if comma { "[]," } else { "[]" })
+            }
+            Value::List(items) | Value::Record(items) => sequence(items, out),
+        }
+        if comma {
+            out.push(',');
         }
     }
+
+    field(v, out, false);
 }
 
 #[test]

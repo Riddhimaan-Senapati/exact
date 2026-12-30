@@ -25,6 +25,22 @@ fn quote_json_reference(s: &str) -> String {
 }
 
 #[test]
+fn positional_json_separates_fields_and_preserves_the_prefix() {
+    let row = Value::record(vec![
+        Value::Bool(false),
+        Value::str(""),
+        Value::NONE,
+        Value::list(vec![]),
+        Value::some(Value::str("雪\n")),
+        Value::Bool(true),
+        Value::Unit,
+    ]);
+    let mut out = String::from("value=");
+    exact_plan::value::untyped_json(&Value::list(vec![row, Value::Number(1.)]), &mut out);
+    assert_eq!(out, r#"value=[[false,"",null,[],"雪\n",true,null],1]"#);
+}
+
+#[test]
 fn quote_json_swar_matches_reference_across_alignments_and_utf8() {
     for prefix_len in 0..=16usize {
         let prefix = "a".repeat(prefix_len);
