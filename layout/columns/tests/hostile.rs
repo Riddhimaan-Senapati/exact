@@ -593,6 +593,41 @@ fn a_whole_float_can_overflow_only_from_its_own_column_start_or_a_fitting_margin
 }
 
 #[test]
+fn the_shortage_after_a_sibling_break_counts_the_gap_already_used() {
+    let w = 200 * 64;
+    for (lead, height, first, last, trailing, column, start, split) in [
+        (12, 30, 5, 20, false, 22, 12, 10),
+        (8, 40, 10, 15, true, 25, 0, 25),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        for _ in 0..2 {
+            tree.insert(Some(root), contained(lead as f32));
+        }
+        let parent = tree.insert(Some(root), relative_block(Some(height as f32), 0.));
+        tree.insert(Some(parent), contained(first as f32));
+        let end = tree.insert(Some(parent), contained(last as f32));
+        let absolute = trailing.then(|| tree.insert(Some(parent), at_static_position(15., 0.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), column * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, w, start * 64, w, split * 64),
+                (1, 2 * w, 0, w, (height - split) * 64)
+            ]
+        );
+        if let Some(child) = absolute {
+            assert_eq!(geometry(&job, id, end), [(0, w, first * 64, w, last * 64)]);
+            assert_eq!(geometry(&job, id, child), [(0, 2 * w, 0, 20 * 64, 15 * 64)]);
+        } else {
+            assert_eq!(geometry(&job, id, end), [(0, 2 * w, 0, w, last * 64)]);
+        }
+    }
+}
+
+#[test]
 fn a_definite_inset_needs_no_column_start_reads() {
     for count in [16u16, 128] {
         for positioned in [false, true] {

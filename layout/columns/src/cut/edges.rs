@@ -32,7 +32,15 @@ impl Cutter<'_, '_> {
     /// Overflow of a whole box at the column start leaves room for
     /// siblings that a negative margin lifts into the same column.
     pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
-        if let Some((BlockEnd::Following, end)) = self.remaining_end(frag) {
+        // A gap left by a direct break counts toward the block’s height.
+        // A nested break or trailing static position still needs the
+        // original edge to measure the rest of that flow.
+        if let Some((_, end)) = self.remaining_end(frag).filter(|(kind, _)| {
+            *kind == BlockEnd::Following
+                || self.after.is_some_and(|at| at.owner == frag.node)
+                    && kind.uses_remaining_height(self.ctx, frag, self.row_last, self.after)
+                    && !has_out_of_flow_tail(self.ctx, frag.node, true)
+        }) {
             // The last sibling may still need a cut after the containing
             // block has used its entire height.
             return last_in_flow(self.ctx, frag).map_or(end, |last| {

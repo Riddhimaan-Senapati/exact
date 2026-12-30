@@ -178,6 +178,8 @@ impl Pieces<'_, '_> {
             b.end
                 .uses_remaining_height(self.ctx, frag, self.row_last, self.after)
         });
+        // The cut already checked whether the gap before the end edge
+        // can divide. Only a chosen division of this block sets its end.
         let fresh = open.is_none()
             && self.row_last == Some(frag.node)
             && definite_container(self.ctx.tree.style(frag.node));
