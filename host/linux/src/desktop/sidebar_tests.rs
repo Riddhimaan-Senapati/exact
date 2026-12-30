@@ -21,6 +21,39 @@ fn plan() -> exact_plan::Plan {
     contract::compile(&source("")).unwrap()
 }
 
+/// GTK can allocate the window again while its session opens.
+#[cfg(feature = "origin")]
+#[test]
+fn seeded_the_first_frame_leaves_room_for_the_pane() {
+    use super::super::{
+        origin::tests::{channels, wait_for},
+        screen::tests::facts::font,
+    };
+    let (channels, mut pages) = channels(
+        LaunchUrl::default(),
+        #[cfg(feature = "commands")]
+        false,
+    );
+    let input = channels.input.clone();
+    for width in [860, 900] {
+        let pane = SidebarHost {
+            width: 221,
+            height: 480,
+            separated: true,
+        };
+        input.send(Action::Sidebar(pane)).unwrap();
+        input.send(Action::Size(width, 480)).unwrap();
+    }
+    let work = worker::work::<false, _, ()>(plan(), false, Default::default(), |_| {
+        Ok((Default::default(), (), ()))
+    });
+    let worker = std::thread::spawn(move || work(font(), channels));
+    let first = wait_for(&input, &mut pages, |_| true);
+    input.send(Action::End).unwrap();
+    worker.join().unwrap().unwrap();
+    assert_eq!(first.size.0, 679);
+}
+
 /// Press and type in the pane, which holds its controls from the first frame on.
 async fn use_the_pane() {
     let pane = loop {
@@ -35,6 +68,10 @@ async fn use_the_pane() {
     let hand = Hand::opened("Pressed 0").await;
     let home = labelled(hand.0.upcast_ref(), "Home").unwrap();
     assert!(home.is_ancestor(&pane.start_child().unwrap()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    report(&pane, &tx, pane.end_child().unwrap().width(), pane.height());
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert!(matches!(sent[..], [Action::Sidebar(_), Action::Size(..)]));
     hand.click("1", "Home").await;
     hand.shows("Pressed 1").await;
     // The empty text of the field is the only one in the window.
