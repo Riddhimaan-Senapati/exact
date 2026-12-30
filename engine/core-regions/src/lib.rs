@@ -405,7 +405,9 @@ impl<'a, 'h> Run<'a, 'h> {
         scope: &mut dyn Scope,
         row: Option<u32>,
     ) -> Result<Value, Trap> {
-        let capture = row.and_then(|r| self.hook.as_deref_mut()?.row_style(r));
+        let capture = row
+            .filter(|_| !body.lexical())
+            .and_then(|r| self.hook.as_deref_mut()?.row_style(r));
         let Some(slot) = capture.filter(|s| s.as_ref().is_none_or(|s| s.checks.len() < 16)) else {
             return body.run_with(&mut self.scratch, p, scope);
         };

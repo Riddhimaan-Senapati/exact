@@ -287,6 +287,15 @@ pub(crate) enum ExecBody {
 }
 
 impl ExecBody {
+    // Lexical loads can observe an enclosing frame but add no graph cells.
+    pub(crate) fn lexical(&self) -> bool {
+        use DirectOp::{Bound, Index, Item};
+        matches!(
+            self,
+            Self::Literal(_) | Self::Direct(Item(_) | Index(_) | Bound(_), _)
+        )
+    }
+
     #[inline]
     pub(crate) fn direct_item0(&self) -> Option<Option<u16>> {
         match self {
