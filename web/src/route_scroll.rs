@@ -153,7 +153,6 @@ pub(crate) fn wire_mount(hooks: &mut crate::control_emission::RowHooks) {
         .push_str("if(row.scrollFrame!==undefined)routeScrollFrames.set(node,row.scrollFrame);");
 }
 
-// Select shown scrollers before returning candidates to script.
 // A zoom change can round either saved offset. After placement, a difference
 // of less than one CSS pixel must not keep retrying on every mutation.
 // Task placement leaves the frame epoch and retry state alone. Each pass captures
@@ -199,15 +198,24 @@ function routeScrollResize(publish){
   }
 }/*}else{*//*}split-top*/
 function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){
-  /*split-top{*/if(r.inert||r.hidden)return[];
-  const pane=n=>CSS.escape(n.dataset.k),blocked='[hidden],[inert]:not([data-route-top=false]),[data-route-top=false]'+
+  if(r.inert||r.hidden)return[];
+  /*split-top{*/const pane=n=>CSS.escape(n.dataset.k),blocked='[hidden],[inert]:not([data-route-top=false]),[data-route-top=false]'+
     /*split-decl{*/(routeSplitPanes.length?routeSplitPanes:routeSplitShown&&routeSplitPane?[routeSplitPane]:[]).map(n=>':not([data-k='+pane(n)+'])').join('')/*}else{*/(routeSplitShown?':not([data-k='+pane(routeSplitPane)+'])':'')/*}split-decl*/+
     (skip?.isConnected?', [data-k='+pane(skip)+']':'');
-  /*}else{*/if(r.inert||r.hidden)return[];/*}split-top*/
+  /*}else{*//*}split-top*/
+  /*scroll-sites{*/const walk=document.createTreeWalker(r,NodeFilter.SHOW_ELEMENT),found=[];
+  for(let n;n=walk.nextNode();){
+    const key=Element.prototype.getAttribute.call(n,'data-k');
+    if(!key||!scrollSites.has(parseInt(key.slice(1),10))||!Element.prototype.matches.call(n,scrollers))continue;
+    const cover=Element.prototype.closest.call(n,blocked);
+    if(!cover||cover===r||!r.contains(cover))found.push(n);
+  }
+  return found;
+  /*}else{*/
   /*single-scroller{*/const n=r.querySelector(routeScrollQuery);return n?[n]:[];/*}else{*/
   /*svg-scroll{*/const nodes=/*}else{*/return /*}svg-scroll*/r.querySelectorAll(/*split-top{*/':is('+scrollers+'):not('+blocked+',:scope :is('+blocked+') *)'/*}else{*//*retained-scroll{*/':is('+scrollers+'):not([hidden],[inert],:scope :is([hidden],[inert]) *)'/*}else{*/routeScrollQuery/*}retained-scroll*//*}split-top*/);
   /*svg-scroll{*/return Array.from(nodes).filter(node=>{for(;node!==r;node=node.parentElement)if(node instanceof SVGElement&&node.inert/*split-top{*/&&node.dataset.routeTop!=='false'/*}else{*//*}split-top*/)return false;return true;});/*}else{*//*}svg-scroll*/
-  /*}single-scroller*/
+  /*}single-scroller*//*}scroll-sites*/
 }
 function routeScrollRestore(restore/*scroll-task{*/,task/*}else{*//*}scroll-task*//*split-placement{*/,skip=routeScrollKeep/*}else{*//*}split-placement*/){/*startup{*/if(startupScroll!==undefined&&(!current().scroll||startupScroll))return;/*}else{*//*}startup*//*split-placement{*/routeScrollKeep=0;/*}else{*//*}split-placement*//*retained-scroll{*/const selection=routeScrollSelection;/*scroll-task{*//*}else{*/routeScrollSelection=undefined;/*}scroll-task*//*}else{*//*}retained-scroll*//*scroll-task{*/if(!task){/*}else{*//*}scroll-task*//*retained-scroll{*/routeScrollSelection=undefined;/*}else{*//*}retained-scroll*/routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;/*native-pop{*/entry=historyEntry();/*}else{*//*}native-pop*//*scroll-task{*/}/*}else{*//*}scroll-task*/const epoch=/*scroll-task{*/task||/*}else{*//*}scroll-task*/++routeScrollEpoch,/*native-pop{*//*}else{*/key=/*scroll-task{*/task||/*}else{*//*}scroll-task*/historyEntry().key,/*}native-pop*/saved=restore&&/*private-rows{*/entryPaths/*}else{*/current/*}private-rows*/().scroll,live=published;/*continuation{*/if(restore==='same'&&!saved){routeScrollWaiting=null;return;}/*}else{*//*}continuation*//*split-top{*//*split-placement{*/skip||=/*}else{*/const skip=/*}split-placement*/restore?(routeScrollWaiting===historyEntry().key?routeScrollPreserved:routeSplitRetained):routeSplitPane?.dataset.routeTop==='false'?routeSplitPane:undefined;/*}else{*//*}split-top*/
 /*scroll-peers{*/if(!restore||!scrollWait())movedPanes=undefined;
@@ -524,7 +532,12 @@ pub(crate) fn scroll_session(
                 let literal = !split && !retained;
                 let name = choose(literal, "routeScrollQuery", "scrollers");
                 let selector = scroll_selector(plan, kinds, literal);
-                let runtime = format!("const {name}='{selector}';{SCROLL_RUNTIME}");
+                // Reject unrelated sites before testing a long selector. The selector
+                // still decides which row, slot and markup keys actually match.
+                let walk = split && !svg && kinds.len() >= 64;
+                let sites = optional(walk, || format!("const scrollSites=new Set({kinds:?});"));
+                let script = select_template(SCROLL_RUNTIME, "scroll-sites", walk);
+                let runtime = format!("const {name}='{selector}';{sites}{script}");
                 crate::list_window::route_restore(&runtime, keep_rows, document_window, split, task)?
             },
             if keep_rows {
