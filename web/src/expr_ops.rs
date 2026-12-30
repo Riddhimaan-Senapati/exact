@@ -246,7 +246,7 @@ pub(super) fn lower_ops(
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                     check.take(); // A callback owns its own checks.
-                    let (_, caller, call, start, filter) = callbacks.pop().unwrap();
+                    let (_, caller, mut call, start, filter) = callbacks.pop().unwrap();
                     let body = pop(&mut stack)?;
                     let at = locals.len() - 2;
                     reject_if(!stack.is_empty(), "callback result")?;
@@ -259,7 +259,9 @@ pub(super) fn lower_ops(
                         && statements.len() == start
                         && !(ordered && call.starts_with("$range("))
                     {
-                        format!("{call}(a{at},a{})=>{})", at + 1, body.js)
+                        use std::fmt::Write;
+                        write!(call, "(a{at},a{})=>{})", at + 1, body.js).unwrap();
+                        call
                     } else {
                         let effects = statements.split_off(start);
                         let callback =
@@ -465,14 +467,14 @@ pub(super) fn lower_ops(
                         remaining.next();
                         return Ok(Some(count));
                     }
-                    let list = source.js;
+                    let mut call = source.js;
                     // A materialized range must keep its original evaluation point.
                     if plan.facts.development {
                         Helper::ListSteps.require(plan);
                     }
-                    let call = if counted || plan.facts.development {
+                    if counted || plan.facts.development {
                         each = true;
-                        format!("$each({list},{},", i.op == Opcode::Filter)
+                        call = format!("$each({call},{},", i.op == Opcode::Filter);
                     } else if i.op == Opcode::Filter {
                         // A join can supply a different list to the same first().
                         let end = id as usize;
@@ -481,21 +483,22 @@ pub(super) fn lower_ops(
                             && printer::find_first(plan, &ops[at + 1..], end)
                         {
                             found_at = Some(end);
-                            format!("{list}.find(")
+                            call.push_str(".find(");
                         } else {
-                            format!("{list}.filter(")
+                            call.push_str(".filter(");
                         }
-                    } else if let Some(count) = ops[..at]
-                        .last()
-                        .filter(|op| op.op == Opcode::Call && op.args[0] == Stdlib::Range as u64)
-                        .and_then(|_| list.strip_prefix("$range(")?.strip_suffix(')'))
+                    } else if ops[..at].last().is_some_and(|op| {
+                        op.op == Opcode::Call && op.args[0] == Stdlib::Range as u64
+                    }) && call.starts_with("$range(")
+                        && call.ends_with(')')
                     {
                         let helpers = &plan.facts.expr_helpers;
                         helpers.set(helpers.get().with_mapped_range());
-                        format!("$range({count},")
+                        call.pop();
+                        call.push(',');
                     } else {
-                        format!("{list}.map(")
-                    };
+                        call.push_str(".map(");
+                    }
                     let at = locals.len();
                     locals.push(Entry {
                         style_type: source.style_type,
