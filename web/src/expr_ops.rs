@@ -638,7 +638,12 @@ pub(super) fn lower_ops(
                         && !is_const
                         && !fns::is_analysis(scope)
                     {
-                        if let Some(update) = printer::record_update(plan, &values, js.len()) {
+                        if let Some(update) = printer::record_update(
+                            plan,
+                            &values,
+                            js.len(),
+                            action && callbacks.is_empty(),
+                        ) {
                             js = update;
                         }
                     }

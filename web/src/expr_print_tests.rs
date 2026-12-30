@@ -374,3 +374,21 @@ if(result.length!==24 || result.some((v,i)=>v!==(i===0?{first}:i===2?{third}:i))
         ));
     }
 }
+
+#[test]
+fn wide_record_updates_slice_only_adjacent_unchanged_fields() {
+    let html = crate::expr_tests::build(
+        r#"type Order = { n: number, a: number, b: number, c: number, d: number, e: number, f: number, g: number, paid: bool }
+component App:
+  state order = Order(n=1, a=2, b=3, c=4, d=5, e=6, f=7, g=8, paid=false)
+  action pay:
+    order = order with { n: 9, paid: !order.paid }
+  view:
+    column:
+      button "Pay" press=pay
+      text `${order.n} ${order.d} ${order.paid ? "paid" : "due"}`
+"#,
+    )
+    .unwrap();
+    assert!(html.contains("[9,...s0.slice(1,8),(!s0[8])]"), "{html}");
+}

@@ -436,7 +436,12 @@ pub(super) fn membership_count(visible: &str, selected: &str, budget: Option<boo
 
 /// A constructor can take its first fields from a wider record. Copy only
 /// the output width, even when every output field is a direct projection.
-pub(super) fn record_update(plan: &Plan, values: &[Entry], inline_bytes: usize) -> Option<String> {
+pub(super) fn record_update(
+    plan: &Plan,
+    values: &[Entry],
+    inline_bytes: usize,
+    allow_slice: bool,
+) -> Option<String> {
     use std::fmt::Write;
     fn projected((index, field): (usize, &Entry)) -> Option<&str> {
         let (base, id) = field.projection.as_ref()?;
@@ -469,9 +474,14 @@ pub(super) fn record_update(plan: &Plan, values: &[Entry], inline_bytes: usize) 
         return Some(format!("{base}.slice(0,{width})"));
     }
     let mut call = format!("$ru({base},{width}");
+    let mut start = 0;
+    let mut longest = 0..0;
     for (index, field) in values.iter().enumerate() {
         if projected((index, field)) != Some(base) {
             write!(call, ",{index},{}", field.js).unwrap();
+            start = index + 1;
+        } else if index + 1 - start > longest.len() {
+            longest = start..index + 1;
         }
     }
     call.push(')');
@@ -481,11 +491,20 @@ pub(super) fn record_update(plan: &Plan, values: &[Entry], inline_bytes: usize) 
     } else {
         helper.source().len()
     };
-    if call.len() + overhead >= inline_bytes {
+    if call.len() + overhead < inline_bytes {
+        helper.require(plan);
+        return Some(call);
+    }
+    // A slice can save bytes before the page pays for the helper. Keep it
+    // out of per-item callbacks and limit the copy to one temporary array.
+    if !allow_slice || longest.len() < 7 {
         return None;
     }
-    helper.require(plan);
-    Some(call)
+    let slice = format!("...{base}.slice({},{})", longest.start, longest.end);
+    let mut items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
+    items.splice(longest, [slice.as_str()]);
+    let update = format!("[{}]", items.join(","));
+    (update.len() < inline_bytes).then_some(update)
 }
 
 // Each node costs at least one source byte and escaping never shrinks
