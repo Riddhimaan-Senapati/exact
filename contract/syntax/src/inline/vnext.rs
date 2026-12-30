@@ -364,8 +364,8 @@ pub(super) fn inline_fill(
     let outer_fill = std::mem::replace(&mut ctx.fill, fill.outer.clone());
     let outer_instance = std::mem::replace(&mut ctx.instance, fill.instance);
     let outer_path = std::mem::replace(&mut ctx.path, fill.path.clone());
-    let mut site = Subst::new(&fill.subst, ctx.records)
-        .with_value_only(&fill.value_only)
+    let mut site = Subst::new(&fill.subst.map, ctx.records)
+        .with_value_only(&fill.subst.value_only)
         .with_resources(&fill.resources);
     let mut copy;
     let nodes = if fill.local_ids {

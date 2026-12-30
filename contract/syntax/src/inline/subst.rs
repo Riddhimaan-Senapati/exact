@@ -14,6 +14,7 @@ use crate::class::eval_const_bool;
 use crate::normalize_vnext::sizing;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 pub(super) enum Replacement<'a> {
     Name(&'a str),
@@ -52,12 +53,19 @@ impl SubstitutionValue for Expr {
 #[derive(Clone, Default)]
 pub(super) struct Resources {
     pub names: BTreeMap<String, String>,
-    pub row_operation: Option<std::rc::Rc<OnceCell<String>>>,
+    pub row_operation: Option<Rc<OnceCell<String>>>,
+}
+
+/// Slot fills written in one scope share the same replacements.
+pub(super) struct Snapshot<T> {
+    pub map: BTreeMap<String, T>,
+    pub value_only: BTreeSet<String>,
 }
 
 /// Replacements by name, applied under the binders in force.
 pub(super) struct Subst<'m, T> {
     map: &'m BTreeMap<String, T>,
+    snapshot: OnceCell<Rc<Snapshot<T>>>,
     /// Every name free in some replacement, computed at the first binder.
     free: OnceCell<BTreeSet<String>>,
     /// Binders in force, innermost last: each hides its name's replacement,
@@ -69,7 +77,7 @@ pub(super) struct Subst<'m, T> {
     calls: bool,
     /// Value props, injects, states, device facts and derives replace value
     /// reads only, even when a derive's body looks like a curried action.
-    pub(super) value_only: &'m BTreeSet<String>,
+    value_only: &'m BTreeSet<String>,
     /// Declared constructors keep their head when called with named fields.
     records: &'m BTreeSet<String>,
     /// What a called action's body is substituted with past its parameters'
@@ -89,6 +97,7 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
         static EMPTY: BTreeSet<String> = BTreeSet::new();
         Subst {
             map,
+            snapshot: OnceCell::new(),
             free: OnceCell::new(),
             binders: Vec::new(),
             calls: true,
@@ -144,6 +153,7 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
     }
 
     pub(super) fn with_value_only(mut self, names: &'m BTreeSet<String>) -> Self {
+        self.snapshot.take();
         self.value_only = names;
         self
     }
@@ -153,6 +163,18 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
     pub(super) fn map(&self) -> &'m BTreeMap<String, T> {
         debug_assert!(self.binders.is_empty());
         self.map
+    }
+
+    pub(super) fn snapshot(&self) -> Rc<Snapshot<T>> {
+        let map = self.map();
+        self.snapshot
+            .get_or_init(|| {
+                Rc::new(Snapshot {
+                    map: map.clone(),
+                    value_only: self.value_only.clone(),
+                })
+            })
+            .clone()
     }
 
     fn get(&self, name: &str) -> Option<Replacement<'_>> {

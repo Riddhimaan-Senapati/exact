@@ -1118,13 +1118,12 @@ fn prepare_use<'a>(
                 || ctx.fill.as_ref().is_some_and(|f| f.local_ids),
             nodes: default_nodes,
             named,
-            subst: subst.map().clone(),
+            subst: subst.snapshot(),
             resources: subst
                 .resources
                 .filter(|r| r.row_operation.is_some())
                 .cloned()
                 .unwrap_or_default(),
-            value_only: subst.value_only.clone(),
             provider_depth: ctx.provides.len(),
             exposes: c
                 .exposes

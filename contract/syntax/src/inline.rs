@@ -923,9 +923,8 @@ struct Fill {
     local_ids: bool,
     nodes: Vec<Node>,
     named: BTreeMap<String, Vec<Node>>,
-    subst: BTreeMap<String, Expr>,
+    subst: Rc<subst::Snapshot<Expr>>,
     resources: subst::Resources,
-    value_only: BTreeSet<String>,
     /// The caller's providers remain below the callee's on the stack.
     provider_depth: usize,
     exposes: Vec<Provided>,
