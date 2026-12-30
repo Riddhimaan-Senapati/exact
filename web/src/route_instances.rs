@@ -133,6 +133,25 @@ pub(crate) fn instances(
             (false, false) => format!("(p=>routeDepth[slot]<0?p:p.slice(0,routeDepth[slot]))({path})"),
         };
         runtime.patch("JSON.parse(key||'[]').slice(0,routeDepth[slot])", &prefix)?;
+    } else if slots.ordinary
+        && plan.direct_local_defaults()
+        && depths.iter().any(|&depth| depth > 0)
+    {
+        // Keep the general reader for component and outlet steps.
+        // A row is [region,"key:ordinal"]. Only its opening quote
+        // can follow a comma unescaped. Find the first child by that pair,
+        // then look back for the separator, which can also occur in a key.
+        runtime.patch(
+            "JSON.stringify([slot,JSON.parse(key||'[]').slice(0,routeDepth[slot])])",
+            "'['+slot+','+rowOwner(key,routeDepth[slot])+']'",
+        )?;
+        runtime.push_str(
+            "function rowOwner(key,depth){if(!depth||!key)return '[]';\
+             if(key.includes('[\"'))return JSON.stringify(JSON.parse(key).slice(0,depth));\
+             let i=-1;\
+             for(let d=0;d<=depth;d++)if((i=key.indexOf(',\"',i+1))<0)return key;\
+             return key.slice(0,key.lastIndexOf('],[',i)+1)+']';}",
+        );
     }
     if initializers {
         if own {

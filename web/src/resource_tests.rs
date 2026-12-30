@@ -91,24 +91,37 @@ fn publish_with_fields(count: usize, source: &str) -> String {
 
 #[test]
 fn a_wide_view_initializes_a_row_without_reading_the_whole_session() {
+    use crate::component_factories::component_dom::{extract_scripts, run};
     let source = r#"component App:
   view:
     column:
-      for item in [1, 2] key=item:
+      for item in ["a],[b", "a],[c"] key=item:
         Counter()
 component Counter:
   state count = 7
   action increment:
     count = count + 1
   view:
-    button count.toString() press=increment
+    row:
+      for tag in ["A", "B"] key=tag:
+        button count.toString() press=increment
 "#;
     // The row's own field counts towards the 512 reached slots.
     let wide = publish_with_fields(511, source);
     assert!(wide.contains("routeLocal(511,k,()=>s511)"));
     assert!(wide.contains("init?init():read()[slot]"));
+    assert!(wide.contains("rowOwner(key,routeDepth[slot])"));
+    run(
+        &extract_scripts(&wide).replace("if(r._log?.length)wake();", "wake();"),
+        r#"
+buttons(root)[2].onclick(ev());
+const counts = buttons(root).map(b => walk(b).join(''));
+require('node:assert/strict').deepEqual(counts, ['7', '7', '8', '8']);
+"#,
+    );
     let narrow = publish_with_fields(510, source);
     assert!(narrow.contains("function routeLocal(slot,key){"));
+    assert!(!narrow.contains("rowOwner("));
 }
 
 #[test]
