@@ -73,3 +73,17 @@ fn branches_that_share_slots_match_branches_that_copy_them() {
         assert!(slots.branches.is_empty());
     }
 }
+
+#[test]
+fn ordered_temporary_names_keep_their_branch_slots() {
+    for id in 0..=5300 {
+        let name = ordered_name(id);
+        assert_eq!(temporary_id(&name), Some(id));
+        assert!(name.as_bytes()[1].is_ascii_digit());
+        assert!(name.len() <= format!("l{id}").len());
+    }
+    assert_eq!(ordered_name(100).len(), 3);
+    for other in ["l", "$100", "label", "l10_2", "l0()", "l0+1"] {
+        assert_eq!(temporary_id(other), None);
+    }
+}

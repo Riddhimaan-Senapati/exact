@@ -6,6 +6,31 @@ mod effects;
 mod slots;
 use slots::{checked_arm, Slots};
 
+// Keep a decimal digit after l so a temporary cannot shadow a helper.
+// After l99 a final letter gives each decimal prefix 52 more names.
+const SUFFIXES: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+fn ordered_name(id: usize) -> String {
+    if id < 100 {
+        return format!("l{id}");
+    }
+    let n = id - 100;
+    let suffix = SUFFIXES.as_bytes()[n % SUFFIXES.len()] as char;
+    format!("l{}{suffix}", n / SUFFIXES.len())
+}
+
+fn temporary_id(name: &str) -> Option<usize> {
+    let digits = name.strip_prefix('l')?;
+    let Some(high) = digits.strip_suffix(|c: char| c.is_ascii_alphabetic()) else {
+        return digits.parse().ok();
+    };
+    let offset = SUFFIXES.find(&digits[high.len()..])?;
+    high.parse::<usize>()
+        .ok()?
+        .checked_mul(SUFFIXES.len())?
+        .checked_add(100 + offset)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_ops(
     plan: &Plan,
@@ -71,13 +96,15 @@ pub(super) fn lower_ops(
     // the larger range so later assignments cannot overwrite a captured value.
     let next = std::cell::Cell::new(0usize);
     // Outside ordered actions, block locals already use l0, l1 and so on.
-    let prefix = if ordered { "l" } else { "$" };
     let temporary = || {
         let id = next.get();
         next.set(id + 1);
-        format!("{prefix}{id}")
+        if ordered {
+            ordered_name(id)
+        } else {
+            format!("${id}")
+        }
     };
-    let temporary_id = |name: &str| name.strip_prefix('l')?.parse::<usize>().ok();
     let assign = |name: &str, value: &Entry, out: &mut String| {
         use std::fmt::Write;
         if name != value.js {
