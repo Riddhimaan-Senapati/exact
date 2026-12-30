@@ -216,3 +216,23 @@ fn covered_rows_extend_the_encoded_owner_path() {
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
 }
+
+#[test]
+fn a_covered_collection_remembers_a_fresh_equal_reply_and_undoes_it_on_refusal() {
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.member_collection.set(true);
+    plan.facts.cache_journal.set(true);
+    let runtime = scope_runtime(&plan, "", None);
+    let checks = r#"
+const cacheUndo=[], previous=[[1,2]], reply=[[1,2]];
+const entry={inputs:previous,memberInputs:previous};
+scopeCovered('a',entry,()=>reply,()=>{throw Error('walked rows')});
+if(entry.memberInputs!==reply||entry.inputs!==previous)throw Error('lost equal reply');
+const [undo,...args]=cacheUndo.pop();
+undo(...args);
+if(entry.memberInputs!==previous)throw Error('lost previous reply');
+"#;
+    crate::tests::run_js(&format!("{EQUALITY}{runtime}{checks}"));
+}
