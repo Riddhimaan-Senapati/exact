@@ -74,6 +74,7 @@ helpers! {
         "function equalItems(a,b){for(let i=0,n=a.length;i<n;i++)if(i in a){",
         "const x=a[i],y=b[i];if(x!==y&&!equal(x,y))return false}return true}",
     ),
+    DeriveWork => "const $wd=(i,d=$work.derives)=>d[i]=(d[i]||0)+1;",
     CountScalars => "const $scalars=s=>{let n=0;for(const c of s)n++;return n};",
     // Unicode's grapheme boundaries are the same in every locale.
     Clusters => "const $clusters=new Intl.Segmenter('en');",
