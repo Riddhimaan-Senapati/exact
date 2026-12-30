@@ -545,13 +545,13 @@ struct VersionInputs {
 
 // A leading == or != changes exactly when the row gains or loses selection. The rest of
 // the expression can depend on other inputs, including the selection itself.
-fn row_choice(
+fn row_choices(
     plan: &Plan,
     scope: &Scope,
     derive: &exact_plan::DerivesRow,
     kind: Version,
-) -> Option<(String, String, Code)> {
-    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadItem, LoadSlot};
+    choices: &mut Vec<(String, String)>,
+) -> Option<Code> {
     if !kind.is_view()
         || plan.facts.development
         || !scope.flat
@@ -561,7 +561,50 @@ fn row_choice(
         return None;
     }
     let arm = derive.owner?;
-    let mut ops = exact_plan::bytecode::instructions(plan.code(derive.body)).map(Result::unwrap);
+    let mut ops = exact_plan::bytecode::instructions(plan.code(derive.body))
+        .map(Result::unwrap)
+        .peekable();
+    let mut consumed = None;
+    let mut end = derive.body.len as u64;
+    while let Some(choice) = row_choice(plan, scope, arm, &mut ops) {
+        let next = ops.peek()?.pc;
+        if next as u64 > end {
+            break;
+        }
+        choices.push(choice);
+        consumed = Some(next as u32);
+        // In a conjunction the next test follows the branch. In a disjunction it
+        // follows the literal true arm. Never combine operands across a join.
+        let Some(branch) = ops.next_if(|i| i.op == Opcode::JumpIfFalse) else {
+            break;
+        };
+        let jump = if ops.next_if(|i| i.op == Opcode::Bool).is_some() {
+            let Some(jump) = ops.next_if(|i| i.op == Opcode::Jump) else {
+                break;
+            };
+            if ops.peek()?.pc as u64 != branch.args[0] {
+                break;
+            }
+            jump
+        } else {
+            branch
+        };
+        end = end.min(jump.args[0]);
+    }
+    let n = consumed?;
+    Some(Code {
+        offset: derive.body.offset + n,
+        len: derive.body.len - n,
+    })
+}
+
+fn row_choice(
+    plan: &Plan,
+    scope: &Scope,
+    arm: ArmsId,
+    ops: &mut impl Iterator<Item = exact_plan::bytecode::Instruction>,
+) -> Option<(String, String)> {
+    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadItem, LoadSlot};
     let (a, b, c) = (ops.next()?, ops.next()?, ops.next()?);
     let (item, field, read) = match (a.op, b.op, c.op) {
         (LoadItem, Field, _) => (a, b, c),
@@ -585,7 +628,7 @@ fn row_choice(
                 if !scope.instances
                     || scope.visit.is_some()
                     || !plan.instance_value(id)
-                    || u64::from(plan.frame_cut(derive.owner, slot.owner)?) <= item.args[0]
+                    || u64::from(plan.frame_cut(Some(arm), slot.owner)?) <= item.args[0]
                 {
                     return None;
                 }
@@ -606,15 +649,7 @@ fn row_choice(
         return None;
     }
     let row = owner.row_item(plan, item.args[0])?;
-    let consumed = ops.next()?.pc as u32;
-    Some((
-        format!("{row}[{}]", field.args[0]),
-        value,
-        Code {
-            offset: derive.body.offset + consumed,
-            len: derive.body.len - consumed,
-        },
-    ))
+    Some((format!("{row}[{}]", field.args[0]), value))
 }
 
 fn version_inputs(
@@ -672,10 +707,9 @@ fn version_inputs(
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
                 if !crate::derive::validates(plan, id) {
-                    if let Some((field, selection, rest)) =
-                        row_choice(plan, scope, &plan.derives[id as usize], kind)
+                    if let Some(rest) =
+                        row_choices(plan, scope, &plan.derives[id as usize], kind, &mut choices)
                     {
-                        choices.push((field, selection));
                         pending.push(rest);
                     } else if effects.nonliteral {
                         pending.push(body);
