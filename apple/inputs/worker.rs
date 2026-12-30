@@ -1440,26 +1440,6 @@ pub unsafe extern "C" fn exact_worker_free(raw: *mut c_void) {
     }
 }
 
-/// # Safety
-/// The session handle is exclusive. The immutable snapshot transfers even on queue refusal.
-#[cfg(exact_button_metrics)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_button_metrics(
-    raw: *mut c_void,
-    generation: u64,
-    context: *mut c_void,
-    measure: exact_apple_session::button_metrics::Measure,
-    symbol: Option<exact_apple_session::button_metrics::Symbol>,
-    release: unsafe extern "C" fn(*mut c_void),
-) -> bool {
-    let snapshot = exact_apple_session::button_metrics::Snapshot::take(
-        generation, context, measure, symbol, release,
-    );
-    (*raw.cast::<WorkerSession>())
-        .queue_signal(WorkerSignal::Buttons(snapshot))
-        .is_ok()
-}
-
 #[cfg(target_os = "macos")]
 #[path = "worker_boot.rs"]
 mod boot;

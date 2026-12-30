@@ -31,7 +31,10 @@ pub unsafe extern "C" fn exact_session_window_visibility(
             .map(|changed| changed && loaded.engine.is_open())
             .map_err(|_| "window visibility refused".into())
     });
-    finish(session, result)
+    match finish(session, result) {
+        0 => stop.into(),
+        settled => settled,
+    }
 }
 
 /// # Safety
@@ -59,7 +62,7 @@ fn finish(session: &mut Session, result: Result<bool, String>) -> i32 {
     let changed = result == Ok(true);
     let kept = session.record(result.map(drop)) && (!changed || session.run());
     if kept {
-        (changed || stop).into()
+        changed.into()
     } else {
         -1
     }
