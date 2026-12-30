@@ -1,5 +1,6 @@
 import {beforeAll,afterAll,describe,test,expect} from 'bun:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
@@ -27,7 +28,13 @@ function serveCase(name,mutate){
  const scripts=routeScripts();
  const site=resolve(temp,name);
  let html,boot;
- if(name==='blur-shell-release'||name.startsWith('blur-store')&&!source.includes('const loadNav=')){
+ if(name==='blur-shell-release'){
+  const [,path,integrity]=source.match(/src="(\/assets\/session\.[0-9a-f]{12}\.js)" integrity="(sha256-[^"]+)"/);
+  const original=readFileSync(resolve(site,path.slice(1)),'utf8');
+  const body=mutate(original);
+  boot={path,body};
+  html=body===original?source:source.replace(integrity,'sha256-'+createHash('sha256').update(body).digest('base64'));
+ }else if(name.startsWith('blur-store')&&!source.includes('const loadNav=')){
   const map=JSON.parse(source.match(/<script type="importmap">([^<]+)<\/script>/)[1]);
   const text=path=>readFileSync(resolve(site,path.slice(1)),'utf8');
   const paths=Object.keys(map.integrity).filter(path=>text(path).includes('function routeReceive('));
@@ -103,8 +110,8 @@ test('the active split tab takes clicks and owns its divider in both directions'
 });
 
 test('omitting the enclosing container navigation input fails the same tab check',async()=>{
- // The split and its panes each keep their rows until the navigation or the split's own count changes.
- const inputs=/(\bkept\('n\d+',k,\[s0,)nav,routeSplitRevision,(?=items\])/g;
+ // Leave the overlay and the row in place when removing the navigation inputs.
+ const inputs=/(\bkept\('n\d+',k,\[s0,)nav,routeSplitRevision,(?=routeOver,items\])/g;
  const omit=s=>{expect(s).toMatch(inputs);return s.replace(inputs,'$1');};
  expect(await page('enclosed',enclosed,s=>captureColdPanels(omit(s)))).not.toEqual(wantedEnclosed);
 });
