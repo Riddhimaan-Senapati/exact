@@ -4,6 +4,27 @@ use exact_plan::{asm::Asm, builder::PlanBuilder, Opcode, SlotsId};
 use std::cell::Cell;
 
 #[test]
+fn only_probes_retain_the_arms_of_a_printed_choice() {
+    let source = r#"component App:
+  state n = 0
+  derive label = n == 1 ? "One" : (n == 2 ? "Two" : "More")
+  action advance:
+    n = n + 1
+  view:
+    button label press=advance
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let code = plan.derives[0].body;
+    let read = |scope| lower_checked(&plan, code, &scope, None, &mut false, None).unwrap();
+    let printed = read(Scope::default());
+    let probe = read(Scope::default().probe());
+    assert_eq!(printed.js, probe.js);
+    assert!(printed.choice.is_none());
+    assert!(probe.choice.unwrap().2.choice.is_some());
+}
+
+#[test]
 fn alternative_expansion_stops_before_building_the_next_leaf() {
     for (width, expected, exceeded) in [(2, 4, false), (6, 64, false), (18, 64, true)] {
         let args: Vec<_> = (0..width)

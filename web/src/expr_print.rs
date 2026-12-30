@@ -124,7 +124,7 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     if yes.starts_with("$num(") && condition == format!("({yes}!==null)") {
         return format!("({yes}??{no})");
     }
-    format!("({condition}?{yes}:{no})")
+    ["(", condition, "?", yes, ":", no, ")"].concat()
 }
 
 pub(crate) use exact_plan_analysis::arguments::primitive_arity;

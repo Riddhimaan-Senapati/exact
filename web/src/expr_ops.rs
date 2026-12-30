@@ -222,6 +222,8 @@ pub(super) fn lower_ops(
                             if pure {
                                 if let Some(taken) = test.selected_arm(scope) {
                                     stack.push(if taken { yes } else { no });
+                                } else if !scope.alternatives && !scope.string_choices {
+                                    stack.push(result);
                                 } else {
                                     let choice = match test.negates {
                                         Some(positive) => (*positive, no, yes),
