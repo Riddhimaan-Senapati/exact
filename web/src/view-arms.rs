@@ -84,14 +84,22 @@ fn unused_tab(plan: &Plan, scope: &Scope, visit: RegionsId) -> bool {
 // list of siblings once per row. Project the group once, outside the loop.
 fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
     use exact_plan::Opcode;
-    let subject = plan.region(row).subject;
-    let (base, offset) = match crate::plan::direct(plan, subject) {
-        Some(op) if op.op == Opcode::LoadDerive => {
-            let d = &plan.derives[op.args[0] as usize];
-            (d.body, scope.owner(plan, d.owner).ok()?.shift())
+    // The subject can name a list or its containing record through several
+    // declarations. Each declaration reads relative to its own arm.
+    let mut base = plan.region(row).subject;
+    let mut offset = 0;
+    for _ in 0..plan.derives.len() {
+        let op = crate::plan::direct(plan, base).or_else(|| {
+            let [load, field] = crate::plan::pair(plan, base)?;
+            (field.op == Opcode::Field).then_some(load)
+        })?;
+        if op.op != Opcode::LoadDerive {
+            break;
         }
-        _ => (subject, 0),
-    };
+        let d = &plan.derives[op.args[0] as usize];
+        base = d.body;
+        offset = scope.owner_offset(plan, d.owner).ok()?;
+    }
     let [load, field] = crate::plan::pair(plan, base)?;
     if load.op != Opcode::LoadItem || field.op != Opcode::Field {
         return None;
