@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn a_fitting_parent_can_leave_a_whole_child_for_the_next_column() {
+    for height in [11, 15, 20] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(15.));
+        let parent = tree.insert(Some(root), relative_block(Some(18.), 0.));
+        let first = tree.insert(Some(parent), contained(10.));
+        let last = tree.insert(Some(parent), contained(height as f32));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, w, 0, w, 18 * 64), (1, 2 * w, 0, w, 0)]
+        );
+        assert_eq!(geometry(&job, id, first), [(0, w, 0, w, 10 * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, height * 64)]);
+    }
+}
+
+#[test]
 fn size_containment_keeps_a_block_whole_in_columns() {
     for (height, fill, initial) in [
         (None, ColumnFill::Balance, 12),
