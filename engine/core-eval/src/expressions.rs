@@ -190,21 +190,15 @@ pub(crate) fn compare(a: &Value, b: &Value, bits: bool) -> Option<bool> {
     })
 }
 pub fn jump(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    let next = s.operand as usize;
-    if next < f.next || f.active_callback().is_some_and(|c| next > c.end) {
-        return Err(Trap::BadJump {
-            pc: s.pc,
-            target: f.wire(next),
-        });
-    }
-    f.next = next;
+    f.next = f.jump_target(s)?;
     Ok(())
 }
 pub fn conditional(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    match f.pop(s.pc)? {
-        Value::Bool(true) => Ok(()),
-        Value::Bool(false) => jump(f, s),
-        _ => Err(s.mismatch(Opcode::JumpIfFalse)),
+    match f.pop_value() {
+        Some(Value::Bool(true)) => Ok(()),
+        Some(Value::Bool(false)) => jump(f, s),
+        Some(_) => Err(s.mismatch(Opcode::JumpIfFalse)),
+        None => Err(Trap::StackUnderflow { pc: s.pc }),
     }
 }
 pub fn none(f: &mut Frame<'_>, _: &Step) -> Result<(), Trap> {

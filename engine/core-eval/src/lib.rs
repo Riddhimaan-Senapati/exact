@@ -708,6 +708,17 @@ impl<'a> Frame<'a> {
             |s| s.pc as u32,
         )
     }
+    #[inline]
+    fn jump_target(&self, s: &Step) -> Result<usize, Trap> {
+        let target = s.operand as usize;
+        if target < self.next || target > self.callback_end {
+            return Err(Trap::BadJump {
+                pc: s.pc,
+                target: self.wire(target),
+            });
+        }
+        Ok(target)
+    }
     /// A table operand of a plan that may not be the one the body came from.
     #[inline]
     fn index(&self, s: &Step, len: usize) -> Result<u32, Trap> {
@@ -733,11 +744,16 @@ impl<'a> Frame<'a> {
         Ok(self.stack.split_off(start))
     }
     #[inline]
-    fn pop(&mut self, pc: usize) -> Result<Value, Trap> {
-        if self.stack.len() == self.stack_base {
-            return Err(Trap::StackUnderflow { pc });
+    fn pop_value(&mut self) -> Option<Value> {
+        if self.stack.len() > self.stack_base {
+            self.stack.pop()
+        } else {
+            None
         }
-        self.stack.pop().ok_or(Trap::StackUnderflow { pc })
+    }
+    #[inline]
+    fn pop(&mut self, pc: usize) -> Result<Value, Trap> {
+        self.pop_value().ok_or_else(|| Trap::StackUnderflow { pc })
     }
     #[inline]
     fn top_mut(&mut self, pc: usize) -> Result<&mut Value, Trap> {
@@ -902,7 +918,7 @@ fn execute_with(
         }
         let Some(step) = steps.get(f.next) else {
             return if f.done {
-                Ok(f.pop(0).unwrap_or(Value::Unit))
+                Ok(f.pop_value().unwrap_or_default())
             } else {
                 Err(Trap::NoResult)
             };

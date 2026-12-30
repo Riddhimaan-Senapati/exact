@@ -132,13 +132,7 @@ pub fn membership_count(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
 }
 
 fn enter<const FILTER: bool>(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    let end = s.operand as usize;
-    if end < f.next || f.active_callback().is_some_and(|c| end > c.end) {
-        return Err(Trap::BadJump {
-            pc: s.pc,
-            target: f.wire(end),
-        });
-    }
+    let end = f.jump_target(s)?;
     let value = f.pop(s.pc)?;
     let Value::List(items) = &value else {
         return Err(Trap::TypeMismatch {
