@@ -1454,3 +1454,47 @@ assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
 "#,
     );
 }
+
+#[test]
+fn a_list_watches_the_combined_request_status() {
+    let compiled = contract::compile(
+        r#"source load(n: number) -> string:
+  url "https://example.com/item/{n}"
+component App:
+  resource left = load(1) as shape string else empty()
+  resource right = load(2) as shape string else empty()
+  derive busy = pending(left) || pending(right)
+  derive label = busy ? "Loading" : "Ready"
+  derive single = pending(right)
+  view:
+    column:
+      text label
+      text (single ? "Second" : "Done")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let read = |ids: &[usize]| {
+        let codes = ids.iter().map(|&i| plan.derives[i].body).collect();
+        inputs(&plan, codes, &Scope::default()).unwrap().join(",")
+    };
+    let list = read(&[1]);
+    let both = read(&[1, 2]);
+    let definitions = crate::derive::emit_definitions(&plan);
+    crate::tests::run_js(&format!(
+        r#"{EQUALITY}{}{}{}{definitions}
+const assert = require('node:assert/strict'), resources = [{{pending:true}}, {{pending:true}}];
+let rows = 0, labels = 0;
+const update = () => [kept('rows', '', [{list}], () => ++rows),
+                      kept('labels', '', [{both}], () => ++labels)];
+assert.deepEqual(update(), [1,1]);
+resources[1].pending = false;
+assert.deepEqual(update(), [1,2]);
+resources[0].pending = false;
+assert.deepEqual(update(), [2,3]);
+"#,
+        plain_runtime(),
+        crate::derive::runtime(false, false, false),
+        include_str!("finite.js")
+    ));
+}

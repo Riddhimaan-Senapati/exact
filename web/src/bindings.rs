@@ -619,6 +619,25 @@ fn row_choice(
     ))
 }
 
+// Status flags can be read even on a hidden branch. When two requests
+// overlap, one can finish while the list still shows the same busy state.
+fn combined_status(plan: &Plan, id: u32) -> bool {
+    use Opcode::*;
+    let d = &plan.derives[id as usize];
+    if d.owner.is_some() || d.unsettled || plan.type_(d.ty).kind != TypeKind::Bool {
+        return false;
+    }
+    let mut statuses = 0;
+    for step in exact_plan::bytecode::instructions(plan.code(d.body)) {
+        match step.unwrap().op {
+            PendingResource | FailedResource | PendingMutation | FailedMutation => statuses += 1,
+            Bool | Not | Jump | JumpIfFalse | Return => {}
+            _ => return false,
+        }
+    }
+    statuses > 1
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -673,7 +692,12 @@ fn version_inputs(
                 }
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
-                if !crate::derive::validates(plan, id) {
+                let by_value = crate::derive::validates(plan, id)
+                    || kind == Version::Full
+                        && !plan.facts.development
+                        && !plan.facts.test_hooks
+                        && combined_status(plan, id);
+                if !by_value {
                     if let Some((field, selection, rest)) =
                         row_choice(plan, scope, &plan.derives[id as usize], kind)
                     {
