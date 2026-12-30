@@ -447,7 +447,7 @@ pub(crate) fn value(
 
 pub(crate) struct ValueBinding {
     js: String,
-    cache: Option<(BindingsId, crate::derive::BindingInputs)>,
+    cache: Option<(BindingsId, crate::binding_elide::ValueKey)>,
 }
 
 impl ValueBinding {
@@ -460,21 +460,22 @@ impl ValueBinding {
             return self.js;
         };
         let id = format!("\"binding:{}\"", runtime_id(plan, id));
-        // The inputs already include any forwarded values. Only a miss can
-        // need the enclosing rows, and only if the callback refers to them.
-        if inputs.separate_frame {
-            let deps = inputs.values.join(",");
-            let (params, frame) = if self.js.contains("items") {
-                ("items,k", ",items")
-            } else {
-                ("_,k", "")
-            };
-            let compute = census
-                .view_functions
-                .declare(params, &format!("return {}", self.js));
-            return format!("kept({id},k,[{deps}],{compute}{frame})");
-        }
-        keep(plan, scope, &id, inputs.values, &self.js, census)
+        let deps = match inputs {
+            crate::binding_elide::ValueKey::Row(deps) => {
+                return keep_with_inputs(plan, scope, &id, &deps, &self.js, census);
+            }
+            crate::binding_elide::ValueKey::SeparateFrame(deps) => deps,
+        };
+        // Only a miss can need the enclosing rows.
+        let (params, frame) = if self.js.contains("items") {
+            ("items,k", ",items")
+        } else {
+            ("_,k", "")
+        };
+        let compute = census
+            .view_functions
+            .declare(params, &format!("return {}", self.js));
+        format!("kept({id},k,[{deps}],{compute}{frame})")
     }
 }
 
@@ -501,13 +502,10 @@ fn prepare_value(
     if !plan.facts.binding_graph.get() {
         return Ok(ValueBinding::plain(value));
     }
-    if crate::binding_elide::elide_value_binding(plan, code, scope, census.development)? {
-        return Ok(ValueBinding::plain(value));
-    }
-    let inputs = crate::derive::binding_inputs(plan, code, scope)?;
+    let key = crate::binding_elide::value_key(plan, code, scope, census.development)?;
     Ok(ValueBinding {
         js: value,
-        cache: Some((id, inputs)),
+        cache: key.map(|key| (id, key)),
     })
 }
 

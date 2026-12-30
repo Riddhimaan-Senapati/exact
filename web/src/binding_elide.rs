@@ -17,31 +17,54 @@ pub(crate) enum RowPlan {
     Local(String, Vec<usize>),
 }
 
-/// True when a dynamic scalar value binding in `bindings::wrap` should omit `kept()` wrapping.
-pub(crate) fn elide_value_binding(
+/// Styles can share a key only when they use the same callback convention.
+#[derive(PartialEq)]
+pub(crate) enum ValueKey {
+    Row(String),
+    SeparateFrame(String),
+}
+
+/// Compare the script we will emit when the row and the binding use the
+/// same projection. Other rows compare versions instead of projected values.
+pub(crate) fn value_key(
     plan: &Plan,
     code: Code,
     scope: &Scope,
     development: bool,
-) -> Result<bool, String> {
-    if development {
-        return Ok(false);
-    }
-    if let Some(enclosing) = scope.enclosing_kept.as_deref() {
-        // A row can compare the entire viewport while this binding reads only its width.
-        let norm = if crate::resource::sources::platforms(plan) {
-            crate::derive::inputs(plan, code, scope)?
-        } else {
-            crate::bindings::inputs(plan, vec![code], scope)?
-        };
-        let key = crate::shapes::inputs(plan, scope, norm);
-        if key == enclosing {
-            return Ok(true);
+) -> Result<Option<ValueKey>, String> {
+    let mut enclosing = scope.enclosing_kept.as_deref().filter(|_| !development);
+    if let Some(row) = enclosing {
+        if !crate::resource::sources::platforms(plan) {
+            let deps = crate::bindings::inputs(plan, vec![code], scope)?;
+            if crate::shapes::inputs(plan, scope, deps) == row {
+                return Ok(None);
+            }
+            enclosing = None;
         }
     }
-    let cached =
-        scope.flat && plan.facts.derive_cache.get() && !scope.alternatives && scope.visit.is_none();
-    Ok(scalar_leaf(plan, code, cached).is_some())
+    let scalar = || {
+        let cached = scope.flat
+            && plan.facts.derive_cache.get()
+            && !scope.alternatives
+            && scope.visit.is_none();
+        !development && scalar_leaf(plan, code, cached).is_some()
+    };
+    // The row comparison can report a missing input. Do it before eliding a leaf.
+    if enclosing.is_none() && scalar() {
+        return Ok(None);
+    }
+    let inputs = crate::derive::binding_inputs(plan, code, scope)?;
+    let frame = inputs
+        .separate_frame
+        .then(|| ValueKey::SeparateFrame(inputs.values.join(",")));
+    if frame.is_some() && enclosing.is_none() {
+        return Ok(frame);
+    }
+    let deps = crate::shapes::inputs(plan, scope, inputs.values);
+    if enclosing.is_some_and(|row| row == deps || scalar()) {
+        return Ok(None);
+    }
+    Ok(Some(frame.unwrap_or(ValueKey::Row(deps))))
 }
 
 /// Statically prove that `code` executes in bounded O(1) time with zero derive/resource calls

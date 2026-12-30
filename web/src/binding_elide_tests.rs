@@ -52,10 +52,10 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
     let compiled = contract::compile(&src).unwrap();
     let mut plan = Plan::new(&compiled);
     let mut scalar_elided = 0usize;
-    let mut resource_refused = 0usize;
+    let mut viewport = None;
     let mut derive_refused = 0usize;
     let mut list_eq_refused = 0usize;
-    for b in plan.bindings.iter() {
+    for (id, b) in plan.bindings.iter().enumerate() {
         if b.kind != exact_plan::BindingKind::Prop
             || b.id != exact_kernel_style::PropId::Text as u16
         {
@@ -64,10 +64,14 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
         let ops = crate::active::walk(&plan, vec![b.expr]);
         let has_derive = ops.iter().any(|op| op.op == Opcode::LoadDerive);
         let has_eq = ops.iter().any(|op| op.op == Opcode::Eq);
-        let is_o1 = elide_value_binding(&plan, b.expr, &Scope::default(), false).unwrap();
+        let is_o1 = value_key(&plan, b.expr, &Scope::default(), false)
+            .unwrap()
+            .is_none();
         if ops.iter().any(|op| op.op == Opcode::LoadResource) {
             assert!(!is_o1, "the viewport still has its own cache entry");
-            resource_refused += 1;
+            assert!(viewport
+                .replace((exact_plan::BindingsId(id as u32), b.expr))
+                .is_none());
         } else if has_derive {
             assert!(
                 !is_o1,
@@ -103,7 +107,7 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
         scalar_elided >= 4,
         "expected >= 4 O(1) scalar leaves elided, got {scalar_elided}"
     );
-    assert_eq!(resource_refused, 1);
+    let (id, width) = viewport.unwrap();
     assert_eq!(derive_refused, 1, "expected LoadDerive leaf refused");
     assert_eq!(list_eq_refused, 1, "expected list-equality leaf refused");
 
@@ -120,6 +124,21 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
     // A row with the inputs of the row around it takes no entry of its own.
     let (row, inner) = enter_row(&plan, 0, false, &column, false).unwrap();
     assert!(row.is_none() && inner.is_none());
+
+    // This row watches more than the viewport. The binding still needs its own key.
+    let decodes = &plan.facts.publication_work.input_body_decodes;
+    let before = decodes.get();
+    let js = crate::bindings::value(
+        &plan,
+        width,
+        &column,
+        id,
+        "width".into(),
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(js.starts_with("kept("));
+    assert_eq!(decodes.get() - before, 1);
 
     // Both releases retain the derive. In the smaller page no enclosing entry
     // covers the viewport or list comparison, so those two also keep their own entries.
@@ -230,7 +249,11 @@ component App:
         plan.bindings
             .iter()
             .filter(|b| !exact_plan::bytecode::is_literal(&plan, plan.code(b.expr)))
-            .map(|b| elide_value_binding(&plan, b.expr, scope, development).unwrap())
+            .map(|b| {
+                value_key(&plan, b.expr, scope, development)
+                    .unwrap()
+                    .is_none()
+            })
             .collect::<Vec<_>>()
     };
     assert_eq!(elides(&scope, false), [false; 5]);
