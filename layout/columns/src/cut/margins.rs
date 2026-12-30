@@ -30,7 +30,7 @@ pub(super) fn collapsed_end_margin(
     let decoration = frag.border.bottom + frag.padding.bottom;
     if frag.size.height != frag.border.top + frag.padding.top + decoration
         || !style.size[1].is_auto()
-        || !style.max_size[1].is_auto()
+        || automatic_max(ctx, frag)? == Some(frag.size.height)
     {
         return Ok(None);
     }

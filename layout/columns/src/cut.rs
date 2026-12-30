@@ -1012,6 +1012,9 @@ struct Pieces<'a, 'b> {
     end: U,
     stop: Option<U>,
     stop_at: Option<Break>,
+    /// Negative end margin held inside the forced sibling break.
+    /// Enclosing pieces use the same shortened column extent.
+    forced_margin: U,
     after: Option<Break>,
     open: &'a [OpenBox],
     next: Vec<OpenBox>,
@@ -1218,6 +1221,7 @@ pub fn column_in(
         end,
         stop,
         stop_at: chosen.map(|c| c.at),
+        forced_margin: Z,
         tail_only: chosen.is_some_and(|c| c.at.leaves_tail()),
         stop_forced: chosen.is_some_and(|c| c.forced),
         stop_perfect: chosen.is_some_and(|c| c.appeal == PERFECT),

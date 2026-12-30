@@ -511,6 +511,103 @@ mod ends;
 mod insets;
 
 #[test]
+fn an_end_edge_limits_the_margin_before_a_forced_sibling_break() {
+    for (padding, margin, height, limit, first, last) in [
+        (2., -30., 5., 30., 2, 3),
+        (20., -2., 16., 13., 15, 18),
+        (2., -16., 30., 30., 14, 3),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        let outer = tree.insert(Some(root), block(None));
+        let mut inner = block(None);
+        inner.padding[2] = LengthValue::Px(padding);
+        inner.max_size[1] = LengthValue::Px(limit);
+        let inner = tree.insert(Some(outer), inner);
+        let mut whole = contained(height);
+        whole.margin[2] = LengthValue::Px(margin);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let sibling = tree.insert(Some(inner), block(Some(1.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        for node in [outer, inner] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [(0, 0, 0, w, first * 64), (1, w, 0, w, last * 64)]
+            );
+        }
+        assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 64)]);
+    }
+}
+
+#[test]
+fn an_end_edge_keeps_the_negative_margin_before_a_forced_sibling_break() {
+    for (height, edge, next, first) in [(25., 0, 17, 25), (25., 4, 17, 20), (15., 4, 1, 11)] {
+        for nested in [false, true] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, container(4, Some(height), ColumnFill::Auto));
+            let mut parent = block(None);
+            parent.padding[2] = LengthValue::Px(edge as f32);
+            let parent = tree.insert(Some(root), parent);
+            let owner = if nested {
+                tree.insert(Some(parent), block(None))
+            } else {
+                parent
+            };
+            let mut whole = contained(16.);
+            whole.margin[2] = LengthValue::Px(-5.);
+            whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+            let whole = tree.insert(Some(owner), whole);
+            let sibling = tree.insert(Some(parent), block(Some(next as f32)));
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let id = run(&mut job, root).0.unwrap();
+            let w = 150 * 64;
+            assert_eq!(
+                geometry(&job, id, parent),
+                [(0, 0, 0, w, first * 64), (1, w, 0, w, (next + edge) * 64)]
+            );
+            assert_eq!(geometry(&job, id, whole), [(0, 0, 0, w, 16 * 64)]);
+            assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, next * 64)]);
+        }
+    }
+}
+
+#[test]
+fn an_end_edge_shortens_enclosing_pieces_after_a_forced_sibling_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(15.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(35.));
+    let outer = tree.insert(Some(root), relative_block(None, 0.));
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(4.);
+    inner.margin[2] = LengthValue::Px(-3.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), block(Some(10.)));
+    let mut whole = contained(16.);
+    whole.margin[2] = LengthValue::Px(-5.);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let whole = tree.insert(Some(inner), whole);
+    let sibling = tree.insert(Some(inner), block(Some(1.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    for node in [outer, inner] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [
+                (0, w, 0, w, 15 * 64),
+                (1, 2 * w, 0, w, 11 * 64),
+                (2, 3 * w, 0, w, 5 * 64)
+            ]
+        );
+    }
+    assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 16 * 64)]);
+    assert_eq!(geometry(&job, id, sibling), [(0, 3 * w, 0, w, 64)]);
+}
+
+#[test]
 fn an_oversized_child_can_use_the_space_before_a_sibling_after_a_soft_cut() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(2, Some(15.), ColumnFill::Auto));

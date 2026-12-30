@@ -160,6 +160,62 @@ impl Pieces<'_, '_> {
         Ok(children)
     }
 
+    /// A negative margin can leave an automatic block with no content
+    /// height. Only the in-flow children set the end of its last piece.
+    fn last_piece_end(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        piece: std::ops::Range<U>,
+        shifted: bool,
+    ) -> Result<U, LayoutRefusal> {
+        let ctx = self.ctx;
+        let decoration = frag.border.bottom + frag.padding.bottom;
+        if let Some(c) = children.iter().rfind(|c| edges::in_flow(ctx, c.fragment)) {
+            let child = ctx.arena.borrow(c.fragment);
+            let end = c.offset.y + child.size.height;
+            // A cut before a sibling can discard a margin counted
+            // toward the unbroken maximum. Fit the sibling and padding
+            // to the remaining limit using their placed offsets.
+            let capped = piece.start + end + decoration > piece.end
+                && self.after.is_some_and(|at| {
+                    !at.forced
+                        && at.ordinal == u32::MAX
+                        && at.owner != frag.node
+                        && !at.in_last_child(ctx, frag.node)
+                })
+                && automatic_max(ctx, frag)? == Some(frag.size.height);
+            // A forced break can start above the block or leave the
+            // child exactly at its maximum. Only the placed extent
+            // remains, including any margin between deferred edges.
+            let lifted = self.after.is_some_and(|at| {
+                at.forced
+                    && !at.leaves_tail()
+                    && at.owner != frag.node
+                    && (piece.start < piece.end - frag.size.height
+                        || self.open.iter().any(|b| {
+                            b.node == child.node && b.remaining_max == Some(child.size.height)
+                        }))
+                    && at.in_last_child(ctx, frag.node)
+            });
+            let margin = if (shifted || self.exhausted(&child) || capped || lifted)
+                && ctx.tree.style(frag.node).size[1].is_auto()
+            {
+                Some(if decoration > Z && self.deferred(child.node) {
+                    margins::with_end_strut(margins::end_margin(ctx, frag, child.node)?, &child)
+                } else {
+                    Z
+                })
+            } else {
+                margins::collapsed_end_margin(ctx, frag, c.fragment)?
+            };
+            if let Some(margin) = margin {
+                return Ok(piece.start + (end + margin).max(Z) + decoration);
+            }
+        }
+        Ok(piece.end.max(piece.start + decoration))
+    }
+
     fn piece_end(
         &self,
         frag: &Fragment,
@@ -260,6 +316,16 @@ impl Pieces<'_, '_> {
             .chain(lines.iter().map(|line| line.origin.y + line.height))
             .max()
             .map_or(piece.start, |end| piece.start + end);
+        if self.forced_margin < Z && self.ctx.tree.style(frag.node).size[1].is_auto() {
+            // The break owner holds the margin after its child. The
+            // enclosing pieces already include the shortened child.
+            let floor = if self.stop_at.is_some_and(|at| at.owner == frag.node) {
+                held + self.forced_margin
+            } else {
+                held
+            };
+            return Ok((end + self.forced_margin).max(floor).max(piece.start));
+        }
         Ok(end.max(held))
     }
 
@@ -736,6 +802,33 @@ impl Pieces<'_, '_> {
         Some((end + extra).max(piece.start))
     }
 
+    /// End decoration stops the last child's negative margin from
+    /// collapsing through the break. The piece keeps at least the
+    /// decoration that fits, even if the child overflows the column.
+    fn margin_before_break(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        room: U,
+    ) -> Result<U, LayoutRefusal> {
+        let edge = frag.padding.bottom + frag.border.bottom;
+        if edge == Z {
+            return Ok(Z);
+        }
+        let Some(c) = children
+            .iter()
+            .rfind(|c| edges::in_flow(self.ctx, c.fragment))
+        else {
+            return Ok(Z);
+        };
+        let child = self.ctx.arena.borrow(c.fragment);
+        let own = margins::end_margin(self.ctx, frag, child.node)?;
+        let extent = room.max(c.offset.y + child.size.height);
+        Ok(margins::with_end_strut(own, &child)
+            .min(Z)
+            .max(edge.min(room) - extent))
+    }
+
     fn finish_piece(
         &mut self,
         frag: Fragment,
@@ -772,6 +865,19 @@ impl Pieces<'_, '_> {
             unbroken_end
         };
         let maximum = self.remaining_max(&frag, open)?;
+        let room = self.end - piece_top;
+        if self.purpose != CutPurpose::Measure
+            && continues
+            && !leaves_tail
+            && self
+                .stop_at
+                .is_some_and(|at| at.owner == frag.node && at.forced)
+            && style.display == Display::Block
+            && style.size[1].is_auto()
+            && maximum.is_none_or(|m| m > room)
+        {
+            self.forced_margin = self.margin_before_break(&frag, &children, room)?;
+        }
         let capped_end = if continues
             && style.size[1].is_auto()
             && maximum.is_none()
