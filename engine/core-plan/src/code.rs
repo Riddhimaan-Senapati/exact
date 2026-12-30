@@ -794,6 +794,36 @@ mod domain {
         Some(expr)
     }
 
+    // The last arm of a choice must end in a literal or a derive, possibly
+    // followed by local cleanup. An operand can look like DropLocal, so check
+    // for a possible result before peeling each byte. Only branch proves it.
+    fn possible_result(code: &[u8]) -> bool {
+        let Some((_, mut body)) = code.split_last() else {
+            return false;
+        };
+        while let Some((&last, rest)) = body.split_last() {
+            if last == Opcode::None as u8
+                || last == Opcode::Neg as u8
+                || matches!(body, [.., op, _, _, _, _] if *op == Opcode::Str as u8 || *op == Opcode::LoadDerive as u8)
+                || matches!(body, [.., op, _, _, _, _, _, _, _, _] if *op == Opcode::Number as u8)
+            {
+                return true;
+            }
+            if last != Opcode::DropLocal as u8 {
+                break;
+            }
+            body = rest;
+        }
+        false
+    }
+
+    #[test]
+    fn cleanup_bytes_can_also_end_a_number() {
+        let mut expr = exact_plan::asm::Asm::new();
+        expr.number(f64::from_bits((Opcode::DropLocal as u64) << 56 | 1));
+        assert!(possible_result(&expr.finish()));
+    }
+
     pub(crate) fn values<const SELECT: u32>(
         p: &Plan,
         b: &BindingsRow,
@@ -803,9 +833,13 @@ mod domain {
         mut add: impl FnMut(Value) -> Option<()>,
     ) -> Option<()> {
         let expr = value_expr(p, b)?;
-        let slot = nested_slot.or_else(|| direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId));
+        let code = p.code_at(expr);
+        let slot = nested_slot.or_else(|| direct(&code, Opcode::LoadSlot).map(SlotsId));
         let Some(slot) = slot else {
-            let (steps, ret) = decode(&p.code_at(expr))?;
+            if !b.is_style(StyleId::PositionType) && !possible_result(&code) {
+                return None;
+            }
+            let (steps, ret) = decode(&code)?;
             if const { SELECT & crate::OPTIONAL_DISPLAY != 0 } && expr == b.expr && display(b) {
                 if let Some(pair) = optional_display(p, b, &steps, ret) {
                     return pair.into_iter().try_for_each(add);
