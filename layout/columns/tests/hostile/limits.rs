@@ -151,6 +151,53 @@ fn the_last_piece_under_a_maximum_sets_the_following_siblings_origin() {
 }
 
 #[test]
+fn a_second_break_after_deferred_padding_can_discard_the_margin() {
+    for (padding, forced, limit, column, y) in [
+        (19, false, LengthValue::Px(24.), 3, 0),
+        (18, false, LengthValue::Auto, 2, 15),
+        (19, false, LengthValue::Auto, 3, 0),
+        (19, true, LengthValue::Auto, 3, -3),
+        (21, false, LengthValue::Auto, 3, 0),
+        (21, true, LengthValue::Auto, 3, -3),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(35.));
+        let outer = tree.insert(Some(root), relative_block(None, padding as f32));
+        let mut inner = block(None);
+        inner.max_size[1] = limit;
+        let inner = tree.insert(Some(outer), inner);
+        let mut child = contained(30.);
+        child.margin[2] = LengthValue::Px(-1.);
+        child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), child);
+        let position = tree.insert(Some(inner), at_static_position(5., 0.));
+        let mut sibling = contained(5.);
+        sibling.margin[0] = LengthValue::Px(-3.);
+        if forced {
+            sibling.column_style_mut().breaks[0] = ColumnBreak::Force;
+        }
+        let sibling = tree.insert(Some(root), sibling);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        let first = if limit.is_auto() { 29 } else { 24 };
+        assert_eq!(
+            geometry(&job, id, outer),
+            [(0, w, 0, w, first * 64), (1, 2 * w, 0, w, padding * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, position),
+            [(0, 2 * w, 0, 20 * 64, 5 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, column * w, y * 64, w, 5 * 64)]
+        );
+    }
+}
+
+#[test]
 fn only_the_following_margin_survives_a_shared_static_break() {
     for (margin, before) in [(-1., 29), (-5., 25)] {
         let mut tree = SimpleTree::default();

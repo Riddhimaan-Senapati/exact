@@ -33,6 +33,24 @@ pub(super) fn lifted_end(
 }
 
 impl Cutter<'_, '_> {
+    /// A soft break after deferred padding discards the next child's
+    /// margin. The padding still has to fit in the preceding column.
+    pub(super) fn sibling_origin(&self, previous: FragmentId, top: U, fit: U, forced: bool) -> U {
+        if forced || top >= fit {
+            return top;
+        }
+        let node = self.ctx.arena.borrow(previous).node;
+        if self
+            .open
+            .iter()
+            .any(|b| b.node == node && b.end == BlockEnd::Deferred)
+        {
+            top
+        } else {
+            fit
+        }
+    }
+
     /// An oversized child ends the scan before the next sibling. Its
     /// margin can collapse with the sibling's start margin in unbroken
     /// flow. Only the latter survives the forced break (CSS Break 3 §5.2).

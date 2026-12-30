@@ -1356,6 +1356,11 @@ impl Cutter<'_, '_> {
             ordinal: next.index as u32,
             forced: false,
         };
+        // Overlapping edges can expose the preceding child's forced
+        // break again after this sibling has already moved.
+        if self.after == Some(at) && next.top == self.start {
+            return Ok(Z);
+        }
         // The overflowing child and the next sibling need separate
         // breaks. Using the child's end as a shared origin would lift
         // the sibling above the next column.
@@ -1474,7 +1479,7 @@ impl Cutter<'_, '_> {
             // A negative margin can lift the next box above the preceding one.
             self.push(
                 Candidate {
-                    pos: if forced { next.top } else { next.top.max(fit) },
+                    pos: self.sibling_origin(id, next.top, fit, forced),
                     fit,
                     appeal: if avoided && !forced {
                         VIOLATES_AVOID
