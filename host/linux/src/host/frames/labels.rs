@@ -14,8 +14,42 @@ pub(super) struct Labels {
     pub grid: Grid,
     /// Why a label could not be drawn.
     pub failure: Option<String>,
-    stamp: (u64, u32, u32, u32),
-    bounds: HashMap<u32, (u32, i32, Rect)>,
+    stamp: (u32, u32, u32),
+    revision: u64,
+    bounds: HashMap<u32, Bounds>,
+}
+
+struct Bounds {
+    width: u32,
+    height: i32,
+    ink: Rect,
+    saved: Option<Box<(Box<str>, Face)>>,
+}
+
+#[derive(PartialEq)]
+struct Face {
+    run: crate::shaped::Run,
+    alignment: u32,
+    wrap: bool,
+    cut: pango::EllipsizeMode,
+}
+
+fn face(view: &View<'_>, id: u32) -> Face {
+    let plain = TerminalNodeMeta::plain();
+    let meta = view.companion.node(id).unwrap_or(&plain);
+    let run = from_meta(meta, u32::MAX, None, language(view.snapshot, id));
+    Face {
+        run,
+        alignment: alignment(view, id),
+        wrap: crate::shaped::wraps(meta),
+        cut: ellipsize(meta, run.face.clamp),
+    }
+}
+
+fn alignment(view: &View<'_>, id: u32) -> u32 {
+    view.snapshot
+        .row::<TextStyle>(id)
+        .map_or(0, |(row, _)| row.alignment)
 }
 
 /// The one text among a button's children, which has the button's font.
@@ -36,6 +70,7 @@ impl Labels {
             grid,
             failure: None,
             stamp: Default::default(),
+            revision: 0,
             bounds: HashMap::new(),
         })
     }
@@ -120,8 +155,7 @@ impl Labels {
             );
             self.grid.rect(around).intersect(visible)
         };
-        // A scroll can move a label without changing its scene. Keep only the
-        // relative ink bounds of a plain text row, never the text or its pixels.
+        // Only plain labels are completely described by one text row and its face.
         let plain = !label.button
             && label.runs.is_empty()
             && label.id == label.face
@@ -133,7 +167,6 @@ impl Labels {
             let scene = &view.snapshot.header;
             let context = &self.measure.context;
             let stamp = (
-                scene.revision,
                 scene.generation,
                 context.serial(),
                 context.font_map().map_or(0, |map| map.serial()),
@@ -142,8 +175,19 @@ impl Labels {
                 self.stamp = stamp;
                 self.bounds.clear();
             }
-            if let Some(&(width, height, ink)) = self.bounds.get(&label.id) {
-                if width == label.width && height == label.rect.h && area(ink).is_empty() {
+            if self.revision != scene.revision {
+                self.revision = scene.revision;
+                self.bounds.retain(|&id, bounds| {
+                    let Some((text, old)) = bounds.saved.as_deref() else {
+                        return false;
+                    };
+                    view.snapshot
+                        .row::<Text>(id)
+                        .is_some_and(|(_, now)| now == text.as_ref() && face(view, id) == *old)
+                });
+            }
+            if let Some(b) = self.bounds.get(&label.id) {
+                if b.width == label.width && b.height == label.rect.h && area(b.ink).is_empty() {
                     return Ok(());
                 }
             }
@@ -163,8 +207,17 @@ impl Labels {
         let area = area(ink);
         if area.is_empty() {
             if plain {
-                self.bounds
-                    .insert(label.id, (label.width, label.rect.h, ink));
+                let saved = (label.text.len() <= 128 && self.bounds.len() < 4096)
+                    .then(|| Box::new((label.text.into(), face(view, label.id))));
+                self.bounds.insert(
+                    label.id,
+                    Bounds {
+                        width: label.width,
+                        height: label.rect.h,
+                        ink,
+                        saved,
+                    },
+                );
             }
             return Ok(());
         }
@@ -192,8 +245,7 @@ fn fit_text(layout: &pango::Layout, view: &View<'_>, id: u32, width: f32) -> (f3
     let plain = TerminalNodeMeta::plain();
     let paragraph = view.companion.node(id).unwrap_or(&plain);
     let face = paragraph.paragraph.unwrap_or_default();
-    let style = view.snapshot.row::<TextStyle>(id);
-    let alignment = style.map_or(0, |(row, _)| row.alignment);
+    let alignment = alignment(view, id);
     let cut = ellipsize(paragraph, face.clamp);
     let align = fit(layout, paragraph, (&face, cut), alignment, width);
     (align, face)
