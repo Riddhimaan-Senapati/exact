@@ -11,6 +11,31 @@ use core::cell::{Cell, Ref, RefCell};
 
 pub type LocalWrites<V> = BTreeMap<String, BTreeMap<u32, V>>;
 
+/// Inclusive bounds on property IDs in a lexical scope.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropertyRange(u32, u32);
+
+impl PropertyRange {
+    pub const EMPTY: Self = Self(u32::MAX, 0);
+    pub const ALL: Self = Self(0, u32::MAX);
+
+    pub fn including(self, start: u32, count: usize) -> Self {
+        let Some(last) = count.checked_sub(1) else {
+            return self;
+        };
+        let end = start.saturating_add(u32::try_from(last).unwrap_or(u32::MAX));
+        self.union(Self(start, end))
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self(self.0.min(other.0), self.1.max(other.1))
+    }
+
+    pub fn contains(self, id: u32) -> bool {
+        self.0 <= id && id <= self.1
+    }
+}
+
 pub struct Context<V>(Option<Rc<Frame<V>>>);
 impl<V> Clone for Context<V> {
     fn clone(&self) -> Self {
@@ -79,8 +104,7 @@ struct Frame<V> {
     /// Optional mounted `component_uses` id and captured value-prop arguments for framed
     /// component action/handler dispatch (`LLP 1243.002` D1/D2).
     component_use: Option<(u32, u32, Rc<[V]>)>,
-    /// Exclusive upper bound for captured properties in this frame and its callers.
-    prop_end: u64,
+    props: PropertyRange,
 }
 impl<V> Default for Frame<V> {
     fn default() -> Self {
@@ -94,7 +118,7 @@ impl<V> Default for Frame<V> {
             index: None,
             locals: None,
             component_use: None,
-            prop_end: 0,
+            props: PropertyRange::EMPTY,
         }
     }
 }
@@ -207,9 +231,15 @@ impl<V> Context<V> {
             }
         })
     }
+    pub fn property_range(&self) -> PropertyRange {
+        self.0
+            .as_ref()
+            .map_or(PropertyRange::EMPTY, |frame| frame.props)
+    }
+
     /// Look up the nearest captured value prop (LLP 1243.002 D2).
     pub fn component_prop(&self, derive: u32) -> Option<&V> {
-        if u64::from(derive) >= self.0.as_ref()?.prop_end {
+        if !self.property_range().contains(derive) {
             return None;
         }
         self.component_frames()
@@ -350,10 +380,9 @@ impl<V: Clone> Instances<V> {
     }
 
     fn push_frame(&mut self, mut frame: Frame<V>) -> Context<V> {
-        frame.prop_end = frame.outer.0.as_ref().map_or(0, |f| f.prop_end);
+        frame.props = frame.outer.property_range();
         if let Some((_, start, args)) = &frame.component_use {
-            let end = u64::from(*start).saturating_add(args.len() as u64);
-            frame.prop_end = frame.prop_end.max(end);
+            frame.props = frame.props.including(*start, args.len());
         }
         let key = frame.address.clone();
         let frame = Rc::new(frame);

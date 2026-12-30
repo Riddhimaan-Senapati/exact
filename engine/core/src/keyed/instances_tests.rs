@@ -24,10 +24,15 @@ fn a_row_reads_the_nearest_property_and_still_sees_higher_outer_slots() {
     assert_eq!(row.component_prop(20), Some(&4));
     assert_eq!(row.component_prop(21), Some(&2));
     assert_eq!(row.component_prop(22), None);
-    // The bound answers before any frame is read.
+    assert_eq!(row.property_range(), PropertyRange(19, 21));
+    assert_eq!(PropertyRange::EMPTY.including(42, 0), PropertyRange::EMPTY);
+    assert!(PropertyRange::EMPTY
+        .including(u32::MAX, 1)
+        .contains(u32::MAX));
+    // An empty range answers before any frame is read.
     let closed = Context(Some(Rc::new(Frame {
         component_use: Some((0, 20, Rc::from([1u32]))),
-        prop_end: 20,
+        props: PropertyRange::EMPTY,
         ..Frame::default()
     })));
     assert_eq!(closed.component_prop(20), None);

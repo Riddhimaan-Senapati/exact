@@ -425,6 +425,12 @@ pub trait Scope {
     ) -> Result<Option<Value>, Trap> {
         Ok(None)
     }
+    /// Outside this range `component_prop` returns `Ok(None)` without side
+    /// effects for the lifetime of a nested scope.
+    fn property_range(&self) -> exact_core::keyed::instances::PropertyRange {
+        exact_core::keyed::instances::PropertyRange::ALL
+    }
+
     /// Whether [`Scope::component_prop`] can answer derives in a plan without components.
     fn indexes_derives(&self) -> bool {
         false

@@ -7,6 +7,10 @@ struct ListScope {
     list: Value,
 }
 impl Scope for ListScope {
+    fn property_range(&self) -> PropertyRange {
+        PropertyRange::EMPTY
+    }
+
     fn slot(&mut self, _: SlotsId, _: usize) -> Result<Value, Trap> {
         Ok(self.list.clone())
     }
@@ -16,6 +20,83 @@ impl Scope for ListScope {
     fn cut(&self, _: Option<u32>) -> Option<u16> {
         None
     }
+}
+
+#[test]
+fn nested_properties_track_only_matching_ids() {
+    let mut scope = ListScope { list: Value::Unit };
+    let plan = Plan::default();
+    let context = exact_core::keyed::instances::Instances::default()
+        .enter_component(
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            "row",
+            0,
+            0,
+            63,
+            Rc::from([Value::Bool(true), Value::Bool(false)]),
+            || Ok::<_, ()>(BTreeMap::new()),
+        )
+        .unwrap();
+    let mut outer = Item::inputs(&context, &mut scope, None);
+    let read = core::cell::Cell::new(None);
+    let record = |event| {
+        if let template::WindowRead::Prop(id) = event {
+            read.set(Some(id));
+        }
+    };
+    let mut tracked = Item::inputs(&Default::default(), &mut outer, Some(&record));
+    let mut inner = Item::branch(&mut tracked, Some(0), None);
+    assert!(!inner.property_range().contains(62));
+    for id in [0, 62, 127, u32::MAX] {
+        assert_eq!(inner.component_prop(&plan, id, 0, 0).unwrap(), None);
+    }
+    assert_eq!(read.get(), None);
+    for (id, expected) in [(63, true), (64, false)] {
+        assert_eq!(
+            inner.component_prop(&plan, id, 0, 0).unwrap(),
+            Some(Value::Bool(expected))
+        );
+        assert_eq!(read.get(), Some(id));
+    }
+}
+
+#[test]
+fn a_nested_item_still_evaluates_lazy_props_at_the_depth_limit() {
+    let mut scope = ListScope { list: Value::Unit };
+    let mut call = ComponentFrame {
+        carrier_region: 0,
+        props_start: u32::MAX,
+        props: Props::Lazy {
+            args: Rc::from([template::ExecBody::Steps(Rc::from([]))]),
+            cache: Vec::new(),
+        },
+        context: Default::default(),
+        initializing: BTreeMap::new(),
+        outer: &mut scope,
+        track_owned: true,
+        forward_siblings: false,
+        #[cfg(exact_shared_derives)]
+        shared: Default::default(),
+    };
+    let context = Default::default();
+    let mut caller = template::CallerScope {
+        context: &context,
+        base: &mut call,
+        track_owned: false,
+    };
+    let mut inner = Item::branch(&mut caller, None, None);
+    assert!(!inner.property_range().contains(0));
+    assert!(matches!(
+        inner.component_prop(
+            &Plan::default(),
+            u32::MAX,
+            17,
+            exact_core_eval::MAX_CALL_DEPTH
+        ),
+        Err(Trap::CallDepth { pc: 17 })
+    ));
 }
 
 fn keyed_region_plan(field: Option<u16>) -> (Plan, u32) {

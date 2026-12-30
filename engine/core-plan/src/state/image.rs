@@ -40,6 +40,9 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
     fn reads(&mut self) -> Option<&mut BTreeSet<usize>> {
         Some(&mut self.reads)
     }
+    fn property_range(&self) -> exact_core::keyed::instances::PropertyRange {
+        self.context.property_range()
+    }
     fn component_prop(
         &mut self,
         _plan: &Plan,

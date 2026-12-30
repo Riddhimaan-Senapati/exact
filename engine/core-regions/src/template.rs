@@ -4,7 +4,7 @@ use alloc::rc::Rc;
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 use exact_core::keyed::{
-    instances::{Context, Instances, LocalWrites},
+    instances::{Context, Instances, LocalWrites, PropertyRange},
     schedule::{Group, Place, Site, Topology},
     tree::{Declarations, Node, Paged, Sparse, REFRESHES},
 };
@@ -243,6 +243,12 @@ pub(crate) struct CallerScope<'a> {
 }
 
 impl Scope for CallerScope<'_> {
+    fn property_range(&self) -> PropertyRange {
+        self.context
+            .property_range()
+            .union(self.base.property_range())
+    }
+
     fn component_prop(
         &mut self,
         plan: &Plan,
