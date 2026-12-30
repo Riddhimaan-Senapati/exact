@@ -1103,3 +1103,44 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_row_reads_each_forecast_once_for_its_input_fields() {
+    let compiled = contract::compile(
+        r#"type Band = { low: number, mid: number, high: number }
+type Forecast = { next: Band }
+component App:
+  state low = 1
+  state high = 6
+  derive east = Forecast(next=Band(low=low, mid=2, high=3))
+  derive west = Forecast(next=Band(low=4, mid=5, high=high))
+  state rows = [7]
+  view:
+    column:
+      for row in rows key=row:
+        let total = row + east.next.low + east.next.mid + east.next.high + west.next.low + west.next.mid + west.next.high
+        text `${total}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    define(&plan, 2).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0=1, s1=6, reads=[];
+const east=d0, west=d1;
+d0=k=>{{reads.push(0);return east(k)}};
+d1=k=>{{reads.push(1);return west(k)}};
+if(d2('a',[7])!==28) throw Error('initial');
+reads=[];
+if(d2('a',[7])!==28||reads.join()!=='0,1') throw Error('hit '+reads);
+s0=8;
+if(d2('a',[7])!==35) throw Error('east');
+s1=9;
+if(d2('a',[7])!==38||d2('b',[8])!==39) throw Error('west');"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}

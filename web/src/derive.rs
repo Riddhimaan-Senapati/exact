@@ -639,6 +639,45 @@ fn row_field(plan: &Plan, body: Code) -> bool {
     direct && ops.next().is_none() && !effects(plan, body).instance
 }
 
+// A sorted input list can project several fields through the same root call.
+// Keep its first read in place, including on cache hits. The rest of the run
+// sees the same record, with no intervening call or change of scope.
+fn read_record_once(plan: &Plan, inputs: &mut [String], definition: &mut String) {
+    // Only call() emits dN('') and only projected() appends a field.
+    fn source(input: &str) -> Option<usize> {
+        input
+            .strip_prefix('d')?
+            .split_once("('')?.[")?
+            .0
+            .parse()
+            .ok()
+    }
+    let mut declared = false;
+    for fields in inputs.chunk_by_mut(|a, b| source(a) == source(b)) {
+        if fields.len() < 3 {
+            continue;
+        }
+        let Some(id) = source(&fields[0]) else {
+            continue;
+        };
+        let root = &plan.derives[id];
+        if root.owner.is_some() || root.unsettled || plan.type_(root.ty).kind != TypeKind::Record {
+            continue;
+        }
+        if !declared {
+            definition.push_str("let $r;");
+            declared = true;
+        }
+        let call = format!("d{id}('')");
+        let end = call.len();
+        let first = format!("($r={call})");
+        fields[0].replace_range(..end, &first);
+        for field in &mut fields[1..] {
+            field.replace_range(..end, "$r");
+        }
+    }
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -723,7 +762,15 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let mut deps = inputs(plan, d.body, &declared)?;
+                if joined
+                    && !plan.facts.development
+                    && !plan.facts.test_hooks
+                    && !crate::expr::Helper::ListSteps.needed(plan)
+                {
+                    read_record_once(plan, &mut deps, &mut definition);
+                }
+                crate::shapes::inputs(plan, &declared, deps)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };
