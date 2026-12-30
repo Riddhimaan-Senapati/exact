@@ -380,6 +380,22 @@ fn set(
     };
     use exact_kernel_style::{style::relative::Unit, RowValue, StyleId as K};
     let id = K::from_bit(u32::from(binding.id))?;
+    // A bound grid loses a text's first-line baseline. A vertical overflow
+    // choice can clip a box but cannot turn it into a scroll view.
+    if matches!(id, K::Display | K::OverflowX | K::OverflowY) {
+        let word = value.as_str()?;
+        match (id, word) {
+            (K::Display, "block" | "flex" | "none")
+            | (K::OverflowX | K::OverflowY, "visible" | "hidden" | "clip")
+            | (K::OverflowX, "auto" | "scroll") => {}
+            _ => return None,
+        }
+        // A theme can give a keyword another meaning.
+        if plan.theme.is_empty() && !exact_kernel_style::style::theme::bound() {
+            return value_in(super::style_operand(id)?, Literal::Str(word), None)
+                .map(Declaration::Set);
+        }
+    }
     if id == K::RotateAxis {
         return None;
     }
@@ -657,17 +673,6 @@ fn set(
         _ if box_property.is_some() => None,
         _ => return None,
     };
-    // A bound grid loses a text's first-line baseline. An unset or invalid
-    // keyword could change which solver the product needs.
-    if id == K::Display && !matches!(value.as_str(), Some("block" | "flex" | "none")) {
-        return None;
-    }
-    // A computed vertical axis can clip and cannot turn a box into a scroll view.
-    let scrolls = matches!(value.as_str(), Some("auto" | "scroll"));
-    let clips = matches!(value.as_str(), Some("visible" | "hidden" | "clip"));
-    if (id == K::OverflowX && !scrolls || id == K::OverflowY) && !clips {
-        return None;
-    }
     // A placeholder keeps one pair, whatever accent is around it.
     let ink = value
         .as_str()
