@@ -653,7 +653,13 @@ pub(super) fn lower_ops(
                     }
                     Some(list)
                 }
-                Opcode::PendingMutation => Some(entry(format!("mutations[{id}].pending"), true)),
+                Opcode::PendingMutation
+                | Opcode::FailedMutation
+                | Opcode::PendingResource
+                | Opcode::FailedResource => Some(entry(
+                    crate::derive::request_input(plan, i.op, id).ok_or_else(unlowered)?,
+                    true,
+                )),
                 Opcode::PendingKey => {
                     let key = stack.pop().ok_or("pending key")?.js;
                     Some(entry(
@@ -664,9 +670,6 @@ pub(super) fn lower_ops(
                 Opcode::SendKey => {
                     send_key = Some(stack.pop().ok_or("send key")?.js);
                     None
-                }
-                Opcode::FailedMutation => {
-                    Some(entry(format!("(mutations[{id}].failure!==null)"), true))
                 }
                 Opcode::FailureMutation => Some(printer::unprojected_payload(format!(
                     "mutations[{id}].failure"
@@ -690,8 +693,6 @@ pub(super) fn lower_ops(
                     Some(entry(format!("[{}]", crate::shortcuts::KEYBOARD), false))
                 }
                 Opcode::LoadResource => Some(printer::resource_value(plan, id)),
-                Opcode::PendingResource => Some(entry(format!("resources[{id}].pending"), true)),
-                Opcode::FailedResource => Some(entry(format!("resources[{id}].failed"), true)),
                 Opcode::FailureResource => Some(printer::resource_failure(format!(
                     "resources[{id}].failure"
                 ))),

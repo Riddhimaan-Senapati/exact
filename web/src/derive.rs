@@ -156,7 +156,8 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
         Opcode::FailureResource => format!("resources[{id}].failure"),
         Opcode::PendingMutation => format!("mutations[{id}].pending"),
         Opcode::PendingKey => format!("sendKeys(mutations[{id}])"),
-        Opcode::FailedMutation | Opcode::FailureMutation => format!("mutations[{id}].failure"),
+        Opcode::FailedMutation => format!("(mutations[{id}].failure!==null)"),
+        Opcode::FailureMutation => format!("mutations[{id}].failure"),
         _ => return crate::expr::page_read(plan, op, id),
     })
 }

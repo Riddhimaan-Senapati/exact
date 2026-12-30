@@ -1242,3 +1242,26 @@ fn development_counts_a_refused_derive_before_its_check() {
         ));
     }
 }
+
+#[test]
+fn the_failure_flag_skips_message_changes() {
+    let app = include_str!("../../apps/web-fixture/requests/app.contract");
+    let compiled = contract::compile(app).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    define(&plan, 1).unwrap();
+    define(&plan, 2).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const $work={{derives:{{}}}},mutations=[{{failure:null}}];
+for(const message of ["","Offline","Timeout",""]) {{
+    mutations[0].failure=message ? ["error",message,""] : null;
+    if(d1("")!==!!message || d2("")!==message) throw Error("stale failure");
+}}
+if($work.derives[1]!==3 || $work.derives[2]!==4) throw Error(JSON.stringify($work));
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
