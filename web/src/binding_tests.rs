@@ -1279,17 +1279,18 @@ assert.deepEqual(buttons(root).map((n,i) => n._row === before[i]), [false,false,
 fn a_forwarded_read_compares_the_value_and_a_direct_read_keeps_the_row() {
     let compiled = contract::compile(
         r#"type Sensor = { name: string, reading: number }
+type Unit = { name: string, description: string, note: string }
 component App:
   state sensors = [Sensor(name="Roof", reading=1)]
   state unit = "kg"
-  derive suffix = unit
+  derive suffix = Unit(name=unit,description=unit,note=unit)
   view:
     column:
       for sensor in sensors key=sensor.name:
         let label = sensor.name
         text label
         text `${label} ${sensor.reading}`
-        text `Unit ${suffix}`
+        text `Unit ${suffix.name} ${suffix.description}`
 "#,
     )
     .unwrap();
@@ -1325,17 +1326,22 @@ component App:
     }
     crate::tests::run_js(&format!(
         r#"{EQUALITY}{}{}
-let calls=0, units=0, s1="kg";
+let calls=0, units=0, reads=0, s1="kg", description="Mass", note=0;
 const unit=()=>s1+(++units);
 const sample=items=>{{ if(!items) throw Error("missing frame"); return ++calls; }};
-const d0=()=>s1, d1=(_,items)=>items[0][0], k='sensor';
+const d0=()=>{{ reads++; return [s1,description,note]; }}, d1=(_,items)=>items[0][0], k='sensor';
 const read=items=>[{}];
 for (const [row,want] of [[['Roof',1],'1,2,kg1'],[['Roof',2],'1,3,kg1'],[['Door',2],'4,5,kg1']]) {{
   const got=read([row]).join();
   if (got!==want) throw Error(got+' expected '+want);
 }}
+note++;
+if(read([['Door',2]]).join()!=="4,5,kg1") throw Error("unused field");
+if(reads!==4) throw Error("record reads "+reads);
 s1="lb";
-if(read([['Door',2]]).join()!=="4,5,lb2") throw Error("stale unit");"#,
+if(read([['Door',2]]).join()!=="4,5,lb2") throw Error("stale unit");
+description="Weight";
+if(read([['Door',2]]).join()!=="4,5,lb3") throw Error("stale description");"#,
         cache_runtime(&plan, false, false, false, false),
         census.view_functions.take(),
         reads.join(",")

@@ -450,20 +450,66 @@ pub(crate) struct ValueBinding {
     cache: Option<(BindingsId, crate::derive::BindingInputs)>,
 }
 
+// Consecutive fields of a derived record share a read. Keep the read at
+// the first field so earlier inputs register their owners in the same order.
+fn share_record_reads(values: &mut [String]) -> bool {
+    fn record(value: &str) -> Option<&str> {
+        let (call, _) = value.split_once("?.[")?;
+        (call.starts_with('d') && call.ends_with("('')")).then_some(call)
+    }
+    let mut shared = false;
+    for run in values.chunk_by_mut(|a, b| record(a) == record(b)) {
+        let [first, rest @ ..] = run else { continue };
+        let Some(call) = record(first).filter(|_| !rest.is_empty()) else {
+            continue;
+        };
+        let n = call.len();
+        first.insert(n, ')');
+        first.insert_str(0, "(p=");
+        for dep in rest {
+            dep.replace_range(..n, "p");
+        }
+        shared = true;
+    }
+    shared
+}
+
 impl ValueBinding {
     fn plain(js: String) -> Self {
         Self { js, cache: None }
     }
 
     fn emit(self, plan: &Plan, scope: &Scope, census: &mut crate::census::Census) -> String {
-        let Some((id, inputs)) = self.cache else {
+        let Some((id, mut inputs)) = self.cache else {
             return self.js;
         };
         let id = format!("\"binding:{}\"", runtime_id(plan, id));
+        let share = scope.flat
+            && !census.development
+            && !plan.facts.test_hooks
+            && scope.visit.is_none()
+            && scope.uses_route_frames(plan)
+            && share_record_reads(&mut inputs.values);
+        let mut deps = if inputs.separate_frame {
+            format!("[{}]", inputs.values.join(","))
+        } else {
+            crate::shapes::inputs(plan, scope, inputs.values)
+        };
+        if share {
+            // Bindings with different bodies can share the entire input list.
+            let params = if deps.contains("items") {
+                "k,items"
+            } else {
+                "k"
+            };
+            let read = census
+                .view_functions
+                .declare(params, &format!("let p;return {deps}"));
+            deps = format!("{read}({params})");
+        }
         // The inputs already include any forwarded values. Only a miss can
         // need the enclosing rows, and only if the callback refers to them.
         if inputs.separate_frame {
-            let deps = inputs.values.join(",");
             let (params, frame) = if self.js.contains("items") {
                 ("items,k", ",items")
             } else {
@@ -472,9 +518,9 @@ impl ValueBinding {
             let compute = census
                 .view_functions
                 .declare(params, &format!("return {}", self.js));
-            return format!("kept({id},k,[{deps}],{compute}{frame})");
+            return format!("kept({id},k,{deps},{compute}{frame})");
         }
-        keep(plan, scope, &id, inputs.values, &self.js, census)
+        keep_with_inputs(plan, scope, &id, &deps, &self.js, census)
     }
 }
 
