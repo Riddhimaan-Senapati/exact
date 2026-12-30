@@ -82,3 +82,40 @@ fn mutations_require_status_slots_for_repeated_owners_and_an_option_of_their_res
         plan.slots[0].owner = Some(nested[0]);
     }
 }
+
+#[cfg(exact_send_keys)]
+#[test]
+fn a_key_and_its_send_are_one_jump_target() {
+    use exact_plan::MutationMode;
+    use Opcode::{Jump, Return, Send, SendKey};
+
+    let mut b = PlanBuilder::new(0, 1);
+    let number = b.primitive(TypeKind::Number);
+    let reply = b.option(number);
+    let none = b.constant(&Value::NONE);
+    let slot = b.slot("reply", reply, none);
+    let save = b.mutation("save", slot, number);
+    b.set_mutation_mode(save, MutationMode::Parallel);
+    b.send_key(save, number);
+    let mut plan = b.finish().unwrap();
+
+    let mut code = [0; 22];
+    code[0] = Jump as u8;
+    code[1] = 5;
+    code[5] = SendKey as u8;
+    code[10] = Send as u8;
+    code[21] = Return as u8;
+    let mut check = |bytes: &[u8]| {
+        let offset = plan.code.len() as u32;
+        plan.code.to_mut().extend_from_slice(bytes);
+        plan.check_code(Code {
+            offset,
+            len: bytes.len() as u32,
+        })
+    };
+    assert_eq!(check(&code), Ok(()));
+    code[1] = 10;
+    assert_eq!(check(&code), Err(CodeError::BadJump { pc: 0, target: 10 }));
+    assert_eq!(check(&code[..10]), Err(CodeError::NoReturn));
+    assert_eq!(check(&code[..16]), Err(CodeError::Truncated { pc: 10 }));
+}

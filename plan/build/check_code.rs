@@ -41,27 +41,15 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         if bytes.is_empty() { return Err(CodeError::Empty); }
         let mut at = 0usize;
         let mut last = 0;
-        #[cfg(exact_send_keys)]
-        let mut keyed = None;
         let JumpChecks { boundaries, jumps, bodies, validated } = scratch;
         jumps.clear();
         bodies.clear();
         boundaries.clear();
         while let Some(&b) = bytes.get(at) {
             last = b;
-            let pc = at;
+            #[allow(unused_mut)]
+            let mut pc = at;
             at += 1;
-            #[cfg(exact_count_scalars)]
-            if b == Opcode::CountScalars as u8 && self.scalar_counts.is_empty() {
-                return Err(CodeError::BadIndex { pc, table: "scalar_counts", index: 0 });
-            }
-            #[cfg(exact_send_keys)]
-            if let Some(index) = keyed {
-                if b != Opcode::Send as u8 {
-                    Opcode::from_wire(b).ok_or(CodeError::UnknownOpcode { pc, byte: b })?;
-                    return Err(CodeError::BadIndex { pc, table: "send_keys", index });
-                }
-            }
             // Read in wire order so an invalid index before a missing
             // operand still reports the index error first.
             macro_rules! read {
@@ -78,7 +66,24 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
     // Emit only linked wire bytes. The schema gives each operand its
     // type and table, so the reader never dispatches on a table name.
     for op in opcodes {
+        if op.name == "SendKey" {
+            continue;
+        }
+        if op.name == "Send" {
+            if let Some(key) = opcodes.iter().find(|op| op.name == "SendKey") {
+                assert_eq!(key.operands, op.operands[..1]);
+                let _ = write!(w, "                {} | ", key.wire_id);
+            }
+        }
         let _ = writeln!(w, "                {} => {{", op.wire_id);
+        if op.name == "CountScalars" {
+            w.push_str(
+                r#"                    if self.scalar_counts.is_empty() {
+                        return Err(CodeError::BadIndex { pc, table: "scalar_counts", index: 0 });
+                    }
+"#,
+            );
+        }
         for operand in &op.operands {
             write_operand(w, op, parse_codec(operand));
         }
@@ -88,11 +93,6 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         r#"                _ => return Err(CodeError::UnknownOpcode { pc, byte: b }),
             }
             // A forward jump can only target instruction ends from here on.
-            // A branch must not enter the send after skipping its key.
-            #[cfg(exact_send_keys)]
-            if keyed.is_some() {
-                continue;
-            }
             if let Some(word) = boundaries.get_mut(at / 64) {
                 *word |= 1 << (at % 64);
             }
@@ -142,21 +142,40 @@ fn write_operand(w: &mut String, op: &Opcode, codec: Codec) {
                         return Err(CodeError::BadIndex { pc, table: "component_use_actions", index });
                     }
 "#),
-                "SendKey" | "PendingKey" | "Send" => {
-                    let _ = writeln!(w, r#"                    #[cfg(exact_send_keys)]
-                    {{
-                        let op = Opcode::{name};
-                        let needed = self.send_key_type(MutationsId(index)).map(|_| index);
-                        if op == Opcode::Send {{
-                            if keyed.take() != needed {{
-                                return Err(CodeError::BadIndex {{ pc, table: "send_keys", index }});
-                            }}
-                        }} else if needed.is_none() {{
-                            return Err(CodeError::BadIndex {{ pc, table: "send_keys", index }});
-                        }} else if op == Opcode::SendKey {{
-                            keyed = needed;
-                        }}
-                    }}"#);
+                "PendingKey" => w.push_str(r#"                    if self.send_key_type(MutationsId(index)).is_none() {
+                        return Err(CodeError::BadIndex { pc, table: "send_keys", index });
+                    }
+"#),
+                "Send" => {
+                    // A key and its send form one branch target. Read the common
+                    // mutation once, then require the send to repeat its index.
+                    w.push_str(r#"                    #[cfg(exact_send_keys)]
+                    {
+                        let keyed = b == Opcode::SendKey as u8;
+                        if keyed != self.send_key_type(MutationsId(index)).is_some() {
+                            return Err(CodeError::BadIndex { pc, table: "send_keys", index });
+                        }
+                        if keyed {
+                            pc = at;
+                            let Some(&byte) = bytes.get(at) else { return Err(CodeError::NoReturn) };
+                            match Opcode::from_wire(byte).ok_or(CodeError::UnknownOpcode { pc, byte })? {
+                                Opcode::Send => {}
+                                #[cfg(exact_count_scalars)]
+                                Opcode::CountScalars if self.scalar_counts.is_empty() => {
+                                    return Err(CodeError::BadIndex { pc, table: "scalar_counts", index: 0 });
+                                }
+                                _ => return Err(CodeError::BadIndex { pc, table: "send_keys", index }),
+                            }
+                            at += 1;
+                            let key = index;
+"#);
+                    write_index(w, &table);
+                    w.push_str(r#"                            if index != key {
+                                return Err(CodeError::BadIndex { pc, table: "send_keys", index });
+                            }
+                        }
+                    }
+"#);
                 }
                 _ if op.format_extension.as_deref() == Some("resource_pages") => {
                     w.push_str(r#"                    if !PAGES || self.pagination(ResourcesId(index)).is_none() {
