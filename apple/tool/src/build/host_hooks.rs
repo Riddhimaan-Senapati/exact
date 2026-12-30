@@ -6,6 +6,7 @@ impl SwiftHooks {
         let reads = |record, name| reloadable || plan.optional_fields(record).any(|f| f == name);
         let caps = r#"getModifierState("CapsLock")"#;
         self.press_detail = reloadable || plan.reads_mouse_record();
+        self.focus_pairs = reloadable || plan.reads_focus_pairs();
         self.press_activation =
             self.press_detail || selection::has_role(plan, &["option", "treeitem", "gridcell"]);
         self.key_target = reads("KeyboardEvent", "target");
@@ -45,8 +46,8 @@ impl SwiftHooks {
             );
         }
         // A fullscreen route takes the host out of the window. These still work above it.
-        let covered =
-            self.window_host && (self.menu_commands || self.undo_button || self.pad_buttons);
+        let covered = self.window_host
+            && (self.menu_commands || self.find_button || self.undo_button || self.pad_buttons);
         let collection = self.local_collection || self.account_view;
         let quick_actions = self.icon_rows || self.icon_items;
         swift_sources! { out;
@@ -65,9 +66,14 @@ impl SwiftHooks {
                 swift(self.alerts, include_str!("../../../accessibility/BannerActions.swift"),
                     "extension UIControl { fileprivate func inActionBanner(over container: UIView) -> Bool { false } }\n")
             ];
+            self.page_turn => [
+                include_str!("../../../accessibility/PageTurn.swift"),
+                swift(self.scene_content, include_str!("../../../accessibility/PageScroll.swift"), "")
+            ];
             self.shortcuts => [
                 include_str!("../../../keyboard/Shortcuts.swift"),
                 swift(self.menu_commands, include_str!("../../../system-bars/MenuCommands.swift"), ""),
+                swift(self.find_button, include_str!("../../../keyboard/FindButton.swift"), ""),
                 swift(self.undo_button, include_str!("../../../keyboard/UndoButton.swift"), ""),
                 swift(self.pad_buttons, include_str!("../../../keyboard/PadInputs.swift"), ""),
                 swift(self.pad_buttons, include_str!("../../../keyboard/PadKeys.swift"), ""),
@@ -88,6 +94,12 @@ impl SwiftHooks {
                     "KeyboardHost.firstResponder(in: host.window ?? host.modals.presentedWindow ?? host) as? UITextInput",
                     "KeyboardHost.firstResponder(in: host.window ?? host) as? UITextInput"), "nil"),
                 " }\n"
+            ];
+            self.shortcuts && (self.find_button || self.undo_button) => [
+                "extension ScreenController {\n  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {\n",
+                swift(self.find_button, "    if action == #selector(find(_:)) { return findButton != nil }\n", ""),
+                swift(self.undo_button, "    if action == #selector(undo(_:)) { return undoButtons?.canUndo == true }\n    if action == #selector(redo(_:)) { return undoButtons?.canRedo == true }\n", ""),
+                "    return super.canPerformAction(action, withSender: sender)\n  }\n}\n"
             ];
             quick_actions && !collection => ["typealias IconScreen = ScreenController\n", include_str!("../../../quick-actions/Launch.swift")];
             quick_actions && collection => [
@@ -217,6 +229,8 @@ impl SwiftHooks {
         swift_sources! { out;
             self.back_display => [include_str!("../../../title/BackTitle.swift")]
                 else include_str!("../../../title/NoBackTitle.swift");
+            self.bar_groups || self.bar_placement => [include_str!("../../../panes/BarCommands.swift")];
+            self.bar_groups => [include_str!("../../../panes/BarGroups.swift")] else "";
             self.bar_placement => [include_str!("../../../panes/BarPlacement.swift")]
                 else "@inline(__always) var barPlacementMask: UInt32 { 0 }\n\
                 @MainActor @inline(__always) func installBarPlacements(_: UINavigationItem, _: [UIBarButtonItem], _: [UIBarButtonItem]) {}\n";
@@ -336,6 +350,7 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
                  @MainActor @inline(__always) func queueButtonFaceSizeHook(_ view: SessionView, _ node: UInt32, _ generation: UInt32, _ source: String, _ size: CGSize?) { view.reportButtonFaceSize(node, generation, source, size) }\n"
             ];
             self.symbol_value => [include_str!("../../../image-pipeline/SymbolValue.swift")];
+            self.symbol_scale => [include_str!("../../../image-pipeline/SymbolScale.swift")];
             self.symbol_replace => [include_str!("../../../symbol-replace/Image.swift")];
             self.symbol_replace && self.button => [include_str!("../../../symbol-replace/Button.swift")];
             self.images && self.symbol_paint => [
@@ -377,14 +392,17 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
             out.push_str("extension SearchEvents { @inline(__always) func syncSearchScopes(_: SessionView, _: UISearchBar, _: Snapshot, _: ExactSceneChromeItem?) {} }\n");
         }
         window_hooks::emit_owner_hooks(out, self);
-        out.when(
-            (self.ibex_carrier || self.rust_queries) && !self.app_http,
-            crate::build::APP_HTTP_STUB,
-        );
-        out.when(
-            (self.ibex_carrier || self.rust_queries) && !self.app_socket,
-            crate::build::APP_SOCKET_STUB,
-        );
+        let worker = self.ibex_carrier || self.rust_queries || self.app_code;
+        let queries = self.rust_queries || (self.app_code && !self.ibex_carrier);
+        out.when(worker && !self.app_http, crate::build::APP_HTTP_STUB);
+        out.when(worker && !self.app_socket, crate::build::APP_SOCKET_STUB);
+        if worker {
+            out.push_str(match (self.app_code, self.app_code_loaded) {
+                (true, true) => crate::build::app_code::LOADED,
+                (true, false) => crate::build::app_code::LINKED,
+                (false, _) => crate::build::app_code::NONE,
+            });
+        }
         out.when(
             self.app_http && !self.app_upload,
             crate::build::APP_UPLOAD_STUB,
@@ -408,7 +426,7 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
         );
         crate::build::native_views::calls::pump(
             self.app_modules,
-            (self.ibex_carrier, self.rust_queries),
+            (self.ibex_carrier, queries),
             self.native_views,
             self.hatches,
             out,
@@ -447,6 +465,16 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
                      \x20   }}\n\
                      \x20   return (try? loadBundledPlan()).flatMap {{ IbexCarrierHost.loadBundled(plan: $0) }}\n\
                      \x20 }}"
+                );
+            } else if self.resident {
+                out.push_str(
+                    "  func prepareIbexCarrier() -> AnyObject? {\n\
+    if let rev = LiveDevReloader.attached(to: self)?.currentRevision {\n\
+      guard rev.ibc != nil || hasAppCode else { return nil }\n\
+      return IbexCarrierHost(plan: rev.plan, ibc: rev.ibc ?? Data())\n\
+    }\n\
+    return (try? loadBundledPlan()).flatMap { IbexCarrierHost.loadBundled(plan: $0) }\n\
+  }\n",
                 );
             } else {
                 out.push_str("  func prepareIbexCarrier() -> AnyObject? { (try? loadBundledPlan()).flatMap { IbexCarrierHost.loadBundled(plan: $0) } }\n");

@@ -211,6 +211,12 @@ impl WindowState {
 pub(super) struct KeptStore {
     #[cfg(all(exact_restoration_state, not(exact_core_no_std)))]
     pub(super) window_defaults: Vec<(exact_plan::SlotsId, exact_plan::Value)>,
+    /// The account that [`crate::CoreEngine::set_window_account`] named.
+    #[cfg(all(exact_restoration_state, not(exact_core_no_std)))]
+    pub(super) window_account: Option<String>,
+    /// The values of a returning window without its epoch, until their account signs in.
+    #[cfg(all(exact_restoration_state, not(exact_core_no_std)))]
+    pub(super) waiting_window: Option<String>,
     pub(super) image: exact_core_plan::kept::KeptImage,
     pub(super) dirty: bool,
     pub(super) sizes: exact_core_plan::kept::Sizes,
@@ -556,9 +562,20 @@ impl ClockState {
     }
 }
 
+/// Where a host shows an open dialog, popover or menu.
+#[cfg(any(exact_point_reads, not(exact_core_product)))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownLayer {
+    pub node: u32,
+    pub generation: u32,
+    /// Its top left corner in the window.
+    pub at: [f32; 2],
+}
+
 /// What a host reports for actions to measure, made by its first report.
 #[cfg(any(
     exact_scroll_metrics,
+    exact_point_reads,
     not(exact_core_product),
     all(exact_range_frames, not(exact_core_no_std))
 ))]
@@ -575,6 +592,12 @@ pub(super) struct Measured {
     /// How far the window has scrolled the page, on a host that scrolls it outside the scene.
     #[cfg(not(exact_core_product))]
     pub(super) page: [f32; 2],
+    /// The dialogs, popovers and menus that the host shows, from the back.
+    #[cfg(any(exact_point_reads, not(exact_core_product)))]
+    pub(super) layers: Vec<ShownLayer>,
+    /// The last element that heard a press, and what was under it, for an app that reads the target.
+    #[cfg(feature = "contact-input")]
+    pub(super) pressed: Option<(u32, Option<SlotId>)>,
 }
 
 /// Scene publication, node numbering, projection cache, route entries, and native chrome state.
@@ -584,6 +607,9 @@ pub(super) struct PublicationState<const SELECT: u32> {
     /// Whether the plan transforms or animates a box. The display reads its nodes only then.
     #[cfg(not(exact_core_no_std))]
     pub(super) moves: bool,
+    /// Whether an action can await an exit.
+    #[cfg(all(exact_motion_results, not(exact_native)))]
+    pub(super) awaits_exits: bool,
     /// Whether the plan gives any node an opacity.
     #[cfg(not(exact_core_no_std))]
     pub(super) fades: bool,
@@ -595,6 +621,7 @@ pub(super) struct PublicationState<const SELECT: u32> {
     pub(super) frame_epoch: Option<u64>,
     #[cfg(any(
         exact_scroll_metrics,
+        exact_point_reads,
         not(exact_core_product),
         all(exact_range_frames, not(exact_core_no_std))
     ))]
@@ -652,6 +679,9 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             generation,
             #[cfg(not(exact_core_no_std))]
             moves: crate::terminal_motion::declared(_plan, _used),
+            #[cfg(all(exact_motion_results, not(exact_native)))]
+            awaits_exits: _used.contains_key("style.exit_animation")
+                && exact_core_plan::uses_motion_results(_plan),
             #[cfg(not(exact_core_no_std))]
             fades: _used.contains_key("style.opacity"),
             sites,
@@ -661,6 +691,7 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             frame_epoch: None,
             #[cfg(any(
                 exact_scroll_metrics,
+                exact_point_reads,
                 not(exact_core_product),
                 all(exact_range_frames, not(exact_core_no_std))
             ))]
@@ -794,6 +825,11 @@ impl<const SELECT: u32> PublicationState<SELECT> {
                 self.sites
                     .add_accented(core, numbers, last, &mut change.updated);
             }
+            #[cfg(all(exact_native, exact_translate_math))]
+            if let Some((last, change)) = self.last.as_ref().zip(change.as_mut()) {
+                self.sites
+                    .add_offsets(core, numbers, last, &mut change.updated);
+            }
         }
         let keyed = |row: &exact_core::scene_delta::TextNode| {
             let held = numbers.held(row.id);
@@ -852,10 +888,19 @@ pub(super) struct PendingProjection {
     pub(super) moves: exact_scene::Sides,
 }
 
+/// Allocated on the first retained list or refused reply.
+#[cfg(not(exact_core_no_std))]
+#[derive(Default)]
+pub(super) struct CallReplies {
+    pub(super) decoder: exact_plan::value::ReplyDecoder,
+    pub(super) refusals: BTreeMap<Ticket, String>,
+}
+
 /// Session call provenance, refusal log and settlement counters.
 #[cfg(not(exact_core_no_std))]
 #[derive(Default)]
 pub(super) struct CallMetrics {
+    pub(super) replies: Option<Box<CallReplies>>,
     #[cfg(feature = "app-modules")]
     pub(super) activated: BTreeMap<Ticket, exact_engine_api::ContentOwnerId>,
     /// The action whose input released each call.
@@ -865,7 +910,6 @@ pub(super) struct CallMetrics {
     pub(super) streams: data::subscriptions::Streams,
     #[cfg(exact_live_streams)]
     pub(super) live: data::events::Live,
-    pub(super) refusals: BTreeMap<Ticket, String>,
     pub(super) keep_finished: core::cell::Cell<bool>,
     pub(super) settled: core::cell::Cell<usize>,
     pub(super) ticket_visits: core::cell::Cell<usize>,
@@ -873,6 +917,12 @@ pub(super) struct CallMetrics {
 
 #[cfg(not(exact_core_no_std))]
 impl CallMetrics {
+    pub(super) fn clear_decoder(&mut self) {
+        if let Some(replies) = &mut self.replies {
+            replies.decoder.clear();
+        }
+    }
+
     pub(super) fn reset(&mut self) {
         #[cfg(feature = "app-modules")]
         {
@@ -883,7 +933,7 @@ impl CallMetrics {
         self.live.reset();
         #[cfg(exact_names_issuers)]
         self.issuers.clear();
-        self.refusals.clear();
+        self.replies = None;
         self.settled.set(0);
     }
 }

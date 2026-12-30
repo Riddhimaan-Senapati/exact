@@ -311,6 +311,11 @@ fn loading_is_a_validation_pass() {
         "encoded dangling reference is refused on load"
     );
 
+    assert_eq!(
+        plan.check_code(Code { offset: 0, len: 0 }),
+        Err(CodeError::Empty)
+    );
+
     // A code body that indexes a missing slot is refused by pc and table.
     let mut bad_code = plan.clone();
     let start = bad_code.code.len() as u32;
@@ -374,6 +379,23 @@ fn loading_is_a_validation_pass() {
             ..
         })
     ));
+}
+
+#[test]
+fn command_checks_its_name_before_reading_the_argument_count() {
+    let mut plan = Plan::default();
+    plan.replace_code(vec![Opcode::Unit as u8, Opcode::Command as u8, 0, 0, 0, 0]);
+    let code = Code { offset: 0, len: 6 };
+    assert_eq!(
+        plan.check_code(code),
+        Err(CodeError::BadIndex {
+            pc: 1,
+            table: "strings",
+            index: 0,
+        })
+    );
+    plan.strings.push("open");
+    assert_eq!(plan.check_code(code), Err(CodeError::Truncated { pc: 1 }));
 }
 
 #[path = "format/mutations.rs"]
@@ -864,6 +886,35 @@ fn a_callback_body_is_entered_and_left_only_at_its_ends() {
     crossed.push(Opcode::Unit as u8);
     crossed.push(Opcode::Return as u8);
     assert_eq!(with(crossed), bad(7, 14));
+    // An earlier jump spans one body and lands inside the next.
+    let mut later = Asm::new();
+    let first = later.label();
+    let inside = later.label();
+    let last = later.label();
+    later
+        .jump(inside)
+        .each_item(Opcode::Map, first)
+        .simple(Opcode::Unit)
+        .place(first)
+        .each_item(Opcode::Filter, last)
+        .place(inside)
+        .simple(Opcode::Unit)
+        .place(last);
+    assert_eq!(with(later.finish()), bad(0, 16));
+    // A jump after the body with the same target cannot hide an earlier escape.
+    let mut escape = Asm::new();
+    let end = escape.label();
+    let past = escape.label();
+    let last = escape.label();
+    escape
+        .each_item(Opcode::Map, end)
+        .jump(past)
+        .place(end)
+        .jump(past)
+        .place(past)
+        .jump(last)
+        .place(last);
+    assert_eq!(with(escape.finish()), bad(5, 15));
 }
 
 #[test]
@@ -1149,3 +1200,57 @@ mod fonts;
 
 #[path = "format/static_plans.rs"]
 mod static_plans;
+
+#[test]
+fn a_repeated_list_must_fit_the_new_reply() {
+    let mut decoder = exact_plan::value::ReplyDecoder::default();
+    let mut list = Value::list(vec![Value::Bool(true); 256]).to_bytes();
+    let Value::List(first) = decoder.decode(&list).unwrap() else {
+        panic!()
+    };
+    let Value::List(next) = decoder.decode(&list).unwrap() else {
+        panic!()
+    };
+    assert!(exact_plan::Items::ptr_eq(&first, &next));
+
+    *list.last_mut().unwrap() = 0;
+    assert_eq!(decoder.decode(&list), Value::from_bytes(&list));
+    for depth in [63, 64] {
+        let mut nested = vec![5; depth];
+        nested.extend_from_slice(&list);
+        assert_eq!(decoder.decode(&nested), Value::from_bytes(&nested));
+    }
+    decoder.decode(&list).unwrap();
+    list.push(3);
+    assert_eq!(decoder.decode(&list), Err(PlanError::TrailingBytes(1)));
+}
+
+#[test]
+fn an_edit_can_move_the_bytes_of_an_unchanged_group() {
+    let mut decoder = exact_plan::value::ReplyDecoder::default();
+    let page = |name: &str| {
+        let mut rows = vec![Value::record(vec![Value::Number(1.)]); 257];
+        rows[0] = Value::record(vec![Value::str(name)]);
+        Value::list(rows).to_bytes()
+    };
+    let Value::List(before) = decoder.decode(&page("A")).unwrap() else {
+        panic!()
+    };
+    let bytes = page("New name");
+    let after = decoder.decode(&bytes).unwrap();
+    assert_eq!(after.to_bytes(), bytes);
+    let Value::List(after) = after else { panic!() };
+    let (Value::Record(a), Value::Record(b)) = (&before[256], &after[256]) else {
+        panic!()
+    };
+    assert!(exact_plan::Items::ptr_eq(a, b));
+    drop(after);
+    decoder.release_unused();
+    let Value::List(reloaded) = decoder.decode(&bytes).unwrap() else {
+        panic!()
+    };
+    let Value::Record(c) = &reloaded[256] else {
+        panic!()
+    };
+    assert!(!exact_plan::Items::ptr_eq(a, c));
+}

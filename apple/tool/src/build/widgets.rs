@@ -174,6 +174,7 @@ fn extract(
     IntentTarget {
         out: ctx.out,
         sdk: ctx.sdk,
+        platform: "iOS",
         minimum_os,
         triple,
         bundle,
@@ -185,6 +186,7 @@ fn extract(
 struct IntentTarget<'a> {
     out: &'a Path,
     sdk: &'a str,
+    platform: &'a str,
     minimum_os: &'a str,
     triple: &'a str,
     bundle: &'a Path,
@@ -235,7 +237,7 @@ impl IntentTarget<'_> {
             "--sdk-root",
             self.sdk,
             "--platform-family",
-            "iOS",
+            self.platform,
             "--deployment-target",
             self.minimum_os,
             "--target-triple",
@@ -421,6 +423,7 @@ pub(super) fn shortcuts(
         IntentTarget {
             out: build.out,
             sdk: build.sdk,
+            platform: "iOS",
             minimum_os,
             triple: build.triple,
             bundle: build.resources,
