@@ -592,6 +592,12 @@ pub(crate) struct Pending {
     children: Option<Tree<PendingSplices>>,
     bytes: usize,
 }
+pub(crate) struct PriorRow {
+    pub(crate) row: Handle<TextNode>,
+    pub(crate) directed: bool,
+    pub(crate) extended: bool,
+}
+
 impl Pending {
     fn freeze_slots(&self, arena: &mut crate::slot::SlotAllocator) {
         // A fixed root rejects removals before they reach the journal.
@@ -688,6 +694,7 @@ impl Pending {
         &mut self,
         base: &ReaderProjection,
         id: SlotId,
+        prior: Option<PriorRow>,
         new: Option<Handle<TextNode>>,
         extended: Option<Extended>,
         directed: bool,
@@ -698,47 +705,42 @@ impl Pending {
         let was_update = previous
             .as_ref()
             .is_some_and(|r| matches!(r.edit, StoredEdit::Updated(_)));
+        // Settlement already compared the first edit with the displayed row.
+        // A later edit can restore the original from before the pending revision.
+        let mut changed = true;
         let original = match &previous {
-            Some(r) => r.original.borrow().clone(),
-            None => base.nodes.at(id.slot, Clone::clone),
+            None => prior,
+            Some(r) => r.original.borrow().as_ref().and_then(|row| {
+                let old = base.nodes.read_row(row);
+                if old.id != id {
+                    return None;
+                }
+                changed = new
+                    .as_ref()
+                    .is_some_and(|new| !row.identical(new) && new.read(|n| n != &*old));
+                Some(PriorRow {
+                    row: row.clone(),
+                    directed: old.layout.is_some_and(|l| l.parent.is_some()),
+                    extended: r.extended & EditRecord::ORIGINAL != 0,
+                })
+            }),
         };
-        // A row's border and scroll bounds are known exactly at its first edit; past it the
-        // record says only whether the original had either, and an update of one that had
-        // is never taken for its original (`1190/quiet-head`).
-        let (original_extended, had) = match &previous {
-            Some(r) => (None, was_update && r.extended & EditRecord::ORIGINAL != 0),
-            None => {
-                let initial = base.extended(id);
-                (initial, initial.is_some())
-            }
-        };
-        let old = original
-            .as_ref()
-            .map(|row| base.nodes.read_row(row))
-            .filter(|node| node.id == id);
-        let old_directed = if previous.is_none() {
-            old.is_some() && base.is_member(Members::Directed, id.slot)
-        } else {
-            old.as_ref()
-                .is_some_and(|n| n.layout.is_some_and(|l| l.parent.is_some()))
-        };
+        let had = original.as_ref().is_some_and(|old| old.extended);
+        let old_directed = original.as_ref().is_some_and(|old| old.directed);
         let promoted = old_directed && new.is_some() && !directed;
         let directed = directed || (old_directed && new.is_none());
-        let changed = old.as_ref().zip(new.as_ref()).is_some_and(|(old, new)| {
-            !original.as_ref().unwrap().identical(new) && new.read(|n| n != &**old)
-        });
-        // Two rows that a dial has painted can be equal and have other colours.
-        let kept = previous.is_some() && had
-            || was_update
-                && (new.as_ref())
-                    .is_some_and(|new| new.read(|n| n.layout.is_some_and(|l| l.dialled())));
-        let existed = old.is_some();
-        drop(old);
-        let edit = match (existed, new) {
+        // An update remembers whether the original carried bounds, but
+        // cannot compare their values. A dial can hide a colour change.
+        let kept = was_update
+            && (had
+                || new
+                    .as_ref()
+                    .is_some_and(|new| new.read(|n| n.layout.is_some_and(|l| l.dialled()))));
+        let edit = match (original.is_some(), new) {
             (false, None) => None,
             (true, None) => Some(StoredEdit::Removed(id)),
             (false, Some(new)) => Some(StoredEdit::Created(new)),
-            (true, Some(new)) if changed || original_extended != extended || kept => {
+            (true, Some(new)) if changed || extended.is_some() || kept => {
                 Some(StoredEdit::Updated(new))
             }
             _ => None,
@@ -753,7 +755,7 @@ impl Pending {
             _ => 0,
         } | (u8::from(is_update && had) * EditRecord::ORIGINAL);
         let edit = edit.map(|edit| EditRecord {
-            original: RefCell::new(original.filter(|_| is_update)),
+            original: RefCell::new(original.filter(|_| is_update).map(|old| old.row)),
             edit,
             directed,
             promoted,

@@ -5,7 +5,7 @@ use crate::{
     journal::{DedupStamp, Revision, Watermark, Write},
     keyed,
     layout_seam::LayoutOutput,
-    scene_delta::{Pending, ReaderProjection, TextNode},
+    scene_delta::{Pending, PriorRow, ReaderProjection, TextNode},
     CoreFault, CoreSession, CoreVerdict, RefusalCause, SlotId, Turn,
 };
 use core::{
@@ -258,6 +258,7 @@ impl CoreSession {
         // Only a full layout inverse can change the published box. A text
         // inverse alone leaves the last accepted layout and paint intact.
         let changed = self.scratch.journal.layout_rows_len() != 0;
+        let prior_extended = self.scene.reader.extended(id);
         let mut extended = None;
         if let Some(node) = new.as_mut() {
             if changed {
@@ -269,17 +270,9 @@ impl CoreSession {
                     extended = extra;
                 }
             } else {
-                extended = self.scene.reader.extended(id);
+                extended = prior_extended;
             }
         }
-        let same = self.scene.reader.prior_row(id, |prior| {
-            new.as_mut().is_some_and(|node| {
-                if !changed {
-                    node.layout = prior.layout;
-                }
-                *node == *prior
-            })
-        });
         #[cfg(test)]
         let extended = extended.and_then(|mut e| {
             let seeds = &self.seeds;
@@ -291,11 +284,34 @@ impl CoreSession {
             }
             (e.bits() != 0 || e.has_extra()).then_some(e)
         });
-        if same.unwrap_or(new.is_none()) && extended == self.scene.reader.extended(id) {
+        let mut prior = None;
+        let same_extra = extended == prior_extended;
+        let mut same = new.is_none() && same_extra;
+        // A reused slot still has its old host number, but only the same
+        // generation can supply the previous layout and pending original.
+        let old_number = self.scene.reader.inspect_slot(id.slot, |old, row| {
+            if old.id == id {
+                same = new.as_mut().is_some_and(|node| {
+                    if !changed {
+                        node.layout = old.layout;
+                    }
+                    same_extra && *node == *old
+                });
+                if !same {
+                    prior = Some(PriorRow {
+                        row: row.clone(),
+                        directed: old.layout.is_some_and(|l| l.parent.is_some()),
+                        extended: prior_extended.is_some(),
+                    });
+                }
+            }
+            old.number
+        });
+        if same {
             return Ok(false);
         }
         let directed = new.as_ref().and_then(|n| n.layout?.parent).is_some();
-        if changed || same.is_none() || new.is_none() {
+        if changed || prior.is_none() || new.is_none() {
             reader.set_directed(
                 id,
                 directed,
@@ -306,6 +322,7 @@ impl CoreSession {
         }
         let new = reader.set(
             id.slot,
+            old_number,
             new,
             #[cfg(debug_assertions)]
             &mut self.counters,
@@ -314,6 +331,7 @@ impl CoreSession {
         pending.compose(
             &self.scene.reader,
             id,
+            prior,
             new,
             extended,
             directed,

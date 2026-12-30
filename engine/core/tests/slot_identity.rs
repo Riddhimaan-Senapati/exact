@@ -537,7 +537,7 @@ fn one_slot_commit_and_refusal_have_flat_structural_work() {
                     1
                 );
                 assert_eq!(commit.directory_visits - start.directory_visits, visits);
-                assert_eq!(commit.reader_row_reads - start.reader_row_reads, 2);
+                assert_eq!(commit.reader_row_reads - start.reader_row_reads, 1);
                 assert_eq!(commit.delta_row_reads - start.delta_row_reads, 0);
             }
             let revision = s.take_revision().unwrap();
@@ -564,7 +564,7 @@ fn one_slot_commit_and_refusal_have_flat_structural_work() {
                     1
                 );
                 assert_eq!(refusal.directory_visits - start.directory_visits, visits);
-                assert_eq!(refusal.reader_row_reads - start.reader_row_reads, 2);
+                assert_eq!(refusal.reader_row_reads - start.reader_row_reads, 1);
                 assert_eq!(refusal.delta_row_reads - start.delta_row_reads, 0);
                 assert_eq!(refusal.journal_replays - start.journal_replays, 1);
             }

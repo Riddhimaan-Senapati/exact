@@ -38,10 +38,14 @@ impl ReaderProjection {
         }
     }
     pub(crate) fn prior_row<R>(&self, id: SlotId, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
-        self.nodes.at(id.slot, |h| {
-            let cur = self.nodes.read_row(h);
-            (cur.id == id).then(|| read(&cur))
-        })?
+        self.inspect_slot(id.slot, |row, _| (row.id == id).then(|| read(row)))?
+    }
+    pub(crate) fn inspect_slot<R>(
+        &self,
+        slot: u32,
+        read: impl FnOnce(&TextNode, &Handle<TextNode>) -> R,
+    ) -> Option<R> {
+        self.nodes.at(slot, |h| read(&self.nodes.read_row(h), h))
     }
     pub(crate) fn set_directed(
         &mut self,
@@ -226,17 +230,13 @@ impl ReaderProjection {
     pub(crate) fn set(
         &mut self,
         slot: u32,
+        old_number: Option<u32>,
         node: Option<TextNode>,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<Option<Handle<TextNode>>, CoreFault> {
         if slot >= SLOT_LIMIT {
             return Err(CoreFault::OutOfBounds);
         }
-        let old_number = if self.numbers.is_empty() {
-            None
-        } else {
-            self.nodes.at(slot, |h| h.read(|n| n.number))
-        };
         let new_entry = node.as_ref().map(|n| (n.number, n.id));
         let [pane, named] = node.as_ref().map_or([false; 2], |n| {
             [
