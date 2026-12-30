@@ -28,7 +28,7 @@ To open one named example on the prebuilt Simulator host, run `exact dev ios --p
 
 For example, add this row and preview beside your app component.
 
-```contract
+```text
 component Row(title: string):
   view:
     column padding=16:

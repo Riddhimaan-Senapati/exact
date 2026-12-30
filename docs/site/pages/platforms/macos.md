@@ -38,7 +38,7 @@ To open one component with sample data, pass the exact name of a Contract `previ
 
 To compare a row at different widths, add this example beside your app component and run `exact dev macos --preview "Long title"`.
 
-```contract
+```text
 component Row(title: string):
   view:
     column padding=16:
