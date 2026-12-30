@@ -1,5 +1,5 @@
 //! Share repeated derive bodies only when the emitted page shrinks.
-use super::{BTreeMap, BTreeSet, Plan, VecDeque};
+use super::{BTreeMap, BTreeSet, Plan};
 use std::collections::HashMap;
 
 pub(super) const CALLEE_MARK: char = '\0';
@@ -567,14 +567,14 @@ impl StructuredDerive {
     }
 
     #[inline]
-    fn callee_arg_len(c: u32, tabled_ids: &BTreeSet<u32>) -> usize {
-        1 + usize::from(!tabled_ids.contains(&c)) + digits_len(c as usize)
+    fn callee_arg_len(c: u32, tabled_ids: &DeriveSet) -> usize {
+        1 + usize::from(!tabled_ids.contains(c)) + digits_len(c as usize)
     }
 
-    fn write_callee_arg(c: u32, tabled_ids: &BTreeSet<u32>, out: &mut String) {
+    fn write_callee_arg(c: u32, tabled_ids: &DeriveSet, out: &mut String) {
         use std::fmt::Write;
         out.push(',');
-        if tabled_ids.contains(&c) {
+        if tabled_ids.contains(c) {
             let _ = write!(out, "{c}");
         } else {
             let _ = write!(out, "d{c}");
@@ -586,7 +586,7 @@ impl StructuredDerive {
         id: u32,
         tpl_idx: usize,
         label_prefix: Option<&str>,
-        tabled_ids: &BTreeSet<u32>,
+        tabled_ids: &DeriveSet,
     ) -> usize {
         let id_len = digits_len(id as usize);
         let tpl_name_len = 3 + digits_len(tpl_idx);
@@ -616,7 +616,7 @@ impl StructuredDerive {
         id: u32,
         tpl_idx: usize,
         label_prefix: Option<&str>,
-        tabled_ids: &BTreeSet<u32>,
+        tabled_ids: &DeriveSet,
         out: &mut String,
     ) {
         use std::fmt::Write;
@@ -729,70 +729,62 @@ pub(super) fn derive_refs(script: &str) -> impl Iterator<Item = (u32, bool)> + '
     })
 }
 
-fn scan_derive_refs(script: &str, entries: &BTreeMap<u32, DeriveEntry>, out: &mut BTreeSet<u32>) {
-    out.extend(
-        derive_refs(script)
-            .map(|(id, _)| id)
-            .filter(|id| entries.contains_key(id)),
-    );
-    let bytes = script.as_bytes();
-    let needle = "deriveCache.get(";
-    let mut pos = 0;
-    while let Some(rel) = script[pos..].find(needle) {
-        let mut k = pos + rel + needle.len();
-        if matches!(bytes.get(k), Some(b'\'' | b'"')) {
-            k += 1;
-        }
-        let start = k;
-        while k < bytes.len() && bytes[k].is_ascii_digit() {
-            k += 1;
-        }
-        if k > start {
-            if let Ok(id) = script[start..k].parse::<u32>() {
-                if entries.contains_key(&id) {
-                    out.insert(id);
-                }
-            }
-        }
-        pos = k;
+fn script_derives(script: &str) -> impl Iterator<Item = u32> + '_ {
+    let calls = derive_refs(script).map(|(id, _)| id);
+    let cached = script.split("deriveCache.get(").skip(1).filter_map(|tail| {
+        let value = tail.strip_prefix(['\'', '"']).unwrap_or(tail);
+        let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+        value[..digits].parse::<u32>().ok()
+    });
+    calls.chain(cached)
+}
+
+// Only declared indices bound the set. The script can mention numbers outside the plan.
+#[derive(Default)]
+struct DeriveSet(Vec<u64>);
+
+impl DeriveSet {
+    fn new(entries: &BTreeMap<u32, DeriveEntry>) -> Self {
+        let len = entries
+            .last_key_value()
+            .map_or(0, |(&id, _)| id as usize / 64 + 1);
+        Self(vec![0; len])
+    }
+
+    fn insert(&mut self, id: u32) -> bool {
+        let Some(word) = self.0.get_mut(id as usize / 64) else {
+            return false;
+        };
+        let bit = 1 << (id % 64);
+        let fresh = *word & bit == 0;
+        *word |= bit;
+        fresh
+    }
+
+    fn contains(&self, id: u32) -> bool {
+        self.0
+            .get(id as usize / 64)
+            .is_some_and(|word| word & (1 << (id % 64)) != 0)
     }
 }
 
-fn reachable_derives(entries: &BTreeMap<u32, DeriveEntry>, root_scripts: &[&str]) -> BTreeSet<u32> {
-    let mut live = BTreeSet::new();
-    for &s in root_scripts {
-        scan_derive_refs(s, entries, &mut live);
-    }
-    let mut queue: VecDeque<u32> = live.iter().copied().collect();
-    while let Some(id) = queue.pop_front() {
-        let Some(entry) = entries.get(&id) else {
-            continue;
-        };
-        match entry {
-            DeriveEntry::Structured(t) => {
-                for &c in t.callees.iter() {
-                    if entries.contains_key(&c) && live.insert(c) {
-                        queue.push_back(c);
-                    }
-                }
-                let mut found = BTreeSet::new();
-                scan_derive_refs(&t.body_template, entries, &mut found);
-                scan_derive_refs(&t.deps_template, entries, &mut found);
-                for c in found {
-                    if c != id && live.insert(c) {
-                        queue.push_back(c);
-                    }
-                }
+fn reachable_derives(entries: &BTreeMap<u32, DeriveEntry>, roots: &[&str]) -> DeriveSet {
+    let mut live = DeriveSet::new(entries);
+    let mut unseen = |&id: &u32| live.insert(id);
+    let mut work: Vec<_> = roots
+        .iter()
+        .flat_map(|s| script_derives(s))
+        .filter(&mut unseen)
+        .collect();
+    while let Some(id) = work.pop() {
+        match entries.get(&id) {
+            Some(DeriveEntry::Structured(t)) => {
+                work.extend(t.callees.iter().copied().filter(&mut unseen));
+                work.extend(script_derives(&t.body_template).filter(&mut unseen));
+                work.extend(script_derives(&t.deps_template).filter(&mut unseen));
             }
-            DeriveEntry::Raw(s) => {
-                let mut found = BTreeSet::new();
-                scan_derive_refs(s, entries, &mut found);
-                for c in found {
-                    if c != id && live.insert(c) {
-                        queue.push_back(c);
-                    }
-                }
-            }
+            Some(DeriveEntry::Raw(s)) => work.extend(script_derives(s).filter(&mut unseen)),
+            None => {}
         }
     }
     live
@@ -811,22 +803,18 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
 }
 
 fn dt_table_len(
-    ids: &[u32],
-    entries: &BTreeMap<u32, DeriveEntry>,
+    members: &[(u32, &StructuredDerive)],
     tpl_idx: usize,
     param_arity: usize,
     extra_arity: usize,
     label_prefix: Option<&str>,
-    tabled_ids: &BTreeSet<u32>,
+    tabled_ids: &DeriveSet,
 ) -> usize {
     let mut len = "var []=$dt_($df,[]);".len()
         + digits_len(param_arity)
         + digits_len(extra_arity)
         + digits_len(tpl_idx);
-    for (idx, &id) in ids.iter().enumerate() {
-        let DeriveEntry::Structured(t) = &entries[&id] else {
-            unreachable!()
-        };
+    for (idx, &(id, t)) in members.iter().enumerate() {
         if idx > 0 {
             len += 2;
         }
@@ -846,40 +834,31 @@ fn dt_table_len(
 }
 
 fn compute_callee_modes(
-    ids: &[u32],
-    callee_count: usize,
-    entries: &BTreeMap<u32, DeriveEntry>,
-    tabled_ids: &BTreeSet<u32>,
+    members: &[(u32, &StructuredDerive)],
+    tabled_ids: &DeriveSet,
 ) -> Vec<CalleeMode> {
-    (0..callee_count)
+    (0..members[0].1.callees.len())
         .map(|slot| {
-            let mut any_tabled = false;
-            let mut any_raw = false;
-            for &id in ids {
-                let DeriveEntry::Structured(t) = &entries[&id] else {
-                    unreachable!()
-                };
-                if tabled_ids.contains(&t.callees[slot]) {
-                    any_tabled = true;
-                } else {
-                    any_raw = true;
-                }
-            }
-            match (any_tabled, any_raw) {
-                (false, _) => CalleeMode::AllRaw,
-                (true, false) => CalleeMode::AllFactored,
-                (true, true) => CalleeMode::Mixed,
+            let tabled = |t: &StructuredDerive| tabled_ids.contains(t.callees[slot]);
+            let first = tabled(members[0].1);
+            if members[1..].iter().any(|(_, t)| tabled(t) != first) {
+                CalleeMode::Mixed
+            } else if first {
+                CalleeMode::AllFactored
+            } else {
+                CalleeMode::AllRaw
             }
         })
         .collect()
 }
 
-fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> String {
+fn emit_definitions_filtered(plan: &Plan, live: Option<&DeriveSet>) -> String {
     use std::fmt::Write;
     let entries = plan.facts.derive_functions.borrow();
-    let mut groups: HashMap<_, Vec<u32>> = HashMap::with_capacity(entries.len() / 4);
+    let mut groups: HashMap<_, Vec<(u32, &StructuredDerive)>> =
+        HashMap::with_capacity(entries.len() / 4);
     for (&id, entry) in entries.iter() {
-        if live.is_some_and(|set| !set.contains(&id)) {
+        if live.is_some_and(|set| !set.contains(id)) {
             continue;
         }
         if let DeriveEntry::Structured(t) = entry {
@@ -897,15 +876,18 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                 (t.callees.len(), t.route_slots.len()),
                 &t.route_slot_decls,
             );
-            groups.entry(key).or_default().push(id);
+            groups.entry(key).or_default().push((id, t));
         }
     }
-    let mut multi: Vec<Vec<u32>> = groups.into_values().filter(|ids| ids.len() >= 2).collect();
-    multi.sort_unstable_by_key(|ids| ids[0]);
+    let mut multi: Vec<_> = groups
+        .into_values()
+        .filter(|members| members.len() >= 2)
+        .collect();
+    multi.sort_unstable_by_key(|members| members[0].0);
 
     struct FactoredGroup<'a> {
         tpl_idx: usize,
-        ids: Vec<u32>,
+        members: Vec<(u32, &'a StructuredDerive)>,
         raw_bytes: usize,
         label_prefix: Option<&'a str>,
         use_table: bool,
@@ -914,48 +896,38 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         callee_modes: Vec<CalleeMode>,
     }
 
-    let empty_tabled = BTreeSet::new();
+    let empty_tabled = DeriveSet::default();
     let mut selected: Vec<FactoredGroup<'_>> = Vec::new();
-    for ids in multi {
-        let DeriveEntry::Structured(first) = &entries[&ids[0]] else {
-            continue;
-        };
+    for members in multi {
+        let (_, first) = members[0];
         let label_prefix = if first.check_fn.is_some() {
             split_numeric_label(&first.label).and_then(|(pfx, _)| {
-                ids.iter()
-                    .all(|&id| match &entries[&id] {
-                        DeriveEntry::Structured(t) => {
-                            split_numeric_label(&t.label).is_some_and(|(p, _)| p == pfx)
-                        }
-                        DeriveEntry::Raw(_) => false,
-                    })
+                members
+                    .iter()
+                    .all(|(_, t)| split_numeric_label(&t.label).is_some_and(|(p, _)| p == pfx))
                     .then_some(pfx)
             })
         } else {
             None
         };
-        let raw_bytes: usize = ids.iter().map(|&id| entries[&id].raw_len(id)).sum();
+        let raw_bytes: usize = members.iter().map(|&(id, t)| t.raw_len(id)).sum();
         let param_arity = if first.params.is_empty() {
             0
         } else {
             first.params.split(',').count()
         };
         let extra_arity = first.extra_arg_count();
-        let can_table = param_arity <= 2 && extra_arity <= 6 && ids.len() >= 2;
+        let can_table = param_arity <= 2 && extra_arity <= 6;
         let ti = selected.len();
         let raw_modes = vec![CalleeMode::AllRaw; first.callees.len()];
         let tpl_bytes = first.template_len(ti, label_prefix, &raw_modes);
-        let wrap_bytes: usize = ids
+        let wrap_bytes: usize = members
             .iter()
-            .map(|&id| match &entries[&id] {
-                DeriveEntry::Structured(t) => t.wrapper_len(id, ti, label_prefix, &empty_tabled),
-                DeriveEntry::Raw(_) => unreachable!(),
-            })
+            .map(|&(id, t)| t.wrapper_len(id, ti, label_prefix, &empty_tabled))
             .sum();
         let dt_bytes = if can_table {
             dt_table_len(
-                &ids,
-                &entries,
+                &members,
                 ti,
                 param_arity,
                 extra_arity,
@@ -970,7 +942,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         }
         selected.push(FactoredGroup {
             tpl_idx: ti,
-            ids,
+            members,
             raw_bytes,
             label_prefix,
             use_table: dt_bytes < wrap_bytes,
@@ -981,39 +953,30 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
     }
 
     // Monotonic fixed-point pass: groups only transition `tabled -> unbatched -> raw`.
-    let mut tabled_ids: BTreeSet<u32> = BTreeSet::new();
+    let mut tabled_ids = DeriveSet::new(&entries);
     loop {
+        tabled_ids.0.fill(0);
         for (ti, g) in selected.iter_mut().enumerate() {
             g.tpl_idx = ti;
-        }
-        tabled_ids.clear();
-        for g in &selected {
             if g.use_table {
-                tabled_ids.extend(g.ids.iter().copied());
+                for &(id, _) in &g.members {
+                    tabled_ids.insert(id);
+                }
             }
         }
         let mut changed = false;
         let mut save_by_arity: HashMap<(usize, usize), usize> = HashMap::new();
         for g in &mut selected {
-            let DeriveEntry::Structured(first) = &entries[&g.ids[0]] else {
-                unreachable!()
-            };
-            g.callee_modes =
-                compute_callee_modes(&g.ids, first.callees.len(), &entries, &tabled_ids);
+            let (_, first) = g.members[0];
+            g.callee_modes = compute_callee_modes(&g.members, &tabled_ids);
             if g.use_table {
                 let wrap_bytes: usize = g
-                    .ids
+                    .members
                     .iter()
-                    .map(|&id| match &entries[&id] {
-                        DeriveEntry::Structured(t) => {
-                            t.wrapper_len(id, g.tpl_idx, g.label_prefix, &tabled_ids)
-                        }
-                        DeriveEntry::Raw(_) => unreachable!(),
-                    })
+                    .map(|&(id, t)| t.wrapper_len(id, g.tpl_idx, g.label_prefix, &tabled_ids))
                     .sum();
                 let dt_bytes = dt_table_len(
-                    &g.ids,
-                    &entries,
+                    &g.members,
                     g.tpl_idx,
                     g.param_arity,
                     g.extra_arity,
@@ -1059,14 +1022,11 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         }
         let before = selected.len();
         selected.retain(|g| {
-            let DeriveEntry::Structured(first) = &entries[&g.ids[0]] else {
-                unreachable!()
-            };
+            let (_, first) = g.members[0];
             let tpl_bytes = first.template_len(g.tpl_idx, g.label_prefix, &g.callee_modes);
             let emit_bytes = if g.use_table {
                 dt_table_len(
-                    &g.ids,
-                    &entries,
+                    &g.members,
                     g.tpl_idx,
                     g.param_arity,
                     g.extra_arity,
@@ -1074,14 +1034,9 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                     &tabled_ids,
                 )
             } else {
-                g.ids
+                g.members
                     .iter()
-                    .map(|&id| match &entries[&id] {
-                        DeriveEntry::Structured(t) => {
-                            t.wrapper_len(id, g.tpl_idx, g.label_prefix, &tabled_ids)
-                        }
-                        DeriveEntry::Raw(_) => unreachable!(),
-                    })
+                    .map(|&(id, t)| t.wrapper_len(id, g.tpl_idx, g.label_prefix, &tabled_ids))
                     .sum()
             };
             tpl_bytes + emit_bytes < g.raw_bytes
@@ -1092,13 +1047,13 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
     }
 
     let mut needed_helpers: BTreeSet<(usize, usize)> = BTreeSet::new();
-    let mut wrapper_lookup: HashMap<u32, (usize, bool)> = HashMap::new();
+    let mut wrapper_lookup = HashMap::new();
     for (gi, g) in selected.iter().enumerate() {
         if g.use_table {
             needed_helpers.insert((g.param_arity, g.extra_arity));
         }
-        for (i, &id) in g.ids.iter().enumerate() {
-            wrapper_lookup.insert(id, (gi, i == 0));
+        for &(id, _) in &g.members {
+            wrapper_lookup.insert(id, gi);
         }
     }
 
@@ -1112,20 +1067,19 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                 .sum::<usize>()
     };
     for (&id, entry) in entries.iter() {
-        if live.is_some_and(|set| !set.contains(&id)) {
+        if live.is_some_and(|set| !set.contains(id)) {
             continue;
         }
-        if let Some(&(gi, is_first)) = wrapper_lookup.get(&id) {
+        if let Some(&gi) = wrapper_lookup.get(&id) {
             let g = &selected[gi];
             let DeriveEntry::Structured(t) = entry else {
                 unreachable!()
             };
-            if is_first {
+            if id == g.members[0].0 {
                 predicted_len += t.template_len(g.tpl_idx, g.label_prefix, &g.callee_modes);
                 if g.use_table {
                     predicted_len += dt_table_len(
-                        &g.ids,
-                        &entries,
+                        &g.members,
                         g.tpl_idx,
                         g.param_arity,
                         g.extra_arity,
@@ -1151,19 +1105,19 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         }
     }
     for (&id, entry) in entries.iter() {
-        if live.is_some_and(|set| !set.contains(&id)) {
+        if live.is_some_and(|set| !set.contains(id)) {
             continue;
         }
-        if let Some(&(gi, is_first)) = wrapper_lookup.get(&id) {
+        if let Some(&gi) = wrapper_lookup.get(&id) {
             let g = &selected[gi];
             let DeriveEntry::Structured(t) = entry else {
                 unreachable!()
             };
-            if is_first {
+            if id == g.members[0].0 {
                 t.write_template(g.tpl_idx, g.label_prefix, &g.callee_modes, &mut out);
                 if g.use_table {
                     out.push_str("var [");
-                    for (idx, &mid) in g.ids.iter().enumerate() {
+                    for (idx, &(mid, _)) in g.members.iter().enumerate() {
                         if idx > 0 {
                             out.push(',');
                         }
@@ -1174,13 +1128,10 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                         "]=$dt{}_{}($df{},[",
                         g.param_arity, g.extra_arity, g.tpl_idx
                     );
-                    for (idx, &mid) in g.ids.iter().enumerate() {
+                    for (idx, &(mid, mt)) in g.members.iter().enumerate() {
                         if idx > 0 {
                             out.push(',');
                         }
-                        let DeriveEntry::Structured(mt) = &entries[&mid] else {
-                            unreachable!()
-                        };
                         let _ = write!(out, "{mid}");
                         if mt.check_fn.is_some() {
                             out.push(',');

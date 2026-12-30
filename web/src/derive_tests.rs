@@ -1160,6 +1160,14 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
     let one = emit_reachable_definitions(&plan, &["d1('',[3]);obj.d2();$d3();"]);
     assert!(one.contains("function d21("));
     assert_eq!(one.matches("function d").count(), 2);
+    let cached = emit_reachable_definitions(
+        &plan,
+        &[
+            "deriveCache.get('1|');deriveCache.get(4294967295);",
+            r#"deriveCache.get("1|");d16();d20suffix();"#,
+        ],
+    );
+    assert_eq!(cached, one);
 }
 
 #[test]
