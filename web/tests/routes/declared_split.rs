@@ -164,7 +164,7 @@ fn declared_split_regression_publication() {
     let source = match name.as_str() {
         "panel-scroll" => CONTRACT.replacen(
             "            scroll height=170 overflow=\"auto\" testId=\"detail-scroll\":\n              text \"Detail extent\" height=900 min-height=900",
-            "            column testId=\"disclosure\":\n              scroll height=170 overflow=\"auto\" testId=\"detail-scroll\":\n                text \"Detail extent\" height=900 min-height=900",
+            "            column inert=(label==\"updated\") testId=\"disclosure\":\n              scroll height=170 overflow=\"auto\" testId=\"detail-scroll\":\n                text \"Detail extent\" height=900 min-height=900",
             1,
         ),
         "virtual-root" => LIST_PRESS
@@ -938,22 +938,23 @@ fn sheet_local_insets_require_both_a_detent_and_a_reader() {
     }
 }
 
-#[test]
-fn font_size_alone_establishes_a_split_container() {
+fn first_pages(name: &str, source: &str) -> [String; 2] {
     let temp = tempfile::tempdir().unwrap();
     let requested = std::env::var_os("EXACT_DECLARED_SPLIT_SITE").map(std::path::PathBuf::from);
-    let directory = requested
-        .as_deref()
-        .unwrap_or_else(|| temp.path())
-        .join("font");
+    let root = requested.as_deref().unwrap_or_else(|| temp.path());
+    fixture(root, name, source);
+    let app = root.join(name);
+    ["release", "dev"]
+        .map(|mode| fs::read_to_string(app.join(mode).join("first/index.html")).unwrap())
+}
+
+#[test]
+fn font_size_alone_establishes_a_split_container() {
     let source = CONTRACT.replace(
         r#"text "Detail extent" height=900 min-height=900"#,
         r#"text "東京駅" font-size="clamp(28px, 15cqw, 96px)" testId="word""#,
     );
-    app_at(&directory, &source);
-    for development in [false, true] {
-        let out = publish(&directory, development);
-        let html = fs::read_to_string(out.join("first/index.html")).unwrap();
+    for html in first_pages("font", &source) {
         assert!(html.contains("15cqw"));
         assert!(html.contains("container-type:inline-size"));
     }
@@ -961,17 +962,8 @@ fn font_size_alone_establishes_a_split_container() {
 
 #[test]
 fn container_units_use_the_open_split_column() {
-    let temp = tempfile::tempdir().unwrap();
-    let requested = std::env::var_os("EXACT_DECLARED_SPLIT_SITE").map(std::path::PathBuf::from);
-    let directory = requested
-        .as_deref()
-        .unwrap_or_else(|| temp.path())
-        .join("container");
     let source=CONTRACT.replace("            scroll height=170", "            column width=\"50cqw\" height=\"calc(10cqh - env(safe-area-inset-top) / 2)\" testId=`photo-${visit.name}`\n            scroll height=170");
-    app_at(&directory, &source);
-    for development in [false, true] {
-        let out = publish(&directory, development);
-        let html = fs::read_to_string(out.join("first/index.html")).unwrap();
+    for html in first_pages("container", &source) {
         assert!(html.contains("50cqw") && html.contains("10cqh"));
         assert!(
             html.contains("container-type:inline-size"),

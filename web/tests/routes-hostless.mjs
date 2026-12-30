@@ -26,6 +26,8 @@ function matchesScroller(node, keys) {
 function blockedScroller(blocked) {
   if (blocked === plainBlocked) return node => node.hidden || node.inert ||
     node.getAttribute('inert') !== null || node.getAttribute('hidden') !== null;
+  const capture = blocked.includes(',[data-route-top=true] *');
+  if (capture) blocked = blocked.replace(',[data-route-top=true] *', '');
   assert.ok(blocked.startsWith(splitBlocked), 'unsupported scroll coverage ' + blocked);
   const rest = blocked.slice(splitBlocked.length);
   const keys = /^(?::not\(\[data-k=([^\]]+)\]\))?(?:,\s*\[data-k=([^\]]+)\])?$/.exec(rest);
@@ -35,6 +37,9 @@ function blockedScroller(blocked) {
     const key = routeCSS.escape(node.dataset.k);
     if (node.hidden || node.getAttribute('hidden') !== null || key === skip) return true;
     if (node.getAttribute('data-route-top') === 'false') return key !== shown;
+    if (capture) for (let p = node.parentElement; p; p = p.parentElement) {
+      if (p.getAttribute('data-route-top') === 'true') return false;
+    }
     return node.inert || node.getAttribute('inert') !== null;
   };
 }

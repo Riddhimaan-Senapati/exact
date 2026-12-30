@@ -1255,6 +1255,10 @@ export function declaredSplitTests({ test, afterAll }) {
       const scroller = pane.getByTestId('detail-scroll');
       const panel = pane.getByTestId('disclosure');
       assert.equal(await scroller.evaluate(node => (node.scrollTop = 240, node.scrollTop)), 240);
+      if (cover === 'inert') {
+        await pane.getByTestId('rename').click();
+        assert.ok(await panel.evaluate(node => node.inert && node.checkVisibility()));
+      }
       await pane.getByTestId('more').click();
       assert.equal(new URL(page.url()).pathname, '/second');
       const saved = await page.evaluate(scrollRecord, 'previous');

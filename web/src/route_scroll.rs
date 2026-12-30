@@ -198,9 +198,10 @@ function routeScrollResize(publish){
     if(earlier.length)retryScroll();
   }
 }/*}else{*//*}split-top*/
-function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){
+function routeScrollers(/*split-top{*/skip/*capture-inert{*/,capture/*}else{*//*}capture-inert*//*}else{*//*}split-top*/){
   /*split-top{*/if(r.inert||r.hidden)return[];
-  const pane=n=>CSS.escape(n.dataset.k),blocked='[hidden],[inert]:not([data-route-top=false]),[data-route-top=false]'+
+  const pane=n=>CSS.escape(n.dataset.k),blocked='[hidden],[inert]:not([data-route-top=false]/*capture-inert{*/'+
+    (capture?',[data-route-top=true] *':'')+'/*}else{*//*}capture-inert*/),[data-route-top=false]'+
     /*split-decl{*/(routeSplitPanes.length?routeSplitPanes:routeSplitShown&&routeSplitPane?[routeSplitPane]:[]).map(n=>':not([data-k='+pane(n)+'])').join('')/*}else{*/(routeSplitShown?':not([data-k='+pane(routeSplitPane)+'])':'')/*}split-decl*/+
     (skip?.isConnected?', [data-k='+pane(skip)+']':'');
   /*}else{*/if(r.inert||r.hidden)return[];/*}split-top*/
@@ -358,15 +359,6 @@ pub(crate) fn mounted_path_keys(
     keys
 }
 
-/// Adoption writes keys for roots, direct children of nodes with handlers and repeated boxes.
-/// Whether a link can name a part of the view: an element has an `id`, or markup or a hatch can write one.
-fn names_parts(plan: &Plan) -> bool {
-    use exact_kernel_style::PropId::{Hatch, Id, Markup};
-    let names = [Id, Markup, Hatch];
-    let has = |site, id| crate::projection::props::has_prop(plan, site, id);
-    (0..plan.nodes.len()).any(|site| names.iter().any(|&id| has(site, id)))
-}
-
 /// Keep the rest of each scroll path in case a static block skips its descendants.
 pub(crate) fn path_sites(plan: &Plan) -> std::collections::BTreeSet<u32> {
     use crate::mode::{ancestry, parent};
@@ -483,6 +475,7 @@ pub(crate) fn scroll_session(
 ) -> Result<String, String> {
     use crate::projection::nodes::{disposition, Disposition::Element, SVG};
     use crate::routes::select_template;
+    use exact_kernel_style::PropId::{Hatch, Id, Inert, Markup};
     const FOCUS: &str = "{focus,focusVisit:routeTop()[0],focusFrame:/*frame-record{*/routeOwner(node)/*}else{*/null/*}frame-record*/}";
     // A fragment has no split runtime, also when its routes declare a split.
     let split = plan.facts.split_navigation;
@@ -495,7 +488,7 @@ pub(crate) fn scroll_session(
     });
     let single = matches!(kinds, [id] if !split && !retained && !svg
         && crate::control::unconditional(plan, &plan.node(NodesId(*id as u32)))
-        && !crate::projection::props::has_prop(plan, *id, exact_kernel_style::PropId::Markup));
+        && !crate::projection::props::has_prop(plan, *id, Markup));
     // A second pass corrects the placement made in the traversal task.
     // Resetting the saved owner first would publish a second scroll event.
     let direct = single && task && !keep_rows && !document_window;
@@ -506,7 +499,11 @@ pub(crate) fn scroll_session(
     } else {
         SCROLL_NODE.into()
     };
-    let nodes = capture_nodes(plan, kinds, "routeScrollers()", &node, direct);
+    let has = |id| crate::plan::has_prop(plan.bindings.iter(), id);
+    // A panel can stay visible while the departing page disables its controls.
+    let inert = split && has(Inert);
+    let query = choose(inert, "routeScrollers(null,true)", "routeScrollers()");
+    let nodes = capture_nodes(plan, kinds, query, &node, direct);
     let scroll = format!(
         "(fields??={{}}).scroll={{visit:routeTop()[0],window:[scrollX,scrollY],nodes:{nodes}}};"
     );
@@ -547,13 +544,15 @@ pub(crate) fn scroll_session(
     let offsets = !kinds.is_empty()
         && (crate::projection::props::offsets(plan) || crate::scroll_start::SCRIPT.selected(plan));
     let runtime = select_template(&runtime, "bound-offsets", offsets);
-    let runtime = select_template(&runtime, "no-parts", !names_parts(plan));
+    let names_parts = has(Id) || has(Markup) || has(Hatch);
+    let runtime = select_template(&runtime, "no-parts", !names_parts);
     let runtime = crate::page_scroll::session(plan, &runtime);
     let holds = crate::list_window::holds_end(plan);
     let runtime = select_template(&runtime, "holds-end", holds);
     let runtime = select_template(&runtime, "split-placement", carry);
     let runtime = select_template(&runtime, "scroll-task", task);
     let runtime = select_template(&runtime, "split-decl", columns);
+    let runtime = select_template(&runtime, "capture-inert", inert);
     let runtime = select_template(&runtime, "split-top", split);
     let runtime = select_template(&runtime, "svg-scroll", svg);
     let runtime = select_template(&runtime, "single-scroller", single);
