@@ -46,6 +46,10 @@ function mountedIds(){
 }
 
 function mountedReferences(records){
+  // A field named nodeType can hide a form from the early return check.
+  if(!records.length||records.some(record=>record.type==='childList'||refAttrs.includes(record.attributeName))){
+    refNodes=null;
+  }
   if(records.length&&!records.some(record=>record.type==='attributes'||
     [...record.addedNodes,...record.removedNodes].some(node=>node.nodeType===1)))return;
   refreshFocusRecords(focusObserver.takeRecords());
@@ -63,10 +67,6 @@ function mountedReferences(records){
     return visible.get(nodes);
   }
   /*}else{*//*}covered*/
-  // Resolve the same readers again when only target ids or pane visibility changed.
-  if(!records.length||records.some(record=>record.type==='childList'||refAttrs.includes(record.attributeName))){
-    refNodes=null;
-  }
   for(const node of refNodes??=r.querySelectorAll(refSelector)){
     for(const [i,attr] of refAttrs.entries()){
       const raw=node.getAttribute(attr);
