@@ -157,3 +157,23 @@ fn a_departure_leaves_the_other_blocks_shared() {
     // The first and the last block change, and each joins its neighbour.
     assert_eq!(shared_after(vec![0, ROWS - 2]), 16);
 }
+
+#[test]
+fn a_large_batch_fills_blocks_between_two_held_neighbours() {
+    let mut rows = Rows::new();
+    let mut expected = Map::new();
+    for node in (32..=6144).step_by(32) {
+        let value = (Text { node, ..Text::default() }, node.to_string());
+        rows.insert(node.into(), value.clone());
+        expected.insert(node.into(), value);
+    }
+    let held = rows.clone();
+    let (incoming, bytes) = batch(&mut Random(9), 2049..4051);
+    let texts = Texts { utf8: &bytes, validated: None };
+    texts.put(&mut rows, &incoming);
+    expected.extend(incoming.iter().map(|row| texts.pair(row)));
+    check(&rows, &expected);
+    assert!(held.iter().all(|(key, (_, text))| *text == key.to_string()));
+    assert_eq!(rows.span(0).address, held.span(0).address);
+    assert_eq!(rows.span(rows.blocks() - 1).address, held.span(2).address);
+}

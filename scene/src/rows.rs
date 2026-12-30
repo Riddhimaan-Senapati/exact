@@ -234,10 +234,20 @@ struct Chunk<R> {
 }
 
 impl<R> Chunk<R> {
-    #[inline]
+    #[inline(never)]
     fn from_drain(rows: &mut Vec<Pair<R>>) -> Self {
         let max_key = rows[rows.len() - 1].0;
         Self { max_key, entries: ChunkBuf::Frozen(Arc::from_iter(rows.drain(..))) }
+    }
+
+    #[inline(never)]
+    fn from_rows(rows: &[R], texts: Texts<'_>) -> Self
+    where
+        R: Side,
+    {
+        let max_key = rows[rows.len() - 1].key();
+        let entries = Arc::from_iter(rows.iter().map(|row| texts.pair(row)));
+        Self { max_key, entries: ChunkBuf::Frozen(entries) }
     }
 
     #[inline]
@@ -754,38 +764,53 @@ impl<R> Rows<R> {
         }
     }
 
-    /// Merge ascending rows into a block that ends after them. Rows that do not fit are
-    /// shared out evenly over new blocks behind it.
+    /// Merge ascending rows into a block that ends after them. Aim for evenly
+    /// sized blocks. Matching keys can shorten the last block.
     #[inline(never)]
     fn merge(&mut self, block: usize, mut rows: &[R], texts: Texts<'_>)
     where
         R: Side,
     {
         let before = self.block(block).len();
-        if before + rows.len() > CHUNK_CAP {
-            self.chunked((before + rows.len()).div_ceil(CHUNK_CAP));
+        let capacity = before + rows.len();
+        let blocks = capacity.div_ceil(CHUNK_CAP);
+        let size = capacity.div_ceil(blocks);
+        if blocks > 1 {
+            self.chunked(blocks);
         }
         let entries = self.entries_mut(block);
-        let merged = Vec::with_capacity(before + rows.len());
+        let mut full = Vec::with_capacity(blocks - 1);
+        let merged = Vec::with_capacity(size);
         for mut pair in core::mem::replace(entries, merged) {
             let new = rows.iter().take_while(|row| row.key() < pair.0).count();
-            texts.fill(entries, &rows[..new]);
-            rows = &rows[new..];
+            let (mut added, rest) = rows.split_at(new);
+            rows = rest;
+            while added.len() + entries.len() >= size {
+                let (head, tail) = added.split_at(size - entries.len());
+                if entries.is_empty() {
+                    full.push(Chunk::from_rows(head, texts));
+                } else {
+                    texts.fill(entries, head);
+                    full.push(Chunk::from_drain(entries));
+                }
+                added = tail;
+            }
+            texts.fill(entries, added);
             if let Some(row) = rows.first().filter(|row| row.key() == pair.0) {
                 texts.replace(&mut pair.1, row);
                 rows = &rows[1..];
             }
             entries.push(pair);
         }
-        let (count, mut block) = (entries.len(), block);
+        let count = entries.len() + full.len() * size;
         let Repr::Chunked(c) = &mut self.repr else { return };
         c.len += count - before;
-        let size = count.div_ceil(count.div_ceil(CHUNK_CAP));
-        while c.chunks[block].len() > size {
-            c.divide(block, size);
-            block += 1;
-        }
         c.chunks[block].freeze_if_full();
+        if !full.is_empty() {
+            let added = full.len();
+            c.chunks.append(&mut full);
+            c.chunks[block..].rotate_right(added);
+        }
     }
 
     /// Append ascending rows after the last key, in full blocks.
@@ -826,10 +851,8 @@ impl<R> Rows<R> {
         let c = self.chunked(blocks);
         c.len += rest.len();
         c.chunks.reserve_exact(blocks);
-        let mut scratch = Vec::new();
         for rows in rest.chunks(CHUNK_CAP) {
-            texts.fill(&mut scratch, rows);
-            c.chunks.push(Chunk::from_drain(&mut scratch));
+            c.chunks.push(Chunk::from_rows(rows, texts));
         }
     }
 
