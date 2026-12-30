@@ -492,6 +492,13 @@ fn needs_frames(plan: &Plan, body: Code) -> bool {
         || effects(plan, body).frames
 }
 
+// A joined reader can take its row directly. Calls to another local
+// reader may need a different frame even if both read depth zero.
+fn takes_item(plan: &Plan, body: Code) -> bool {
+    let e = effects(plan, body);
+    plan.facts.release_single_session && e.frames && !e.needs_array && !e.instance
+}
+
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
@@ -579,8 +586,13 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
         if owner.shift() != 0 && plan.facts.flat_view.get() {
             owner.record_inherited_rows(plan, d.body);
         }
-        let slice = optional(offset != 0, || format!(".slice({offset})"));
-        format!("items{slice}")
+        if takes_item(plan, d.body) {
+            format!("items[{offset}]")
+        } else if offset == 0 {
+            "items".into()
+        } else {
+            format!("items.slice({offset})")
+        }
     } else {
         owner.values(plan).join(",")
     };
@@ -729,6 +741,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             );
         let field = release_scalar && row_field(plan, d.body);
         let mut declared = Scope::at_arm(plan, d.owner);
+        let item = joined && takes_item(plan, d.body);
+        declared.named_frames = item;
         declared.turns = true;
         declared.shares_fns = true;
         declared.pending_derives = Some(pending.clone());
@@ -757,8 +771,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 .map(Result::unwrap)
                 .all(|i| literal_op(i.op) && !matches!(i.op, Opcode::List | Opcode::Record));
         let frames = d.owner.is_some() && needs_frames(plan, d.body);
+        let joined_frames = joined && frames && !item;
         let params = optional(frames, || {
-            crate::shapes::environment(plan, &declared).join(",")
+            if item {
+                "v".into()
+            } else {
+                crate::shapes::environment(plan, &declared).join(",")
+            }
         });
         let comma = if params.is_empty() { "" } else { "," };
         // A row projection and its negation each depend on just one value.
@@ -805,7 +824,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 finite_writes::finish_derive(plan, id, &mut body);
             }
             let mut definition = format!("function d{id}(k{comma}{params}){{");
-            definition.push_if(joined && frames, "const v=items[0];");
+            definition.push_if(joined_frames, "const v=items[0];");
             for pos in route_slot_decls {
                 let i = cap.route_slots[pos];
                 definition.push_str(&format!("const s{i}=routeLocal({i},k).value;"));
@@ -832,7 +851,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             entry.insert(DeriveEntry::Structured(std::sync::Arc::new(
                 StructuredDerive {
                     params: params.into_boxed_str(),
-                    joined_frames: joined && frames,
+                    joined_frames,
                     direct,
                     unsettled: d.unsettled,
                     list_steps,
@@ -851,7 +870,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             let mut body = instantiate_callees(&body_template, &cap.callees, &cap.route_slots);
             let deps = instantiate_callees(&deps_template, &cap.callees, &cap.route_slots);
             let mut definition = format!("function d{id}(k{comma}{params}){{");
-            definition.push_if(joined && frames, "const v=items[0];");
+            definition.push_if(joined_frames, "const v=items[0];");
             if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
@@ -1129,6 +1148,7 @@ fn candidate(plan: &Plan, id: u32) -> bool {
 #[derive(Default, Copy, Clone)]
 pub(crate) struct Effects {
     frames: bool,
+    needs_array: bool,
     instance: bool,
     pub nonliteral: bool,
     pub arithmetic: bool,
@@ -1154,7 +1174,13 @@ fn summarize(plan: &Plan, code: Code) -> Effects {
         e.nonliteral = true;
         match i.op {
             _ if arithmetic(&i) => e.arithmetic = true,
-            Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => e.frames = true,
+            Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
+                e.frames = true;
+                e.needs_array |= i.op == Opcode::LoadIndex || i.args[0] != 0;
+            }
+            Opcode::LoadDerive => {
+                e.needs_array |= plan.derives[i.args[0] as usize].owner.is_some();
+            }
             Opcode::LoadParam | Opcode::NativeProps => {
                 e.frames = true;
                 e.instance = true;
