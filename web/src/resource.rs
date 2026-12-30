@@ -987,11 +987,23 @@ impl<'a> NodeContext<'a> {
             }
             press = crate::modules::handler(plan, &h, event, press)?;
             if node.handlers.len > 1 {
-                handlers.push(format!(
-                    "{{press:{press}{}{}}}",
-                    events::node_field(plan, node_id, h.event),
-                    std::mem::take(&mut within)
-                ));
+                let field = events::node_field(plan, node_id, h.event);
+                // Share the record constructor, keeping each callback in its lexical scope.
+                let row = if scope.flat
+                    && plan.facts.release_single_session
+                    && !plan.facts.tx_split
+                    && !census.data_regions
+                    && shape.is_none()
+                    && within.is_empty()
+                {
+                    let make = census
+                        .view_functions
+                        .declare("press", &format!("return {{press{field}}}"));
+                    format!("{make}({press})")
+                } else {
+                    format!("{{press:{press}{field}{}}}", std::mem::take(&mut within))
+                };
+                handlers.push(row);
             }
             let key = format!("handler {}", id.0);
             if !census.drops(&key) {
