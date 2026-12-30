@@ -2,7 +2,7 @@
 use super::*;
 use alloc::collections::BTreeSet;
 use exact_core::vm::KeyTable;
-use exact_plan::{Code, CodeSlice, StrId};
+use exact_plan::{bytecode, bytes::Reader, Code, CodeSlice, Operand, StrId};
 use AdmissionHost::AppKit;
 
 /// Returns how often the plan uses each body of code. `pooled` says that `code_at` reads from
@@ -11,7 +11,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     p: &Plan,
     links: Links,
     host: AdmissionHost,
-    scan: &mut code::Scan,
+    _scan: &mut code::Scan,
     (pooled, code_at): (bool, &impl Fn(Code) -> CodeSlice<'a>),
     site: &mut impl FnMut(AdmissionSite, &str),
     record: &mut impl FnMut(&str, usize),
@@ -122,9 +122,39 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
         }
         code_counts.bump_pair(body.offset, body.len);
     });
+    // Plan validation checked framing and indices. Only four instructions
+    // need their operands again to count the features the host must supply.
+    let mut widths = [1u8; Opcode::WIRE_COUNT];
+    for op in Opcode::ALL {
+        for operand in op.operands() {
+            widths[op as usize] += match operand {
+                Operand::U8 | Operand::Enum(_) => 1,
+                Operand::U16 => 2,
+                Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
+                Operand::F64 => 8,
+            };
+        }
+    }
     for (offset, len, count) in code_counts.iter_pairs() {
-        scan.walk(&code_at(Code { offset, len }), |i| {
-            opcodes[i.op as usize] += count;
+        let bytes = code_at(Code { offset, len });
+        let mut reader = Reader::new(&bytes);
+        while let Some(byte) = reader.peek() {
+            #[cfg(test)]
+            {
+                _scan.instructions += 1;
+            }
+            opcodes[byte as usize] += count;
+            let op = Opcode::from_wire(byte).expect("validated opcode");
+            if !matches!(
+                op,
+                Opcode::Call | Opcode::Command | Opcode::StoreSlot | Opcode::Send
+            ) {
+                reader
+                    .bytes(widths[byte as usize] as usize)
+                    .expect("validated instruction");
+                continue;
+            }
+            let i = bytecode::decode(&mut reader).expect("validated instruction");
             if i.op == Opcode::Call {
                 calls[i.args[0] as usize] += count;
             }
@@ -171,7 +201,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                 let sources = sources.as_ref();
                 resources::send::<DATA, SELECT>(p, links, sources, &i, count, site, record);
             }
-        });
+        }
     }
     for (op, n) in Opcode::ALL
         .into_iter()
