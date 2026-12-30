@@ -7,6 +7,7 @@ use super::{
 use crate::{Item, Run};
 use alloc::borrow::Cow;
 use alloc::{rc::Rc, string::String, vec::Vec};
+use core::mem::take;
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::schedule::{Group, Site, MAX_KEYED_DEPTH};
 use exact_core::keyed::tree::{Leaves, Node, Refreshed, REFRESHES};
@@ -202,7 +203,7 @@ pub fn occurrence<G: Gate>(
         least: None,
         list: None,
     };
-    let earlier = scope.reads().map(core::mem::take);
+    let earlier = scope.reads().map(take);
     let mut frame = Item {
         context: context.clone(),
         ..Item::row(scope, Some(region), &keyed.item, row.index)
@@ -503,17 +504,21 @@ impl<G: Gate> Walk<'_, G> {
             Group::Node(_) if REFRESHES => self.list.take(),
             _ => None,
         };
+        let mut path = String::new();
         for (position, &packed) in children.iter().enumerate() {
-            // Only the final sibling can extend the arm address in place.
-            let mut path = match &mut prefix {
-                Cow::Owned(s) if position + 1 == children.len() => core::mem::take(s),
-                s => {
-                    let mut path = String::with_capacity(s.len() + 4);
-                    path.push_str(s);
-                    path
+            // A retained site or a branch leaves the parent's prefix for the next sibling.
+            if !path.is_empty() {
+                path.truncate(prefix.len() + 1);
+            } else {
+                match &mut prefix {
+                    Cow::Owned(s) if position + 1 == children.len() => path = take(s),
+                    s => {
+                        path.reserve_exact(s.len() + 4);
+                        path.push_str(s);
+                    }
                 }
-            };
-            path.push('/');
+                path.push('/');
+            }
             push_decimal(&mut path, position);
             let site = packed.unpack();
             let list = match site {
@@ -533,7 +538,14 @@ impl<G: Gate> Walk<'_, G> {
             }
             if let Some(region) = list {
                 let sole = children.len() == 1 && matches!(at, Group::Node(_));
-                match self.keep((region, path, sole), scope, context, rows, run, slots)? {
+                match self.keep(
+                    (region, take(&mut path), sole),
+                    scope,
+                    context,
+                    rows,
+                    run,
+                    slots,
+                )? {
                     Some(unkept) => (path, subject) = unkept,
                     None => {
                         if among {
@@ -556,7 +568,9 @@ impl<G: Gate> Walk<'_, G> {
                 self.holder = None;
             }
             match site {
-                Site::Node(id) => self.emit_node(id, path, scope, context, rows, run, slots)?,
+                Site::Node(id) => {
+                    self.emit_node(id, take(&mut path), scope, context, rows, run, slots)?
+                }
                 Site::Branch(i) => forest
                     .region_exec(p, i)
                     .and_then(|region| {
