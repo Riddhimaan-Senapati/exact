@@ -1,0 +1,457 @@
+use super::{designed, lower_with_census};
+
+#[test]
+fn style_expr_pure_fn_and_closed_enum_admit_while_pass_through_stays_refused() {
+    let design = "forma app\n\ntheme\n  brand = #2563eb\n  danger = #dc2626\n  ink = #111827\n";
+    let src = r##"enum Tone = "brand" | "danger" | "neutral"
+enum Size = "sm" | "md"
+
+fn toneInk(c: Tone?) -> string = match c { case some(x) => x == "danger" ? "danger" : x == "brand" ? "brand" : "ink", case none => "ink" }
+fn sizeFont(s: Size) -> number = (s == "sm" ? 14 : 16) * 1.08
+fn sizeLine(s: Size) -> number = (s == "sm" ? 20 : 24) * 1.08
+fn passThroughColor(c: string) -> string = c
+
+component App:
+  view:
+    column:
+      MenuRow(label="One", tone=some("brand"))
+      MenuRow(label="Two", tone=none)
+      SizedLabel(label="Small", size="sm")
+      SizedLabel(label="Medium", size="md")
+      LeakColor(label="A", raw="#111111")
+      LeakColor(label="B", raw="#222222")
+      BadTone(label="X", tone=some("danger"))
+      BadTone(label="Y", tone=none)
+
+component MenuRow(label: string, tone: Tone?):
+  view:
+    text label color=toneInk(tone)
+
+component SizedLabel(label: string, size: Size):
+  view:
+    text label font-size=sizeFont(size) line-height=`${sizeLine(size)}px`
+
+component LeakColor(label: string, raw: string):
+  view:
+    text label color=passThroughColor(raw)
+
+component BadTone(label: string, tone: Tone?):
+  derive ink = toneInk(tone)
+  view:
+    text label color=ink
+"##;
+    let (plan, census) = lower_with_census(src, Some(design), crate::ComponentTier::Frames, true);
+    let census = census.unwrap();
+    assert_eq!(
+        census.final_defs,
+        vec!["BadTone", "LeakColor", "MenuRow", "SizedLabel"],
+        "unexpected census: {census:#?}"
+    );
+    assert_eq!(plan.component_uses.len(), 8);
+    let leak = census.components.iter().find(|c| c.name == "LeakColor").unwrap();
+    assert_eq!(leak.stage, crate::FramingStage::Display);
+    assert_eq!(leak.remaining_inline_uses, 0);
+}
+
+#[test]
+fn closed_color_prop_mixed_sites_inline_unbounded_state_and_refuse_multi_side_lists() {
+    let src = r##"component App:
+  state dyn_color = "#ef4444"
+  view:
+    column:
+      ColorBox(tint="#111111")
+      ColorBox(tint="#222222")
+      ColorBox(tint=dyn_color)
+      ColorBox(tint="#111111 #222222")
+      StateColorBox(tint="#111111")
+      StateColorBox(tint="#222222")
+      DeriveAliasStateColorBox(tint="#111111")
+      DeriveAliasStateColorBox(tint="#222222")
+
+component ColorBox(tint: string):
+  view:
+    view border-color=tint:
+      text "x"
+
+component StateColorBox(tint: string):
+  state cur = tint
+  view:
+    view background-color=cur:
+      text "y"
+
+component DeriveAliasStateColorBox(tint: string):
+  state cur = tint
+  derive bg = cur
+  view:
+    view background-color=bg:
+      text "z"
+"##;
+    let (plan, census) = lower_with_census(src, None, crate::ComponentTier::Frames, true);
+    let census = census.unwrap();
+    assert_eq!(census.final_defs, vec!["ColorBox"], "{census:#?}");
+    assert_eq!(plan.component_uses.len(), 2);
+    let cbox = census.components.iter().find(|c| c.name == "ColorBox").unwrap();
+    assert_eq!(cbox.remaining_inline_uses, 2, "dyn_color and multi-side list must stay inline");
+    assert_eq!(cbox.context_counts.get("unproved_tint"), Some(&2));
+    let sbox = census.components.iter().find(|c| c.name == "StateColorBox").unwrap();
+    assert_eq!(sbox.stage, crate::FramingStage::Fallback);
+    assert_eq!(sbox.rejection_reason.as_deref(), Some("literal-input"));
+    let dbox = census.components.iter().find(|c| c.name == "DeriveAliasStateColorBox").unwrap();
+    assert_eq!(dbox.stage, crate::FramingStage::Fallback);
+    assert_eq!(dbox.rejection_reason.as_deref(), Some("literal-input"));
+}
+
+#[test]
+fn style_expr_proved_dimension_prop_forwards_through_wrapper_and_inlines_unproved_site() {
+    let src = r#"fn boxWidth(w: number, h: number, maxH: string) -> string = w <= 0 ? "auto" : h > 0 && maxH.endsWith("px") ? `min(100%, ${w}px, calc(${maxH} * ${w} / ${h}))` : `${w}px`
+
+component App:
+  state dynH = "200px"
+  view:
+    column:
+      OuterPic(w=320, h=180, maxH="100%")
+      OuterPic(w=400, h=200, maxH="240px")
+      InnerPic(w=100, h=100, maxH="100%")
+      InnerPic(w=100, h=100, maxH=dynH)
+
+component OuterPic(w: number, h: number, maxH: string = "100%"):
+  view:
+    view width="100%":
+      InnerPic(w=w, h=h, maxH=maxH)
+
+component InnerPic(w: number, h: number, maxH: string):
+  view:
+    view width=boxWidth(w, h, maxH) max-height=maxH:
+      text "pic"
+"#;
+    let (plan, census) = lower_with_census(src, None, crate::ComponentTier::Frames, true);
+    let census = census.unwrap();
+    assert_eq!(
+        census.final_defs,
+        vec!["InnerPic", "OuterPic"],
+        "unexpected census: {census:#?}"
+    );
+    let inner = census.components.iter().find(|c| c.name == "InnerPic").unwrap();
+    assert_eq!(inner.remaining_inline_uses, 1, "dynamic state maxH call site must stay inline");
+    assert_eq!(inner.context_counts.get("unproved_tint"), Some(&1));
+    assert!(plan.component_uses.len() >= 3);
+}
+
+#[test]
+fn rating_component_stays_framed_with_mixed_callers_while_invalid_aria_checked_still_refuses() {
+    let source = concat!(
+        "enum RatingSize = \"sm\" | \"md\" | \"lg\"\n",
+        "fn ratingPx(s: RatingSize) -> number = s == \"sm\" ? 18 : s == \"lg\" ? 30 : 24\n",
+        "fn ratingStars(n: number) -> string = n == 1 ? \"1 Star\" : `${n} Stars`\n",
+        "fn ratingFraction(v: number, i: number) -> number = max(0, min(1, v - i))\n",
+        "component App:\n",
+        "  state stars = 3\n",
+        "  action setStars(n: number):\n",
+        "    stars = n\n",
+        "  action noop(n: number):\n",
+        "    stars = stars\n",
+        "  view:\n",
+        "    column:\n",
+        "      Rating(value=stars, readOnly=false, change=setStars, testId=\"edit\")\n",
+        "      Rating(value=4.5, size=\"sm\", readOnly=true, change=noop)\n",
+        "      Rating(value=2, max=some(10), size=\"lg\", readOnly=true, change=noop)\n",
+        "component Rating:\n",
+        "  props:\n",
+        "    value: number\n",
+        "    max: number? = none\n",
+        "    size: RatingSize = \"md\"\n",
+        "    readOnly: bool\n",
+        "    change: action(number)\n",
+        "    testId: string = \"\"\n",
+        "  state hovered = 0\n",
+        "  action aim(star: number, on: bool):\n",
+        "    hovered = on ? star : hovered\n",
+        "  action leave(on: bool):\n",
+        "    hovered = on ? hovered : 0\n",
+        "  derive px = ratingPx(size)\n",
+        "  derive shown = !readOnly && hovered > 0 ? hovered : value\n",
+        "  derive count = match max { case some(x) => x, case none => 5 }\n",
+        "  view:\n",
+        "    row role=(readOnly ? \"img\" : \"radiogroup\") aria-label=(readOnly ? ratingStars(value) : \"\") align-items=\"center\" line-height=0 hover=leave:\n",
+        "      for i in range(count) key=i:\n",
+        "        view position=\"relative\" display=\"flex\" flex-shrink=0:\n",
+        "          button appearance=\"none\" border-width=0 padding=0 background-color=\"transparent\" role=(readOnly ? \"none\" : \"radio\") aria-checked=(!readOnly && value == i + 1) aria-label=(readOnly ? \"\" : ratingStars(i + 1)) press=change(value == i + 1 ? 0 : i + 1) hover=aim(i + 1) testId=(testId == \"\" ? \"\" : `${testId}-${i + 1}`) display=\"flex\" color=\"#888\" cursor=(readOnly ? \"default\" : \"pointer\") pointer-events=(readOnly ? \"none\" : \"auto\"):\n",
+        "            text \"*\" font-size=px display=\"block\"\n",
+        "          if ratingFraction(shown, i) > 0:\n",
+        "            view position=\"absolute\" top=0 bottom=0 left=0 width=`${ratingFraction(shown, i) * 100}%` overflow=\"hidden\" display=\"flex\" color=\"#f90\" pointer-events=\"none\":\n",
+        "              text \"*\" font-size=px display=\"block\"\n",
+    );
+    let file = contract_syntax::parse(source).unwrap();
+    let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
+    let analysis = contract_analyze::check(&checked).unwrap();
+    let plan = crate::lower(&checked, &analysis, None).unwrap();
+    let defs: Vec<&str> = plan.component_defs.iter().map(|d| plan.str(d.name)).collect();
+    eprintln!("RATING_TEST defs={:?} uses={} nodes={} plan_bytes={}", defs, plan.component_uses.len(), plan.nodes.len(), plan.encode().len());
+    assert!(defs.contains(&"Rating"), "Rating must stay framed: defs={defs:?}");
+    assert_eq!(plan.component_uses.len(), 3, "all 3 mixed callers must reuse Rating");
+
+    // Negative safety check: an invalid string literal passed to `aria-checked` via a string prop MUST still refuse!
+    let bad = concat!(
+        "component App:\n",
+        "  view:\n",
+        "    column:\n",
+        "      BadCheck(chk=\"bogus\")\n",
+        "      BadCheck(chk=\"true\")\n",
+        "component BadCheck:\n",
+        "  props:\n",
+        "    chk: string\n",
+        "  view:\n",
+        "    button aria-checked=chk:\n",
+        "      text \"x\"\n",
+    );
+    let bad_file = contract_syntax::parse(bad).unwrap();
+    let bad_checked = contract_types::check(&bad_file, crate::is_module_tag).unwrap();
+    let bad_analysis = contract_analyze::check(&bad_checked).unwrap();
+    let err = crate::lower(&bad_checked, &bad_analysis, None).unwrap_err();
+    assert!(err.id == "lower-attr-value" || err.id == "lower-attr-type", "invalid aria-checked string prop must still refuse: {err:?}");
+}
+
+#[test]
+fn caller_derive_color_fn_proves_nested_dimension_prop_while_unsafe_derives_stay_rejected() {
+    // Mirrors mixed `Chip` -> `ChipCore` (`derive fill = chipFill(...)`, `derive ink = chipInk(...)`)
+    // -> `ButtonBase(fill=fill, fg=ink)` callers (pressable, non-pressable, deletable, omitted
+    // default, keyed `for` loop). Verifies:
+    // 1. Unshadowed caller derives backed by closed pure fns prove nested dimension/color props.
+    // 2. Omitted callee defaults never resolve against caller derives.
+    // 3. Pure fn parameters returned by a fn stay rejected.
+    // 4. Same-named locals from `for`, `match`, or `let` hide caller derives, and an invalid
+    //    shadowed value keeps inline lowering parity (produces the exact same refusal as inline).
+    let src = r##"enum ChipColor = "default" | "primary"
+fn chipFill(c: ChipColor, on: bool) -> string = c == "primary" ? "#cceeff" : (on ? "#2563eb" : "#eeeeee")
+fn chipInk(c: ChipColor, on: bool) -> string = c == "primary" ? "#003366" : (on ? "#ffffff" : "#111111")
+fn echoColor(s: string) -> string = s
+
+component App:
+  state hits = 0
+  state items: string[] = ["#112233", "#445566"]
+  state optColor: string? = some("#334455")
+  action tap:
+    hits = hits + 1
+  view:
+    column:
+      ButtonBase(label="B1", fill="#2563eb", fg="#ffffff", press=tap):
+        text "B1"
+      ButtonBase(label="B2", fill="#eeeeee", fg="#111111", press=tap):
+        text "B2"
+      // Mixed Chip callers: pressable, non-pressable, deletable, omitted default color, loop
+      Chip(label="One", color="primary", on=true, pressable=true, press=tap)
+      Chip(label="Two", on=false, pressable=false, press=tap)
+      for q in items key=q:
+        Chip(label=q, color="primary", on=true, pressable=true, press=tap)
+      // Negative: derive backed by mutable state, unproved prop, or passthrough fn param
+      BadStateCaller(label="S1", press=tap)
+      BadStateCaller(label="S2", press=tap)
+      BadPropCaller(label="P1", raw="#111111", press=tap)
+      BadPropCaller(label="P2", raw="#222222", press=tap)
+      BadFnParamCaller(label="F1", raw="#111111", press=tap)
+      BadFnParamCaller(label="F2", raw="#222222", press=tap)
+      // Negative: caller derives shadowed by `for`, `match`, and `let` locals
+      ForShadowCaller(items=items, press=tap)
+      ForShadowCaller(items=items, press=tap)
+      MatchShadowCaller(opt=optColor, press=tap)
+      MatchShadowCaller(opt=optColor, press=tap)
+      LetShadowCaller(raw="#111111", press=tap)
+      LetShadowCaller(raw="#222222", press=tap)
+      // Negative: omitted callee default (`outline`) must NOT resolve against caller derive
+      DefaultShadowCaller(label="D1", press=tap)
+      DefaultShadowCaller(label="D2", press=tap)
+
+component ButtonBase(label: string, fill: string = "#eeeeee", fg: string = "#111111", press: action()):
+  slot
+  view:
+    button appearance="none" aria-label=label press=press background-color=fill color=fg:
+      children
+
+component BadDefaultBtn(label: string, fill: string = "var(--missing)", press: action()):
+  slot
+  view:
+    button appearance="none" aria-label=label press=press background-color=fill:
+      children
+
+component Chip(label: string, color: ChipColor = "default", on: bool = false, pressable: bool = true, press: action()):
+  view:
+    ChipCore(label=label, color=color, on=on, pressable=pressable, press=press)
+
+component ChipCore(label: string, color: ChipColor, on: bool, pressable: bool, press: action()):
+  derive fill = chipFill(color, on)
+  derive ink = chipInk(color, on)
+  view:
+    row color=ink:
+      if pressable:
+        ButtonBase(label=label, fill=fill, fg=ink, press=press):
+          text label
+      else:
+        row background-color=fill color=ink:
+          text label
+
+component BadStateCaller(label: string, press: action()):
+  state dynFill = "#2563eb"
+  derive fill = dynFill
+  view:
+    row:
+      ButtonBase(label=label, fill=fill, fg="#ffffff", press=press):
+        text label
+
+component BadPropCaller(label: string, raw: string, press: action()):
+  derive fill = raw
+  view:
+    row:
+      ButtonBase(label=label, fill=fill, fg="#ffffff", press=press):
+        text label
+
+component BadFnParamCaller(label: string, raw: string, press: action()):
+  derive fill = echoColor(raw)
+  view:
+    row:
+      ButtonBase(label=label, fill=fill, fg="#ffffff", press=press):
+        text label
+
+component ForShadowCaller(items: string[], press: action()):
+  derive fill = "#2563eb"
+  view:
+    column:
+      for fill in items key=fill:
+        ButtonBase(label=fill, fill=fill, fg="#ffffff", press=press):
+          text fill
+
+component MatchShadowCaller(opt: string?, press: action()):
+  derive fill = "#2563eb"
+  view:
+    row:
+      match opt:
+        some(fill):
+          ButtonBase(label=fill, fill=fill, fg="#ffffff", press=press):
+            text fill
+        case none
+
+component LetShadowCaller(raw: string, press: action()):
+  derive fill = "#2563eb"
+  view:
+    row:
+      ButtonBase(label="L", fill=(match some(raw) { case some(fill) => fill, case none => "#ffffff" }), fg="#ffffff", press=press):
+        text "L"
+
+component DefaultShadowCaller(label: string, press: action()):
+  derive fill = "#2563eb"
+  view:
+    row:
+      ButtonBase(label=label, press=press):
+        text label
+"##;
+    let (plan, census) = lower_with_census(src, None, crate::ComponentTier::Frames, true);
+    let census = census.unwrap();
+    let defs: Vec<&str> = plan.component_defs.iter().map(|d| plan.str(d.name)).collect();
+    for expected in ["ButtonBase", "ChipCore", "Chip", "DefaultShadowCaller"] {
+        assert!(defs.contains(&expected), "{expected} must be framed: defs={defs:?} census={census:#?}");
+    }
+    for rejected in [
+        "BadStateCaller",
+        "BadPropCaller",
+        "BadFnParamCaller",
+        "ForShadowCaller",
+        "MatchShadowCaller",
+        "LetShadowCaller",
+    ] {
+        assert!(!defs.contains(&rejected), "{rejected} must stay rejected: defs={defs:?} census={census:#?}");
+    }
+
+    // Invalid shadowed value parity: a `for`/`match`/`let` local shadowing a valid `derive fill`
+    // with an invalid color MUST refuse identically under Frames and Inline lowering.
+    for invalid_src in [
+        r##"component App:
+  state hits = 0
+  action tap:
+    hits = hits + 1
+  view:
+    column:
+      ButtonBase(label="A", fill="#2563eb", press=tap):
+        text "A"
+      ButtonBase(label="B", fill="#eeeeee", press=tap):
+        text "B"
+      ShadowBad(press=tap)
+      ShadowBad(press=tap)
+component ButtonBase(label: string, fill: string, press: action()):
+  slot
+  view:
+    button appearance="none" aria-label=label press=press background-color=fill:
+      children
+component ShadowBad(press: action()):
+  derive fill = "#2563eb"
+  view:
+    row:
+      ButtonBase(label="X", fill=(match some("not-a-color-xyz") { case some(fill) => fill, case none => "#ffffff" }), press=press):
+        text "X"
+"##,
+        r##"component App:
+  state hits = 0
+  action tap:
+    hits = hits + 1
+  view:
+    column:
+      BadDefaultBtn(label="A", fill="#2563eb", press=tap):
+        text "A"
+      BadDefaultBtn(label="B", fill="#eeeeee", press=tap):
+        text "B"
+      OmitDefault(press=tap)
+      OmitDefault(press=tap)
+component BadDefaultBtn(label: string, fill: string = "not-a-color-xyz", press: action()):
+  slot
+  view:
+    button appearance="none" aria-label=label press=press background-color=fill:
+      children
+component OmitDefault(press: action()):
+  derive fill = "#2563eb"
+  view:
+    row:
+      BadDefaultBtn(label="X", press=press):
+        text "X"
+"##,
+    ] {
+        let file = designed(invalid_src, None);
+        let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        let framed = crate::lower_all_with_options(
+            &checked, &analysis, None, false, crate::Profile::default(), None,
+            crate::ComponentTier::Frames, crate::LowerOptions::default(), None,
+        );
+        let inline = crate::lower_all_with_options(
+            &checked, &analysis, None, false, crate::Profile::default(), None,
+            crate::ComponentTier::Inline, crate::LowerOptions::default(), None,
+        );
+        match (&framed, &inline) {
+            (Err(fe), Err(ie)) => assert_eq!(fe[0].id, ie[0].id, "framed and inline must refuse with identical error id"),
+            (Ok((fp, _)), Ok(_)) => {
+                let fdefs: Vec<&str> = fp.component_defs.iter().map(|d| fp.str(d.name)).collect();
+                assert!(!fdefs.contains(&"ShadowBad") && !fdefs.contains(&"OmitDefault"), "invalid shadowed/default caller must stay inline: {fdefs:?}");
+            }
+            _ => panic!("framed ({:?}) vs inline ({:?}) verdict mismatch", framed.err(), inline.err()),
+        }
+    }
+    // Direct unit check for `Expr::Let` shadowing a caller `derive` in `use_dimension_proved`.
+    let let_file = designed(src, None);
+    let caller = let_file.components.iter().find(|c| c.name == "ChipCore").unwrap();
+    let fns: std::collections::BTreeMap<_, _> = let_file.fns.iter().map(|d| (d.name.as_str(), d)).collect();
+    let dims = std::collections::BTreeMap::from([(
+        "ButtonBase".to_owned(),
+        std::collections::BTreeSet::from(["fill".to_owned()]),
+    )]);
+    let shadowed_let_arg = [contract_syntax::Attr {
+        name: "fill".into(),
+        value: contract_syntax::Expr::Let {
+            name: "fill".into(),
+            value: Box::new(contract_syntax::Expr::Str("not-a-color".into(), Default::default())),
+            body: Box::new(contract_syntax::Expr::Ident("fill".into(), Default::default())),
+            span: Default::default(),
+        },
+        span: Default::default(),
+        written: false,
+    }];
+    assert!(!crate::components_svg_tint::use_dimension_proved(
+        &let_file, "ButtonBase", &shadowed_let_arg, &dims, caller, &[], &fns,
+    ), "Expr::Let local binding must shadow caller derive");
+}

@@ -135,6 +135,10 @@ pub struct Expanded {
     pub instances: Vec<Instance>,
     /// Instance indices in a separately expanded shared body are local to that body.
     pub body_instances: BTreeMap<String, Vec<Instance>>,
+    /// Enclosing instance index in `instances` for each retained `Node::Use` in `root.view`, in walk order.
+    pub use_parents: Vec<u32>,
+    /// Same for retained `Node::Use`s inside each separately expanded shared body (indexes `body_instances[name]`).
+    pub body_use_parents: BTreeMap<String, Vec<u32>>,
     /// For each of `root.states`, the instance whose component declared it
     /// (0 for the root's own; a lifted `name#N` names its child's).
     pub state_instances: Vec<u32>,
@@ -258,6 +262,8 @@ impl Expanded {
     }
 }
 
+pub use vnext::CallChainInterner;
+
 /// Expand the file's root: inline every use and lift every child's own
 /// declarations into it, every action call expanded (LLP 1089).
 pub fn expand(file: &File) -> Result<Expanded, SyntaxError> {
@@ -354,9 +360,10 @@ pub fn expand_pruned(
     (expanded, errors)
 }
 
-/// Filter calls by name, span and whether the nearest element is a popover.
-/// An inlined helper can put one call in both contexts.
-pub type KeepSite<'a> = dyn Fn(&str, crate::Span, bool) -> bool + 'a;
+/// Filter calls by name, span, whether the nearest element is a popover, and the enclosing
+/// instance ancestry (`(instances, parent_instance)`). An inlined helper can put one call
+/// in both clean and tainted contexts.
+pub type KeepSite<'a> = dyn Fn(&str, crate::Span, bool, &[Instance], u32) -> bool + 'a;
 
 /// Retain calls to `compiled` components that pass the site filter and inline
 /// the rest (LLP 1243.002 D4). As in the `checked` expansion, keep the arms
@@ -368,6 +375,26 @@ pub fn expand_selective_sites(
     sites: Option<&KeepSite<'_>>,
     capture_callers: bool,
     checked: &Expanded,
+) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
+    expand_selective_sites_with_guards(
+        file,
+        compiled,
+        sites,
+        capture_callers,
+        checked,
+        &BTreeMap::new(),
+    )
+}
+
+/// Same as [`expand_selective_sites`], pruning `if prop != "":` arms inside shared bodies
+/// whose retained callers are all proved to pass `prop == ""`.
+pub fn expand_selective_sites_with_guards(
+    file: &File,
+    compiled: &BTreeSet<String>,
+    sites: Option<&KeepSite<'_>>,
+    capture_callers: bool,
+    checked: &Expanded,
+    dead_empty_guards: &BTreeMap<String, BTreeSet<String>>,
 ) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
     let (called, mut errors) = calls::expand_file(file);
     let mut called = called.into_owned();
@@ -382,7 +409,19 @@ pub fn expand_selective_sites(
     // Inlining a prepared body would substitute caller actions into nested defaults.
     let (mut expanded, root_errors) =
         owned::expand_prepared(&called, flags, Some(compiled), sites, Root::App);
-    let (body_instances, body_errors) =
+    // For shared bodies whose retained callers are all proved to pass `prop == ""`, prune
+    // the unreachable `if prop != "":` arm before body expansion (root inlining above kept
+    // the full arm for any caller that passed a non-empty or dynamic value).
+    if !dead_empty_guards.is_empty() {
+        for c in called.components.iter_mut().skip(1) {
+            if compiled.contains(&c.name) {
+                if let Some(props) = dead_empty_guards.get(&c.name) {
+                    vnext::prune_empty_string_guard_arms(&mut c.view, props);
+                }
+            }
+        }
+    }
+    let (body_instances, body_use_parents, body_errors) =
         vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags);
     let records = record_constructors(&called);
     let declarations: BTreeMap<_, _> = file
@@ -407,6 +446,7 @@ pub fn expand_selective_sites(
         }
     }
     expanded.body_instances = body_instances;
+    expanded.body_use_parents = body_use_parents;
     ascribe_use_args(&mut expanded.root.view, file, &declarations);
     calls::hygiene(&mut expanded.root.actions, &records);
     errors.extend(body_errors);
@@ -680,6 +720,7 @@ fn expand_once<'a>(
         visit_visible,
         page_task: None,
         instance: 0,
+        use_parents: Vec::new(),
         capture_callers,
         mode,
         decided_arms: false,
@@ -765,6 +806,8 @@ fn expand_once<'a>(
         owners,
         instances: ctx.instances,
         body_instances: BTreeMap::new(),
+        use_parents: ctx.use_parents,
+        body_use_parents: BTreeMap::new(),
         region_instances: ctx.region_instances,
         state_instances,
         action_instances,
@@ -872,6 +915,8 @@ struct Ctx<'a> {
     page_task: Option<crate::Span>,
     /// The instantiation whose view is being inlined: 0 at the root.
     instance: u32,
+    /// Enclosing `ctx.instance` recorded in walk order for each retained `Node::Use`.
+    use_parents: Vec<u32>,
     capture_callers: bool,
     mode: Expansion,
     decided_arms: bool,
@@ -941,7 +986,7 @@ impl Ctx<'_> {
             && !self.unshared.contains(&span)
             && self
                 .compiled_sites
-                .is_none_or(|keep| keep(name, span, popover))
+                .is_none_or(|keep| keep(name, span, popover, &self.instances, self.instance))
     }
 
     /// Whether this call to a component with or without a `slot` shows its body.

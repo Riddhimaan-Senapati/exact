@@ -563,6 +563,11 @@ fn compile_file_as_shared<'a>(
 ) -> Result<(LoweredPlan, Option<contract_lower::Sites>), Vec<CompileError>> {
     // Every arm of the whole program is checked, those for the web too.
     let web_target = web_target || cx.selected.is_some();
+    // Only explicit web builds (`host == Some("web")`) with manifest `web_mounted_references: true`
+    // may rely on browser mounted-reference resolution; native, portable, and whole-app compiles
+    // keep `web_mounted_references = false`.
+    let web_mounted_references =
+        host == Some("web") && manifest.is_some_and(|m| m["web_mounted_references"] == true);
     let mapped = capture.is_mapped();
     // Each pass runs on what the one before it accepted, and reports all of
     // its own refusals.
@@ -600,6 +605,7 @@ fn compile_file_as_shared<'a>(
         tier,
         host: host.map(str::to_owned),
         web_target,
+        web_mounted_references,
         declared_views: declared_views.clone(),
     });
     if let Some(key) = &cache_key {
@@ -692,6 +698,7 @@ fn compile_file_as_shared<'a>(
         android_target: host == Some("android"),
         ios_target: host == Some("ios"),
         web_target,
+        web_mounted_references,
         reserved_routes: None,
         declared_views: declared_views.clone(),
         stop: cx.retention.as_ref().map(|r| r.stop),

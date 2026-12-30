@@ -25,6 +25,14 @@ pub(crate) struct SharedInputs<'a> {
     pub(crate) styles: StyleRows<'a>,
     pub(crate) images: BTreeMap<Span, (&'a str, bool)>,
     pub(crate) tint_props: BTreeSet<&'a str>,
+    /// String props read by dimension/color style expressions (such as `max-height=maxHeight`,
+    /// `unstretchedWidth(w, h, maxHeight)`, or `background-color=fill`): admitted only when
+    /// every call site passes a proved static non-`var(` string literal, pure fn, unshadowed
+    /// caller derive, or forwarded proved prop.
+    pub(crate) dimension_props: BTreeSet<&'a str>,
+    /// Optional SVG paint props (`option<string>`) mapped to the exact `StyleId`s that
+    /// consume them (`Fill`, `Stroke`), validated strictly per consumer style.
+    pub(crate) optional_paint_props: BTreeMap<&'a str, BTreeSet<exact_kernel_style::StyleId>>,
     pub(crate) hidden_prop: bool,
     /// A size reads its number through another prop, such as a field of a record.
     pub(crate) number_within: bool,
@@ -93,7 +101,7 @@ pub(crate) const PAGE_STATE: &str = "@provided:";
 /// A shared body has no provider stack. Keep it only when it can pass each
 /// child the binding that expansion would find at every call.
 pub(crate) fn nested_inputs(
-    file: &contract_syntax::File,
+    file: &'a contract_syntax::File,
     types: &contract_types::Types,
     expanded: &contract_syntax::Component,
     keep: &mut BTreeSet<String>,
@@ -245,6 +253,11 @@ pub(crate) fn shared_inputs<'a>(
         .iter()
         .map(|d| (d.name.as_str(), &d.expr))
         .collect();
+    let fns: BTreeMap<_, _> = file
+        .fns
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
     // A colour shows a state's start value, so it reads what that value reads.
     let mut sources = derives.clone();
     sources.extend(c.states.iter().map(|s| (s.name.as_str(), &s.expr)));
@@ -351,7 +364,7 @@ pub(crate) fn shared_inputs<'a>(
                     }
                     // A constant derive can inline to a string that needs checking or rewriting.
                     let reads_bools = || {
-                        style_prop_reads(&a.value, &derives).is_some_and(|reads| {
+                        style_prop_reads(&a.value, &derives, &fns, &props).is_some_and(|reads| {
                             !reads.is_empty()
                                 && reads.iter().all(|id| {
                                     !view_names.contains(id)
@@ -379,7 +392,7 @@ pub(crate) fn shared_inputs<'a>(
             {
                 let colour =
                     matches!(&target, AttrTarget::Styles(rows) if values::scheme_colours(rows));
-                let read = style_prop_reads(&a.value, if colour { &sources } else { &derives });
+                let read = style_prop_reads(&a.value, if colour { &sources } else { &derives }, &fns, &props);
                 use values::StyleSyntax;
                 let rows = match target {
                     AttrTarget::Styles(rows) => rows,
@@ -407,7 +420,14 @@ pub(crate) fn shared_inputs<'a>(
                         });
                         let number = |e: &Expr| infers(e, Ty::Number);
                         !values::box_words(rows)
-                            && one_side(&a.value, file, resolved, &view_names, &number)
+                            && (one_side(&a.value, file, resolved, &view_names, &number)
+                                || (colour
+                                    && read.as_ref().is_some_and(|read| {
+                                        !read.is_empty()
+                                            && read.iter().all(|name| {
+                                                matches!(props.get(name), Some(Ty::String))
+                                            })
+                                    })))
                     }
                     StyleSyntax::Shorthand => {
                         matches!(target, AttrTarget::Flex)
@@ -427,13 +447,30 @@ pub(crate) fn shared_inputs<'a>(
                     continue;
                 }
                 let is_number = || infers(&a.value, Ty::Number);
+                // An `Option<number>` prop (e.g. `ButtonCore.pressedRadius`) can carry a
+                // negative payload at runtime. Inline lowering ignores negative layout lengths
+                // (`width`, `height`) at boot while a framed body rejects them with
+                // `MalformedStyle`; only explicit radius/stroke-width rows match identically.
+                let opt_number_ok = matches!(&target, AttrTarget::Styles(rows) if !rows.is_empty() && rows.iter().all(|row| {
+                    matches!(
+                        row,
+                        exact_kernel_style::StyleId::BorderRadiusTopLeft
+                            | exact_kernel_style::StyleId::BorderRadiusTopRight
+                            | exact_kernel_style::StyleId::BorderRadiusBottomLeft
+                            | exact_kernel_style::StyleId::BorderRadiusBottomRight
+                            | exact_kernel_style::StyleId::Rx
+                            | exact_kernel_style::StyleId::Ry
+                            | exact_kernel_style::StyleId::StrokeWidth
+                    )
+                }));
                 let number_props = read.as_ref().is_some_and(|read| {
                     // A number that reads no input is constant, and can be one its row refuses.
                     (!read.is_empty() || !is_number())
-                        && read
-                            .iter()
-                            .filter_map(|name| props.get(name))
-                            .all(|ty| **ty == Ty::Number)
+                        && read.iter().filter_map(|name| props.get(name)).all(|ty| {
+                            **ty == Ty::Number
+                                || (opt_number_ok
+                                    && matches!(ty, Ty::Option(inner) if **inner == Ty::Number))
+                        })
                 });
                 if !number_props {
                     if is_number() {
@@ -448,11 +485,95 @@ pub(crate) fn shared_inputs<'a>(
                     {
                         // Each call checks the strings that it supplies.
                         continue;
-                    } else if let (AttrTarget::Styles(rows), Some(_)) = (&target, read) {
-                        let prop = crate::components_svg_tint::direct_svg_tint_prop(
+                    } else if let (AttrTarget::Styles(rows), Some(read)) = (&target, read) {
+                        let is_opt_paint = |name: &&str| {
+                            drawing(tag)
+                                && rows
+                                    .iter()
+                                    .all(|r| r.codec() == exact_kernel_style::StyleCodec::Paint)
+                                && matches!(props.get(name), Some(Ty::Option(inner)) if **inner == Ty::String)
+                        };
+                        if let Some(prop) = crate::components_svg_tint::direct_svg_tint_prop(
                             tag, a, rows, &props, &derives,
-                        )?;
-                        inputs.tint_props.insert(prop);
+                        ) {
+                            inputs.tint_props.insert(prop);
+                        } else if !drawing(tag)
+                            && rows
+                                .iter()
+                                .all(|row| row.codec() == exact_kernel_style::StyleCodec::Dimension)
+                            && !read.is_empty()
+                            && read
+                                .iter()
+                                .all(|name| matches!(props.get(name), Some(Ty::Number | Ty::String)))
+                        {
+                            for name in read {
+                                if matches!(props.get(name), Some(Ty::String)) {
+                                    inputs.dimension_props.insert(name);
+                                }
+                            }
+                        } else if !drawing(tag)
+                            && rows
+                                .iter()
+                                .all(|row| row.codec() == exact_kernel_style::StyleCodec::Dimension)
+                            && matches!(
+                                crate::values::style_input(&a.value),
+                                Expr::Template(parts, _)
+                                    if matches!(
+                                        parts.as_slice(),
+                                        [
+                                            contract_syntax::TemplatePart::Expr(inner),
+                                            contract_syntax::TemplatePart::Text(suffix),
+                                        ] if suffix == "px"
+                                            && numbers
+                                                .get_or_init(|| BoundedNumbers::of(c, types, &props))
+                                                .are_valid(
+                                                    &Attr {
+                                                        name: name.to_owned(),
+                                                        value: inner.clone(),
+                                                        span: a.span,
+                                                        written: a.written,
+                                                    },
+                                                    name,
+                                                    rows,
+                                                    file,
+                                                    &all.shapes,
+                                                )
+                                    )
+                            )
+                        {
+                            // Closed finite-domain `${num}px` dimension template proved valid
+                            // for every bool/enum combination by `BoundedNumbers::are_valid`.
+                        } else if colour
+                            && !read.is_empty()
+                            && read.iter().all(|name| {
+                                matches!(props.get(name), Some(Ty::String)) || is_opt_paint(name)
+                            })
+                            // Re-trace through `derives` only (excluding `c.states`) so any
+                            // mutable state read stays unresolved and is rejected.
+                            && style_prop_reads(&a.value, &derives, &fns, &props).is_some_and(
+                                |direct| {
+                                    !direct.is_empty()
+                                        && direct.iter().all(|name| {
+                                            matches!(props.get(name), Some(Ty::String))
+                                                || is_opt_paint(name)
+                                        })
+                                },
+                            )
+                        {
+                            for name in read {
+                                if is_opt_paint(&name) {
+                                    inputs
+                                        .optional_paint_props
+                                        .entry(name)
+                                        .or_default()
+                                        .extend(rows.iter().copied());
+                                } else {
+                                    inputs.dimension_props.insert(name);
+                                }
+                            }
+                        } else {
+                            return None;
+                        }
                     } else {
                         return None;
                     }
@@ -548,10 +669,12 @@ fn transforms(attrs: &[Attr], file: &contract_syntax::File) -> bool {
 /// Whether each result of a `flex` is a literal, or a derive that is one. Lowering needs the
 /// text to split it into longhands.
 fn literal_flex(value: &Expr, derives: &BTreeMap<&str, &Expr>, shadowed: &BTreeSet<&str>) -> bool {
-    crate::components_frames::scoped_style_results(value).all(|(result, bound)| {
+    let empty = BTreeSet::new();
+    crate::components_frames::scoped_style_results(value, &empty).all(|(result, bound)| {
         let result = match result {
             Expr::Ident(id, _)
-                if !shadowed.contains(id.as_str()) && !bound.contains(&id.as_str()) =>
+                if !shadowed.contains(id.as_str())
+                    && !bound.iter().any(|&(b, _)| b == id.as_str()) =>
             {
                 derives.get(id.as_str()).copied().unwrap_or(result)
             }

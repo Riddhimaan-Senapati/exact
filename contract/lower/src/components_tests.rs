@@ -345,6 +345,7 @@ component Field(id: string)
         assert_eq!(reason(&source.replace("region", role)), None, "{role}");
     }
     for command in [
+        "blur()",
         "blur(id)",
         "selectText(id)",
         "setSelectionRange(id, 0, 1)",
@@ -356,7 +357,7 @@ component Field(id: string)
             "{command}"
         );
     }
-    for command in ["focus()", "blur()", "openURL(id)"] {
+    for command in ["focus()", "selectText()", "openURL(id)"] {
         assert_eq!(
             reason(&source.replace("focus(id)", command)).as_deref(),
             Some("incomplete-types-or-impure-action"),
@@ -878,10 +879,10 @@ component TextTint
     let census = census.unwrap();
     assert_eq!(
         census.final_defs,
-        vec!["PathIcon", "SvgIcon"],
+        vec!["DerivedTintIcon", "FillIcon", "PathIcon", "SvgIcon", "TextTint"],
         "unexpected census: {census:#?}"
     );
-    assert_eq!(plan.component_uses.len(), 5);
+    assert_eq!(plan.component_uses.len(), 11);
 
     let by_name = |name: &str| census.components.iter().find(|c| c.name == name).unwrap();
     let svg_icon = by_name("SvgIcon");
@@ -898,14 +899,10 @@ component TextTint
     assert_eq!(var_icon.stage, crate::FramingStage::Fallback);
     assert_eq!(var_icon.remaining_inline_uses, 2);
 
-    for strict in ["FillIcon", "DerivedTintIcon", "TextTint"] {
-        let entry = by_name(strict);
-        assert_eq!(entry.stage, crate::FramingStage::Fallback, "{strict}");
-        assert_eq!(
-            entry.rejection_reason.as_deref(),
-            Some("literal-input"),
-            "{strict} must keep strict literal-input rejection"
-        );
+    for proved in ["FillIcon", "DerivedTintIcon", "TextTint"] {
+        let entry = by_name(proved);
+        assert_eq!(entry.stage, crate::FramingStage::Display, "{proved}");
+        assert_eq!(entry.remaining_inline_uses, 0, "{proved}");
     }
 }
 
@@ -1487,3 +1484,6 @@ mod forwarded_actions;
 
 #[path = "components_sizes.rs"]
 mod sizes;
+
+#[path = "components_families.rs"]
+mod families;
