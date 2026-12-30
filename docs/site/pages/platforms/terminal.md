@@ -130,7 +130,7 @@ A terminal can also keep a key for itself, such as Command+S for its own menu. G
 | Flag | What it does |
 | --- | --- |
 | `--mode inline` | Draws below the prompt instead of filling the screen |
-| `--profile <auto\|cli\|crypto\|net>` | Selects the stub capability profile (`auto` defaults to `net` in dev so adding network calls does not require restarting the stub) |
+| `--profile <auto\|cli\|crypto\|net>` | Selects the stub capability profile (`auto` defaults to `net` in dev so adding network calls does not require restarting the stub; `net` prefers `exact-tui-stub-dev-net` and `cli` or `crypto` prefers `exact-tui-stub-dev`, falling back to the shipping stubs) |
 | `--target <name>` | Target name (such as `linux-x64` or `macos-arm64`) used to locate a prebuilt stub folder |
 | `--bundler <auto\|native\|bun>` | Selects the TypeScript bundler (`auto` uses the built-in resolver and falls back to Bun for bare `node_modules` or cyclic imports; `native` never runs Bun; `bun` always uses `Bun.build`) |
 | `--stub <path>` | Uses this copy of `exact-tui-stub` as the runner |
@@ -140,7 +140,7 @@ A terminal can also keep a key for itself, such as Command+S for its own menu. G
 | `--overlay off` | Hides all automatic overlays, including error banners (`Ctrl+Alt+D` still opens them) |
 | `--emit-dts <file>` | Writes the types that `terminal.contract` expects from `app.ts` |
 | `--watch <path>` | Also reloads when this file or directory changes (repeatable) |
-| `--kernel <name>=<path.ibx.ts>` | Watches a `.ibx.ts` file and hot-reloads it as a sandboxed override for the named host kernel (`dev` only; repeatable; cannot be combined with `--no-watch`) |
+| `--kernel <name>=<path.ibx.ts>` | Watches a self-contained `.ibx.ts` file (no imports or re-exports) and hot-reloads it as a sandboxed override for the named host kernel (`dev` only; repeatable with unique names; cannot be combined with `--no-watch`) |
 | `--no-watch` | Runs the app without watching its files |
 | `-- <arguments>` | Passes the rest of the line to the app |
 
@@ -154,8 +154,8 @@ If a new version fails as it starts, the last working one returns and shows the 
 | --- | --- |
 | `-o <path>`, `--outfile <path>` | Required output path for the packaged executable |
 | `--mode inline` | Makes the built app draw below the prompt |
-| `--profile <auto\|cli\|crypto\|net>` | Selects the stub capability profile (`auto` picks `net` when `app.ts` uses `tui.serve` or network or SQLite APIs, and `crypto` otherwise; `cli` and `crypto` use `exact-tui-stub`, `net` uses `exact-tui-stub-net`) |
-| `--target <name>` | Target name (such as `linux-x64` or `macos-arm64`) used to locate a prebuilt stub under `$EXACT_TUI_STUBS_DIR/<target>/`, `$HOME/.ibex/stubs/<target>/`, or `target/release-size/<target>/` |
+| `--profile <auto\|cli\|crypto\|net>` | Selects the stub capability profile (`auto` picks `net` when `app.ts` uses `tui.serve` or network or SQLite APIs, and `crypto` otherwise; `cli` and `crypto` prefer `exact-tui-stub`, `net` prefers `exact-tui-stub-net`) |
+| `--target <name>` | Target name (such as `linux-x64` or `macos-arm64`) used to locate a prebuilt stub under `$EXACT_TUI_STUBS_DIR/<target>/` (or `$IBEX_STUBS_DIR/<target>/`), `$HOME/.ibex/stubs/<target>/`, beside `exact-tui-build`, `target/release-size/<target>/`, or `host/tui-stub/target/release-size/<target>/` |
 | `--bundler <auto\|native\|bun>` | Selects the TypeScript bundler (`auto` by default, `native` without Bun, or `bun` via `Bun.build`) |
 | `--embed <path>` | Adds a file or directory to the executable. Use `--embed <path>=<mount>` to pick its mount path, and repeat for more |
 | `--emit-dts <file>` | Writes the types that `terminal.contract` expects from `app.ts` |

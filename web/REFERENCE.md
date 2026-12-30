@@ -89,7 +89,7 @@ Builds without `--dev` are already release builds, so `--release` is refused.
 | `--out <dir>` | Required | Output directory. Must be new or written by an earlier build of the same app. |
 | `--dev` | Off (release by default) | Builds a development site and writes `provenance.json`. |
 | `--json` | Off | Prints the JSON operation envelope and measures each file's exact Brotli size in `result.files`. |
-| `--closure` | Off | With `--json`, keeps `result.closure` (the map of emitted handler and binding sites). |
+| `--closure` | Off | With `--json`, keeps `result.closure` (the map of emitted plan sites such as bindings, handlers, resources, slots, properties, and styles); without it, the CLI strips `closure` from `result`. |
 | `--map` | Requires `--json` | Includes private TypeScript source maps in `result.app_source_maps` without changing published files. |
 | `--previous <dir>` | None | Compares against an earlier build from the same app and toolchain revision, records changed inputs, and refuses removed `pages=` URLs without a matching route or `redirect` (`web.url-continuity`). |
 | `--fragment <id>` | Incompatible with `--embed`, `--agent-manifest`, `--test-hooks` | Emits an HTML fragment for an existing element with `id="<id>"`, omitting the document shell. |
@@ -108,7 +108,10 @@ exact --static-web build apps/hello --out target/site/embed --embed --history ha
 `--embed` writes `index.js` and hashed assets. Its exported `mount(host, opts)`
 function accepts `initialUrl` (default `'/'`), `shadow` (default `true` for an
 open ShadowRoot; `false` for `@scope` light DOM with prefixed IDs),
-`storageKey`, and `signal` (`AbortSignal`), and returns `{ destroy, navigate, url }`.
+`storageKey` (prefix for persisted split-view sizes), and `signal`
+(`AbortSignal`), and returns `{ destroy, navigate, url }`. Local link clicks
+dispatch a cancelable `exact-navigate` event (`detail: { url }`) on `host`
+before calling `navigate(url)`.
 
 - `--history memory` (the default with `--embed`) keeps an isolated in-memory
   history stack and never touches `window.history`, `location`, or host
@@ -121,9 +124,6 @@ open ShadowRoot; `false` for `@scope` light DOM with prefixed IDs),
   must be a valid HTML custom element name: at least three characters, starting
   with a lowercase ASCII letter, containing `-`, using only lowercase ASCII
   letters, digits, `-`, `.`, or `_`, and not a reserved SVG or MathML name.
-- `--closure` preserves `result.closure` in the `--json` envelope so scripts
-  can inspect the emitted handler and binding sites. Without `--closure`, the
-  CLI strips `closure` from `result`.
 
 The manifest supplies `name` and optional `lang`. The initial `<html lang>`
 defaults to the base `strings` table's locale, or `en` without tables. A live
