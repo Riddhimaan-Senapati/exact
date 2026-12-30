@@ -69,6 +69,9 @@ fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> 
             ("groups", groups),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
+            // A turn keeps a bounded set of recent row lookups. The map's
+            // revision covers both ordinary writes and a nested turn's undo.
+            ("recent", scoped && journal && !root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
         ],

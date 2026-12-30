@@ -1266,3 +1266,54 @@ fn development_counts_a_refused_derive_before_its_check() {
         ));
     }
 }
+
+#[test]
+fn scoped_reads_reuse_a_lookup_only_until_the_derive_changes() {
+    let journal = crate::tests::form(
+        include_str!("binding-journal.js"),
+        &["journal", "commit-blur"],
+    );
+    let scopes = crate::tests::form(include_str!("binding-scopes.js"), &[]);
+    let script = r#"
+const assert = require('node:assert/strict');
+const routeBlur = {field:{}}, owner='[[2,"a|b"]]';
+let routeSeen=scopeNew(), reads=0, builds=0;
+const get=deriveCache.get.bind(deriveCache);
+deriveCache.get=k=>{ reads++; return get(k); };
+const read=(x,k=owner,id=1)=>derived(id,k,[x],()=>{ builds++; return x; });
+cacheUndo=[];
+read(2);
+cacheUndo=[];
+read(2);
+const before=reads;
+routeSeen=scopeNew();
+assert.equal(read(2),2);
+assert.equal(reads,before);
+assert(routeSeen.entries.has('d|1|'+owner));
+assert.equal(read(3),3);
+assert.equal(read(4,'other'),4);
+assert.equal(read(5,owner,252),5);
+assert.equal(read(3),3);
+routeFieldEvent({target:routeBlur.field},()=>{
+  cacheUndo=[];
+  assert.equal(read(6),6);
+});
+assert.equal(read(6),6);
+assert.equal(builds,5);
+cacheRefuse();
+cacheUndo=[];
+assert.equal(read(2),2);
+assert.equal(builds,5);
+deriveCache.delete('1|'+owner);
+read(2);
+read(2);
+deriveCache.clear();
+read(2);
+assert.equal(builds,7);
+"#;
+    crate::tests::run_js(&format!(
+        "{}{journal}{scopes}{}{script}",
+        crate::bindings::EQUALITY,
+        runtime(true, true, false)
+    ));
+}
