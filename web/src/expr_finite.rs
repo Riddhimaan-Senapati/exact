@@ -74,7 +74,9 @@ impl Entry {
     }
 
     pub(super) fn project(self, plan: &Plan, id: u32) -> Self {
-        let js = [self.js.as_str(), "[", &id.to_string(), "]"].concat();
+        let js = self
+            .default_field(id)
+            .unwrap_or_else(|| [self.js.as_str(), "[", &id.to_string(), "]"].concat());
         let mut field = entry(js, false);
         field.projection = Some((self.js, id));
         field.style_type = match self.style_type {

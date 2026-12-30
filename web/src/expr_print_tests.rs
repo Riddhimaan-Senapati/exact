@@ -328,3 +328,30 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
 }}"#
     ));
 }
+
+#[test]
+fn option_field_defaults_only_on_a_missing_row() {
+    let compiled = contract::compile(
+        r#"type Item = { label: string, note: string?, active: bool }
+component App:
+  state items: Item[] = []
+  state position = 0
+  state label = ""
+  derive note = (items.at(position) ?? Item(label="unused", note=some("missing"), active=false)).note
+  derive title = (items.at(position) ?? Item(label="missing", note=some(label), active=false)).label
+  view:
+    text (note ?? title)
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let [note, title] = [0, 1].map(|i| crate::expr::expr(&plan, plan.derives[i].body).unwrap());
+    assert!(!note.contains("unused"), "{note}");
+    assert!(title.contains("s2"), "{title}");
+    crate::tests::run_js(&format!(
+        r#"const s0 = [["A", null, false], ["B", "", true]];
+for (const [s1, expected] of [[0,null], [-1,""], [2,"missing"]]) {{
+    if ({note} !== expected) throw Error(s1);
+}}"#
+    ));
+}

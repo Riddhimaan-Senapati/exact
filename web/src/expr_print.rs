@@ -46,6 +46,29 @@ impl Entry {
                 .is_some_and(|lit| lit == self.js)
     }
 
+    pub(super) fn default_field(&self, id: u32) -> Option<String> {
+        let (condition, yes, no) = self.choice.as_deref()?;
+        let subject = condition.subject.as_ref()?;
+        // A stored choice may now read a temporary. Only replace the original coalescing read.
+        if yes.js != subject.name
+            || condition.taken.is_some()
+            || !no.js.starts_with('[')
+            || self.js != condition.select(&yes.js, &no.js)
+        {
+            return None;
+        }
+        // Every field must be a literal. A discarded initializer can still refuse the turn.
+        let fields = serde_json::from_str::<Vec<serde_json::Value>>(&no.js).ok()?;
+        let fallback = match fields.get(id as usize)? {
+            serde_json::Value::String(text) => quote(text),
+            serde_json::Value::Bool(value) => value.to_string(),
+            serde_json::Value::Null => "null".into(),
+            _ => return None,
+        };
+        let holes = ",".repeat(id as usize);
+        Some(format!("({}??[{holes}{fallback}])[{id}]", subject.argument))
+    }
+
     pub(super) fn simple_read(&self) -> bool {
         !self.js.starts_with('[')
             && self
