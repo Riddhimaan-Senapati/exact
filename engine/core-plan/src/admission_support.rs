@@ -112,10 +112,8 @@ pub(super) fn check_derives<'a>(
     record: &mut impl FnMut(&str, usize),
 ) {
     for row in &p.derives {
-        let body = code_at(row.body);
-        let alias = state::direct(&body, Opcode::LoadSlot).map(SlotsId);
         if row.unsettled && row.owner.is_none() {
-            scan.walk(&body, |i| {
+            scan.walk(&code_at(row.body), |i| {
                 if matches!(
                     i.op,
                     Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound
@@ -123,8 +121,12 @@ pub(super) fn check_derives<'a>(
                     record("derives.computed-or-scoped", 1);
                 }
             });
-        } else if !row.unsettled && alias.is_some_and(|slot| p.slot(slot).ty != row.ty) {
-            record("derives.alias-type", 1);
+        } else if !row.unsettled && row.body.len == 6 {
+            // A direct alias is LoadSlot, a four-byte slot index and Return.
+            let alias = state::direct(&code_at(row.body), Opcode::LoadSlot).map(SlotsId);
+            if alias.is_some_and(|slot| p.slot(slot).ty != row.ty) {
+                record("derives.alias-type", 1);
+            }
         }
     }
 }
