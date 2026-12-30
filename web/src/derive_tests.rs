@@ -683,6 +683,44 @@ component App:
 }
 
 #[test]
+fn a_checked_row_read_can_feed_both_branches() {
+    let compiled = contract::compile(
+        r#"component App:
+  state prefix = "A"
+  view:
+    column:
+      for code in ["one", "two"] key=code:
+        let label = `${prefix}:${code}`
+        let title = label == "A:one" ? label : `[${label}]`
+        text title
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let read = call(&plan, 1, &Scope::at_arm(&plan, plan.derives[1].owner)).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0 = "A", reads = 0;
+const label = d0;
+d0 = (...args) => {{ reads++; return label(...args) }};
+function check(k, code, expected) {{
+    const items = [code];
+    if ({read} !== expected) throw Error("stale title");
+}}
+check("a", "one", "A:one");
+check("b", "two", "[A:two]");
+s0 = "B";
+check("a", "one", "[B:one]");
+if (reads !== 3) throw Error("reads " + reads);
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
+
+#[test]
 fn a_nested_row_reads_its_negated_flag_once() {
     let compiled = contract::compile(
         r#"component App:

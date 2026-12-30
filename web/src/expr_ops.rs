@@ -26,6 +26,7 @@ pub(super) fn lower_ops(
     let mut send_key = None;
     let mut choices: Vec<(Entry, usize, usize, usize)> = vec![];
     let mut statements = String::new();
+    let mut checked_reads = std::collections::BTreeMap::<u32, String>::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
     struct Join {
@@ -300,6 +301,7 @@ pub(super) fn lower_ops(
         let unlowered = || format!("resource {:?} lowering", i.op);
         let frame = scope.frame(i.args[0]);
         let is_option = |ty| plan.type_(ty).kind == TypeKind::Option;
+        let mut remember_read = false;
         let next = (|| -> Checked<Option<Entry>> {
             let length =
                 crate::derive::length_input(plan, &ops[at..], callbacks.last().map(|c| c.0));
@@ -544,6 +546,22 @@ pub(super) fn lower_ops(
                 {
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
+                    // A checked read outside all branches and callbacks precedes
+                    // every subsequent use in this derive. Keep the check in
+                    // its original position and reuse only its result.
+                    if let Some(name) = checked_reads.get(&id) {
+                        return Ok(Some(Entry {
+                            option,
+                            ..entry(name.clone(), false)
+                        }));
+                    }
+                    remember_read = scope.derive_callees.is_some()
+                        && !plan.facts.development
+                        && !plan.facts.test_hooks
+                        && !counted
+                        && choices.is_empty()
+                        && joins.is_empty()
+                        && callbacks.is_empty();
                     let mut read = crate::derive::call(plan, id, scope)?;
                     // A callback changes its arguments but keeps the enclosing
                     // row. Read lazily so an empty list or skipped branch cannot
@@ -1217,6 +1235,9 @@ pub(super) fn lower_ops(
                     && crate::derive::read_may_refuse(plan, id)
                 {
                     checked(&mut next, &mut statements);
+                    if remember_read {
+                        checked_reads.insert(id, next.js.clone());
+                    }
                 }
                 stack.push(next);
             } else if matches!(i.op, Opcode::Str | Opcode::Number | Opcode::Bool) {
