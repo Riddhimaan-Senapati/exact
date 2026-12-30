@@ -150,6 +150,35 @@ mod native {
     }
 
     #[test]
+    fn seeded_text_transform_reaches_the_directwrite_layout() {
+        let source = r##"component App:
+  view:
+    column width=300:
+      text "Straße and a title" text-transform="uppercase" testId="upper"
+"##;
+        let program = compile(source).with_directwrite();
+        let mut display = Display::open(&program, (300, 100), 96, || {}).unwrap();
+        display.dispatch(Expose, |frame, _| Ok(frame)).unwrap();
+        assert_eq!(
+            display.host.text("upper").as_deref(),
+            Some("STRASSE AND A TITLE")
+        );
+        let transformed = display.host.presented().unwrap().frame.clone();
+
+        let plain = compile(
+            r##"component App:
+  view:
+    column width=300:
+      text "Straße and a title" testId="upper"
+"##,
+        )
+        .with_directwrite();
+        let mut display = Display::open(&plain, (300, 100), 96, || {}).unwrap();
+        display.dispatch(Expose, |frame, _| Ok(frame)).unwrap();
+        assert_ne!(transformed, display.host.presented().unwrap().frame);
+    }
+
+    #[test]
     fn seeded_directwrite_marks_each_visual_segment_after_an_emoji() -> windows::core::Result<()> {
         use windows::Win32::Graphics::DirectWrite::*;
         let frame = render_at(super::SEGMENTS, (156, 320), 96);

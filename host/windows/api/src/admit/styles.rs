@@ -98,6 +98,7 @@ pub(super) const ANY: &[StyleId] = {
         LineHeight,
         TextAlign,
         TextColor,
+        TextTransform,
         WhiteSpace,
         TextWrapStyle,
         OverflowWrap,

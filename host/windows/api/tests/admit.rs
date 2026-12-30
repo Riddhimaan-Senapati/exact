@@ -306,10 +306,6 @@ fn a_sidebar_for_another_host_is_admitted() {
 #[test]
 fn seeded_what_the_window_does_not_perform_is_refused() {
     for (body, reason) in [
-        (
-            "text \"a\" text-transform=\"uppercase\"",
-            "`text-transform`",
-        ),
         // Decoration reaches only the text it is written on.
         (
             "column text-decoration-line=\"underline\"",
@@ -398,6 +394,16 @@ fn seeded_what_the_window_does_not_perform_is_refused() {
         r#""ui-monospace, monospace""#,
     ] {
         assert!(family(value).contains("generic font"), "{value}");
+    }
+}
+
+#[test]
+fn seeded_text_transform_is_admitted_for_directwrite() {
+    for transform in ["none", "uppercase", "lowercase", "capitalize"] {
+        let plan = view(&format!(
+            "text \"Straße and a title\" text-transform=\"{transform}\""
+        ));
+        assert_eq!(refused(&plan), "", "{transform}");
     }
 }
 
