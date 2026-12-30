@@ -31,7 +31,7 @@ class Set extends globalThis.Set {{
 #[test]
 fn seeded_scopes_allocate_only_for_the_first_owner_of_each_kind() {
     let compiled =
-        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
+        contract::compile(include_str!("../tests/routes/split-static.contract")).unwrap();
     let mut plan = Plan::new(&compiled);
     let source = include_str!("route-instances.js");
     let instances = crate::tests::form(source, &["graph", "route-locals", "ordinary-local"]);
@@ -53,7 +53,11 @@ routeSeen=scopeNew();
 check(0,0);
 const empty=scopeCapture('empty',()=>0).scope;
 scopeKeep('again',empty);
+check(0,0);
+// A split pane can acquire owners when it opens after the turn.
+scopeCapture('split|pane',()=>0);
 check(0,1);
+if(!routeSeen.children.has('split|pane'))throw Error('lost split pane');
 for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
   scopeUse('b','row');
   scopeUse('b','row');
@@ -61,6 +65,9 @@ for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
   routeLocal(0,'[[0,1]]');
 });
 check(4,1);
+scopeKeep('again',routeSeen.children.get('child0'));
+scopeKeep('again',empty);
+if(routeSeen.children.has('again'))throw Error('kept a displaced owner');
 const first=routeSeen;
 scopeRetire(null,first);
 const more={children:new Map(first.children)};
