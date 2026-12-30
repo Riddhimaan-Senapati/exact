@@ -356,8 +356,11 @@ pub(super) fn lower_ops(
                     None
                 }
                 Opcode::LoadLocal => {
-                    let mut value = locals.get(id as usize).ok_or("resource local")?.clone();
-                    value.binding = None; // Only the declaring scope owns the initializer.
+                    // Only the declaring scope owns the initializer. Leave it out of the copy.
+                    let local = locals.values.get_mut(id as usize).ok_or("resource local")?;
+                    let binding = local.binding.take();
+                    let mut value = local.clone();
+                    local.binding = binding;
                     if scope.root_background && !value.option {
                         if let Some(slot) = value.slot {
                             value.value = crate::option_color::payload(plan, slot).map(Value::str);
