@@ -31,6 +31,17 @@ impl Slots {
     /// Returns true when no changed slot survives the arm.
     pub(super) fn switch(&mut self) -> Checked<bool> {
         let (shared, saved) = self.branches.last_mut().ok_or("missing resource branch")?;
+        if *shared == self.values.len() && saved.is_empty() {
+            return Ok(true);
+        }
+        // The live and saved suffixes run in opposite directions.
+        let changed = &mut self.values[*shared..];
+        if changed.len() == saved.len() {
+            for (value, slot) in changed.iter_mut().zip(saved.iter_mut().rev()) {
+                std::mem::swap(value, slot);
+            }
+            return Ok(false);
+        }
         let mut yes = self.values.split_off(*shared);
         yes.reverse();
         self.values.extend(saved.drain(..).rev());

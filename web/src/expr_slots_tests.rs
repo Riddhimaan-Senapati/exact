@@ -73,3 +73,22 @@ fn branches_that_share_slots_match_branches_that_copy_them() {
         assert!(slots.branches.is_empty());
     }
 }
+
+#[test]
+fn equal_width_branches_reuse_the_saved_slots() {
+    let mut slots = Slots::default();
+    for value in ["base", "one", "two"] {
+        slots.push(entry(value.into(), true));
+    }
+    slots.branch();
+    slots.truncate(1);
+    slots.push(entry("left".into(), true));
+    slots.push(entry("right".into(), true));
+    let storage = slots.branches[0].1.as_ptr();
+    assert!(!slots.switch().unwrap());
+    assert_eq!(js(&slots), ["base", "one", "two"]);
+    let (start, saved) = slots.join().unwrap();
+    assert_eq!(start, 1);
+    assert_eq!(js(&saved), ["left", "right"]);
+    assert_eq!(saved.as_ptr(), storage);
+}
