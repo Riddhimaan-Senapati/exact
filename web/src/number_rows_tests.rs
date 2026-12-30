@@ -21,6 +21,22 @@ fn seeded_retained_decode_hooks_require_one_anchor() {
 }
 
 #[test]
+fn a_moved_row_needs_the_same_fields_to_retain_its_identity() {
+    let script = include_str!("number-retain.js");
+    let check = r#"
+const row=i=>[[i%3],false,'p'+i,[i,0]];
+const old=Array.from({length:32},(_,i)=>row(i));
+const next=old.map((_,i)=>row(31-i));
+next[3][3][1]=-0;
+next[7][2]=next[8][2];
+const result=$retain(old,next);
+if(!Object.is(result[3][3][1],-0)||result[7][3][0]!==24)throw Error('lost update');
+if(result[0]!==old[31]||result[8]!==old[23])throw Error('rebuilt row');
+"#;
+    crate::tests::run_js(&format!("{script}{check}"));
+}
+
+#[test]
 #[ignore = "hourly: parsed record fields follow decoded changes without retaining retired rows"]
 fn parsed_record_fields_follow_decoded_changes_without_retaining_retired_rows() {
     let parse = crate::expr::Helper::Number.source();
