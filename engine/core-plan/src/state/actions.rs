@@ -239,7 +239,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
         _user_move: bool,
     ) -> Result<Vec<SlotsId>, ActionError> {
-        let input = Call::new(&self.plan, id, params)?;
+        let input = Call::checked(&self.plan, id, params, self.state.as_ref())?;
         let writes = |plan: &Plan, state: &State| {
             let snapshot = BTreeMap::new();
             let mut scope = Image::<DATA, SELECT>::new(state, &snapshot);
@@ -255,11 +255,44 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 }
 
+impl State {
+    // A settled derive checks the entire record at mount and on every change.
+    // Aliases have no check of their own.
+    fn checked_record(&self, plan: &Plan, ty: exact_plan::TypesId, arg: &Value) -> bool {
+        let Value::Record(fields) = arg else {
+            return false;
+        };
+        if fields.len() < 32 {
+            return false;
+        }
+        self.derives
+            .iter()
+            .zip(&plan.derives)
+            .any(|(derived, row)| {
+                let Some(Derived { slot, alias: None }) = derived else {
+                    return false;
+                };
+                row.ty == ty
+                    && matches!(&self.graph.slots[slot.0 as usize].value,
+                Value::Record(held) if exact_plan::Items::ptr_eq(fields, held))
+            })
+    }
+}
+
 /// Refuse an invalid input before reserving a turn. Calls made within a turn use the same check.
 pub(super) struct Call<'a>(ActionsId, &'a [Value]);
 
 impl<'a> Call<'a> {
     pub(super) fn new(plan: &Plan, id: ActionsId, args: &'a [Value]) -> Result<Self, ActionError> {
+        Self::checked(plan, id, args, None)
+    }
+
+    fn checked(
+        plan: &Plan,
+        id: ActionsId,
+        args: &'a [Value],
+        state: Option<&State>,
+    ) -> Result<Self, ActionError> {
         let Some(row) = plan.actions.get(id.0 as usize) else {
             return Err(ActionError::UnknownAction(id));
         };
@@ -273,7 +306,11 @@ impl<'a> Call<'a> {
         for (id, value) in row.params.iter().zip(args) {
             let param = plan.param(id);
             let name = plan.str(param.name);
-            check_value(plan, param.ty, value, name.starts_with('@'))
+            let capture = name.starts_with('@');
+            if capture && state.is_some_and(|s| s.checked_record(plan, param.ty, value)) {
+                continue;
+            }
+            check_value(plan, param.ty, value, capture)
                 .map_err(|e| ActionError::argument(e, plan.str(row.name), name))?;
         }
         Ok(Self(id, args))
