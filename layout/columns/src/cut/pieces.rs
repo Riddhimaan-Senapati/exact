@@ -428,7 +428,15 @@ impl Pieces<'_, '_> {
             };
             bottom.max(piece_top + edge)
         } else {
-            let end = if continues { self.end } else { bottom };
+            // Later siblings keep this block open. When the child has
+            // deferred its edge, this piece ends at the child's break.
+            let end = if !continues {
+                bottom
+            } else if deferred_child && self.stop_at.is_some_and(Break::leaves_tail) {
+                self.stop.unwrap_or(self.end).min(self.end)
+            } else {
+                self.end
+            };
             self.piece_end(
                 &frag,
                 &children,

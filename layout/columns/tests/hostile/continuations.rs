@@ -315,6 +315,26 @@ fn column_with_floats(
 }
 
 #[test]
+fn a_deferred_child_ends_the_first_piece_before_later_siblings() {
+    let mut tree = SimpleTree::default();
+    let (root, outer, parent) = column_with_floats(&mut tree, 3., false);
+    let sibling = tree.insert(Some(parent), block(Some(6.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 9 * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [
+            (0, 0, 0, w, 8 * 64),
+            (1, w, 0, w, 9 * 64),
+            (2, 2 * w, 0, w, 9 * 64)
+        ]
+    );
+    assert_eq!(geometry(&job, id, sibling), [(0, 2 * w, 0, w, 6 * 64)]);
+}
+
+#[test]
 fn clearance_can_free_room_for_the_same_blocks_padding() {
     for (padding, nested, height, column, y) in [
         (3., false, 10, 2, 0),
