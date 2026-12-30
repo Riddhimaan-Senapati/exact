@@ -507,13 +507,6 @@ fn a_float_waits_for_the_last_piece_of_an_overflowing_child() {
     }
 }
 
-fn trailing_float(tree: &mut SimpleTree, parent: NodeKey) -> NodeKey {
-    let mut float = block(Some(4.));
-    float.float = FloatSide::Left;
-    float.size[0] = LengthValue::Px(22.);
-    tree.insert(Some(parent), float)
-}
-
 #[test]
 fn the_balancing_floor_uses_only_the_padding_left_under_the_maximum() {
     for (limit, height, rest) in [(45., 30, 19), (56., 30, 30), (57., 31, 30), (60., 34, 30)] {

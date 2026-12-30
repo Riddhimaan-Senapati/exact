@@ -705,8 +705,14 @@ impl Pieces<'_, '_> {
         if unbroken.node != child.node {
             return None;
         }
-        if self.start >= piece.end && remaining == Some(Z) {
-            return Some(piece.start);
+        if remaining == Some(Z) {
+            // The earlier piece already took the child's end margin.
+            let edge = if self.start >= piece.end {
+                Z
+            } else {
+                frag.padding.bottom + frag.border.bottom
+            };
+            return Some(piece.start + edge);
         }
         let extra = frag.size.height - bottom(&unbroken, original.offset.y);
         let end = piece.start + last.offset.y + child.size.height;

@@ -510,6 +510,42 @@ mod ends;
 #[path = "hostile/insets.rs"]
 mod insets;
 
+fn trailing_float(tree: &mut SimpleTree, parent: NodeKey) -> NodeKey {
+    let mut float = block(Some(4.));
+    float.float = FloatSide::Left;
+    float.size[0] = LengthValue::Px(22.);
+    tree.insert(Some(parent), float)
+}
+
+#[test]
+fn deferred_padding_does_not_repeat_the_margin_after_a_capped_block() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(12.));
+    let outer = tree.insert(Some(root), relative_block(None, 10.));
+    let mut inner = block(None);
+    inner.max_size[1] = LengthValue::Px(0.);
+    inner.padding[2] = LengthValue::Px(4.);
+    inner.margin[2] = LengthValue::Px(-3.);
+    let inner = tree.insert(Some(outer), inner);
+    let mut child = block(Some(30.));
+    child.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), child);
+    let float = trailing_float(&mut tree, outer);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, outer),
+        [
+            (0, 0, 12 * 64, w, 64),
+            (1, w, 0, w, 10 * 64),
+            (2, 2 * w, 0, w, 0)
+        ]
+    );
+    assert_eq!(geometry(&job, id, float), [(0, 2 * w, 0, 22 * 64, 4 * 64)]);
+}
+
 #[test]
 fn a_wrapper_keeps_the_break_inside_a_capped_child() {
     let mut tree = SimpleTree::default();
