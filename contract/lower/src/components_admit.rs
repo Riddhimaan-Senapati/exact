@@ -201,7 +201,7 @@ fn use_contexts<'a>(
     task_frames: &BTreeMap<String, Span>,
     styles: &BTreeMap<&str, &[Attr]>,
     svg_tint_props: &BTreeMap<String, BTreeSet<String>>,
-    dimension_props: &BTreeMap<String, BTreeSet<String>>,
+    dimension_props: &crate::components_svg_tint::StyleProps,
     optional_paint_props: &BTreeMap<
         String,
         BTreeMap<String, BTreeSet<exact_kernel_style::StyleId>>,
@@ -302,7 +302,8 @@ fn use_contexts<'a>(
                         match cur {
                             Expr::Str(s, _) => s.is_empty(),
                             Expr::Ident(fwd, _) if explicit => {
-                                !shadowed.contains(&fwd.as_str())
+                                contract_syntax::inline::visible_prop(caller, fwd, &shadowed)
+                                    .is_some()
                                     && caller_guards.is_some_and(|set| set.contains(fwd.as_str()))
                             }
                             _ => false,
@@ -712,7 +713,7 @@ pub(crate) fn prepare_with_expanded_tier(
     });
     let mut untyped_actions = BTreeMap::new();
     let mut svg_tint_props: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut dimension_props: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut dimension_props: crate::components_svg_tint::StyleProps = BTreeMap::new();
     let mut optional_paint_props: BTreeMap<
         String,
         BTreeMap<String, BTreeSet<exact_kernel_style::StyleId>>,
@@ -813,7 +814,9 @@ pub(crate) fn prepare_with_expanded_tier(
             // Web factories enumerate direct SVG tints. Other string styles
             // need the caller's expression to enumerate their CSS values.
             if options.web_target
-                && (!inputs.dimension_props.is_empty() || !inputs.optional_paint_props.is_empty())
+                && (inputs.computed_template
+                    || !inputs.dimension_props.is_empty()
+                    || !inputs.optional_paint_props.is_empty())
             {
                 return Err("literal-input");
             }
@@ -840,7 +843,7 @@ pub(crate) fn prepare_with_expanded_tier(
                         inputs
                             .dimension_props
                             .into_iter()
-                            .map(str::to_owned)
+                            .map(|(name, kind)| (name.to_owned(), kind))
                             .collect(),
                     );
                 }
@@ -864,7 +867,7 @@ pub(crate) fn prepare_with_expanded_tier(
             }
         }
     }
-    propagate_dimension_props(file, &keep, &mut dimension_props);
+    propagate_dimension_props(file, &keep, &mut dimension_props, &fns);
     // A shared body can hold a copy of a child that is not shared. The copy lowers without
     // the caller's values, so its inputs pass the same check.
     let mut copied = BTreeSet::new();
@@ -893,7 +896,8 @@ pub(crate) fn prepare_with_expanded_tier(
                 &style_map,
             ) {
                 // The body's label would include text that the caller's value hides.
-                if !inputs.hidden_prop
+                if !(options.web_target && inputs.computed_template)
+                    && !inputs.hidden_prop
                     && inputs.dimension_props.is_empty()
                     && inputs.optional_paint_props.is_empty()
                 {
@@ -1219,7 +1223,16 @@ pub(crate) fn prepare_with_expanded_tier(
                 if let Some(cs) = census.as_deref_mut() {
                     cs.drop_candidate(
                         name,
-                        crate::components_census::site_drop_reason(all, had_valid_ctx, false),
+                        if forwards_root
+                            && !had_valid_ctx
+                            && all.iter().any(|(_, _, ctx, _)| {
+                                ctx.is_some_and(|key| key != ContextKey::default())
+                            })
+                        {
+                            "forwarded-root-placement"
+                        } else {
+                            crate::components_census::site_drop_reason(all, had_valid_ctx, false)
+                        },
                     );
                 }
                 continue;

@@ -21,6 +21,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use use_node::Provided;
 
+/// Resolve a prop in the current view scope, including component bindings.
+pub fn visible_prop<'a>(c: &'a Component, name: &str, locals: &[&str]) -> Option<&'a Param> {
+    if locals.contains(&name) || c.states.iter().chain(&c.derives).any(|b| b.name == name) {
+        return None;
+    }
+    c.props.iter().find(|p| p.name == name)
+}
+
 mod arms;
 pub mod calls;
 mod derives;
@@ -418,7 +426,12 @@ pub fn expand_selective_sites_with_guards(
         for c in called.components.iter_mut().skip(1) {
             if compiled.contains(&c.name) {
                 if let Some(props) = dead_empty_guards.get(&c.name) {
-                    vnext::prune_empty_string_guard_arms(&mut c.view, props);
+                    let visible = props
+                        .iter()
+                        .filter(|p| visible_prop(c, p, &[]).is_some())
+                        .cloned()
+                        .collect();
+                    vnext::prune_empty_string_guard_arms(&mut c.view, &visible);
                 }
             }
         }

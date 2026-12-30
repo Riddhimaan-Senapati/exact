@@ -121,124 +121,123 @@ pub(crate) fn holding_slot_wrappers<'a>(
     held
 }
 
-/// Propagate proved dimension/color string props upward through direct prop forwarding
-/// (e.g. `Image(maxHeight)` -> `ImagePicture(maxHeight=maxHeight)`), so callers of
-/// wrapper components also validate those props at their call sites.
-pub(crate) fn propagate_dimension_props(
-    file: &contract_syntax::File,
-    keep: &BTreeSet<String>,
-    dimension_props: &mut BTreeMap<String, BTreeSet<String>>,
-) {
-    if dimension_props.is_empty() {
-        return;
-    }
-    loop {
-        let mut changed = false;
-        for c in file.components.iter().skip(1) {
-            if !keep.contains(&c.name) {
-                continue;
-            }
-            let own_props: BTreeSet<&str> = c.props.iter().map(|p| p.name.as_str()).collect();
-            let mut forwarded: Vec<String> = Vec::new();
-            for node in Node::walk(&c.view) {
-                let Node::Use { name, args, .. } = node else {
-                    continue;
-                };
-                let Some(child_dims) = dimension_props.get(name) else {
-                    continue;
-                };
-                for arg in args {
-                    if !child_dims.contains(&arg.name) {
-                        continue;
-                    }
-                    for leaf in crate::components_frames::style_results(&arg.value) {
-                        if let Expr::Ident(prop, _) = leaf {
-                            if own_props.contains(prop.as_str()) {
-                                forwarded.push(prop.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            if !forwarded.is_empty() {
-                let entry = dimension_props.entry(c.name.clone()).or_default();
-                for prop in forwarded {
-                    changed |= entry.insert(prop);
-                }
-            }
+fn scoped_calls(c: &Component, mut visit: impl FnMut(&str, &[Attr], &[&str])) {
+    let mut work: Vec<(&Node, Vec<&str>)> = c.view.iter().map(|n| (n, Vec::new())).collect();
+    while let Some((node, shadowed)) = work.pop() {
+        if let Node::Use { name, args, .. } = node {
+            visit(name, args, &shadowed);
         }
-        if !changed {
-            break;
+        for (kids, binds) in node.scoped_child_lists() {
+            let mut next = shadowed.clone();
+            next.extend(binds.iter());
+            for kid in kids {
+                work.push((kid, next.clone()));
+            }
         }
     }
 }
 
-/// Propagate empty-string guard requirements upward through direct prop forwarding
-/// (e.g. `AvatarFace(zoomId)` -> `Image(zoomId=zoomId)`), so callers of wrapper
-/// components passing non-empty or dynamic `zoomId` stay selectively inline.
-pub(crate) fn propagate_empty_guards(
+/// Apply the same scope and result checks when collecting obligations and checking a call.
+pub(crate) fn propagate_dimension_props(
     file: &contract_syntax::File,
     keep: &BTreeSet<String>,
-    empty_guard_props: &mut BTreeMap<String, BTreeSet<String>>,
+    props: &mut crate::components_svg_tint::StyleProps,
+    fns: &BTreeMap<&str, &contract_syntax::FnDecl>,
 ) {
-    if empty_guard_props.is_empty() {
+    if props.is_empty() {
         return;
     }
     loop {
         let mut changed = false;
-        for c in file.components.iter().skip(1) {
-            if !keep.contains(&c.name) {
-                continue;
-            }
-            let own_empty_props: BTreeSet<&str> = c
-                .props
-                .iter()
-                .filter(|p| {
-                    matches!(p.ty.as_ref(), Some(contract_syntax::TypeExpr::Named(t, _)) if t == "string")
-                })
-                .map(|p| p.name.as_str())
-                .collect();
-            let mut forwarded: Vec<String> = Vec::new();
-            let mut work: Vec<(&Node, Vec<&str>)> =
-                c.view.iter().map(|n| (n, Vec::new())).collect();
-            while let Some((node, shadowed)) = work.pop() {
-                if let Node::Use { name, args, .. } = node {
-                    if let Some(child_guards) = empty_guard_props.get(name) {
-                        for arg in args {
-                            if !child_guards.contains(&arg.name) {
-                                continue;
-                            }
-                            let mut cur = &arg.value;
-                            while let Expr::Typed(inner, ..) = cur {
-                                cur = inner;
-                            }
-                            if let Expr::Ident(prop, _) = cur {
-                                if !shadowed.contains(&prop.as_str())
-                                    && own_empty_props.contains(prop.as_str())
-                                {
-                                    forwarded.push(prop.clone());
-                                }
-                            }
-                        }
+        for c in file
+            .components
+            .iter()
+            .skip(1)
+            .filter(|c| keep.contains(&c.name))
+        {
+            let mut forwarded = Vec::new();
+            scoped_calls(c, |name, args, shadowed| {
+                let Some(required) = props.get(name) else {
+                    return;
+                };
+                for arg in args {
+                    let Some(&kind) = required.get(&arg.name) else {
+                        continue;
+                    };
+                    let mark = forwarded.len();
+                    if !crate::components_svg_tint::proved_string_expr(
+                        &arg.value,
+                        fns,
+                        kind,
+                        Some(c),
+                        shadowed,
+                        &mut |prop| {
+                            forwarded.push((prop.to_owned(), kind));
+                            true
+                        },
+                        0,
+                    ) {
+                        forwarded.truncate(mark);
                     }
                 }
-                for (kids, binds) in node.scoped_child_lists() {
-                    let mut next = shadowed.clone();
-                    next.extend(binds.iter());
-                    for kid in kids {
-                        work.push((kid, next.clone()));
-                    }
-                }
-            }
-            if !forwarded.is_empty() {
-                let entry = empty_guard_props.entry(c.name.clone()).or_default();
-                for prop in forwarded {
-                    changed |= entry.insert(prop);
+            });
+            for (prop, kind) in forwarded {
+                let own = props.entry(c.name.clone()).or_default();
+                if own.get(&prop).is_none_or(|&old| old < kind) {
+                    own.insert(prop, kind);
+                    changed = true;
                 }
             }
         }
         if !changed {
-            break;
+            return;
+        }
+    }
+}
+
+/// Require empty strings only for direct forwards of visible string props.
+pub(crate) fn propagate_empty_guards(
+    file: &contract_syntax::File,
+    keep: &BTreeSet<String>,
+    props: &mut BTreeMap<String, BTreeSet<String>>,
+) {
+    if props.is_empty() {
+        return;
+    }
+    loop {
+        let mut changed = false;
+        for c in file
+            .components
+            .iter()
+            .skip(1)
+            .filter(|c| keep.contains(&c.name))
+        {
+            let mut forwarded = Vec::new();
+            scoped_calls(c, |name, args, shadowed| {
+                let Some(required) = props.get(name) else {
+                    return;
+                };
+                for arg in args.iter().filter(|a| required.contains(&a.name)) {
+                    let mut cur = &arg.value;
+                    while let Expr::Typed(inner, ..) = cur {
+                        cur = inner;
+                    }
+                    if let Expr::Ident(prop, _) = cur {
+                        let ty = contract_syntax::inline::visible_prop(c, prop, shadowed)
+                            .and_then(|p| p.ty.as_ref());
+                        if matches!(ty,Some(contract_syntax::TypeExpr::Named(t, _)) if t == "string")
+                        {
+                            forwarded.push(prop.clone());
+                        }
+                    }
+                }
+            });
+            for prop in forwarded {
+                changed |= props.entry(c.name.clone()).or_default().insert(prop);
+            }
+        }
+        if !changed {
+            return;
         }
     }
 }

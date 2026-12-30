@@ -29,10 +29,11 @@ pub(crate) struct SharedInputs<'a> {
     /// `unstretchedWidth(w, h, maxHeight)`, or `background-color=fill`): admitted only when
     /// every call site passes a proved static non-`var(` string literal, pure fn, unshadowed
     /// caller derive, or forwarded proved prop.
-    pub(crate) dimension_props: BTreeSet<&'a str>,
+    pub(crate) dimension_props: BTreeMap<&'a str, crate::components_svg_tint::StyleUse>,
     /// Optional SVG paint props (`option<string>`) mapped to the exact `StyleId`s that
     /// consume them (`Fill`, `Stroke`), validated strictly per consumer style.
     pub(crate) optional_paint_props: BTreeMap<&'a str, BTreeSet<exact_kernel_style::StyleId>>,
+    pub(crate) computed_template: bool,
     pub(crate) hidden_prop: bool,
     /// A size reads its number through another prop, such as a field of a record.
     pub(crate) number_within: bool,
@@ -473,6 +474,16 @@ pub(crate) fn shared_inputs<'a>(
                             | exact_kernel_style::StyleId::StrokeWidth
                     )
                 }));
+                // A closed function can hide the enum that selects a result arm.
+                // Web publication needs the caller's value for that template.
+                if matches!(values::style_input(&a.value), Expr::Template(..))
+                    && a.value.walk().any(|e| {
+                        matches!(e, Expr::Ident(id, _)
+                        if props.get(id.as_str()).is_some_and(|ty| !matches!(ty, Ty::Number)))
+                    })
+                {
+                    inputs.computed_template = true;
+                }
                 let number_props = read.as_ref().is_some_and(|read| {
                     // A number that reads no input is constant, and can be one its row refuses.
                     (!read.is_empty() || !is_number())
@@ -518,7 +529,9 @@ pub(crate) fn shared_inputs<'a>(
                         {
                             for name in read {
                                 if matches!(props.get(name), Some(Ty::String)) {
-                                    inputs.dimension_props.insert(name);
+                                    inputs
+                                        .dimension_props
+                                        .insert(name, crate::components_svg_tint::StyleUse::Length);
                                 }
                             }
                         } else if !drawing(tag)
@@ -551,8 +564,7 @@ pub(crate) fn shared_inputs<'a>(
                                     )
                             )
                         {
-                            // Closed finite-domain `${num}px` dimension template proved valid
-                            // for every bool/enum combination by `BoundedNumbers::are_valid`.
+                            inputs.computed_template = true;
                         } else if colour
                             && !read.is_empty()
                             && read.iter().all(|name| {
@@ -578,7 +590,10 @@ pub(crate) fn shared_inputs<'a>(
                                         .or_default()
                                         .extend(rows.iter().copied());
                                 } else {
-                                    inputs.dimension_props.insert(name);
+                                    inputs
+                                        .dimension_props
+                                        .entry(name)
+                                        .or_insert(crate::components_svg_tint::StyleUse::Color);
                                 }
                             }
                         } else {

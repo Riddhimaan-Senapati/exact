@@ -73,22 +73,39 @@ fn strip_typed(mut e: &Expr) -> &Expr {
     e
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum StyleUse {
+    Color,
+    // A prop consumed by both rows must satisfy the stricter length rule.
+    Length,
+}
+pub(crate) type StyleProps = BTreeMap<String, BTreeMap<String, StyleUse>>;
+
 /// Whether a caller's tint argument expression is proved to evaluate exclusively to static
 /// color string leaves (literal hex, design token, `light-dark(...)`, `currentColor`, role,
 /// or conditional branches over them) with no unrewritten composite `var(...)` call.
 fn proved_tint_expr(expr: &Expr) -> bool {
-    proved_string_expr(expr, &BTreeMap::new(), None, None, &[], 0)
+    proved_string_expr(
+        expr,
+        &BTreeMap::new(),
+        StyleUse::Color,
+        None,
+        &[],
+        &mut |_| false,
+        0,
+    )
 }
 
 /// Whether `expr` evaluates exclusively to static non-`var(` string literals, pure `fn`
 /// calls over static string arms, unshadowed caller `derive`s resolving to the same, or
-/// direct forwards of unshadowed `caller_proved` props.
-fn proved_string_expr(
+/// visible props accepted by the caller.
+pub(crate) fn proved_string_expr(
     expr: &Expr,
     fns: &BTreeMap<&str, &contract_syntax::FnDecl>,
-    caller_proved: Option<&BTreeSet<String>>,
-    caller_derives: Option<&[contract_syntax::Binding]>,
+    kind: StyleUse,
+    caller: Option<&Component>,
     shadowed: &[&str],
+    accept: &mut dyn FnMut(&str) -> bool,
     depth: usize,
 ) -> bool {
     const MAX_FN_DEPTH: usize = 8;
@@ -104,7 +121,7 @@ fn proved_string_expr(
                     return false;
                 }
                 // Only trace pure fns whose result arms are closed static literals (no param returned).
-                if !proved_string_expr(&decl.body, fns, None, None, &[], depth + 1) {
+                if !proved_string_expr(&decl.body, fns, kind, None, &[], accept, depth + 1) {
                     return false;
                 }
             }
@@ -116,21 +133,26 @@ fn proved_string_expr(
                 {
                     return false;
                 }
-                if caller_proved.is_some_and(|set| set.contains(name.as_str())) {
+                let Some(caller) = caller else {
+                    return false;
+                };
+                if contract_syntax::inline::visible_prop(caller, name, shadowed).is_some() {
+                    if !accept(name) {
+                        return false;
+                    }
                     continue;
                 }
-                let Some(derive) =
-                    caller_derives.and_then(|ds| ds.iter().find(|d| d.name == *name))
-                else {
+                let Some(derive) = caller.derives.iter().find(|d| d.name == *name) else {
                     return false;
                 };
                 // Component-level derives resolve in component scope (outside view-level binders).
                 if !proved_string_expr(
                     &derive.expr,
                     fns,
-                    caller_proved,
-                    caller_derives,
+                    kind,
+                    Some(caller),
                     &[],
+                    accept,
                     depth + 1,
                 ) {
                     return false;
@@ -151,7 +173,7 @@ fn proved_string_expr(
                 // negative length literals (e.g. `"-10px"`, which inline ignores at boot
                 // while a framed body refuses) so framed and inline match identically.
                 if !text.is_empty()
-                    && (text.trim_start().starts_with('-')
+                    && ((kind == StyleUse::Length && text.trim_start().starts_with('-'))
                         || exact_kernel_style::style::sides::values(text).len() != 1)
                 {
                     return false;
@@ -202,7 +224,7 @@ pub(crate) fn use_dimension_proved(
     file: &contract_syntax::File,
     name: &str,
     args: &[Attr],
-    dimension_props: &BTreeMap<String, BTreeSet<String>>,
+    dimension_props: &StyleProps,
     caller: &Component,
     shadowed: &[&str],
     fns: &BTreeMap<&str, &contract_syntax::FnDecl>,
@@ -211,15 +233,19 @@ pub(crate) fn use_dimension_proved(
         return true;
     };
     let caller_dims = dimension_props.get(&caller.name);
-    let caller_derives = (!caller.derives.is_empty()).then_some(caller.derives.as_slice());
-    required.iter().all(|prop| {
+    required.iter().all(|(prop, &kind)| {
         resolved_use_arg(file, name, args, prop).is_some_and(|(expr, explicit)| {
             proved_string_expr(
                 expr,
                 fns,
-                explicit.then_some(caller_dims).flatten(),
-                explicit.then_some(caller_derives).flatten(),
+                kind,
+                explicit.then_some(caller),
                 if explicit { shadowed } else { &[] },
+                &mut |name| {
+                    caller_dims
+                        .and_then(|props| props.get(name))
+                        .is_some_and(|&proof| proof >= kind)
+                },
                 0,
             )
         })

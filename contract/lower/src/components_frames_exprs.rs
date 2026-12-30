@@ -26,15 +26,7 @@ fn empty_string_guard_prop<'a>(
         }
         _ => return None,
     };
-    if shadowed.contains(&prop_name)
-        || c.states.iter().any(|s| s.name == prop_name)
-        || c.derives.iter().any(|d| d.name == prop_name)
-    {
-        return None;
-    }
-    c.props
-        .iter()
-        .find(|p| p.name == prop_name)
+    contract_syntax::inline::visible_prop(c, prop_name, shadowed)
         .filter(|p| {
             matches!(p.ty.as_ref(), Some(contract_syntax::TypeExpr::Named(t, _)) if t == "string")
         })

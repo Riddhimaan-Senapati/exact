@@ -134,9 +134,10 @@ component App:
       InnerPic(w=100, h=100, maxH=dynH)
 
 component OuterPic(w: number, h: number, maxH: string = "100%"):
+  derive limit = maxH
   view:
     view width="100%":
-      InnerPic(w=w, h=h, maxH=maxH)
+      InnerPic(w=w, h=h, maxH=limit)
 
 component InnerPic(w: number, h: number, maxH: string):
   view:
@@ -282,11 +283,10 @@ component App:
       Chip(label="Two", on=false, pressable=false, press=tap)
       for q in items key=q:
         Chip(label=q, color="primary", on=true, pressable=true, press=tap)
-      // Negative: derive backed by mutable state, unproved prop, or passthrough fn param
       BadStateCaller(label="S1", press=tap)
       BadStateCaller(label="S2", press=tap)
-      BadPropCaller(label="P1", raw="#111111", press=tap)
-      BadPropCaller(label="P2", raw="#222222", press=tap)
+      ForwardedColor(label="P1", raw="#111111", press=tap)
+      ForwardedColor(label="P2", raw="#222222", press=tap)
       BadFnParamCaller(label="F1", raw="#111111", press=tap)
       BadFnParamCaller(label="F2", raw="#222222", press=tap)
       // Negative: caller derives shadowed by `for`, `match`, and `let` locals
@@ -336,7 +336,7 @@ component BadStateCaller(label: string, press: action()):
       ButtonBase(label=label, fill=fill, fg="#ffffff", press=press):
         text label
 
-component BadPropCaller(label: string, raw: string, press: action()):
+component ForwardedColor(label: string, raw: string, press: action()):
   derive fill = raw
   view:
     row:
@@ -389,7 +389,13 @@ component DefaultShadowCaller(label: string, press: action()):
         .iter()
         .map(|d| plan.str(d.name))
         .collect();
-    for expected in ["ButtonBase", "ChipCore", "Chip", "DefaultShadowCaller"] {
+    for expected in [
+        "ForwardedColor",
+        "ButtonBase",
+        "ChipCore",
+        "Chip",
+        "DefaultShadowCaller",
+    ] {
         assert!(
             defs.contains(&expected),
             "{expected} must be framed: defs={defs:?} census={census:#?}"
@@ -397,7 +403,6 @@ component DefaultShadowCaller(label: string, press: action()):
     }
     for rejected in [
         "BadStateCaller",
-        "BadPropCaller",
         "BadFnParamCaller",
         "ForShadowCaller",
         "MatchShadowCaller",
@@ -540,7 +545,10 @@ component OmitDefault(press: action()):
         let_file.fns.iter().map(|d| (d.name.as_str(), d)).collect();
     let dims = std::collections::BTreeMap::from([(
         "ButtonBase".to_owned(),
-        std::collections::BTreeSet::from(["fill".to_owned()]),
+        std::collections::BTreeMap::from([(
+            "fill".to_owned(),
+            crate::components_svg_tint::StyleUse::Color,
+        )]),
     )]);
     let shadowed_let_arg = [contract_syntax::Attr {
         name: "fill".into(),
@@ -615,4 +623,188 @@ component Detail:
     .err()
     .expect("the excluded child must be checked");
     assert_eq!((&framed[0].id, framed[0].span), (&inline.id, inline.span));
+}
+
+#[test]
+fn computed_line_height_needs_the_callers_size_on_web() {
+    let src = r#"enum Size = "sm" | "md"
+fn sizeLine(s: Size) -> number = (s == "sm" ? 20 : 24) * 1.08
+component App:
+  view:
+    column:
+      SizedLabel(label="Small", size="sm")
+      SizedLabel(label="Medium", size="md")
+component SizedLabel(label: string, size: Size):
+  view:
+    text label line-height=`${sizeLine(size)}px`
+"#;
+    for web_target in [false, true] {
+        let (plan, _) = super::lower_with_options(
+            src,
+            None,
+            crate::ComponentTier::Frames,
+            crate::LowerOptions {
+                web_target,
+                ..Default::default()
+            },
+        );
+        assert_eq!(plan.component_uses.len(), if web_target { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn shadowed_guards_keep_visible_text() {
+    use contract_syntax::{Expr, Node};
+    for (binding, view, expected) in [
+        (
+            "state z = \"on\"",
+            "if z != \"\":\n        text \"visible\"",
+            true,
+        ),
+        (
+            "derive z = \"on\"",
+            "if z != \"\":\n        text \"visible\"",
+            true,
+        ),
+        (
+            "",
+            "for z in [\"on\"] key=z:\n        if z != \"\":\n          text \"visible\"",
+            true,
+        ),
+        ("", "if z != \"\":\n        text \"visible\"", false),
+    ] {
+        let src = format!(
+            r#"component App:
+  view:
+    Outer(z="")
+component Outer(z: string):
+  {binding}
+  view:
+    column:
+      {view}
+"#
+        );
+        let file = designed(&src, None);
+        if !binding.is_empty() {
+            assert_eq!(
+                contract_types::check(&file, crate::is_module_tag)
+                    .err()
+                    .unwrap()
+                    .id,
+                "type-duplicate-name"
+            );
+        }
+        let (_, bodies, errors) = contract_syntax::inline::expand_selective_sites_with_guards(
+            &file,
+            &["Outer".to_owned()].into(),
+            None,
+            false,
+            &Default::default(),
+            &[("Outer".to_owned(), ["z".to_owned()].into())].into(),
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let visible = Node::walk(&bodies[1].view).any(|node| {
+            matches!(node, Node::Element { positional, .. }
+                if matches!(positional.as_slice(), [Expr::Str(s, _)] if s == "visible"))
+        });
+        assert_eq!(visible, expected, "{src}");
+    }
+}
+
+#[test]
+fn semantic_colors_share_calls_while_negative_lengths_expand() {
+    let src = r#"component App:
+  view:
+    column:
+      Label(tone="-exact-secondary-label")
+      Label(tone="-exact-label")
+      Box(edge="10px")
+      Box(edge="20px")
+      Box(edge="-10px")
+component Box(edge: string):
+  view:
+    view margin-left=edge:
+      text "box"
+component Label(tone: string):
+  view:
+    text "label" color=tone
+"#;
+    let (plan, census) = lower_with_census(src, None, crate::ComponentTier::Frames, true);
+    assert_eq!(plan.component_uses.len(), 4, "{census:?}");
+    assert_eq!(census.unwrap().remaining_inline_uses, 1);
+}
+
+#[test]
+fn placement_and_nested_function_census() {
+    let src = r#"fn inner(x: string) -> string = x
+fn outer(y: string) -> string = inner(y == "red" ? y : "blue")
+component App:
+  view:
+    column:
+      button "Menu" popovertarget="m" appearance="none"
+      column id="m" popover="auto":
+        Wrap(x="one")
+        Wrap(x="two")
+      Label(tone="red")
+      Label(tone="blue")
+component Wrap(x: string):
+  view:
+    Inner(x=x)
+component Inner(x: string):
+  view:
+    text x
+component Label(tone: string):
+  view:
+    text "label" color=outer(tone)
+"#;
+    let (_, census) = lower_with_census(src, None, crate::ComponentTier::Frames, true);
+    let census = census.unwrap();
+    for (name, reason) in [
+        ("Label", "literal-input"),
+        ("Wrap", "forwarded-root-placement"),
+    ] {
+        let entry = census.components.iter().find(|c| c.name == name).unwrap();
+        assert_eq!(
+            entry.rejection_reason.as_deref(),
+            Some(reason),
+            "{census:?}"
+        );
+        assert_eq!(entry.remaining_inline_uses, 2);
+    }
+}
+
+#[test]
+fn a_local_colour_does_not_constrain_a_wrapper_prop() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let file = designed(
+        r#"component App:
+  view:
+    Outer(tone="anything")
+component Outer(tone: string):
+  view:
+    column:
+      for tone in ["red"] key=tone:
+        Inner(color=tone)
+      Inner(color=(match some("blue") { case some(tone) => tone, case none => "red" }))
+component Inner(color: string):
+  view:
+    text "label" color=color
+"#,
+        None,
+    );
+    let keep = BTreeSet::from(["Outer".to_owned(), "Inner".to_owned()]);
+    let mut props = BTreeMap::from([(
+        "Inner".to_owned(),
+        BTreeMap::from([(
+            "color".to_owned(),
+            crate::components_svg_tint::StyleUse::Color,
+        )]),
+    )]);
+    crate::components_admit_sites::propagate_dimension_props(
+        &file,
+        &keep,
+        &mut props,
+        &BTreeMap::new(),
+    );
+    assert!(!props.contains_key("Outer"));
 }
