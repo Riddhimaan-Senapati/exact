@@ -200,7 +200,7 @@ impl LayoutSeam {
             at = if slot == id {
                 parent
             } else {
-                self.rows.get(slot).and_then(|row| row.parent)
+                self.rows.get(slot).and_then(|row| row.parent.get())
             };
         }
         axes
@@ -222,7 +222,7 @@ impl LayoutSeam {
                     self.restyle(id, j, driver)?;
                     break;
                 }
-                at = self.row(slot)?.parent;
+                at = self.row(slot)?.parent.get();
             }
         }
         Ok(())

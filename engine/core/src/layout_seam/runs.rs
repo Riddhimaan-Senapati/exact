@@ -186,7 +186,7 @@ impl LayoutSeam {
         if root.is_none() && !is_run_image(row.kind) {
             return None;
         }
-        while let Some(parent) = self.rows.get(slot).and_then(|r| r.parent) {
+        while let Some(parent) = self.rows.get(slot).and_then(|r| r.parent.get()) {
             let Some(prow) = self.rows.get(parent) else {
                 break;
             };
@@ -204,7 +204,7 @@ impl LayoutSeam {
         #[cfg_attr(not(exact_text_fit), allow(unused_mut))]
         let mut output = row.output_with_style(style);
         #[cfg(exact_text_fit)]
-        if let Some(root) = (row.parent)
+        if let Some(root) = (row.parent.get())
             .filter(|_| is_text_slot(row.kind))
             .and_then(|parent| self.rows.get(self.paragraph_root(parent)?))
             .filter(|root| root.shrunk != 0)

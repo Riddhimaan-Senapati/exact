@@ -32,7 +32,7 @@ impl LayoutSeam {
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
         let row = self.row(id)?;
-        if row.parent != Some(parent) || before == Some(id) {
+        if row.parent.get() != Some(parent) || before == Some(id) {
             return Err(CoreFault::StaleBase);
         }
         let (prev, next) = (row.prev.get(), row.next.get());
@@ -40,7 +40,7 @@ impl LayoutSeam {
             return Ok(());
         }
         if let Some(b) = before {
-            if self.row(b)?.parent != Some(parent) {
+            if self.row(b)?.parent.get() != Some(parent) {
                 return Err(CoreFault::StaleBase);
             }
         }
@@ -107,7 +107,8 @@ impl LayoutSeam {
         row.inherit_next = CompactSlot::NONE;
         row.inherit_prev = CompactSlot::NONE;
         let next = row.next.get();
-        row.parent = None;
+        row.parent = CompactSlot::NONE;
+        row.declaration = u32::MAX;
         row.prev = CompactSlot::NONE;
         row.next = CompactSlot::NONE;
         let space = row.space;
@@ -127,8 +128,12 @@ impl LayoutSeam {
         let Some(row) = self.rows.get(id) else {
             return Ok(None);
         };
-        let (parent, prev, next, child) =
-            (row.parent, row.prev.get(), row.next.get(), row.first.get());
+        let (parent, prev, next, child) = (
+            row.parent.get(),
+            row.prev.get(),
+            row.next.get(),
+            row.first.get(),
+        );
         let (named, inherits) = {
             let style = row.style.get();
             if let Some(insets) = &mut self.insets {

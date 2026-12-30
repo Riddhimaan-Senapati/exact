@@ -1097,7 +1097,10 @@ impl CoreSession {
         self.collection(parent)?.row(id)
     }
     pub fn declaration(&self, id: SlotId) -> Option<u32> {
-        self.repeated_row(id)?.declaration()
+        match self.layout.row(id).ok()?.declaration {
+            u32::MAX => self.repeated_row(id)?.declaration(),
+            site => Some(site),
+        }
     }
 }
 

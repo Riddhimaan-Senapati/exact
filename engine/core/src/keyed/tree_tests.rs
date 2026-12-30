@@ -34,11 +34,43 @@ fn row_storage_reserves_the_declared_fields_together() {
         })
         .unwrap();
     let rows = session.collection(parent).unwrap();
-    let row = rows.row(rows.iter().next().unwrap()).unwrap();
+    let id = rows.iter().next().unwrap();
+    let row = rows.row(id).unwrap();
+    let reads = rows.row_reads();
+    assert_eq!(session.declaration(id), Some(17));
+    assert_eq!(rows.row_reads(), reads);
+    assert_eq!(
+        session.declaration(SlotId {
+            generation: 1,
+            ..id
+        }),
+        None
+    );
     assert_eq!(matches_row(row, &node, String::as_str), Some(true));
     assert_eq!(row.key(0), fields.first());
     assert!(matches!(&row.fields, RowFields::Declared(d) if d.expanded.get().is_none()));
     assert_eq!(row.fields(), fields);
+
+    let replace = |turn: &mut Turn<'_>, site| {
+        let mut next = fields.clone();
+        next[5] = Scalar::U32(site);
+        turn.replace_keyed(parent, vec![next])?;
+        assert_eq!(turn.declaration(id), Some(site));
+        Ok(())
+    };
+    assert!(session
+        .turn(|turn| {
+            replace(turn, 0)?;
+            Err::<(), _>(CoreFault::TypeMismatch)
+        })
+        .is_err());
+    assert_eq!(session.declaration(id), Some(17));
+    for site in [0, u32::MAX, 3] {
+        session.turn(|turn| replace(turn, site)).unwrap();
+        assert_eq!(session.declaration(id), Some(site));
+    }
+    session.turn(|turn| turn.remove(parent)).unwrap();
+    assert_eq!(session.declaration(id), None);
 }
 
 #[test]

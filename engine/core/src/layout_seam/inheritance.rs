@@ -88,7 +88,7 @@ impl LayoutSeam {
         if old == new {
             return Ok(());
         }
-        let Some(parent) = self.row(id)?.parent else {
+        let Some(parent) = self.row(id)?.parent.get() else {
             return Ok(());
         };
         if old != 0 {

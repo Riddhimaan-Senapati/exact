@@ -185,7 +185,7 @@ impl LayoutSeam {
         let row = self.rows.get(id)?;
         self.peer_style(
             peer,
-            row.parent,
+            row.parent.get(),
             row.kind,
             &row.site,
             &row.state,
@@ -210,14 +210,14 @@ impl LayoutSeam {
         {
             return None;
         }
-        if parent != other.parent {
+        if parent != other.parent.get() {
             // A limit restyles what the box inherits, so its ancestors count too.
             #[cfg(exact_text_limit)]
             if other.style.get().text_limit() != 0 {
                 return None;
             }
             let parent = self.rows.get(parent?)?;
-            let previous = self.rows.get(other.parent?)?;
+            let previous = self.rows.get(other.parent.get()?)?;
             if !parent.style.0.identical(&previous.style.0) {
                 return None;
             }
@@ -576,7 +576,10 @@ impl CoreSession {
     /// A top-layer box uses document coordinates while retaining its logical parent.
     pub fn geometry_box(&self, id: SlotId) -> Option<(Rect, Option<SlotId>)> {
         let row = self.layout.row(id).ok()?;
-        Some((row.rect, row.parent.filter(|_| !row.kind.is_top_layer())))
+        Some((
+            row.rect,
+            row.parent.get().filter(|_| !row.kind.is_top_layer()),
+        ))
     }
     /// Whether a host scrolls this node.
     pub fn is_scroller(&self, id: SlotId) -> bool {
@@ -764,7 +767,7 @@ impl CoreSession {
             return Ok(());
         };
         // An option stands in the select or in one of its groups.
-        let holder = |row: &LayoutRow| row.parent.and_then(|p| self.layout.rows.get(p));
+        let holder = |row: &LayoutRow| row.parent.get().and_then(|p| self.layout.rows.get(p));
         let select = |row: &LayoutRow| row.kind.is_select();
         if !holder(row).is_some_and(|p| select(p) || holder(p).is_some_and(select)) {
             return Ok(());
@@ -1083,7 +1086,7 @@ impl Turn<'_> {
                     // The driver puts a box that leaves the top layer after its siblings.
                     if on.is_top_layer() && !enable {
                         let row = s.layout.row(id)?;
-                        if let Some(parent) = row.parent {
+                        if let Some(parent) = row.parent.get() {
                             driver.place_before(id, parent, s.layout.in_flow(row.next.get()))?;
                         }
                     }
@@ -1174,6 +1177,13 @@ impl Turn<'_> {
         #[cfg(exact_dials)]
         self.dial_paint(id, declaration)?;
         let layout = &mut self.session.layout;
+        if let Some(site) = declaration {
+            if layout.row(id)?.declaration != site {
+                layout
+                    .edit(id, &mut self.session.scratch.journal)?
+                    .declaration = site;
+            }
+        }
         let Some(reads) = layout.named.as_deref().and_then(|held| held.paint.as_ref()) else {
             return Ok(());
         };
@@ -1309,7 +1319,7 @@ impl Turn<'_> {
         self.stage(|s| {
             let r = s.layout.edit(id, &mut s.scratch.journal)?;
             r.site = site;
-            let last = r.parent.is_some() && r.next.get().is_none();
+            let last = r.parent.get().is_some() && r.next.get().is_none();
             r.site.last(&mut r.state, last)?;
             s.layout
                 .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)
@@ -1343,7 +1353,11 @@ impl Turn<'_> {
         self.session.layout.is_text_paragraph(id)
     }
     pub fn layout_parent(&self, id: SlotId) -> Option<SlotId> {
-        self.session.layout.row(id).ok().and_then(|r| r.parent)
+        self.session
+            .layout
+            .row(id)
+            .ok()
+            .and_then(|r| r.parent.get())
     }
     pub fn is_rtl(&self, id: SlotId) -> bool {
         self.session
@@ -1355,7 +1369,7 @@ impl Turn<'_> {
         let Ok(row) = self.session.layout.row(id) else {
             return false;
         };
-        let Some(parent) = row.parent else {
+        let Some(parent) = row.parent.get() else {
             return true;
         };
         if row.prev.get().is_some() || row.next.get().is_some() {
@@ -1365,7 +1379,7 @@ impl Turn<'_> {
             .layout
             .row(parent)
             .ok()
-            .is_some_and(|p| p.parent.is_none())
+            .is_some_and(|p| p.parent.get().is_none())
     }
     /// Flush layout in the current turn and read `id`'s settled bounding box (`LLP 1212.003` D1).
     pub fn layout_rect(&mut self, id: SlotId) -> Result<Rect, CoreFault> {
@@ -1381,7 +1395,7 @@ impl Turn<'_> {
         self.stage(|s| {
             let space = space.validate()?;
             let row = s.layout.row(id)?;
-            if row.parent.is_some() {
+            if row.parent.get().is_some() {
                 return Err(CoreFault::TypeMismatch);
             }
             if row.space != space {

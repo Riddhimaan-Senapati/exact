@@ -23,12 +23,12 @@ impl LayoutSeam {
         while let Some(id) = at {
             chain.try_reserve(1)?;
             chain.push(id);
-            at = self.row(id)?.parent;
+            at = self.row(id)?.parent.get();
         }
         let mut above: Option<ComputedStyle> = None;
         while let Some(id) = chain.pop() {
             let row = self.row(id)?;
-            let pane = || self.font_pane(driver, id, row.parent);
+            let pane = || self.font_pane(driver, id, row.parent.get());
             #[cfg_attr(not(exact_theme_modes), allow(unused_mut))]
             let mut next = row.site.compute(
                 &row.state,

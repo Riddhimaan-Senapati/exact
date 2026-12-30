@@ -324,7 +324,7 @@ impl LayoutRow {
                 | (u8::from(!image && style.clips()) * LayoutOutput::CLIPS),
             #[cfg(not(exact_packed_flow))]
             relative: style.relative,
-            parent: self.parent,
+            parent: self.parent.get(),
             rect: self.rect,
             baseline: self.baseline,
             color: style.color,
@@ -408,7 +408,7 @@ impl LayoutRow {
                     // width so a change reaches the host even at identical bounds.
                     #[cfg(all(exact_native, exact_text_fit))]
                     if let Some(limit) = style.text_fit() {
-                        let parent = || self.parent.and_then(|id| seam.rows.get(id));
+                        let parent = || self.parent.get().and_then(|id| seam.rows.get(id));
                         if self.kind == LayoutKind::Button
                             || self.kind == LayoutKind::Text
                                 && parent().is_some_and(|p| p.kind == LayoutKind::Button)

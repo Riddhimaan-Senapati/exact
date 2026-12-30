@@ -420,7 +420,9 @@ pub(crate) struct LayoutRow {
     /// One allocation for the boxes styled alike ([`LayoutSeam::shared`]).
     style: Shared,
     inline: InlineStyle,
-    parent: Option<SlotId>,
+    parent: CompactSlot,
+    /// A keyed row's declaration. The receipt resolves the reserved value.
+    pub(crate) declaration: u32,
     first: CompactSlot,
     last: CompactSlot,
     prev: CompactSlot,
@@ -623,7 +625,7 @@ impl LayoutSeam {
         Default::default()
     }
     pub(crate) fn parent(&self, id: SlotId) -> Result<Option<SlotId>, CoreFault> {
-        Ok(self.row(id)?.parent)
+        Ok(self.row(id)?.parent.get())
     }
     pub(crate) fn output_and_extended(
         &self,
@@ -897,7 +899,8 @@ impl LayoutSeam {
             state,
             style,
             inline,
-            parent,
+            parent: CompactSlot::from_option(parent),
+            declaration: u32::MAX,
             subscribers: Default::default(),
             inherit_next: CompactSlot::NONE,
             inherit_prev: CompactSlot::NONE,
@@ -1017,7 +1020,7 @@ impl LayoutSeam {
         j.before_modes(core::mem::replace(&mut self.modes.modes, modes))?;
         self.clear_mount_memo();
         let boxes: Vec<_> = (self.rows.iter())
-            .filter(|(_, row)| !roots_only || row.parent.is_none())
+            .filter(|(_, row)| !roots_only || row.parent.get().is_none())
             .map(|(id, _)| id)
             .collect();
         for id in boxes {
@@ -1117,7 +1120,7 @@ impl LayoutSeam {
             let new = match borrowed.as_deref() {
                 Some(style) => style,
                 None => {
-                    let pane = || self.font_pane(driver.as_deref(), id, row.parent);
+                    let pane = || self.font_pane(driver.as_deref(), id, row.parent.get());
                     let compute = |parent: Option<&ComputedStyle>| {
                         row.site.compute(
                             &row.state,
@@ -1131,17 +1134,20 @@ impl LayoutSeam {
                             self.border_grid,
                         )
                     };
-                    let style =
-                        fresh.insert(compute(row.parent.and_then(|p| self.style(p)).as_deref())?);
+                    let style = fresh.insert(compute(
+                        row.parent.get().and_then(|p| self.style(p)).as_deref(),
+                    )?);
                     #[cfg(exact_text_limit)]
                     if let Some(parent) =
-                        self.limited_parent(row.parent, style, driver.as_deref())?
+                        self.limited_parent(row.parent.get(), style, driver.as_deref())?
                     {
                         *style = compute(Some(&parent))?;
                     }
                     #[cfg(exact_theme_modes)]
-                    self.modes
-                        .resolve(style, row.parent.and_then(|p| self.style(p)).as_deref())?;
+                    self.modes.resolve(
+                        style,
+                        row.parent.get().and_then(|p| self.style(p)).as_deref(),
+                    )?;
                     style
                 }
             };
