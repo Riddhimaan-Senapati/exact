@@ -470,11 +470,34 @@ impl Body {
             (Opcode::JumpIfNone, Value::Option(value)) => Some(value.is_some()),
             _ => None,
         };
+        // A plain read cannot refuse. When both arms are the same literal,
+        // discard the test and settle the first arm as usual.
+        let same_literal = || {
+            if jump != at + 2 || end != other + 1 {
+                return false;
+            }
+            let (a, b) = (self.ops[at + 1], self.ops[other]);
+            matches!(
+                a.op,
+                Opcode::Bool | Opcode::Str | Opcode::Number | Opcode::None
+            ) && a.op == b.op
+                && a.args == b.args
+                && a.number.to_bits() == b.number.to_bits()
+        };
         let taken = match &self.stack[base] {
             Entry::Known(value, _) => test(value),
             Entry::Input(values, _) => {
                 let first = test(&values[0]);
                 first.filter(|_| values.iter().all(|value| test(value) == first))
+            }
+            Entry::Live(Some(start))
+                if i.op == Opcode::JumpIfFalse
+                    && *start + 1 == self.items.len()
+                    && matches!(self.items[*start], Item::Op(_))
+                    && same_literal() =>
+            {
+                self.items[*start] = Item::Gone;
+                Some(true)
             }
             Entry::Live(_) => None,
         };
