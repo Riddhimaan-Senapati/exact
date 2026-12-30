@@ -417,10 +417,12 @@ fn seeded_what_the_window_does_not_perform_is_refused() {
 #[test]
 fn seeded_text_transform_is_admitted() {
     for transform in ["none", "uppercase", "lowercase", "capitalize"] {
-        let plan = view(&format!(
-            "text \"Straße and a title\" text-transform=\"{transform}\""
-        ));
-        assert_eq!(refused(&plan), "", "{transform}");
+        for body in [
+            format!("text \"Straße\" text-transform=\"{transform}\""),
+            format!("column text-transform=\"{transform}\":\n        button \"Straße\""),
+        ] {
+            assert_eq!(refused(&view(&body)), "", "{body}");
+        }
     }
 }
 
