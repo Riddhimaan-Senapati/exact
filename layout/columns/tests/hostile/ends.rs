@@ -275,6 +275,31 @@ fn a_forced_break_can_leave_two_siblings_with_independent_origins() {
 }
 
 #[test]
+fn a_trailing_position_has_its_own_break_before_a_lifted_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(15.), ColumnFill::Auto));
+    let mut parent = relative_block(Some(22.), 0.);
+    parent.margin[2] = LengthValue::Px(-10.);
+    let parent = tree.insert(Some(root), parent);
+    for mut child in [block(Some(8.)), contained(12.)] {
+        child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), child);
+    }
+    let mut absolute = at_static_position(5., 0.);
+    absolute.inset[2] = LengthValue::Px(0.);
+    let position = tree.insert(Some(parent), absolute);
+    let sibling = tree.insert(Some(root), block(Some(4.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, position),
+        [(0, w, 2 * 64, 20 * 64, 5 * 64)]
+    );
+    assert_eq!(geometry(&job, id, sibling), [(0, 2 * w, 0, w, 4 * 64)]);
+}
+
+#[test]
 fn a_later_sibling_cannot_hide_the_break_before_a_whole_child() {
     for forced in [false, true] {
         let mut tree = SimpleTree::default();
