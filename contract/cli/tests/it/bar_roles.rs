@@ -605,7 +605,7 @@ fn aside_custom_sidebar_compiles_for_all_hosts() {
       column flex=1:
         text "Body"
 "#;
-    let path = app("aside-custom-sidebar", "", "", view);
+    let path = app("", "", view);
     for host in ["macos", "linux", "windows", "web", "ios"] {
         if let Err(errors) = contract::compile_path_ported_for_target(&path, host) {
             panic!("{host}: {errors:?}");
