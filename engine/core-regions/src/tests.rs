@@ -18,6 +18,19 @@ impl Scope for ListScope {
     }
 }
 
+fn lower_forest(p: &Plan) -> template::Forest {
+    template::Template::declared(
+        p,
+        Vec::new(),
+        None,
+        |_, _| Some(LayoutKind::Container),
+        |_, _| Ok(None),
+    )
+    .unwrap()
+    .lower_forest(p, exact_core_eval::lower)
+    .unwrap()
+}
+
 fn keyed_region_plan(field: Option<u16>) -> (Plan, u32) {
     let mut b = PlanBuilder::new(1, 1);
     let root = b.node(0, None, None, 0, &[], &[], None);
@@ -40,16 +53,7 @@ fn keyed_region_plan(field: Option<u16>) -> (Plan, u32) {
 #[test]
 fn direct_item_key_fast_path_evaluates_fields_errors_and_budget() {
     let (p, region) = keyed_region_plan(Some(1));
-    let forest = template::Template::declared(
-        &p,
-        Vec::new(),
-        None,
-        |_, _| Some(LayoutKind::Container),
-        |_, _| Ok(None),
-    )
-    .unwrap()
-    .lower_forest(&p, exact_core_eval::lower)
-    .unwrap();
+    let forest = lower_forest(&p);
     let reg = forest.region_exec(&p, region).unwrap();
     assert_eq!(reg.key.as_ref().unwrap().direct_item0(), Some(Some(1)));
 
@@ -117,16 +121,7 @@ fn direct_item_key_fast_path_evaluates_fields_errors_and_budget() {
 
     // Bare `key=item` (field=None) also takes the direct item-0 path and preserves duplicate numbering.
     let (p_bare, region_bare) = keyed_region_plan(None);
-    let forest_bare = template::Template::declared(
-        &p_bare,
-        Vec::new(),
-        None,
-        |_, _| Some(LayoutKind::Container),
-        |_, _| Ok(None),
-    )
-    .unwrap()
-    .lower_forest(&p_bare, exact_core_eval::lower)
-    .unwrap();
+    let forest_bare = lower_forest(&p_bare);
     let reg_bare = forest_bare.region_exec(&p_bare, region_bare).unwrap();
     assert_eq!(reg_bare.key.as_ref().unwrap().direct_item0(), Some(None));
     let mut bare_scope = ListScope {
@@ -185,18 +180,40 @@ fn a_forest_knows_from_its_plan_which_rows_can_pass_on_their_children() {
         rows.push((arms[0], passes));
     }
     let p = b.finish().unwrap();
-    let forest = template::Template::declared(
-        &p,
-        Vec::new(),
-        None,
-        |_, _| Some(LayoutKind::Container),
-        |_, _| Ok(None),
-    )
-    .unwrap()
-    .lower_forest(&p, exact_core_eval::lower)
-    .unwrap();
+    let forest = lower_forest(&p);
     for (arm, passes) in rows {
         assert_eq!(forest.forwards(arm), passes, "arm {}", arm.0);
         assert!(!forest.scoped(arm.0 as usize), "arm {}", arm.0);
+    }
+}
+
+#[test]
+fn static_children_need_only_their_own_row_slots() {
+    let mut b = PlanBuilder::new(1, 1);
+    let root = b.node(0, None, None, 0, &[], &[], None);
+    let yes = b.constant(&Value::Bool(true));
+    let (_, arms) = b.region(RegionKind::When, Some(root), None, 0, yes, yes, 2);
+    for count in 0..=3 {
+        let parent = b.node(0, None, Some(arms[0]), count, &[], &[], None);
+        for i in 0..count {
+            b.node(0, Some(parent), Some(arms[0]), i, &[], &[], None);
+        }
+    }
+    let plan = b.finish().unwrap();
+    let forest = lower_forest(&plan);
+    let mut scope = ListScope { list: Value::Unit };
+    let (rows, _) = forest
+        .render(
+            &plan,
+            &mut scope,
+            &Default::default(),
+            &Default::default(),
+            &mut None,
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 4);
+    for (count, row) in rows.iter().enumerate() {
+        assert_eq!(row.children.len(), count);
+        assert_eq!(row.children.capacity(), count);
     }
 }
