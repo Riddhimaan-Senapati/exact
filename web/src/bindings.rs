@@ -459,7 +459,7 @@ impl ValueBinding {
         let Some((id, inputs)) = self.cache else {
             return self.js;
         };
-        let id = format!("\"binding:{}\"", runtime_id(plan, id));
+        let id = format!("\"b{}\"", runtime_id(plan, id));
         // The inputs already include any forwarded values. Only a miss can
         // need the enclosing rows, and only if the callback refers to them.
         if inputs.separate_frame {

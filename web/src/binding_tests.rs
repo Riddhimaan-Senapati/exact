@@ -1194,7 +1194,8 @@ fn adjacent_styles_share_their_cache_only_for_matching_inputs() {
     );
     let html = crate::tests::publish(&request.app, &request.out);
     let js = component_dom::extract_scripts(&html);
-    assert_eq!(js.matches("kept(\"binding:").count(), 2);
+    assert_eq!(js.matches("kept(\"b").count(), 2);
+    assert!(!js.contains("kept(\"binding:"));
     component_dom::run(
         &js,
         r#"

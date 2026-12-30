@@ -132,7 +132,7 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
     for (source, count) in [(&src, 1), (&src.replace(&pad, ""), 3)] {
         std::fs::write(dir.path().join("app.contract"), source).unwrap();
         let html = crate::tests::publish(dir.path(), &dir.path().join(format!("out{count}")));
-        assert_eq!(html.matches("kept(\"binding:").count(), count);
+        assert_eq!(html.matches("kept(\"b").count(), count);
     }
 }
 

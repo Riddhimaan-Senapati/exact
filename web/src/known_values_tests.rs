@@ -126,7 +126,7 @@ component Dot(size: string, open: bool):
         "\"tiny\"",
         "\"small\"",
         "derived(",
-        "kept(\"binding:",
+        "kept(\"b",
         "never",
         "10px",
         "?true:",

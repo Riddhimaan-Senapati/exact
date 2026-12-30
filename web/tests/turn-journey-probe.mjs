@@ -105,7 +105,7 @@ function observe(seed, sites) {
   else patch = walkRows;
 
   function recordBinding(id, key, inputs, compute, cache) {
-    if (!active || !String(id).startsWith('binding:')) return compute;
+    if (!active || !String(id).startsWith('b')) return compute;
     const previous = cache.get(id + '|' + key)?.inputs;
     const equal = (a, b) => Object.is(a, b) || (Array.isArray(a) && Array.isArray(b)
       && a.length === b.length && a.every((value, i) => equal(value, b[i])));
