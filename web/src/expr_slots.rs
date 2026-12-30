@@ -100,20 +100,30 @@ pub(super) fn checked_arm(
         return;
     }
     let start = check.start - prefix;
-    let declaration = &statements[start..];
-    let Some((name, value)) = declaration
-        .strip_prefix("var ")
-        .and_then(|s| s.strip_suffix(';'))
-        .and_then(|s| s.split_once('='))
-    else {
+    let Some(read) = statements[start..].strip_suffix(';') else {
         return;
     };
-    if name == result {
-        *result = value.to_owned();
-    } else if start == 0 {
-        names.push_str(name);
-        names.push(',');
-        *result = format!("({name}={value},{result})");
+    // A lazy read is declared at the start of the action. Keep its assignment
+    // on the selected path, including when the assignment is the result.
+    if let Some((name, _)) = read.split_once("??=").filter(|_| read.starts_with('U')) {
+        *result = if name == result {
+            format!("({read})")
+        } else {
+            format!("({read},{result})")
+        };
+    } else if let Some(assignment) = read.strip_prefix("var ") {
+        let Some((name, value)) = assignment.split_once('=') else {
+            return;
+        };
+        if name == result {
+            *result = value.to_owned();
+        } else if start == 0 {
+            names.push_str(name);
+            names.push(',');
+            *result = format!("({assignment},{result})");
+        } else {
+            return;
+        }
     } else {
         return;
     }

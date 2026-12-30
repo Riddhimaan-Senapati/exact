@@ -1055,7 +1055,7 @@ fn active_on_route(plan: &Plan, id: u32) -> bool {
 }
 
 // The page transaction validates a projected list before exposing its new version.
-fn settled_root(plan: &Plan, id: usize) -> bool {
+pub(crate) fn settled_root(plan: &Plan, id: usize) -> bool {
     let d = &plan.derives[id];
     d.owner.is_none() && !d.unsettled && page_derive(plan, id).is_none()
 }

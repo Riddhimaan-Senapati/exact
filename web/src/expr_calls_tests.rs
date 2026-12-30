@@ -842,3 +842,56 @@ s0.push(1);
 expect(double, 'IterationLimit', []);"#
     ));
 }
+
+#[test]
+fn deferred_branches_read_the_same_root_only_when_selected() {
+    let compiled = contract::compile(
+        r#"component App:
+  state first = false
+  state second = false
+  state value = 2
+  state input = 2
+  derive ratio = 12 / input
+  action apply:
+    if first && ratio >= 0:
+      value = ratio
+    if second:
+      value = ratio + 1
+    focus("go")
+    if first || second:
+      value = ratio + 2
+  view:
+    button "Apply" press=apply id="go"
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    crate::tests::run_js(&format!(
+        r#"
+let s0 = false, s1 = false, current = 6, reads = 0;
+const browserCommands = [], focusById = null;
+const writes = [], finite = n => n, write = (_, n) => writes.push(n);
+const d0 = () => {{
+    reads++;
+    if (browserCommands.length === 4) throw Error('refused');
+    return current;
+}};
+function apply() {{ {body} }}
+apply();
+if (reads) throw Error('unselected read');
+s1 = true;
+apply();
+current = 0;
+s0 = true;
+apply();
+if (reads !== 4 || writes.join() !== '7,8,0,1,2') throw Error([reads, writes]);
+try {{ apply(); throw Error('skipped refusal') }} catch(e) {{
+    if (e.message !== 'refused' || writes.length !== 5) throw e;
+}}
+"#
+    ));
+}

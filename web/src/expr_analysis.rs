@@ -39,6 +39,32 @@ pub(super) fn defer_writes(
     ordered && checked && ops.iter().any(|i| super::printer::can_refuse(plan, i))
 }
 
+/// Between effects, reads in a deferred action see the same state. Each group
+/// starts empty, since its first use may be in an arm the action skips.
+pub(super) fn repeated_reads(ops: &[exact_plan::bytecode::Instruction]) -> BTreeMap<usize, usize> {
+    use Opcode::{CallActionProp, Command, LoadDerive, MoreResource, Refresh, RetryResource, Send};
+    let mut previous = BTreeMap::new();
+    let mut repeated = BTreeMap::new();
+    let mut slots = 0..;
+    for i in ops {
+        match i.op {
+            Send | Command | CallActionProp | Refresh | MoreResource | RetryResource => {
+                previous.clear()
+            }
+            LoadDerive => {
+                if let Some(prior) = previous.insert(i.args[0], i.pc) {
+                    let slot = *repeated
+                        .entry(prior)
+                        .or_insert_with(|| slots.next().unwrap());
+                    repeated.insert(i.pc, slot);
+                }
+            }
+            _ => {}
+        }
+    }
+    repeated
+}
+
 pub(crate) fn capture_thunk(plan: &Plan, derive: &exact_plan::DerivesRow) -> bool {
     derive.unsettled
         && crate::active::numeric(plan, derive.ty)

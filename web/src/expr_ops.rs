@@ -26,7 +26,7 @@ pub(super) fn lower_ops(
     let mut send_key = None;
     let mut choices: Vec<(Entry, usize, usize, usize)> = vec![];
     let mut statements = String::new();
-    let mut callback_reads = std::collections::BTreeSet::new();
+    let mut lazy_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
     struct Join {
         end: usize,
@@ -65,6 +65,19 @@ pub(super) fn lower_ops(
     let budget = counted.then_some(scope.page);
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
+    let cached =
+        plan.facts.derive_cache.get() && !scope.alternatives && scope.component_def.is_none();
+    let repeated = if defer_writes
+        && ordered
+        && cached
+        && !scope.page
+        && !plan.facts.development
+        && !plan.facts.test_hooks
+    {
+        analysis::repeated_reads(ops)
+    } else {
+        Default::default()
+    };
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
     let mut deferred_stores: Vec<String> = Vec::new();
     // Both arms can use the same function-scoped variables. At a join reserve
@@ -95,18 +108,26 @@ pub(super) fn lower_ops(
         // A known value can still wrap a check.
         if defer_writes
             && (!ordered || temporary_id(&value.js).is_none())
+            && value
+                .js
+                .strip_prefix('U')
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_none()
             && serde_json::from_str::<serde::de::IgnoredAny>(&value.js).is_err()
         {
             save(&mut value, out);
         }
         Ok(value)
     };
+    let mark_check = |start, end| {
+        if !scope.page && scope.budget.is_none() {
+            check.set(start..end);
+        }
+    };
     let checked = |value: &mut Entry, out: &mut String| {
         let start = out.len();
         save(value, out);
-        if !scope.page && scope.budget.is_none() {
-            check.set(start..out.len());
-        }
+        mark_check(start, out.len());
     };
     let prove_id_text = scope.proof_kind == Some(analysis::ProofKind::IdText)
         || ops.iter().any(|i| crate::commands::dialog_command(plan, i));
@@ -537,10 +558,7 @@ pub(super) fn lower_ops(
                 }
                 _ if length.is_some() => length.map(|js| entry(js, false)),
                 Opcode::LoadDerive
-                    if plan.facts.derive_cache.get()
-                        && !scope.alternatives
-                        && scope.component_def.is_none()
-                        && !capture_thunk(plan, &plan.derives[id as usize]) =>
+                    if cached && !capture_thunk(plan, &plan.derives[id as usize]) =>
                 {
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
@@ -555,7 +573,7 @@ pub(super) fn lower_ops(
                     {
                         let name = format!("$d{id}");
                         read = format!("({name}??={read})");
-                        callback_reads.insert(name);
+                        lazy_reads.insert(name);
                     } else if let Some(reads) = &scope.range_reads {
                         if d.owner.is_none() && !option {
                             reads.borrow_mut().insert(id);
@@ -1216,7 +1234,20 @@ pub(super) fn lower_ops(
                     && !matches!(ops, [_, ret] if ret.op == Opcode::Return)
                     && crate::derive::read_may_refuse(plan, id)
                 {
-                    checked(&mut next, &mut statements);
+                    if let Some(slot) = repeated.get(&i.pc).filter(|_| {
+                        callbacks.is_empty()
+                            && !next.option
+                            && crate::derive::settled_root(plan, id as usize)
+                    }) {
+                        let name = format!("U{slot}");
+                        let start = statements.len();
+                        statements.push_str(&format!("{name}??={};", next.js));
+                        mark_check(start, statements.len());
+                        lazy_reads.insert(name.clone());
+                        next.js = name;
+                    } else {
+                        checked(&mut next, &mut statements);
+                    }
                 }
                 stack.push(next);
             } else if matches!(i.op, Opcode::Str | Opcode::Number | Opcode::Bool) {
@@ -1233,12 +1264,9 @@ pub(super) fn lower_ops(
         if let Some(page) = budget.filter(|_| !scope.inherits_steps) {
             statements.insert_str(0, &printer::list_budget(plan, ops, page, each));
         }
-        if !callback_reads.is_empty() {
-            let declarations = callback_reads
-                .iter()
-                .map(|name| format!("let {name};"))
-                .collect::<String>();
-            statements.insert_str(0, &declarations);
+        if !lazy_reads.is_empty() {
+            let names = lazy_reads.iter().map(String::as_str).collect::<Vec<_>>();
+            statements.insert_str(0, &format!("let {};", names.join(",")));
         }
         match (statements.is_empty(), stack.len()) {
             // Every input can be a literal, leaving only the deferred writes.
@@ -1255,7 +1283,7 @@ pub(super) fn lower_ops(
                 false,
             )),
             (false, 0) => Ok(entry(statements, false)),
-            (false, 1) if ordered || !callback_reads.is_empty() => {
+            (false, 1) if ordered || !lazy_reads.is_empty() => {
                 let mut result = stack.pop().unwrap();
                 result.js = format!("(()=>{{{statements}return {};}})()", result.js);
                 Ok(result)
