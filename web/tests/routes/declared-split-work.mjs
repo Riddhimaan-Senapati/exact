@@ -5,7 +5,37 @@ import { once } from '../support/differential.mjs';
 
 const profiles = ['dev', 'release'];
 
-export function declaredSplitWorkTests({ test, fixtures, serve, site, frames, resizeAndPaint }) {
+export function declaredSplitWorkTests({ test, fixtures, serve, site, frames, resizeAndPaint, regressionTest }) {
+  regressionTest('', 899, 'keeps a wheel movement before Back commits', async (page, url) => {
+    await page.goto(url.href);
+    await page.getByTestId('first-link').click();
+    await frames(page);
+    const pane = page.getByTestId('pane-first').getByTestId('detail-scroll');
+    await pane.evaluate(node => { node.scrollTop = 210; });
+    await page.getByTestId('more').click();
+    await frames(page);
+    const resume = await page.evaluateHandle(() => {
+      const hold = Promise.withResolvers();
+      navigation.addEventListener('navigate', event => {
+        event.intercept({ precommitHandler: () => hold.promise });
+      }, { once: true });
+      return () => {
+        hold.resolve();
+        return navigation.transition.finished;
+      };
+    });
+    await page.getByTestId('pane-second').getByTestId('back').evaluate(node => node.click());
+    await page.waitForFunction(() => navigation.transition?.navigationType === 'traverse');
+    await pane.evaluate(node => {
+      node.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      node.scrollTop = 330;
+    });
+    await resume.evaluate(commit => commit());
+    await frames(page);
+    assert.equal(new URL(page.url()).pathname, '/first');
+    assert.equal(await pane.evaluate(node => node.scrollTop), 330);
+  });
+
   async function tabResetWork(browser, rows, width, profile, seed = false) {
     const name = 'retained-tab-' + rows;
     await fixtures(name);
