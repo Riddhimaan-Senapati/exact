@@ -208,7 +208,6 @@ pub(super) fn tree(
         if empty && (guard.is_some() || simple_guard(plan, region.subject)) {
             continue;
         }
-        membership.codes.push(region.subject);
         let value = match region.kind {
             // Keep the subject for refusals and local ownership.
             _ if empty => format!("({subject},[])"),
@@ -286,6 +285,9 @@ pub(super) fn tree(
                 format!("each({subject},{read},({row},key)=>{emit})")
             }
         };
+        // The subject runs outside its own row. An enclosing list still
+        // needs to see any positions that the subject reads.
+        membership.codes.push(region.subject);
         rows.push(format!("...{value}"));
     }
     Ok(rows)
