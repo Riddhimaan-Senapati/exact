@@ -31,6 +31,9 @@ impl Size {
         if self.depth > MAX_VALUE_DEPTH as usize {
             return Err(Trap::ValueTooDeep { pc });
         }
+        self.check_size(pc)
+    }
+    fn check_size(&self, pc: usize) -> Result<(), Trap> {
         if self.nodes > MAX_VALUE_NODES || self.bytes > MAX_STRING {
             return Err(Trap::ValueTooLarge { pc });
         }
@@ -88,14 +91,20 @@ impl Sizes {
         seen: &mut BTreeMap<usize, Size>,
         pc: usize,
     ) -> Result<Size, Trap> {
-        if level > MAX_VALUE_DEPTH as usize {
-            return Err(Trap::ValueTooDeep { pc });
-        }
         let mut out = Size::container();
         match v {
             Value::Option(Some(inner)) => {
+                if level == MAX_VALUE_DEPTH as usize {
+                    return Err(Trap::ValueTooDeep { pc });
+                }
+                let size = match &**inner {
+                    Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
+                        self.measure(inner, level + 1, true, seen, pc)?
+                    }
+                    v => scalar(v),
+                };
                 out.nodes = 0;
-                out.add(self.measure(inner, level + 1, true, seen, pc)?, pc)?;
+                out.add(size, pc)?;
             }
             Value::List(xs) | Value::Record(xs) => {
                 if let Some((held, size)) = &self.largest {
@@ -109,14 +118,20 @@ impl Sizes {
                 if !xs.is_empty() && level == MAX_VALUE_DEPTH as usize {
                     return Err(Trap::ValueTooDeep { pc });
                 }
-                for item in xs.iter() {
-                    let child = match item {
-                        Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
-                            self.measure(item, level + 1, false, seen, pc)?
+                // Every child contributes at least one level. Only a nonempty
+                // container or a present option can increase it further.
+                out.depth = usize::from(!xs.is_empty());
+                for item in xs {
+                    match item {
+                        Value::List(xs) | Value::Record(xs) if xs.is_empty() => {}
+                        Value::List(_) | Value::Record(_) | Value::Option(Some(_)) => {
+                            out.add(self.measure(item, level + 1, false, seen, pc)?, pc)?;
+                            continue;
                         }
-                        v => scalar(v),
-                    };
-                    out.add(child, pc)?;
+                        v => out.bytes = out.bytes.saturating_add(v.text_len()),
+                    }
+                    out.nodes += 1;
+                    out.check_size(pc)?;
                 }
                 // A repeated parent reuses its own size. An option can share
                 // its contents without increasing the child's reference count.
