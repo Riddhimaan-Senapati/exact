@@ -553,6 +553,23 @@ mod tests {
     use crate::builder::PlanBuilder;
 
     #[test]
+    fn a_command_and_a_short_tail_keep_their_own_operands() {
+        let mut body = Asm::new();
+        body.command(crate::StrId(0x98765432), 0xfedc)
+            .load_local(0x1234);
+        let bytes = body.finish();
+        let mut r = Reader::new(&bytes);
+        for (op, args) in [
+            (Opcode::Command, [0x98765432, 0xfedc, 0]),
+            (Opcode::LoadLocal, [0x1234, 0, 0]),
+            (Opcode::Return, [0; 3]),
+        ] {
+            assert_eq!(Opcode::read_raw(&mut r), Some((op, args)));
+        }
+        assert!(r.is_empty());
+    }
+
+    #[test]
     fn checking_a_missing_input_preserves_the_callback_stack_and_pending_branches() {
         use stack::{Detail::Plain, Expression, Input, Resume, StackTypes};
         let builder = PlanBuilder::new(0, 0);

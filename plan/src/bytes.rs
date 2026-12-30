@@ -96,6 +96,24 @@ impl<'a> Reader<'a> {
         self.bytes.get(self.pos).copied()
     }
 
+    /// A short body or missing operand leaves the cursor for field-by-field reads.
+    #[cfg(target_pointer_width = "64")]
+    #[inline]
+    pub(crate) fn operand_word(&mut self, n: usize) -> Option<u64> {
+        if n == 0 {
+            return Some(0);
+        }
+        if n > 8 || n > self.remaining() {
+            return None;
+        }
+        // Near the end of the body, read its final word and skip the bytes before the cursor.
+        let start = self.pos.min(self.bytes.len().checked_sub(8)?);
+        let word = u64::from_le_bytes(*self.bytes[start..].first_chunk()?);
+        let shift = (self.pos - start) * 8;
+        self.pos += n;
+        Some((word >> shift) & (u64::MAX >> ((8 - n) * 8)))
+    }
+
     /// One byte.
     #[inline]
     pub fn u8(&mut self) -> Result<u8, PlanError> {

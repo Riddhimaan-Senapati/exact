@@ -950,6 +950,7 @@ fn main() {
         "    #[inline] pub fn operands(self) -> &'static [Operand] {{ const LAYOUTS: &[&[Operand]] = &["
     );
     let mut layouts = vec![String::new(); wire_count];
+    let mut widths = vec![0; wire_count];
     for op in &schema.opcodes {
         let ops: Vec<String> = op
             .operands
@@ -966,16 +967,54 @@ fn main() {
             })
             .collect();
         layouts[op.wire_id] = ops.join(", ");
+        let bytes: Vec<_> = op
+            .operands
+            .iter()
+            .map(|o| codec_width(&parse_codec(o)))
+            .collect();
+        // Only a four-byte index with a two-byte count uses a six-byte word.
+        widths[op.wire_id] = match bytes.as_slice() {
+            [] => 0,
+            [n] => *n,
+            [4, 2] => 6,
+            _ => usize::from(u8::MAX),
+        };
     }
     for layout in layouts {
         let _ = writeln!(w, "        &[{layout}],");
     }
     let _ = writeln!(w, "    ]; LAYOUTS[self as usize] }}");
+    let word = std::env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("64");
+    if word {
+        let _ = writeln!(w, "    const WIDTHS: &[u8] = &{widths:?};");
+        w.push_str("    #[inline]\n");
+    }
     w.push_str(
         "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
         let op = Self::from_wire(r.u8().ok()?)?;
-        let args = match op {
+",
+    );
+    if word {
+        w.push_str(
+            "        let width = Self::WIDTHS[op as usize];
+        if let Some(bits) = r.operand_word(width as usize) {
+            let args = if width == 6 {
+                [bits as u32 as u64, bits >> 32, 0]
+            } else {
+                [bits, 0, 0]
+            };
+            return Some((op, args));
+        }
+        Self::read_fields(r, op)
+    }
+    #[inline(never)]
+    fn read_fields(r: &mut crate::bytes::Reader<'_>, op: Self) -> Option<(Self, [u64; 3])> {
+",
+        );
+    }
+    w.push_str(
+        "        let args = match op {
 ",
     );
     for op in &schema.opcodes {
