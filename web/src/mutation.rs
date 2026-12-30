@@ -850,12 +850,7 @@ pub(crate) fn script(
     let mut definitions = String::new();
     if has_derives {
         definitions.push_str(equality);
-        definitions.push_str(&crate::derive::for_page(plan, scoped, journal, root_only));
-        plan.facts
-            .derive_functions
-            .borrow()
-            .values()
-            .for_each(|b| definitions.push_str(b));
+        crate::derive::emit(plan, scoped, journal, root_only, &mut definitions);
     }
     crate::webmcp::turn(plan, &mut runtime)?;
     js.push_str(&crate::control_emission::compact(&runtime));

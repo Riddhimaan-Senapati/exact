@@ -49,18 +49,91 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, false)
 }
 
-pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+// Only the compiler's plain root reads can move past the cache lookup.
+// A call can register a nested dependency, trap, or consume a list step.
+fn root_inputs(id: u32, definition: &str) -> Option<&str> {
+    let prefix = format!("function d{id}(k){{return derived({id},k,[");
+    let (inputs, _) = definition.strip_prefix(&prefix)?.split_once("],()=>")?;
+    // Bound the depth of the generated conjunction on wide plans.
+    (!inputs.contains('(')
+        && inputs.split(',').nth(64).is_none()
+        && inputs.split(',').all(|s| {
+            s.starts_with("resources[")
+                || s.starts_with("mutations[")
+                || s.strip_prefix('s')
+                    .is_some_and(|tail| tail.starts_with(|c: char| c.is_ascii_digit()))
+        }))
+    .then_some(inputs)
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+// On a hit the reader can return this entry's input array unchanged. A
+// changed reference still goes through the ordinary structural comparison.
+pub(crate) fn emit(plan: &Plan, scoped: bool, journal: bool, root_only: bool, out: &mut String) {
+    let functions = plan.facts.derive_functions.borrow();
+    let mut by_inputs = BTreeMap::<_, Vec<_>>::new();
+    if !plan.facts.development && !plan.facts.test_hooks && !plan.facts.tx_split {
+        for (&id, body) in functions.iter() {
+            if plan.derives[id as usize].owner.is_none() {
+                if let Some(inputs) = root_inputs(id, body) {
+                    by_inputs.entry(inputs).or_default().push(id);
+                }
+            }
+        }
+    }
+    let mut calls = BTreeMap::new();
+    let mut readers = String::new();
+    for (inputs, ids) in by_inputs {
+        if ids.len() < 3 {
+            continue;
+        }
+        let name = format!("$i{}", ids[0]);
+        let mut reader = format!("function {name}(p){{return p");
+        for (i, slot) in inputs.split(',').enumerate() {
+            reader.push_str(&format!("&&Object.is(p[{i}],{slot})"));
+        }
+        reader.push_str(&format!("?p:[{inputs}]}}"));
+        // Charge the dispatch to the first group.
+        let cost = reader.len() + ids.len() * name.len() + if calls.is_empty() { 64 } else { 0 };
+        if cost < (inputs.len() + 2) * ids.len() {
+            readers.push_str(&reader);
+            let first = ids[0];
+            for id in ids {
+                calls.insert(id, (inputs, first));
+            }
+        }
+    }
+    out.push_str(&cache_runtime(
+        scoped,
+        journal,
+        root_only,
+        group_lists(plan),
+        !calls.is_empty(),
+    ));
+    out.push_str(&readers);
+    for (id, body) in functions.iter() {
+        if let Some((inputs, first)) = calls.get(id) {
+            out.push_str(&body.replacen(&format!("[{inputs}]"), &format!("$i{first}"), 1));
+        } else {
+            out.push_str(body);
+        }
+    }
+}
+
+fn cache_runtime(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    groups: bool,
+    readers: bool,
+) -> String {
     select(
         include_str!("derive.js"),
         &[
             ("groups", groups),
+            ("readers", readers),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),

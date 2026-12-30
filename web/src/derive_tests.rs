@@ -815,7 +815,13 @@ if(before[0][1]!==0||after[0][1]!==1||before[0][0]!==after[0][0])process.exit(1)
 if(before[1][0][1]!==0||after[1][0][1]!==1)process.exit(2);"#
         ))
     };
-    assert!(check(for_page(&plan, false, false, false)));
+    assert!(check(cache_runtime(
+        false,
+        false,
+        false,
+        group_lists(&plan),
+        false
+    )));
     assert!(!check(runtime(false, false, false)));
 }
 
@@ -1088,4 +1094,46 @@ check("A");
         runtime(false, false, false)
     );
     crate::tests::run_js(&script);
+}
+
+#[test]
+fn repeated_root_inputs_keep_their_array_until_a_slot_changes() {
+    let mut source = String::from("component App:\n");
+    for i in 0..8 {
+        source.push_str(&format!("  state n{i} = 0\n"));
+    }
+    let sum = (0..8)
+        .map(|i| format!("n{i}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    for i in 0..24 {
+        source.push_str(&format!("  derive total{i} = {sum} + {i}\n"));
+    }
+    source.push_str("  view:\n    text total0.toString()\n");
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    for id in 0..24 {
+        define(&plan, id).unwrap();
+    }
+    let mut script = format!(
+        "{}{}{}",
+        crate::bindings::EQUALITY,
+        equality(),
+        include_str!("finite.js")
+    );
+    emit(&plan, false, false, false, &mut script);
+    crate::tests::run_js(&format!(
+        r#"
+        let s0=0,s1=0,s2=0,s3=0,s4=0,s5=0,s6=0,s7=0;
+        {script}
+        if(d0('')!==0||d23('')!==23)throw Error('first');
+        const entry=deriveCache.get('0|'), inputs=entry.inputs;
+        d0('');
+        if(inputs!==entry.inputs)throw Error('allocated on hit');
+        s7=-0; d0('');
+        if(!Object.is(deriveCache.get('0|').inputs[7],-0))throw Error('zero');
+        s7=9;
+        if(d23('')!==32||d0('')!==9||inputs[7]!==0)throw Error('updated');"#
+    ));
 }
