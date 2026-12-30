@@ -364,10 +364,15 @@ pub(super) fn check_report(
             let message = "No PNG in `icons` of app.json has `\"sizes\": \"1024x1024\"`, so the app that `exact build ios` links whole has a blank icon. List an opaque PNG of 1024 × 1024 pixels with that size.";
             findings.push(Diagnostic::new(ids::CHECK_WARNING, message).actual("icons"));
         }
-        if host == "macos" && request.verb == "check" {
+        let system = match host {
+            "macos" => Some("macOS"),
+            "windows" => Some("Windows"),
+            _ => None,
+        };
+        if let Some(system) = system.filter(|_| request.verb == "check") {
             findings.extend(
                 map.admitted_manifest()
-                    .and_then(|(m, _)| icon_warning(m, app_dir, "macOS")),
+                    .and_then(|(m, _)| icon_warning(m, app_dir, system)),
             );
         }
         let manifest = map.admitted_manifest().filter(|_| host == "ios");
@@ -595,7 +600,8 @@ pub(super) fn check_report(
                         android_url.as_ref().map(|(_, message)| message.clone())
                     }
                     (_, "android", "value.style.rotate" | "value.style.rotate_axis") => {
-                        Some(CANVAS_ROTATION.into())
+                        ios::rotation_guidance(&plan, remaining.into_iter().flatten())
+                            .or_else(|| Some(CANVAS_ROTATION.into()))
                     }
                     (_, "android", "value.style.text_shadow" | "value.style.shadow_clip" | "value.style.shadow_pair") => {
                         Some("Apply `text-shadow` to a single text label with visible overflow and no filter.".into())
@@ -703,7 +709,12 @@ pub(super) fn check_report(
             }
         }
         if host == "windows" {
-            for refusal in windows::check(app_dir, map, &plan) {
+            for refusal in windows::check(
+                app_dir,
+                map,
+                &plan,
+                request.args.get("host-pack").is_some_and(Option::is_some),
+            ) {
                 refuse(
                     refusal.message,
                     None,
@@ -736,7 +747,12 @@ pub(super) fn check_report(
                     map.collection_source().is_some(),
                     has_pack,
                 ) {
-                    refuse(message, Some("app.rs".into()), None, Default::default());
+                    let key = exact_android_tool::app_code::detect(app_dir)
+                        .ok()
+                        .flatten()
+                        .map(|(lang, _)| lang.file_name().to_owned())
+                        .unwrap_or_else(|| "app.rs".into());
+                    refuse(message, Some(key), None, Default::default());
                 }
             }
             let queries = admit::android_queries(&ctx, request, pack, is_origin);

@@ -1023,7 +1023,11 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
             ]
             .contains(&name)
         {
-            let mut message = format!("Windows does not supply `{name}()` yet.");
+            let mut message = if name == "exactGeometry" {
+                "Windows supplies only `scroll.visibleKeys` in `exactGeometry`. Remove other fields from the geometry shape.".into()
+            } else {
+                format!("Windows does not supply `{name}()` yet.")
+            };
             if exact_core_plan::geometry_tab_presentation(plan, &resource) {
                 message.push_str(" Only UIKit and AppKit report `tabBarPlacement` and `isTabBarShowingSections`. Omit these fields and always show the page shortcuts.");
             }
@@ -1048,10 +1052,17 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         );
     }
     let calls = exact_core_plan::has_app_sources(plan);
-    for name in exact_core_plan::app_source_names(plan).filter(|_| !app.script) {
+    #[cfg(feature = "modules")]
+    let queries = app
+        .providers
+        .as_deref()
+        .is_some_and(|id| id.starts_with("queries:"));
+    #[cfg(not(feature = "modules"))]
+    let queries = false;
+    for name in exact_core_plan::app_source_names(plan).filter(|_| !app.script && !queries) {
         report.refuse(
             format!(
-                "Export `{name}` from app.ts. Windows runs app functions written in TypeScript."
+                "Export `{name}` from app.ts. To answer it in Rust, build a Windows program with rust.module.package."
             ),
             None,
         );
@@ -1181,7 +1192,9 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     #[cfg(feature = "modules")]
     let page = page || !plan.modules.is_empty();
     let translated = plan.locales.len() > 1 && (!plan.texts.is_empty() || plan.format.is_some());
-    let plain = framed && !page && !saved && !outside && !translated && !app.window.keep_running;
+    // An app with the uniform renderer has a program of its own, built as the standard one.
+    let plain = framed && !page && !saved && !outside && !translated;
+    let plain = plain && !app.window.keep_running && !app.uniform;
     if plain && supported(bare.admit_selected::<false>(plan)).is_ok() {
         return Ok(Runner::Plain);
     }
@@ -1197,7 +1210,7 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         Ok(()) if exact_linux_api::sockets(&app.streams) => Ok(Runner::Sockets),
         Ok(()) if !app.streams.is_empty() => Ok(Runner::Streams),
         Ok(()) if frames => Ok(Runner::Web),
-        Ok(()) if calls => Ok(Runner::Script),
+        Ok(()) if calls && app.script => Ok(Runner::Script),
         #[cfg(feature = "picture-cache")]
         Ok(()) if app.picture_cache.is_some() => Ok(Runner::PictureCache),
         Ok(()) => Ok(Runner::Standard),

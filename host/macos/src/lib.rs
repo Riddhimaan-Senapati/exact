@@ -130,6 +130,7 @@ impl WindowConfig {
 pub struct TransportSecurity {
     pub allows_local_networking: bool,
     pub allows_arbitrary_loads: bool,
+    pub allows_arbitrary_loads_in_web_content: bool,
 }
 
 /// Resolved macOS app metadata read from `app.json` (or synthesized cleanly when `app.json`
@@ -179,6 +180,9 @@ pub struct MacosAppConfig {
     /// Link every expression for signed updates. The build sets it, not `app.json` alone.
     #[serde(skip)]
     pub any_expression: bool,
+    /// The world of a `canvas` that names none.
+    #[serde(skip)]
+    pub default_world: Option<String>,
     #[serde(default)]
     pub transport_security: TransportSecurity,
     /// Literal keys from `host.macos.infoPlist`.
@@ -303,6 +307,9 @@ impl MacosAppConfig {
             .map_err(|why| format!("Check web_tooltips in app.json. {why}"))?;
         config.tooltip_delays = [tips.hover_delay_ms, tips.focus_delay_ms];
         config.uniform = value["renderer"] == "uniform";
+        // The build refuses an invalid `worlds`.
+        let worlds = exact_apple_tool::build::worlds(value).unwrap_or_default();
+        config.default_world = exact_apple_tool::build::default_world(&worlds).map(str::to_owned);
         let app = &value["app"];
         let macos = &value["host"]["macos"];
         let field = |key: &str| app.get(key).unwrap_or_else(|| &value[key]);
@@ -464,6 +471,7 @@ impl MacosAppConfig {
             app_code: false,
             store_sources: Vec::new(),
             any_expression: false,
+            default_world: None,
             transport_security: TransportSecurity::default(),
             info_keys: BTreeMap::new(),
             launch: Vec::new(),
@@ -494,7 +502,7 @@ impl MacosAppConfig {
         check_mac_containers(&manifest.json, &self.bundle_id)
     }
 
-    fn deployment_target(&self) -> Result<[u32; 3], String> {
+    pub(crate) fn deployment_target(&self) -> Result<[u32; 3], String> {
         let mut version = [0; 3];
         for (i, part) in self.minimum_os.split('.').enumerate() {
             reject_if!(!part.bytes().all(|c| c.is_ascii_digit()) => "{MINIMUM_OS_HELP}");

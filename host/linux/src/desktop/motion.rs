@@ -1076,7 +1076,8 @@ impl Player {
         if let Some(shell) = &mut shell {
             shell.hollow = hollow;
         }
-        let within = (motion.nest.as_deref().copied().flatten()).map(|(node, generation)| numbered(generation, node));
+        let within = (motion.nest.as_deref().copied().flatten())
+            .map(|(node, generation)| numbered(generation, node));
         let visible = motion.visible.or_else(|| {
             let Some(around) = within else {
                 return Some(true);

@@ -224,9 +224,30 @@ pub(super) fn check_host_pack(request: &Request, app: &Path, pack: &str) -> Vec<
     }
 }
 
+fn development_driver(_request: &Request) -> impl Fn() -> std::process::Command + 'static {
+    #[cfg(not(test))]
+    return sign::development_driver;
+    #[cfg(test)]
+    tests::development_driver(&_request.cwd)
+}
+
 /// Links the whole app from the checkout.
 fn link_whole(request: &Request) -> Outcome {
-    exact_apple_tool::build::actor::link(request).unwrap_or_else(|err| {
+    if request.string("sign-identity").is_some() && !cfg!(target_os = "macos") {
+        return Outcome::refused(vec![signing_unavailable(current_target().tag())]);
+    }
+    let prepare = |out: &Path, app: &_, extensions| {
+        sign::prepare(
+            request,
+            SdkTarget::Device,
+            true,
+            out,
+            (app, extensions),
+            exact_toolchain::payload::unsigned_ios_file,
+            development_driver(request),
+        )
+    };
+    exact_apple_tool::build::actor::link(request, prepare).unwrap_or_else(|err| {
         if let exact_apple_tool::Failure::Internal(log) = &err {
             if let Some(d) = crate::module_error(&request.cwd, log, &request.argv) {
                 return Outcome::refused(vec![d]);
@@ -433,12 +454,9 @@ fn build_ios(
             sdk,
             module_link,
             &out_dir,
-            entitlements,
+            (entitlements, Default::default()),
             exact_toolchain::payload::unsigned_ios_file,
-            #[cfg(not(test))]
-            sign::development_driver,
-            #[cfg(test)]
-            tests::development_driver(&request.cwd),
+            development_driver(request),
         )
     };
     let stamped = match assemble(
@@ -734,10 +752,14 @@ fn build_admitted(request: &Request) -> Outcome {
     let manifest = manifest.as_ref().ok().filter(|_| !standalone);
     let mut warnings = super::check::build_source_warnings(request);
     warnings.extend(super::check::build_grant_warning(request));
-    // An ordinary macOS build skips the target check.
-    if host_str == "macos" {
-        warnings
-            .extend(packages.and_then(|m| super::check::icon_warning(m, &request.cwd, "macOS")));
+    // Ordinary macOS and Windows builds skip the target check.
+    let system = match host_str {
+        "macos" => Some("macOS"),
+        "windows" => Some("Windows"),
+        _ => None,
+    };
+    if let (Some(system), Some(m)) = (system, packages) {
+        warnings.extend(super::check::icon_warning(m, &request.cwd, system));
     }
     if request.flag("strict") && !warnings.is_empty() {
         return Outcome::refused(warnings);
@@ -970,10 +992,18 @@ fn build_mobile(
     let pack = request.string("host-pack").filter(|_| !ios);
     if pack.is_some() {
         if exact_android_tool::app_code::present(&request.cwd) {
-            return Outcome::refused(vec![Diagnostic::new(
-                ids::CHECK_FINDING,
-                "Android cannot use app.rs with a prebuilt host pack yet; build from an Exact checkout on macOS or Linux without --host-pack.",
-            )]);
+            let message = match exact_android_tool::app_code::detect_for(
+                &request.cwd,
+                exact_android_tool::app_code::Host::Android,
+            ) {
+                Ok(Some((lang, _))) => format!(
+                    "Android cannot use {} with a prebuilt host pack yet; build from an Exact checkout on macOS or Linux without --host-pack.",
+                    lang.file_name()
+                ),
+                Ok(None) => unreachable!(),
+                Err(why) => why,
+            };
+            return Outcome::refused(vec![Diagnostic::new(ids::CHECK_FINDING, message)]);
         }
         if let Some(refusal) = super::check::browser_refusal(request, manifest) {
             return refusal;
@@ -1287,6 +1317,7 @@ fn build_web(request: &Request, profile: DistributionProfile, release: bool) -> 
         "statuses",
         "regions",
         "head_policies",
+        "permissions_policy",
         "reader_policies",
         "reader_worker",
         "local_workers",

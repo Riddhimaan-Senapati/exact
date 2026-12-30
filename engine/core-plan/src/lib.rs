@@ -262,9 +262,9 @@ pub use state::{
     geometry_keyboard_guide, geometry_keyboard_tracking, geometry_scroll_phase,
     geometry_size_classes, geometry_tab_accessory, geometry_tab_presentation, geometry_view,
     is_carryable_root_slot, mouse_record, needs_session, plain_text_root, reads_resource,
-    types_compatible, ActionError, Admitted, CarryReport, GeometryInsets, NativeBand, NativeReport,
-    NativeSnapshot, OwnerBlock, ReservedRegion, Session, TabGuardVerdict, TerminalCarry,
-    ViewSample, WindowFeedback, MAX_CLOCK,
+    types_compatible, ActionError, Admitted, CarryReport, GeometryInsets, ListName, NativeBand,
+    NativeReport, NativeSnapshot, OwnerBlock, ReservedRegion, Session, TabGuardVerdict,
+    TerminalCarry, ViewSample, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{with_facts, CAPS_LOCK, NUM_LOCK, PLACEMENT_PIXEL, PLACES};
 #[cfg(not(exact_core_product))]
@@ -968,9 +968,7 @@ impl Links {
             let spacing = false;
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
             #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-            if host == AdmissionHost::UIKit
-                && self.native.is_some_and(|t| t.sequence_observer)
-                && (key == "table.sequences" || key.starts_with("sequences."))
+            if host == AdmissionHost::UIKit && self.native.is_some_and(|t| t.sequence_metadata(key))
             {
                 return Some(Lower::Metadata);
             }
@@ -1105,6 +1103,8 @@ impl Links {
                     "command.scrollIntoView.then" => (apple || host == AdmissionHost::AndroidCanvas) && REVEAL_RESULTS,
                     "command.setSelectionRange.then" => apple && REVEAL_RESULTS,
                     "send.commitTextRange" | "completion.commitTextRange" => apple && TEXT_RANGES,
+                    // A test answers it. `contract` refuses each one that a native host could run.
+                    "send.@requestPermission" | "completion.@requestPermission" => true,
                     "send.@share" | "completion.@share" => apple && cfg!(any(not(exact_core_product), exact_share_results)) || authored && !cfg!(exact_native),
                     "command.scrollIntoView" | "command.selectText" | "command.setSelectionRange" => apple || host == AdmissionHost::AndroidCanvas,
                     "command.format" => apple || host == AdmissionHost::AndroidCanvas,
@@ -1119,7 +1119,7 @@ impl Links {
                             || host == AdmissionHost::Gtk
                             || (support::PICKER_ROWS && host == AdmissionHost::AndroidCanvas)
                     }
-                    "command.canOpenURL" | "command.openURL.reply" => uikit && cfg!(any(not(exact_core_product), exact_url_results)),
+                    "command.canOpenURL" | "command.openURL.reply" => apple && cfg!(any(not(exact_core_product), exact_url_results)),
                     "command.restartSession" => cfg!(any(not(exact_core_product), exact_restart_session))
                         && matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit)
                         && self.native.is_some_and(|t| t.restart_session),

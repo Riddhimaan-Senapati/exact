@@ -523,9 +523,9 @@ fn check_sidebar(
         if prop(&node, PropId::ListStyle).and_then(|b| b.direct_text(plan)) != Some("sidebar") {
             continue;
         }
-        let message = if target != "ios" {
+        let message = if !matches!(target, "ios" | "macos") {
             format!(
-                r#"`listStyle="sidebar"` needs an iOS split. Use `listStyle="inset-grouped"` on {target}."#
+                r#"`listStyle="sidebar"` needs an iOS or macOS split. Use `listStyle="inset-grouped"` on {target}."#
             )
         } else {
             let id = prop(&node, PropId::Id);
@@ -535,7 +535,7 @@ fn check_sidebar(
             .find(|n| prop(n, PropId::NavigationKey).is_some())
             .and_then(|n| prop(&n, PropId::NavigationScroll));
             if let (Some(id), Some(scroll)) = (id, scroll) {
-                // UIKit compares computed names after evaluating the visit.
+                // A computed name is compared as the page runs.
                 if id
                     .direct_text(plan)
                     .zip(scroll.direct_text(plan))
@@ -681,6 +681,7 @@ pub(crate) fn check_saved_host_support(
     check_layout_and_press(plan, target, None, &mut errors);
     errors.extend(middle_ellipsis_refusals(plan, target, None));
     errors.extend(crate::share::refusals(plan, target, None));
+    errors.extend(crate::permission::refusals(plan, target, None));
     errors.extend(crate::frames::refusals(plan, target, None));
     errors.extend(crate::pictures::refusals(plan, target, None));
     errors.extend(crate::surface_colors::refusals(plan, target, None));

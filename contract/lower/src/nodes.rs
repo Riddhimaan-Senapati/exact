@@ -15,6 +15,7 @@ const GROUPED: u8 = 3;
 
 pub(super) struct ElementStep<'n> {
     pub(super) id: NodesId,
+    pub(super) radio_group: bool,
     pub(super) control_size: Option<Box<Attr>>,
     pub(super) group: Option<Box<fieldset::Group>>,
     pub(super) children: std::borrow::Cow<'n, [Node]>,
@@ -551,11 +552,7 @@ impl Lowerer<'_> {
         let expanded = numeric.as_deref().unwrap_or(expanded);
         // @ref LLP 1084 D1, D3 — a grouped list's sheet, before its
         // author's rows, and its sections' shape.
-        let grouped = grouped::sheet(
-            tag,
-            expanded,
-            self.cx.shortcut_platform.is_none_or(|p| p == "ios"),
-        )?;
+        let grouped = grouped::sheet(tag, expanded, self.cx.shortcut_platform)?;
         let listed;
         let mut sections = None;
         let (expanded, children) = match grouped {
@@ -568,7 +565,7 @@ impl Lowerer<'_> {
                     if !split {
                         return err(
                             "lower-grouped-list",
-                            r#"Use `listStyle="sidebar"` on the list named by an iOS split primary's `navigationScroll`. Elsewhere use `listStyle="inset-grouped"`."#,
+                            r#"Use `listStyle="sidebar"` on the list named by an iOS or macOS split primary's `navigationScroll`. Elsewhere use `listStyle="inset-grouped"`."#,
                             *span,
                         );
                     }
@@ -1024,6 +1021,16 @@ impl Lowerer<'_> {
             {
                 continue;
             }
+            if let Some(value) = crate::a11y_merge::replaced_hidden(a) {
+                let prop = exact_kernel_style::PropId::AccessibilityElementsHidden;
+                let ty = scope
+                    .probe(value, &self.types.shapes)
+                    .unwrap_or(Ty::Unknown);
+                let checked =
+                    values::check_prop_value(&self.cx, "aria-hidden", value, a.span, prop, &ty);
+                self.errors.extend(checked.err());
+                continue;
+            }
             let own;
             let native = self.cx.native_scene;
             let a = match disclosure::own(tag, a, native)
@@ -1292,6 +1299,7 @@ impl Lowerer<'_> {
             menu_rows::Parent::step(self.menu_parent, tag, control, is_button, expanded);
         Ok(ElementStep {
             id,
+            radio_group: self.radio_picker(expanded, &children, control_size.as_deref()),
             control_size,
             group,
             children,

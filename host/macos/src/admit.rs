@@ -82,6 +82,15 @@ pub(crate) fn collection_product(
     compiled: &contract::CompiledCollection,
 ) -> Result<Option<account_origin::Account>, String> {
     let dir = compiled.map.compiled_app_root();
+    if let Some((lang, _)) = exact_apple_tool::build::app_code::detect_for(
+        dir,
+        exact_apple_tool::build::app_code::Host::Macos,
+    )? {
+        return Err(format!(
+            "Use {} in a standalone app without collections.",
+            lang.file_name()
+        ));
+    }
     let collection = &compiled.plan;
     reject_if!(exact_core_link::plan_uses_page_scroll(collection.plan()) =>
         "The macOS collection host cannot deliver scrollBy(x, y). Build without a collection or let the user scroll.");
@@ -530,6 +539,19 @@ pub(super) fn plan_refusals(
             "command.showPicker",
             "On macOS, use showPicker with the id of a file input in a standalone app. For other controls, show the control itself.",
         ));
+    }
+    if is_origin {
+        for (used, key) in [
+            (
+                exact_core_plan::calls_command(plan, "canOpenURL"),
+                "command.canOpenURL",
+            ),
+            (crate::select::url_replies(plan), "command.openURL.reply"),
+        ] {
+            if used {
+                out.push(keyed(key, format_refusal_guidance(key).1.unwrap()));
+            }
+        }
     }
     if is_origin && crate::select::uses_page_zoom(plan) {
         out.push(keyed(
