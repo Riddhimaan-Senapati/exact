@@ -7,7 +7,10 @@ const opens=n=>n?.commandForElement?/^(show|toggle)-popover$/i.test(n.command)&&
     n?.popoverTargetAction!=='hide'&&n?.popoverTargetElement;
 let pending,opened,last,left;
 root.addEventListener('beforetoggle',({target:p,newState})=>{
-    if(newState==='open'&&automatic(p))pending=p;
+    if(newState==='open'&&automatic(p)){
+        pending=p;
+        left=last=null;
+    }
 },true);/*}else{*//*}menus*/
 /*widgets{*/
 const supplied=p=>p.hasAttribute('data-exact-arrows');
@@ -104,18 +107,15 @@ function update(p){
         if(p===last)last=null;
     }/*}else{*//*}menus*/
 }
-root.addEventListener('focusin',e=>{
-    /*menus{*/
-    if(e.target!==left){
-        if(last===opened)last=null;
-        pending=opened=null;
-    }/*}else{*//*}menus*/
-    const p=group(focused=e.target);
-    /*grid{*/moved(p,focused)||/*}else{*//*}grid*/update(p);
-});
+root.addEventListener('focusin',e=>/*menus{*/{
+    if(e.target!==left)pending=opened=last=null;
+    left=null;
+    /*}else{*//*}menus*/
+    /*grid{*/moved(group(focused=e.target),focused)||/*}else{*//*}grid*/update(group(focused=e.target))
+/*menus{*/}/*}else{*//*}menus*/);
 root.addEventListener('focusout',({target,relatedTarget})=>{
-    /*menus{*/left=target;/*}else{*//*}menus*/
     if(relatedTarget)focused=null;
+    /*menus{*/else if(pending||opened)left=target;/*}else{*//*}menus*/
     queueMicrotask(()=>{
         if(focused===target&&eligible(target))focused=null;
         const p=group(target);

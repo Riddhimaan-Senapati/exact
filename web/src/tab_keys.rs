@@ -686,8 +686,8 @@ fn install(script: Script, fragment: bool) -> String {
             "(()=>{{const root={root},rules={};",
             rules(script)
         ));
-        // Focus that moves on cancels a menu that waits for its items. A window that becomes active
-        // again focuses the element that it left (`left`), and the menu goes on waiting.
+        // A window can return focus to the same button. Remember it for the next focusin only.
+        // Reset the arrow at beforetoggle because a close and reopen can share one toggle event.
         let mut recovery = include_str!("tab-recovery.js").to_owned();
         for (part, selected) in [
             ("panels", selected == Keys::Panels),

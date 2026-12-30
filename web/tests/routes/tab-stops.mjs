@@ -178,7 +178,10 @@ const recovery = {
       await p.evaluate(`${menu}.hidePopover()`);
       assert.equal(await active(p),'before');
     }
-    await p.evaluate(`document.activeElement.blur();${menu}.showPopover()`);
+    await p.evaluate(`${node('before')}.blur();${menu}.showPopover();${node('before')}.focus()`);
+    await settle(p);
+    assert.equal(await active(p),'before','a button focused after opening keeps focus even if it was focused earlier');
+    await p.evaluate(`${menu}.hidePopover();document.activeElement.blur();${menu}.showPopover()`);
     await settle(p);
     assert.equal(await active(p),'open');
     await p.evaluate(`${menu}.hidePopover();${node('after')}.focus();${menu}.showPopover()`);
@@ -289,10 +292,15 @@ const recovery = {
     await p.evaluate(items(false));
     assert.equal(await active(p),'Bold','a late menu leaves focus on a second opener');
     await stop(p,'menu','open');
-    await opens('ArrowUp',`
-      ${node('before')}.addEventListener('click',e=>{e.preventDefault();${menu}.showPopover()},{once:true});
-      ${menu}.ontoggle=()=>{${menu}.ontoggle=null;${node('Bold')}.focus()}`);
-    assert.equal(await active(p),'Bold','the toggle action focused a second opener');
+    for(const [event,target] of [['click',node('before')],['toggle',menu]]) {
+      await opens('ArrowUp',`
+        ${node('before')}.addEventListener('click',e=>{e.preventDefault();${menu}.showPopover()},{once:true});
+        ${target}.addEventListener('${event}',()=>${node('Bold')}.focus(),{once:true})`);
+      assert.equal(await active(p),'Bold',`the ${event} action focused a second opener`);
+      await p.evaluate(`${menu}.hidePopover();${menu}.showPopover()`);
+      await settle(p);
+      assert.equal(await active(p),'open',`reopening after ${event} ignores the canceled Up`);
+    }
     const adds=(id,where)=>`${menu}.ontoggle=()=>{
       ${menu}.ontoggle=null;
       const item=document.createElement('button');
