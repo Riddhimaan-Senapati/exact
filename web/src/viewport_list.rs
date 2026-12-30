@@ -248,7 +248,27 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
     if navigation {
         deps.extend(crate::bindings::split_revision(plan));
     }
-    Ok(Some(crate::shapes::inputs(plan, scope, deps).into()))
+    let width = deps.len();
+    let inputs = crate::shapes::inputs(plan, scope, deps);
+    if let Some(guard) = list_guard(plan, id, scope, width) {
+        let frame = crate::shapes::inputs(plan, scope, Vec::new());
+        return Ok(Some(format!("({guard})?{inputs}:{frame}").into()));
+    }
+    Ok(Some(inputs.into()))
+}
+
+pub(crate) fn list_guard(plan: &Plan, id: usize, scope: &Scope, width: usize) -> Option<String> {
+    // Repeat a short condition only when it can save a wide vector of reads.
+    if width < 64
+        || !scope.flat
+        || !scope.uses_route_frames(plan)
+        || plan.facts.development
+        || plan.facts.compared_rows.borrow().contains_key(&id)
+        || plan.facts.display_rows.borrow().contains(&id)
+    {
+        return None;
+    }
+    crate::expr::list_guard(plan, plan.regions[id].subject, scope)
 }
 
 pub(crate) fn region(

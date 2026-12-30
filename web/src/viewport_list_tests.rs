@@ -441,3 +441,56 @@ component App:
         assert_eq!(scripts.contains("viewportList(1,"), extra);
     }
 }
+
+#[test]
+fn an_empty_page_reads_the_frame_without_the_wide_row() {
+    let source = r#"type Screen = { width: number }
+routes nav:
+  tab home "/" render=client:
+    next "/next" render=client
+  notfound render=client
+component App:
+  resource screen = exactViewport() as shape Screen
+  state n = 1
+READERS
+  action step:
+    n = n + 1
+  action open:
+    nav = push(nav, "/next")
+  view:
+    main navigationKey=top(nav).url:
+      button "Open" press=open
+      button "Step" press=step
+      for t in nav.tabs key=t.name:
+        for visit in t.stack key=visit.id:
+          column navigationKey=visit.url:
+            text `Width ${screen.width}`
+            for page in (n == 1 ? [] : [visit]) key=page.id:
+              text `VALUES`
+"#;
+    let readers = (1..=64)
+        .map(|i| format!("  derive v{i} = {i} / n\n"))
+        .collect::<String>();
+    let values = (1..=64).map(|i| format!(" ${{v{i}}}")).collect::<String>();
+    let source = source
+        .replace("READERS", &readers)
+        .replace("VALUES", &values);
+    let (_dir, mut request) = crate::regressions_tests::fixture(&source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let script = site
+        .files
+        .values()
+        .filter_map(|b| std::str::from_utf8(b).ok())
+        .find(|s| s.contains("function viewportList("))
+        .unwrap();
+    // The empty list keeps its frame. Its parent still observes the sibling
+    // that shows the width, the list subject and the navigation state.
+    let list = script.split_once("viewportList(2,k,").unwrap().1;
+    let inputs = list.split_once(",j").unwrap().0;
+    assert!(
+        inputs.contains("d0('')") && inputs.ends_with(":[items]"),
+        "{inputs}"
+    );
+    assert!(script.contains(":[resources[0].value,s0,nav,items],j"));
+}

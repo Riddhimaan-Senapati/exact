@@ -295,7 +295,11 @@ pub(crate) fn enter_row(
         && fast.is_empty();
     let constant = deps.is_empty() && fast.is_empty();
     // The same script compares a child with its parent and guards the row at runtime.
-    let inputs = crate::shapes::inputs(plan, scope, deps);
+    let inputs = if fast.is_empty() {
+        crate::bindings::row_version(plan, id, scope, deps)
+    } else {
+        crate::shapes::inputs(plan, scope, deps)
+    };
     if keyed {
         if scope.enclosing_kept.as_deref() == Some(&inputs) {
             return Ok((None, None));

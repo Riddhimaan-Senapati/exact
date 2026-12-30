@@ -1036,8 +1036,18 @@ pub(crate) struct RowInputs {
 }
 
 pub(crate) fn row_plan(plan: &Plan, id: usize, scope: &Scope) -> Result<RowInputs, String> {
+    selected_row(plan, id, scope, &|_| true)
+}
+
+fn selected_row(
+    plan: &Plan,
+    id: usize,
+    scope: &Scope,
+    include: &dyn Fn(ArmsId) -> bool,
+) -> Result<RowInputs, String> {
     let node = plan.node(NodesId(id as u32));
-    let (mut all, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
+    let (mut all, navigation) =
+        Reads::View(include).collect(plan, Some(NodesId(id as u32)), node.arm);
     all.extend(node_inputs(plan, NodesId(id as u32)));
     // Selection reads option values and implicit labels as well as its own model.
     let own = crate::plan::bindings(plan, &node)
@@ -1071,6 +1081,33 @@ pub(crate) fn row_plan(plan: &Plan, id: usize, scope: &Scope) -> Result<RowInput
         deps.extend(split_revision(plan));
     }
     Ok(RowInputs { deps, fast })
+}
+
+// A direct list can account for most of a row's inputs. If the list
+// has no entries, keep the parent's own reads and all its other children.
+// The two vectors have different lengths, so refilling always redraws.
+pub(crate) fn row_version(plan: &Plan, id: usize, scope: &Scope, deps: Vec<String>) -> String {
+    let width = deps.len();
+    let full = crate::shapes::inputs(plan, scope, deps);
+    let site = NodesId(id as u32);
+    for (list, region) in plan.regions_at(Some(site), plan.node(site).arm) {
+        if !crate::viewport_list::retained(plan, list) {
+            continue;
+        }
+        let Some(guard) = crate::viewport_list::list_guard(plan, list, scope, width) else {
+            continue;
+        };
+        // Walk the subtree at most once more, even with many sibling lists.
+        let outside = |arm| !region.arms.iter().any(|a| a == arm);
+        if let Ok(other) = selected_row(plan, id, scope, &outside) {
+            if other.deps.len() <= width / 2 {
+                let reduced = crate::shapes::inputs(plan, scope, other.deps);
+                return format!("({guard})?{full}:{reduced}");
+            }
+        }
+        break;
+    }
+    full
 }
 
 pub(crate) fn options(

@@ -303,6 +303,31 @@ type Checked<T> = Result<T, String>;
 
 pub(crate) use alternatives::matches as any_finite_alternative;
 
+/// Return a guard only for a literal empty branch of the whole list.
+/// Reject a choice inside another expression or one that would repeat a list walk.
+pub(crate) fn list_guard(plan: &Plan, code: Code, scope: &Scope) -> Option<String> {
+    let ops = crate::plan::decode(plan, code).ok()?;
+    if !ops.iter().any(|i| i.op == Opcode::List && i.args[0] == 0)
+        || printer::list_work(&ops) != printer::ListWork::None
+        || ops.iter().any(|i| i.op == Opcode::CallFn)
+    {
+        return None;
+    }
+    let mut scope = scope.clone();
+    scope.shares_fns = true;
+    let mut traps = false;
+    let value = lower_checked(plan, code, &scope, None, &mut traps, None).ok()?;
+    let (test, yes, no) = value.choice.as_deref()?;
+    if traps || test.printed_len() > 256 || value.js != test.select(&yes.js, &no.js) {
+        return None;
+    }
+    match (yes.js.as_str(), no.js.as_str()) {
+        ("[]", _) => Some(test.select("false", "true")),
+        (_, "[]") => Some(test.select("true", "false")),
+        _ => None,
+    }
+}
+
 fn lower_checked(
     plan: &Plan,
     code: Code,
