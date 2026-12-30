@@ -136,9 +136,8 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     let mut modals = BTreeSet::new();
     for (offset, len, count) in code_counts.iter_pairs() {
-        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-        let mut previous = None;
-        scan.walk(&code_at(Code { offset, len }), |i| {
+        let body = code_at(Code { offset, len });
+        scan.walk(&body, |i| {
             opcodes[i.op as usize] += count;
             if i.op == Opcode::Call {
                 calls[i.args[0] as usize] += count;
@@ -146,8 +145,15 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
             if i.op == Opcode::Command {
                 let name = p.str(StrId(i.args[0] as u32));
                 #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-                if let ("showModal", Some(id)) = (name, previous) {
-                    modals.insert(id);
+                if name == "showModal" {
+                    // An operand can look like a push. Only the panel walk may
+                    // confirm the target, and only real string IDs can match.
+                    if let [.., op, a, b, c, d] = body[..i.pc] {
+                        let id = u32::from_le_bytes([a, b, c, d]);
+                        if op == Opcode::Str as u8 && (id as usize) < p.strings.len() {
+                            modals.insert(StrId(id));
+                        }
+                    }
                 }
                 let copy = i.args[1] == 1
                     && admits_clipboard(ClipboardSite::Command(name))
@@ -179,10 +185,6 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                     }
                     _ => record(&format!("command.{name}"), count),
                 }
-            }
-            #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-            {
-                previous = (i.op == Opcode::Str).then_some(StrId(i.args[0] as u32));
             }
             if DATA
                 && i.op == Opcode::StoreSlot
