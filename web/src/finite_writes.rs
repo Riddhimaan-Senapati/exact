@@ -33,6 +33,7 @@ pub(super) struct Numbers {
 }
 
 /// The number that this instruction leaves, after the one before it. The sign does not matter.
+/// A join discards it because the last literal describes only one arm.
 pub(super) fn literal(op: &Instruction, before: Option<f64>) -> Option<f64> {
     match op.op {
         Opcode::Number => Some(op.number),
