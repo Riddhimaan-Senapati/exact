@@ -88,6 +88,9 @@ fn moves(plan: &Plan, moved: impl Fn(SlotsId) -> bool) -> bool {
 impl State {
     /// The slot that lists the covered visits and its value.
     pub(super) fn covered(&self, plan: &Plan, at: At<'_>) -> Option<(SlotsId, Value)> {
+        if !self.tracks_visits {
+            return None;
+        }
         let (routes, link) = self.routing()?;
         (link.operations.covered)(plan, self, routes, at)
     }
@@ -97,9 +100,7 @@ impl State {
     fn covers_late(&self, plan: &Plan) -> bool {
         self.pane_requests().is_some()
             || self.split_geometry.is_some_and(|g| g.hinge.is_some())
-            || (exact_core_eval::routes::PANES
-                && !plan.route_splits.is_empty()
-                && plan.pane_slots().next().is_some())
+            || (self.has_pane_slots && !plan.route_splits.is_empty())
     }
 
     /// [`Self::covered`] when `changes` move the router or hide a pane.
@@ -109,8 +110,7 @@ impl State {
         changes: &BTreeMap<usize, Value>,
     ) -> Option<(SlotsId, Value)> {
         let moved = |slot: SlotsId| changes.contains_key(&(slot.0 as usize));
-        let moves = moves(plan, moved);
-        moves.then(|| self.covered(plan, At::Turn(changes)))?
+        (self.tracks_visits && moves(plan, moved)).then(|| self.covered(plan, At::Turn(changes)))?
     }
 }
 
@@ -120,7 +120,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
     pub(super) fn covers_anew(&self, written: &[SlotsId]) -> bool {
         self.state
             .as_ref()
-            .is_some_and(|state| state.covers_late(&self.plan))
+            .is_some_and(|state| state.tracks_visits && state.covers_late(&self.plan))
             && self
                 .plan
                 .covered_slot()

@@ -308,6 +308,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         now_ms,
         routes,
         split_geometry: (p.router.is_some()).then_some(split_geom),
+        // Slot names are fixed for this mount. Their values still come from the current turn.
+        has_pane_slots: exact_core_eval::routes::PANES && p.pane_slots().next().is_some(),
+        #[cfg(exact_visit_visible)]
+        tracks_visits: p.router.is_some() && p.covered_slot().is_some(),
         run: Some(evaluator),
         columns: links.selected_columns::<SELECT>(),
         no_grid: links.product.is_some_and(|product| !product.grid),

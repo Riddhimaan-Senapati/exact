@@ -180,6 +180,9 @@ struct State {
     instance_timers: timers::Instances,
     split_geometry: Option<exact_core_eval::routes::ViewportGeometry>,
     split_saved_styles: splits::PaneStyleState,
+    has_pane_slots: bool,
+    #[cfg(exact_visit_visible)]
+    tracks_visits: bool,
     live_times: Option<Box<crate::live_time::LiveTimes>>,
     /// Kept answers retained across early post-boot turns so account-gated `keep` resources
     /// (e.g. `when account.state == "signed-in"`) hydrate immediately when their gate first opens

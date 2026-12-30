@@ -347,14 +347,20 @@ impl PaneStyleState {
 /// The geometry with each pane that the person has hidden, as the plan's slots hold it.
 fn hide_panes<'v>(
     plan: &Plan,
+    has_panes: bool,
     mut geom: ViewportGeometry,
     value: impl Fn(SlotsId) -> Option<&'v Value>,
 ) -> ViewportGeometry {
     if PANES {
-        let hidden = plan
-            .pane_slots()
-            .filter(|&(row, slot)| row < 32 && value(slot) == Some(&Value::Bool(true)));
-        geom.hide_panes(hidden.fold(0, |rows, (row, _)| rows | 1 << row));
+        let mut hidden = 0;
+        if has_panes {
+            for (row, slot) in plan.pane_slots() {
+                if row < 32 && value(slot) == Some(&Value::Bool(true)) {
+                    hidden |= 1 << row;
+                }
+            }
+        }
+        geom.hide_panes(hidden);
     }
     geom
 }
@@ -381,7 +387,7 @@ impl State {
         geom: ViewportGeometry,
         changes: &BTreeMap<usize, Value>,
     ) -> ViewportGeometry {
-        hide_panes(plan, geom, |slot| {
+        hide_panes(plan, self.has_pane_slots, geom, |slot| {
             let at = slot.0 as usize;
             let settled = || self.graph.slots.get(at).map(|slot| &slot.value);
             changes.get(&at).or_else(settled)
@@ -390,9 +396,20 @@ impl State {
 }
 
 impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
+    /// Whether this plan stores pane choices in slots.
+    pub fn has_pane_slots(&self) -> bool {
+        PANES
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.has_pane_slots)
+    }
+
     /// The geometry with each pane that the person has hidden.
     pub fn hide_panes(&self, geom: ViewportGeometry) -> ViewportGeometry {
-        hide_panes(&self.plan, geom, |slot| self.slot(slot))
+        hide_panes(&self.plan, self.has_pane_slots(), geom, |slot| {
+            self.slot(slot)
+        })
     }
 
     /// Write the person's choice for the pane of a split row that the app names, in one turn. The

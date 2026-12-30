@@ -39,7 +39,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub(crate) fn router_changed(&self, slots: &[SlotsId]) -> bool {
         ROUTES
             && (self.plan.router.is_some_and(|id| slots.contains(&id))
-                || exact_route::PANES && self.plan.pane_slots().any(|(_, id)| slots.contains(&id)))
+                || self.session.as_ref().is_some_and(Session::has_pane_slots)
+                    && self.plan.pane_slots().any(|(_, id)| slots.contains(&id)))
     }
 
     /// Publish a turn's scene, and its columns and entries where a mounted page asks for others.
