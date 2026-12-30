@@ -36,6 +36,7 @@ pub(crate) struct ViewFunctions {
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
+    symbols: HashMap<String, Option<String>>,
 }
 
 impl ViewFunctions {
@@ -213,6 +214,33 @@ impl ViewFunctions {
             _ => format!("[{}],k", env.join(",")),
         };
         self.declare(&format!("{params}{flag}"), &format!("return {expr}"))
+    }
+
+    // Only live artwork marked for literal sharing can refer to this view's declarations.
+    // Keep the first use inline. Later rows share a constructor and supply their own style.
+    pub fn symbol_attrs(&mut self, attrs: &[String]) -> Option<String> {
+        let [art, hidden, style] = attrs else {
+            return None;
+        };
+        let style = style.strip_prefix("style:")?;
+        if hidden != "'aria-hidden':true"
+            || !art.starts_with("viewBox:")
+            || !art.contains(",role:'img','data-symbol':\0")
+        {
+            return None;
+        }
+        let Some(slot) = self.symbols.get_mut(art) else {
+            self.symbols.insert(art.clone(), None);
+            return None;
+        };
+        let factory = slot.get_or_insert_with(|| {
+            let name = format!("j{}", self.bodies.len());
+            self.bodies.push(format!(
+                "function {name}(style){{return {{{art},{hidden},style}}}}"
+            ));
+            name
+        });
+        Some(format!("{factory}({style})"))
     }
 
     pub fn retained(&mut self) -> &'static str {

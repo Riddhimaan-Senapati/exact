@@ -708,6 +708,11 @@ pub(super) fn fields(
     attrs: &[String],
 ) -> String {
     let key = level.map_or_else(|| format!("'n{id}'+k"), |i| format!("'n'+s[{i}]+k"));
+    if !scope.fixed_fields && level.is_none() {
+        if let Some(object) = census.view_functions.symbol_attrs(attrs) {
+            return format!("key:{key},attrs:{object}");
+        }
+    }
     let attrs = attrs.join(",");
     if scope.shared_press && attrs.is_empty() {
         let empty = census.view_functions.constant("Object.freeze({})", None);

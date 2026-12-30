@@ -473,3 +473,29 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn repeated_decorative_symbols_share_their_art_and_keep_each_style() {
+    let page = document(
+        &app(r#"component App:
+  state large = false
+  action toggle:
+    large = !large
+  view:
+    column:
+      button "Resize" press=toggle
+      if large:
+        column:
+          image "symbol:star" width=(large ? 12 : 8) aria-hidden=true
+          image "symbol:star" width=(large ? 16 : 8) aria-hidden=true
+          image "symbol:star" width=(large ? 20 : 8) aria-hidden=true
+          image "symbol:star" width=(large ? 24 : 8) aria-hidden=true
+          image "symbol:star" width=28 alt="Favorite"
+"#),
+        false,
+    );
+    let js = crate::component_factories::component_dom::extract_scripts(&page);
+    assert_eq!(js.matches("role:'img','data-symbol':").count(), 3);
+    assert!(js.contains("Favorite"));
+    assert!(!page.contains('\0'));
+}
