@@ -159,13 +159,19 @@ impl ViewFunctions {
         }
         let names = action_names(plan, scope, action);
         let required: Vec<_> = names.iter().map(String::as_str).collect();
-        let (params, args, body) = crate::chunk_api::action_call(&body, &required)?;
-        let index = self.bodies.len();
-        let name = self.declare(&params, &body);
-        if self.bodies.len() != index {
-            self.branches.collect(index, &self.bodies[index])?;
-        }
-        Ok(format!("{name}({args});"))
+        self.declare_action(&body, &required)
+    }
+
+    fn declare_action(&mut self, body: &str, required: &[&str]) -> Result<String, String> {
+        crate::chunk_api::action_call(body, required, |params, args, body, semantic| {
+            let index = self.bodies.len();
+            let name = self.declare(params, body);
+            if self.bodies.len() != index {
+                let offset = self.bodies[index].len() - body.len() - 1;
+                self.branches.collect(index, offset, body, params, semantic);
+            }
+            format!("{name}({args});")
+        })
     }
 
     pub fn callback(&mut self, plan: &Plan, scope: &crate::expr::Scope, expr: &str) -> String {

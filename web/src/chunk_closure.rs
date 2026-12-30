@@ -186,19 +186,17 @@ fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> 
 
 /// Share large routed actions across state slots. Move only literal addresses
 /// and diagnostic labels to the caller. The values and writes stay in order.
-pub(crate) fn action_call(
+pub(crate) fn action_call<T>(
     body: &str,
     required: &[&str],
-) -> Result<(String, String, String), String> {
+    emit: impl FnOnce(&str, &str, &str, &oxc_semantic::Semantic) -> T,
+) -> Result<T, String> {
     use oxc_ast::ast::Argument;
     module(body, |semantic| {
         let mut params = missing(semantic, required);
-        let unchanged = || {
-            let params = params.join(",");
-            (params.clone(), params, body.to_owned())
-        };
         if body.len() < super::HOIST_THRESHOLD_BYTES {
-            return unchanged();
+            let params = params.join(",");
+            return Ok(emit(&params, &params, body, semantic));
         }
         let scope = semantic.scoping();
         let nodes = semantic.nodes();
@@ -225,6 +223,11 @@ pub(crate) fn action_call(
                 };
                 sites.push((span.start as usize, span.end as usize));
             }
+        }
+
+        if sites.is_empty() {
+            let params = params.join(",");
+            return Ok(emit(&params, &params, body, semantic));
         }
 
         // Values saved for deferred writes are also named $0, $1 and so on. A parameter
@@ -261,8 +264,14 @@ pub(crate) fn action_call(
             from = end;
         }
         out.push_str(&body[from..]);
-        (params.join(","), args.join(","), out)
-    })
+        let (params, args) = (params.join(","), args.join(","));
+        // Only moving an address or label can invalidate the original branch spans.
+        if out.contains(OPEN) {
+            module(&out, |s| emit(&params, &args, &out, s))
+        } else {
+            Ok(emit(&params, &args, &out, semantic))
+        }
+    })?
 }
 
 /// One use of an isolated statement branch, inside a hoisted action.
@@ -275,57 +284,70 @@ struct Branch {
 #[derive(Default)]
 pub(crate) struct Branches(BTreeMap<String, Vec<Branch>>);
 
+const OPEN: &str = "const $arm=function(){";
+
 impl Branches {
-    pub fn collect(&mut self, action: usize, source: &str) -> Result<(), String> {
-        const OPEN: &str = "const $arm=function(){";
+    pub fn collect(
+        &mut self,
+        action: usize,
+        offset: usize,
+        source: &str,
+        params: &str,
+        semantic: &oxc_semantic::Semantic,
+    ) {
         const CLOSE: &str = "};$arm();";
         if !source.contains(OPEN) || source.contains('\0') {
-            return Ok(());
+            return;
         }
-        module(source, |semantic| {
-            let scope = semantic.scoping();
-            let mut nodes = semantic.nodes().iter();
-            'arms: while let Some(node) = nodes.next() {
-                let AstKind::VariableDeclaration(decl) = node.kind() else {
-                    continue;
-                };
-                let start = decl.span.start as usize;
-                let Some(body) = decl
-                    .span
-                    .source_text(source)
-                    .strip_prefix(OPEN)
-                    .and_then(|text| text.strip_suffix("};"))
-                else {
-                    continue;
-                };
-                let end = start + OPEN.len() + body.len();
-                if !source[end..].starts_with(CLOSE) {
+        let scope = semantic.scoping();
+        let mut nodes = semantic.nodes().iter();
+        'arms: while let Some(node) = nodes.next() {
+            let AstKind::VariableDeclaration(decl) = node.kind() else {
+                continue;
+            };
+            let start = decl.span.start as usize;
+            let Some(body) = decl
+                .span
+                .source_text(source)
+                .strip_prefix(OPEN)
+                .and_then(|text| text.strip_suffix("};"))
+            else {
+                continue;
+            };
+            let end = start + OPEN.len() + body.len();
+            if !source[end..].starts_with(CLOSE) {
+                continue;
+            }
+            let mut args = Vec::new();
+            let mut locals = BTreeMap::new();
+            let mut changes = vec![];
+            for child in nodes.by_ref() {
+                let span = child.kind().span();
+                if span.start as usize >= end {
+                    break;
+                }
+                if (span.start as usize) < start + OPEN.len() {
                     continue;
                 }
-                let mut args = Vec::new();
-                let mut locals = BTreeMap::new();
-                let mut changes = vec![];
-                for child in nodes.by_ref() {
-                    let span = child.kind().span();
-                    if span.start as usize >= end {
-                        break;
-                    }
-                    if (span.start as usize) < start + OPEN.len() {
-                        continue;
-                    }
-                    let symbol = match child.kind() {
-                        AstKind::IdentifierReference(id) => {
-                            if matches!(id.name.as_str(), "$arm" | "arguments" | "eval") {
-                                continue 'arms;
+                let symbol = match child.kind() {
+                    AstKind::IdentifierReference(id) => {
+                        if matches!(id.name.as_str(), "$arm" | "arguments" | "eval") {
+                            continue 'arms;
+                        }
+                        let r = scope.get_reference(id.reference_id());
+                        match r.symbol_id() {
+                            Some(symbol)
+                                if decl.span.contains_inclusive(scope.symbol_span(symbol)) =>
+                            {
+                                symbol
                             }
-                            let r = scope.get_reference(id.reference_id());
-                            let Some(symbol) = r.symbol_id() else {
+                            None if !params.split(',').any(|name| name == id.name.as_str()) => {
                                 if id.name.starts_with("$input") || id.name.starts_with("$v") {
                                     continue 'arms;
                                 }
                                 continue;
-                            };
-                            if !decl.span.contains_inclusive(scope.symbol_span(symbol)) {
+                            }
+                            _ => {
                                 // A queued store may read the capture after the branch returns.
                                 if r.is_write() {
                                     continue 'arms;
@@ -342,45 +364,45 @@ impl Branches {
                                 changes.push((span, format!("$input{index}()")));
                                 continue;
                             }
-                            symbol
                         }
-                        AstKind::BindingIdentifier(id) => id.symbol_id(),
-                        AstKind::ObjectProperty(p) if p.shorthand => continue 'arms,
-                        AstKind::AssignmentTargetPropertyIdentifier(_)
-                        | AstKind::NewExpression(_) => continue 'arms,
-                        _ => continue,
-                    };
-                    // Number temporaries by first use. The original names include
-                    // the instruction offset, which differs between actions.
-                    let next = locals.len();
-                    let index = *locals.entry(symbol).or_insert(next);
-                    changes.push((span, format!("$v{index}")));
-                }
-                let params = (0..args.len())
-                    .map(|i| format!("$input{i}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let mut def = format!("({params}){{");
-                let mut at = start + OPEN.len();
-                changes.sort_unstable_by_key(|(span, _)| span.start);
-                for (span, name) in changes {
-                    def.push_str(&source[at..span.start as usize]);
-                    def.push_str(&name);
-                    at = span.end as usize;
-                }
-                def.push_str(&source[at..=end]);
-                let arguments = args
-                    .iter()
-                    .map(|name| format!("()=>{name}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                self.0.entry(def).or_default().push(Branch {
-                    action,
-                    range: start..end + CLOSE.len(),
-                    arguments,
-                });
+                    }
+                    AstKind::BindingIdentifier(id) => id.symbol_id(),
+                    AstKind::ObjectProperty(p) if p.shorthand => continue 'arms,
+                    AstKind::AssignmentTargetPropertyIdentifier(_) | AstKind::NewExpression(_) => {
+                        continue 'arms
+                    }
+                    _ => continue,
+                };
+                // Number temporaries by first use. The original names include
+                // the instruction offset, which differs between actions.
+                let next = locals.len();
+                let index = *locals.entry(symbol).or_insert(next);
+                changes.push((span, format!("$v{index}")));
             }
-        })
+            let params = (0..args.len())
+                .map(|i| format!("$input{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut def = format!("({params}){{");
+            let mut at = start + OPEN.len();
+            changes.sort_unstable_by_key(|(span, _)| span.start);
+            for (span, name) in changes {
+                def.push_str(&source[at..span.start as usize]);
+                def.push_str(&name);
+                at = span.end as usize;
+            }
+            def.push_str(&source[at..=end]);
+            let arguments = args
+                .iter()
+                .map(|name| format!("()=>{name}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            self.0.entry(def).or_default().push(Branch {
+                action,
+                range: offset + start..offset + end + CLOSE.len(),
+                arguments,
+            });
+        }
     }
 
     pub fn share(self, bodies: &mut Vec<String>) {

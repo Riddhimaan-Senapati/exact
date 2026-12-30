@@ -391,28 +391,29 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
 
 #[test]
 fn shared_branches_read_captures_when_the_store_runs() {
-    let mut branches = crate::chunk_api::Branches::default();
-    let mut bodies = Vec::new();
-    for (handler, local, capture) in [("a", "l7", "left"), ("b", "l9", "right")] {
+    let mut view = ViewFunctions::default();
+    let mut js = String::new();
+    for (handler, local, capture, setup) in [
+        ("a", "l7", "left", ""),
+        ("b", "l9", "right", "routeLocal(9,0);"),
+    ] {
         let body = format!(
-            r#"function {handler}({capture},open){{
-                const queue=[];
+            r#"{setup}const queue=[];
                 if(open){{const $arm=function(){{var {local}={capture}+1;
                 if({local}<0)throw Error("refused");
                 queue.push(()=>save({local},{capture}));/*{}*/}};$arm();}}
                 {capture}=0;
-                for(const run of queue)run();
-            }}"#,
+                for(const run of queue)run();"#,
             "x".repeat(16 * 1024)
         );
-        branches.collect(bodies.len(), &body).unwrap();
-        bodies.push(body);
+        let call = view.declare_action(&body, &[capture, "open"]).unwrap();
+        js.push_str(&format!("function {handler}({capture},open){{{call}}}"));
     }
-    branches.share(&mut bodies);
-    let js = bodies.concat();
+    js.push_str(&view.take());
     assert_eq!(js.matches("save(").count(), 1);
     crate::tests::run_js(&format!(
         r#"const writes=[];
+function routeLocal(slot){{if(slot!==9)throw Error("slot")}}
 function save(...values){{writes.push(values)}}
 {js}
 a(1,true);
@@ -431,7 +432,10 @@ fn a_shared_action_keeps_its_addresses_beside_deferred_values() {
            /*{}*/"#,
         "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES)
     );
-    let (params, args, run) = crate::chunk_api::action_call(&body, &["k", "$$0"]).unwrap();
+    let (params, args, run) = crate::chunk_api::action_call(&body, &["k", "$$0"], |p, a, t, _| {
+        (p.to_owned(), a.to_owned(), t.to_owned())
+    })
+    .unwrap();
     crate::tests::run_js(&format!(
         r#"const k='item',$$0=3,writes=[];
 const routeLocal=slot=>({{value:slot}}),finite=(v,label)=>label==='count#1'?v:0;
