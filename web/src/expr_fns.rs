@@ -10,8 +10,9 @@ use crate::plan::Plan;
 use exact_plan::asm::Expansion;
 use exact_plan::bytecode::Instruction;
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId};
-use std::cell::LazyCell;
+use std::cell::{LazyCell, Ref};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// A body in the place where a call left it.
 #[derive(Clone)]
@@ -32,6 +33,7 @@ struct Body {
     params: Vec<TypeKind>,
     result: TypeKind,
     push_work: ListWork,
+    list_work: OnceLock<ListWork>,
     /// The calls inside it, in order of their starts, an outer one before those inside it.
     calls: Vec<Call>,
 }
@@ -46,7 +48,6 @@ pub(crate) struct Bodies {
 /// What a page has printed: each function and shared list by its name.
 pub(crate) type Printed = BTreeMap<String, Function>;
 
-#[derive(Clone)]
 pub(crate) struct Function {
     definition: String,
     helpers: Helpers,
@@ -135,6 +136,7 @@ impl Body {
             params: note.params.iter().map(|p| p.2).collect(),
             result: note.result,
             push_work: ListWork::None,
+            list_work: OnceLock::new(),
             calls: outer_first(calls),
         })
     }
@@ -366,13 +368,13 @@ impl ListWork {
 }
 
 /// The function of a selected body, printed on its first use.
-fn function(
-    plan: &Plan,
+fn function<'a>(
+    plan: &'a Plan,
     bodies: &Bodies,
     id: usize,
     ordered: bool,
     work: ListWork,
-) -> Option<(String, Function)> {
+) -> Option<(String, Ref<'a, Function>)> {
     let place = selected(plan).get(id).copied().flatten()?;
     let body = &bodies.all[id];
     let counted = work != ListWork::None;
@@ -388,8 +390,9 @@ fn function(
         (_, true) => format!("f{place}"),
         _ => format!("g{place}"),
     };
-    if let Some(known) = plan.facts.printed_fns.borrow().get(&name) {
-        return Some((name, known.clone()));
+    let functions = &plan.facts.printed_fns;
+    if let Ok(known) = Ref::filter_map(functions.borrow(), |map| map.get(&name)) {
+        return Some((name, known));
     }
     let params: Vec<_> = (b'a'..=b'z')
         .take(body.params.len())
@@ -442,8 +445,8 @@ fn function(
         traps,
         refuses,
     };
-    let mut printed = plan.facts.printed_fns.borrow_mut();
-    printed.insert(name.clone(), function.clone());
+    functions.borrow_mut().insert(name.clone(), function);
+    let function = Ref::map(functions.borrow(), |map| &map[&name]);
     Some((name, function))
 }
 
@@ -544,7 +547,7 @@ impl Call {
         }
         // The expanded body includes nested calls and all their list operations.
         let work = if counted {
-            list_work(&body.ops)
+            *body.list_work.get_or_init(|| list_work(&body.ops))
         } else {
             ListWork::None
         };
