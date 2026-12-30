@@ -715,18 +715,20 @@ pub(super) fn lower_ops(
                         Opcode::List => id as usize,
                         _ => plan.type_(TypesId(id)).fields.len as usize,
                     };
-                    let values = stack.split_off(stack.len().checked_sub(n).ok_or("list items")?);
+                    let start = stack.len().checked_sub(n).ok_or("list items")?;
                     if i.op == Opcode::Record
                         && n > 1
                         && scope.authored_data.live()
                         && ops.get(at + 1).is_some_and(|i| i.op == Opcode::Field)
                     {
-                        let field = dataset::project_record(values, ops.get(at + 1))?;
+                        let fields = stack.split_off(start);
+                        let field = dataset::project_record(fields, ops.get(at + 1))?;
                         projected_record = true;
                         return Ok(Some(field));
                     }
-                    let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
-                    let js = format!("[{}]", items.join(","));
+                    let items = stack.write_from(start).drain(start..);
+                    let values = items.as_slice();
+                    let js = printer::array(values);
                     let mut list = entry(fns::shared_list(plan, scope, ops, at, js), false);
                     list.style_type = values.iter().find_map(|v| v.style_type);
                     list.empty = i.op == Opcode::List && n == 0;
@@ -740,7 +742,7 @@ pub(super) fn lower_ops(
                     } else if ordered
                         && i.op == Opcode::List
                         && values.len() > 1
-                        && !printer::bounded_list(&values)
+                        && !printer::bounded_list(values)
                     {
                         printer::check_list(plan, &mut list);
                         save(&mut list, &mut statements);
@@ -751,15 +753,15 @@ pub(super) fn lower_ops(
                             || matches!(scope.authored_data, dataset::Scope::NativeView))
                             && i.op == Opcode::List
                     {
-                        list.value = values
-                            .into_iter()
+                        let build = if i.op == Opcode::List {
+                            Value::list
+                        } else {
+                            Value::record
+                        };
+                        list.value = items
                             .map(|v| v.value)
                             .collect::<Option<Vec<_>>>()
-                            .map(if i.op == Opcode::List {
-                                Value::list
-                            } else {
-                                Value::record
-                            });
+                            .map(build);
                     }
                     Some(list)
                 }

@@ -211,6 +211,21 @@ pub(super) fn resource_value(plan: &Plan, id: u32) -> Entry {
     }
 }
 
+/// Lists and records both print as arrays. Include the delimiters in the same buffer.
+pub(super) fn array(values: &[Entry]) -> String {
+    let bytes = values.iter().map(|v| v.js.len()).sum::<usize>();
+    let mut out = String::with_capacity(bytes + values.len().saturating_sub(1) + 2);
+    out.push('[');
+    for (i, value) in values.iter().enumerate() {
+        if i != 0 {
+            out.push(',');
+        }
+        out.push_str(&value.js);
+    }
+    out.push(']');
+    out
+}
+
 /// A constant as script, where it has one.
 pub(super) fn literal(v: &Value) -> Option<String> {
     match v {
