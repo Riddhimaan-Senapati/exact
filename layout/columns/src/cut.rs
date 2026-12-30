@@ -841,16 +841,18 @@ impl<'a, 'b> Cutter<'a, 'b> {
     /// A resumed block without a maximum can leave its edges for
     /// a later piece. On the first piece the child must adjoin the
     /// preceding edge to supply a shortage before the decoration.
-    fn can_defer_decoration(&self, frag: &Fragment, adjoining: bool) -> bool {
+    fn can_defer_decoration(&self, frag: &Fragment, top: U, adjoining: bool) -> bool {
         if frag.node == self.ctx.node || !self.ctx.tree.style(frag.node).size[1].is_auto() {
             return false;
         }
-        if self.open.is_empty() {
-            return adjoining && frag.padding.bottom + frag.border.bottom > Z;
+        match self.open.iter().find(|b| b.node == frag.node) {
+            None => {
+                (self.open.is_empty() || top >= self.start)
+                    && adjoining
+                    && frag.padding.bottom + frag.border.bottom > Z
+            }
+            Some(b) => b.remaining_max.is_none(),
         }
-        self.open
-            .iter()
-            .any(|b| b.node == frag.node && b.remaining_max.is_none())
     }
 
     fn scan_box(
@@ -977,6 +979,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 && style.size_containment().is_some()
                 && self.can_defer_decoration(
                     frag,
+                    top,
                     previous.is_some_and(|(_, fit, _)| fit == child_top),
                 )
             {
