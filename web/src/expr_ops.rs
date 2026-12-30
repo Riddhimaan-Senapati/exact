@@ -27,6 +27,7 @@ pub(super) fn lower_ops(
     let mut choices: Vec<(Entry, usize, usize, usize)> = vec![];
     let mut statements = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
+    let mut checked_read: Option<(u32, String)> = None;
     let mut projected_record = false;
     struct Join {
         end: usize,
@@ -117,6 +118,7 @@ pub(super) fn lower_ops(
                     .last()
                     .is_some_and(|j| j.end == i.pc && j.callbacks == callbacks.len())
                 {
+                    checked_read = None;
                     let join = joins.pop().unwrap();
                     let no_used = next.get();
                     next.set(no_used.max(join.used));
@@ -362,6 +364,7 @@ pub(super) fn lower_ops(
                     Some(value)
                 }
                 Opcode::JumpIfFalse | Opcode::JumpIfNone => {
+                    checked_read = None;
                     let (test, base) = if i.op == Opcode::JumpIfNone {
                         let top = stack.last_mut().ok_or("option match")?;
                         let test = printer::option_test(top, choices.len(), scope, *traps);
@@ -402,6 +405,7 @@ pub(super) fn lower_ops(
                 }
                 Opcode::Pop => pop(&mut stack).map(|_| None)?,
                 Opcode::Jump => {
+                    checked_read = None;
                     let (condition, prefix, base, start) =
                         choices.pop().ok_or("resource branch")?;
                     let yes = match stack.len().checked_sub(base) {
@@ -1209,7 +1213,23 @@ pub(super) fn lower_ops(
                     && !matches!(ops, [_, ret] if ret.op == Opcode::Return)
                     && crate::derive::read_may_refuse(plan, id)
                 {
-                    checked(&mut next, &mut statements);
+                    // A cached derive keeps its row for the whole branch.
+                    // Preserve each callback, list charge and development read.
+                    let reuse = scope.pending_derives.is_some()
+                        && !action
+                        && !counted
+                        && !scope.alternatives
+                        && !plan.facts.development
+                        && !plan.facts.test_hooks
+                        && !plan.derives[id as usize].unsettled
+                        && callbacks.is_empty();
+                    match &checked_read {
+                        Some((prior, name)) if reuse && *prior == id => next.js.clone_from(name),
+                        _ => {
+                            checked(&mut next, &mut statements);
+                            checked_read = reuse.then(|| (id, next.js.clone()));
+                        }
+                    }
                 }
                 stack.push(next);
             } else if matches!(i.op, Opcode::Str | Opcode::Number | Opcode::Bool) {

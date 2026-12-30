@@ -1089,3 +1089,41 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn ordered_read_keeps_the_first_check_in_each_branch() {
+    let compiled = contract::compile(
+        r#"component App:
+  state n = 1
+  derive ratio = 10 / n
+  derive cost = n == 0 ? 0 : (n < 0 ? ratio : ratio + ratio)
+  action advance:
+    n = n + 1
+  view:
+    button `${cost}` press=advance
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    define(&plan, 1).unwrap();
+    let script = format!(
+        r#"{}{}
+let s0=0,reads=0;
+const read=d0;
+d0=k=>{{reads++;return read(k)}};
+if(d1('')!==0||reads)throw Error('read the other arm');
+s0=Number.MIN_VALUE;
+try {{ d1(''); throw Error('lost refusal') }}
+catch (e) {{ if(!e.message.includes('NonFiniteValue')) throw e }}
+for (const n of [2,-2,4,2]) {{
+    s0=n;
+    reads=0;
+    if(d1('')!==(n<0?10:20)/n||reads!==1)throw Error('expected one current read');
+}}
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    );
+    crate::tests::run_js(&script);
+}
