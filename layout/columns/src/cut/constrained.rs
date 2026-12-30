@@ -217,7 +217,7 @@ impl ConstrainedBlock {
         }
         Some(Column {
             children: Vec::new(),
-            static_end: false,
+            tail_only: false,
             next: Some(Resume {
                 column: 1,
                 used: margin,

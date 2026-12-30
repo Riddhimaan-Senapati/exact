@@ -28,7 +28,7 @@ impl Cutter<'_, '_> {
         if frag.size.height > Z
             && ctx.tree.parent(frag.node) == Some(ctx.node)
             && !ctx.tree.style(frag.node).size[1].is_auto()
-            && trailing_position(ctx, frag.node, true)
+            && has_out_of_flow_tail(ctx, frag.node, true)
         {
             if let Some(last) = last_in_flow(ctx, frag) {
                 let child = ctx.arena.borrow(last.fragment);
@@ -61,7 +61,7 @@ impl Cutter<'_, '_> {
             return;
         }
         // A lifted sibling can bring the previous piece's end inside
-        // this band. Only its static position remains to be placed.
+        // this band. Only out-of-flow children remain to be placed.
         let open = self
             .open
             .iter()
@@ -216,7 +216,7 @@ impl Column {
             self.next.is_none() || direct.is_some(),
             Some((from, overflow)),
         )?;
-        if self.static_end {
+        if self.tail_only {
             if let Some(last) = self.children.last() {
                 let block = ctx.arena.borrow(last.fragment);
                 let own = end_margin(ctx, content, block.node)?;
@@ -275,10 +275,16 @@ pub(super) fn last_piece_end(
     Ok(piece.end.max(piece.start + decoration))
 }
 
+pub(super) fn last_in_flow_index(ctx: &StepContext<'_>, frag: &Fragment) -> Option<usize> {
+    (0..frag.children.len()).rev().find(|&i| {
+        frag.children
+            .get(i)
+            .is_some_and(|c| in_flow(ctx, c.fragment))
+    })
+}
+
 fn last_in_flow<'a>(ctx: &StepContext<'_>, frag: &'a Fragment) -> Option<&'a PlacedChild> {
-    (0..frag.children.len())
-        .rev()
-        .find_map(|i| frag.children.get(i).filter(|c| in_flow(ctx, c.fragment)))
+    frag.children.get(last_in_flow_index(ctx, frag)?)
 }
 
 /// A definite block can leave its decoration for the next column when
@@ -303,7 +309,7 @@ pub(super) fn can_defer_end(ctx: &StepContext<'_>, frag: &Fragment) -> bool {
 /// Follow the last in-flow path to find the break before that position.
 fn separates_end(ctx: &StepContext<'_>, mut parent: NodeKey, mut id: FragmentId) -> bool {
     for _ in 0..MAX_DEPTH {
-        if trailing_position(ctx, parent, true) {
+        if has_out_of_flow_tail(ctx, parent, true) {
             return edge_break(ctx, id, 1) == ColumnBreak::Force;
         }
         let child = ctx.arena.borrow(id);
@@ -377,10 +383,10 @@ pub(super) fn attached_end(
     Ok(Some((index, end)))
 }
 
-/// A final absolute child keeps a place after a forced break even
-/// when its fragment lives on an ancestor. A definite height must
-/// finish its content before leaving the end edge for that piece.
-fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bool {
+/// A trailing float or absolute child keeps a place after a forced
+/// break. An absolute fragment can live on an ancestor, so consult
+/// the box tree even when no such child appears on the fragment.
+fn has_out_of_flow_tail(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bool {
     let tree = ctx.tree;
     if node == ctx.node {
         return false;
@@ -388,18 +394,18 @@ fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bo
     let Some(&last) = tree.children(node).last() else {
         return false;
     };
-    let style = tree.style(last);
-    let positioned_last = match style.display {
+    let style = match tree.style(last).display {
         Display::Contents | Display::None => {
             let mut children = BoxChildren::measured(node);
-            std::iter::from_fn(|| children.step(tree))
-                .flatten()
-                .last()
-                .is_some_and(|child| tree.style(child).position == Position::Absolute)
+            let Some(child) = std::iter::from_fn(|| children.step(tree)).flatten().last() else {
+                return false;
+            };
+            tree.style(child)
         }
-        _ => style.position == Position::Absolute,
+        _ => tree.style(last),
     };
-    if !positioned_last {
+    let float = style.float != FloatSide::None && !positioned(style);
+    if !float && style.position != Position::Absolute {
         return false;
     }
     let mut current = node;
@@ -414,7 +420,14 @@ fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bo
             return false;
         }
         if parent == ctx.node {
-            return crate::positioned_flow::can_place(s, tree.style(parent));
+            return if float {
+                s.display == Display::Block
+                    && !s.is_scroll_container()
+                    && !s.establishes_columns()
+                    && s.float == FloatSide::None
+            } else {
+                crate::positioned_flow::can_place(s, tree.style(parent))
+            };
         }
         current = parent;
     }
@@ -488,10 +501,10 @@ fn edge_break_until(
         if let Some(child) = edge {
             let next = ctx.arena.borrow(child.fragment);
             if side == 1 {
-                // A trailing static position takes the break inside
+                // An out-of-flow child takes the break inside
                 // the block only while its content fits the ancestors.
                 enclosed &= child.offset.y + next.size.height <= frag.size.height;
-                if trailing_position(ctx, node, enclosed) {
+                if has_out_of_flow_tail(ctx, node, enclosed) {
                     break;
                 }
             }
@@ -510,8 +523,25 @@ pub(super) struct Sibling {
 }
 
 impl Cutter<'_, '_> {
-    fn adjoining_static(&self, fit: U) -> Option<usize> {
+    fn adjoining_tail(&self, fit: U) -> Option<usize> {
         self.adjoining.filter(|&i| self.candidates[i].fit == fit)
+    }
+
+    fn break_before_tail(&mut self, owner: NodeKey, fit: U, holds_content: bool) {
+        self.push(
+            Candidate {
+                pos: fit,
+                fit,
+                appeal: PERFECT,
+                forced: true,
+                at: Break {
+                    owner,
+                    ordinal: u32::MAX,
+                    forced: true,
+                },
+            },
+            holds_content,
+        );
     }
 
     pub(super) fn trailing_break(
@@ -524,7 +554,7 @@ impl Cutter<'_, '_> {
         let ctx = self.ctx;
         let end = bottom(frag, top);
         // A whole child can extend past the column. If its containing
-        // block fits, the break still leaves a piece for the static position.
+        // block fits, trailing floats and static positions still need a piece.
         let direct = ctx.tree.parent(frag.node) == Some(ctx.node);
         let fit = if direct
             && end <= self.end
@@ -536,30 +566,17 @@ impl Cutter<'_, '_> {
             fit
         };
         let enclosed = fit <= end || direct && fit <= self.end;
-        if trailing_position(ctx, frag.node, fits_end && enclosed)
+        if has_out_of_flow_tail(ctx, frag.node, fits_end && enclosed)
             && self.break_after_piece(id, end) == ColumnBreak::Force
         {
-            self.push(
-                Candidate {
-                    pos: fit,
-                    fit,
-                    appeal: PERFECT,
-                    forced: true,
-                    at: Break {
-                        owner: frag.node,
-                        ordinal: u32::MAX,
-                        forced: true,
-                    },
-                },
-                holds_content,
-            );
+            self.break_before_tail(frag.node, fit, holds_content);
         }
         // Keep the end edge here if it fits. Otherwise resume before
-        // the edge, even when the static position is in a descendant.
+        // the edge, even when the break is in a descendant.
         if frag.node == ctx.node || fit > self.end {
             return;
         }
-        let Some(index) = self.adjoining_static(fit) else {
+        let Some(index) = self.adjoining_tail(fit) else {
             return;
         };
         let cut = &mut self.candidates[index];
@@ -683,7 +700,7 @@ impl Cutter<'_, '_> {
             // Clearance belongs below the float in the new column.
             // It cannot move the break the float already crossed.
             let index = self
-                .adjoining_static(fit)
+                .adjoining_tail(fit)
                 .filter(|_| next.float_end.is_none());
             self.adjoining = None;
             index
@@ -691,6 +708,16 @@ impl Cutter<'_, '_> {
         let forced =
             shared.is_some() || before == ColumnBreak::Force || after == ColumnBreak::Force;
         let mut leading = (next.top - self.run_start).min(Z);
+        // A forced break before trailing floats also consumes the
+        // last in-flow child's break at the enclosing block's edge.
+        if forced
+            && float
+            && last_in_flow(ctx, parent).is_some_and(|last| last.fragment == id)
+            && has_out_of_flow_tail(ctx, parent.node, true)
+        {
+            self.break_before_tail(parent.node, fit, holds_content);
+            return Ok(leading);
+        }
         if forced {
             let (kept, minimum) = following_margin(ctx, parent, next.fragment)?.after_break(
                 next.top - fit,

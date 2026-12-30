@@ -15,7 +15,7 @@ impl Resume {
     /// origin can depend on the first in-flow sibling after that block.
     pub fn last_read_child(&self, ctx: &StepContext<'_>, content: &Fragment) -> Option<usize> {
         let index = self.first_child(ctx, content)?;
-        if !self.after?.leaves_static_position() {
+        if !self.after?.leaves_tail() {
             return Some(index);
         }
         content

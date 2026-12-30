@@ -252,6 +252,94 @@ fn a_static_break_leaves_nested_end_padding_whole() {
     }
 }
 
+fn two_floats(tree: &mut SimpleTree, parent: NodeKey) -> [NodeKey; 2] {
+    let mut first = left_float(5.);
+    first.size[0] = LengthValue::Px(40.);
+    first.margin[0] = LengthValue::Px(-2.);
+    let mut second = left_float(4.);
+    second.size[0] = LengthValue::Px(45.);
+    [
+        tree.insert(Some(parent), first),
+        tree.insert(Some(parent), second),
+    ]
+}
+
+#[test]
+fn a_forced_break_before_trailing_floats_is_taken_once() {
+    let w = 200 * 64;
+    for (height, margin, expected, start) in [
+        (None, -4., 8, -1),
+        (None, 0., 8, 3),
+        (None, 3., 9, 6),
+        (Some(20.), -4., 20, -4),
+    ] {
+        let mut tree = SimpleTree::default();
+        let fill = if height.is_some() {
+            ColumnFill::Auto
+        } else {
+            ColumnFill::Balance
+        };
+        let root = tree.insert(None, container(3, height, fill));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        relative.padding[2] = LengthValue::Px(3.);
+        let parent = tree.insert(Some(root), relative);
+        let inner = tree.insert(Some(parent), block(None));
+        let mut first = block(Some(8.));
+        first.size_containment_mut();
+        let absolute = position_after(&mut tree, inner, first, 3.);
+        let [a, b] = two_floats(&mut tree, inner);
+        let mut next = block(Some(6.));
+        next.margin[0] = LengthValue::Px(margin);
+        let next = tree.insert(Some(root), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), expected * 64);
+        assert_eq!(geometry(&job, id, absolute), [(0, w, 0, 20 * 64, 3 * 64)]);
+        assert_eq!(geometry(&job, id, a), [(0, w, -2 * 64, 40 * 64, 5 * 64)]);
+        assert_eq!(
+            geometry(&job, id, b),
+            [(0, w + 40 * 64, 0, 45 * 64, 4 * 64)]
+        );
+        let first = 6.min(expected - start);
+        let mut pieces = vec![(0, w, start * 64, w, first * 64)];
+        if first < 6 {
+            pieces.push((1, 2 * w, 0, w, (6 - first) * 64));
+        }
+        assert_eq!(geometry(&job, id, next), pieces);
+    }
+}
+
+#[test]
+fn a_trailing_float_can_take_the_break_without_a_positioned_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(4.);
+    let parent = tree.insert(Some(root), padded);
+    let mut first = block(Some(8.));
+    first.size_containment_mut();
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    let mut float = left_float(4.);
+    float.size[0] = LengthValue::Px(40.);
+    let float = tree.insert(Some(parent), float);
+    let sibling = tree.insert(Some(root), block(Some(10.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 10 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 8 * 64), (1, w, 0, w, 4 * 64)]
+    );
+    assert_eq!(geometry(&job, id, float), [(0, w, 0, 40 * 64, 4 * 64)]);
+    assert_eq!(
+        geometry(&job, id, sibling),
+        [(0, w, 4 * 64, w, 6 * 64), (1, 2 * w, 0, w, 4 * 64)]
+    );
+}
+
 #[test]
 fn an_empty_sibling_consumes_the_adjacent_forced_break() {
     for nested in [false, true] {

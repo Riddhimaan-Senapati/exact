@@ -8,6 +8,20 @@ impl Pieces<'_, '_> {
         style.float != FloatSide::None || positioned(style)
     }
 
+    /// If the preceding piece kept the end decoration, the trailing
+    /// floats resume from the last in-flow child's end.
+    fn float_origin(&self, frag: &Fragment, piece_top: U, start: Boundary) -> Option<U> {
+        if !self
+            .open
+            .iter()
+            .any(|b| b.node == frag.node && b.end == BlockEnd::Placed)
+        {
+            return None;
+        }
+        let last = frag.children.get(start.end().checked_sub(1)?)?;
+        Some(piece_top - bottom(&self.ctx.arena.borrow(last.fragment), last.offset.y))
+    }
+
     pub(super) fn children(
         &mut self,
         frag: &Fragment,
@@ -18,11 +32,9 @@ impl Pieces<'_, '_> {
         let start = self.after.and_then(|at| at.boundary(self.ctx, frag));
         let stop = self.stop_at.and_then(|at| {
             at.boundary(self.ctx, frag).or_else(|| {
-                // A break in a following sibling leaves this block's
-                // children here. Even a cut through the sibling's height
-                // can lie above a resumed static position in unbroken flow.
-                let resumed =
-                    start.is_some() && self.after.is_some_and(Break::leaves_static_position);
+                // A lifted sibling can break above the resumed children.
+                // They still belong to this column.
+                let resumed = start.is_some() && self.after.is_some_and(Break::leaves_tail);
                 (resumed || at.ordinal != u32::MAX).then_some(Boundary::Before(frag.children.len()))
             })
         });
@@ -32,7 +44,7 @@ impl Pieces<'_, '_> {
             first_reaching(self.ctx, frag, top, self.start, start)
         };
         let mut children = Vec::new();
-        let mut float_origin = top;
+        let float_origin = start.and_then(|bound| self.float_origin(frag, piece_top, bound));
         for (i, c) in frag
             .children
             .iter()
@@ -41,19 +53,10 @@ impl Pieces<'_, '_> {
             .skip(first.max(segment.start))
         {
             let mut y = top + c.offset.y;
-            if start == Some(Boundary::Inside(i))
-                && self
-                    .open
-                    .iter()
-                    .any(|b| b.node == frag.node && b.end == BlockEnd::Placed)
-            {
-                // The preceding piece kept the end decoration. A following
-                // float resumes from the last in-flow child's end.
-                float_origin = piece_top - bottom(&self.ctx.arena.borrow(c.fragment), c.offset.y);
-            } else if float_origin != top {
+            if let Some(origin) = float_origin {
                 let style = self.ctx.tree.style(self.ctx.arena.borrow(c.fragment).node);
                 if style.float != FloatSide::None && !positioned(style) {
-                    y = float_origin + c.offset.y;
+                    y = origin + c.offset.y;
                 }
             }
             if self.stop.is_some_and(|end| y > end)
@@ -69,9 +72,9 @@ impl Pieces<'_, '_> {
                 children.push(placed);
             }
         }
-        if self.static_end && frag.node != self.ctx.node {
+        if self.tail_only && frag.node != self.ctx.node {
             if let Some(Boundary::Inside(i)) = stop {
-                self.static_end = !frag
+                self.tail_only = !frag
                     .children
                     .iter()
                     .skip(i + 1)
@@ -330,7 +333,7 @@ impl Pieces<'_, '_> {
             (top, piece_top),
             open,
             continues,
-            holds_break && self.static_end,
+            holds_break && self.tail_only,
         )?;
         Ok(Some(PlacedChild {
             offset: point(c.offset.x, piece_top - parent_top),
@@ -377,7 +380,7 @@ impl Pieces<'_, '_> {
         (top, piece_top): (U, U),
         open: Option<OpenBox>,
         continues: bool,
-        static_break: bool,
+        tail_break: bool,
     ) -> Result<FragmentId, LayoutRefusal> {
         let index = open.map_or(0, |b| b.index);
         let bottom = bottom(&frag, top);
@@ -385,7 +388,7 @@ impl Pieces<'_, '_> {
         // A negative margin can put the outer block's cut above the
         // bottom of a descendant that fits in this column.
         let ends_here =
-            static_break && (bottom <= self.end || self.stop.is_some_and(|end| end >= bottom));
+            tail_break && (bottom <= self.end || self.stop.is_some_and(|end| end >= bottom));
         let mut baselines = Baselines::default();
         let records = frag.lines.map(|lines| {
             let (records, kept) = line_output::cut_lines_with_baselines(
@@ -404,7 +407,7 @@ impl Pieces<'_, '_> {
             .next
             .last()
             .is_some_and(|b| b.end == BlockEnd::Deferred);
-        let pending_end = static_break
+        let pending_end = tail_break
             && bottom > self.end
             && (edge > Z || deferred_child)
             && (style.size[1].is_auto() || edges::can_defer_end(self.ctx, &frag));
@@ -461,7 +464,7 @@ impl Pieces<'_, '_> {
             (border.top, padding.top) = (Z, Z);
         }
         let empty_tail =
-            index > 0 && size.height == Z && self.after.is_some_and(Break::leaves_static_position);
+            index > 0 && size.height == Z && self.after.is_some_and(Break::leaves_tail);
         if empty_tail
             || band.map_or(continues && !ends_here, |b| {
                 b.exhausted || (continues && piece_bottom < b.border_end)

@@ -72,7 +72,7 @@ pub(super) fn split(
     };
     let mut column = Column {
         children: Vec::new(),
-        static_end: false,
+        tail_only: false,
         next: None,
         shortage: Some((top - limit).max(U::from_raw(1))),
         violates: false,

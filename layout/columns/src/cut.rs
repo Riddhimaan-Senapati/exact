@@ -64,17 +64,17 @@ struct OpenBox {
 enum BlockEnd {
     /// The block can continue from its leading margin or through its content.
     InFlow = 0,
-    /// The end decoration travels with the trailing static position.
+    /// The end decoration travels with the trailing out-of-flow children.
     Deferred = 1,
-    /// Only the static position remains. The previous piece kept the end.
+    /// Only out-of-flow children remain. The previous piece kept the end.
     Placed = 2,
 }
 
 /// A break's identity, which its position alone does not give when boxes
 /// have no block size: the box it is inside, the index of the child (or
 /// line) after it, `u32::MAX` for a division of the box's own block size,
-/// and whether the break is forced. A forced division leaves a trailing
-/// static position and any unfinished end decoration in the next piece.
+/// and whether the break is forced. A forced division leaves trailing
+/// floats, static positions and any unfinished end edge in the next piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Break {
     pub owner: NodeKey,
@@ -105,7 +105,7 @@ impl Boundary {
 }
 
 impl Break {
-    fn leaves_static_position(self) -> bool {
+    fn leaves_tail(self) -> bool {
         self.forced && self.ordinal == u32::MAX
     }
 
@@ -113,6 +113,10 @@ impl Break {
         if self.owner == frag.node {
             if self.ordinal != u32::MAX {
                 return Some(Boundary::Before(self.ordinal as usize));
+            }
+            if self.forced {
+                let end = edges::last_in_flow_index(ctx, frag).map_or(0, |i| i + 1);
+                return Some(Boundary::Before(end));
             }
             // A cut in a block's trailing space follows all its children,
             // including an empty one whose offset equals the cut.
@@ -163,8 +167,8 @@ pub struct Column {
     /// The farthest point of the unbroken content the cut read: the column
     /// end or the last break point it weighed.
     pub reach: U,
-    /// The break leaves only a static position in the last top-level block.
-    static_end: bool,
+    /// Only out-of-flow children remain in the last top-level block.
+    tail_only: bool,
     /// Pieces this column inserted, released by `release` once the caller
     /// holds what it placed.
     inserted: Vec<FragmentId>,
@@ -194,7 +198,7 @@ struct Cutter<'a, 'b> {
     start: U,
     end: U,
     candidates: Vec<Candidate>,
-    /// Only the first in-flow sibling may share a trailing static break.
+    /// Only the first in-flow sibling may share the break before a trailing float or absolute child.
     /// An empty sibling can leave the next boundary at the same offset.
     adjoining: Option<usize>,
     band: Option<Band>,
@@ -211,7 +215,7 @@ struct Cutter<'a, 'b> {
     after: Option<Break>,
     started: bool,
     /// An empty continuation shares its break with the next in-flow sibling.
-    resume_static: bool,
+    resume_tail: bool,
     open: &'a [OpenBox],
     /// The content's top-level children this cut may take: the run between
     /// two column spanners.
@@ -306,7 +310,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             nested: false,
             after,
             started: after.is_none(),
-            resume_static: false,
+            resume_tail: false,
             open: resume.map_or(&[], |r| &r.open),
         }
     }
@@ -316,7 +320,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             return;
         }
         if Some(candidate.at) == self.after
-            && (candidate.pos == self.start || candidate.at.leaves_static_position())
+            && (candidate.pos == self.start || candidate.at.leaves_tail())
         {
             self.started = true;
             return;
@@ -355,10 +359,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         {
             self.done = true;
         }
-        self.adjoining = candidate
-            .at
-            .leaves_static_position()
-            .then_some(self.candidates.len());
+        self.adjoining = candidate.at.leaves_tail().then_some(self.candidates.len());
         self.candidates.push(candidate);
     }
 
@@ -674,7 +675,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             float_end = float.then_some(child_bottom);
             let mut leading = (child_top - self.run_start).min(Z);
             if !float
-                && (std::mem::take(&mut self.resume_static)
+                && (std::mem::take(&mut self.resume_tail)
                     || resumes && self.after.is_some_and(|b| b.forced))
             {
                 self.after_forced_break(frag, next)?;
@@ -740,7 +741,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                         || child_bottom - child.padding.bottom - child.border.bottom <= self.end
                             && edges::can_defer_end(ctx, &child));
                 // Breaks inside a float belong to a parallel flow. The
-                // enclosing end edge can still join the static break.
+                // enclosing end edge can still join the break before trailing out-of-flow children.
                 let adjoining = self.adjoining.take_if(|_| float);
                 self.scan(&child, child_top, avoid, kept, fits)?;
                 if float {
@@ -756,7 +757,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     .filter(|at| at.owner == child.node && at.ordinal == u32::MAX)
                 {
                     self.started = true;
-                    self.resume_static =
+                    self.resume_tail =
                         at.forced && !self.open.iter().any(|b| b.end == BlockEnd::Deferred);
                 }
                 previous = Some((c.fragment, self.fit_end(&child, child_top), self.started));
@@ -827,9 +828,9 @@ struct Pieces<'a, 'b> {
     depth: u32,
     purpose: CutPurpose,
     band: Option<Band>,
-    /// The cut leaves only a static position and possible end decoration
+    /// The cut leaves only out-of-flow children and possible end decoration
     /// until an enclosing block has another in-flow child.
-    static_end: bool,
+    tail_only: bool,
     stop_forced: bool,
     stop_perfect: bool,
     /// The first column, which also holds what a negative margin lifts
@@ -979,7 +980,7 @@ pub fn column_in(
         .fold(end, U::max);
     let chosen = chosen.map(|(_, c)| c);
     let stop = chosen.map(|c| {
-        if c.at.leaves_static_position() {
+        if c.at.leaves_tail() {
             c.fit
         } else {
             c.pos.max(c.fit)
@@ -993,7 +994,7 @@ pub fn column_in(
         end,
         stop,
         stop_at: chosen.map(|c| c.at),
-        static_end: chosen.is_some_and(|c| c.at.leaves_static_position()),
+        tail_only: chosen.is_some_and(|c| c.at.leaves_tail()),
         stop_forced: chosen.is_some_and(|c| c.forced),
         stop_perfect: chosen.is_some_and(|c| c.appeal == PERFECT),
         after: resume.after,
@@ -1008,7 +1009,7 @@ pub fn column_in(
     let children = pieces.children(content, Z, start, segment)?;
     Ok(Column {
         children,
-        static_end: pieces.static_end,
+        tail_only: pieces.tail_only,
         next: chosen.map(|chosen| Resume {
             column: resume.column + 1,
             used: band.map_or(Z, |b| resume.used + b.extent),
