@@ -45,7 +45,7 @@ pub(super) fn lower_ops(
     let mut joins: Vec<Join> = vec![];
     let mut found_at = None;
     // Open callbacks remember the caller's stack and the start of their statements.
-    let mut callbacks: Vec<(usize, Slots, String, usize, bool)> = vec![];
+    let mut callbacks: Vec<(usize, Slots, String, usize, Option<usize>)> = vec![];
     // Deciding whether a page needs transactions can itself lower a derive
     // that calls this pure body.
     let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
@@ -115,7 +115,7 @@ pub(super) fn lower_ops(
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((at, i)) = remaining.next() {
         scope.spend(stack.last().map_or(0, |e| e.js.len()))?;
-        let mut close_branches = || -> Checked<()> {
+        let mut close_branches = || -> Checked<bool> {
             loop {
                 if joins
                     .last()
@@ -244,8 +244,10 @@ pub(super) fn lower_ops(
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                     check.take(); // A callback owns its own checks.
-                    let (_, caller, call, start, filter) = callbacks.pop().unwrap();
+                    let (_, caller, call, start, predicate) = callbacks.pop().unwrap();
+                    let filter = predicate.is_some();
                     let body = pop(&mut stack)?;
+                    let tail = &ops[at..];
                     let at = locals.len() - 2;
                     reject_if(!stack.is_empty(), "callback result")?;
                     let item = &locals[at];
@@ -253,6 +255,33 @@ pub(super) fn lower_ops(
                     let empty = item.empty || filter && body.value == Some(Value::Bool(false));
                     locals.truncate(at);
                     stack = caller;
+                    // A different branch can supply the list or the count at a join.
+                    if let (Some(from), [_, limit, test, ..], Some(list)) =
+                        (predicate, tail, call.strip_suffix(".filter("))
+                    {
+                        if statements.len() == start
+                            && limit.op == Opcode::Number
+                            && limit.number > 0.0
+                            && limit.number.is_finite()
+                            && test.op == Opcode::Gt
+                            && joins.last().is_none_or(|j| j.end > test.pc)
+                            && callbacks.last().is_none_or(|c| c.0 > test.pc)
+                            && printer::short_filter(plan, &ops[from..], i.pc, Stdlib::Length)
+                        {
+                            let js = format!(
+                                "{list}.some(($hits=>(a{at},a{})=>({})&&++$hits>{})(0))",
+                                at + 1,
+                                body.js,
+                                exact_plan::bytecode::js_number_expr(limit.number)
+                            );
+                            stack.push(Entry {
+                                bool_val: true,
+                                scalar_text: true,
+                                ..entry(js, true)
+                            });
+                            return Ok(true);
+                        }
+                    }
                     let result = if !scope.page
                         && statements.len() == start
                         && !(ordered && call.starts_with("$range("))
@@ -274,11 +303,14 @@ pub(super) fn lower_ops(
                         ..entry(result, false)
                     });
                 } else {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         };
-        close_branches()?;
+        if close_branches()? {
+            remaining.nth(1); // The predicate consumed the length, limit and comparison.
+            continue;
+        }
         if let Some(shared) = fns::Call::at(plan, &mut calls, i.pc) {
             if let Some((mut value, refuses)) =
                 shared.print(plan, &locals, ordered, counted, &mut each, traps)?
@@ -470,7 +502,7 @@ pub(super) fn lower_ops(
                         let end = id as usize;
                         if !joins.last().is_some_and(|j| j.end == end)
                             && !callbacks.last().is_some_and(|c| c.0 == end)
-                            && printer::find_first(plan, &ops[at + 1..], end)
+                            && printer::short_filter(plan, &ops[at + 1..], end, Stdlib::First)
                         {
                             found_at = Some(end);
                             format!("{list}.find(")
@@ -488,6 +520,7 @@ pub(super) fn lower_ops(
                     } else {
                         format!("{list}.map(")
                     };
+                    let predicate = (i.op == Opcode::Filter).then_some(at + 1);
                     let at = locals.len();
                     locals.push(Entry {
                         style_type: source.style_type,
@@ -503,7 +536,7 @@ pub(super) fn lower_ops(
                         std::mem::take(&mut stack),
                         call,
                         statements.len(),
-                        i.op == Opcode::Filter,
+                        predicate,
                     ));
                     None
                 }

@@ -378,11 +378,11 @@ pub(super) fn load_slot(
 }
 
 // Only skip later rows for comparisons that cannot refuse or run another callback.
-pub(super) fn find_first(plan: &Plan, ops: &[Instruction], end: usize) -> bool {
+pub(super) fn short_filter(plan: &Plan, ops: &[Instruction], end: usize, consumer: Stdlib) -> bool {
     use Opcode::*;
     for op in ops {
         if op.pc >= end {
-            return op.pc == end && op.op == Call && op.args[0] == Stdlib::First as u64;
+            return op.pc == end && op.op == Call && op.args[0] == consumer as u64;
         }
         match op.op {
             LoadLocal | LoadParam | LoadSlot | LoadItem | LoadIndex | LoadBound | Field

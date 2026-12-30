@@ -112,17 +112,17 @@ if ($range(3, (v, i) => v + i).join() !== '0,2,4') throw Error('lost map');
     assert!(filtered.contains(").map("));
 }
 
+fn lookup(expr: &str, text: &str, development: bool) -> String {
+    let source = format!("component Lookup:\n  state rows = [4, 2, 2]\n  derive hit = {expr}\n  view:\n    text {text}\n");
+    let raw = contract::compile(&source).unwrap();
+    let mut plan = crate::plan::Plan::new(&raw);
+    plan.facts.development = development;
+    crate::expr::expr(&plan, plan.derives[0].body).unwrap()
+}
+
 #[test]
 fn find_stops_at_the_first_match_only_for_an_unmetered_comparison() {
-    let lower = |expr: &str, development| {
-        let source = format!(
-            "component Lookup:\n  state rows = [4, 2, 2]\n  derive hit = {expr}\n  view:\n    text (hit ?? -1).toString()\n"
-        );
-        let raw = contract::compile(&source).unwrap();
-        let mut plan = crate::plan::Plan::new(&raw);
-        plan.facts.development = development;
-        crate::expr::expr(&plan, plan.derives[0].body).unwrap()
-    };
+    let lower = |expr, dev| lookup(expr, "(hit ?? -1).toString()", dev);
     let find = "rows.find(x => x == 2)";
     let js = lower(find, false);
     crate::tests::run_js(&format!(
@@ -137,6 +137,35 @@ fn find_stops_at_the_first_match_only_for_an_unmetered_comparison() {
     for other in [
         "rows.find(x => 10 / x > 1)",
         "first(rows.length == 2 ? rows : rows.filter(x => x == 2))",
+    ] {
+        assert!(lower(other, false).contains(".filter("));
+    }
+}
+
+#[test]
+fn filtered_count_stops_after_crossing_a_positive_limit() {
+    let lower = |expr, dev| lookup(expr, r#"(hit ? "Yes" : "No")"#, dev);
+    let test = "rows.filter(x => x == 2).length > 1";
+    let js = lower(test, false);
+    let repeated = lower(
+        "rows.filter(x => rows.filter(y => y == x).length > 1).length > 1",
+        false,
+    );
+    crate::tests::run_js(&format!(
+        r#"{}
+        function many(s0) {{ return {js}; }}
+        function repeated(s0) {{ return {repeated}; }}
+        if (!repeated([2,3,2]) || repeated([1,2,3])) throw Error("nested count");
+        const rows = [2, 3, 2, 4];
+        Object.defineProperty(rows, 3, {{ get() {{ throw Error("late read") }} }});
+        if (!many(rows) || many([2, 4]) || many([]) || !many([2, 2]))
+            throw Error("filtered count");"#,
+        crate::expr::Helper::Equal.source()
+    ));
+    assert!(lower(test, true).contains("$each("));
+    for other in [
+        "rows.filter(x => 10 / x > 1).length > 1",
+        "(rows.length == 2 ? rows : rows.filter(x => x == 2)).length > 1",
     ] {
         assert!(lower(other, false).contains(".filter("));
     }
