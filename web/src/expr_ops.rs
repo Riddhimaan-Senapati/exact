@@ -462,21 +462,27 @@ pub(super) fn lower_ops(
                     if plan.facts.development {
                         Helper::ListSteps.require(plan);
                     }
-                    let call = if counted || plan.facts.development {
+                    // A join can supply a different list to the same first().
+                    let end = id as usize;
+                    let call = if i.op == Opcode::Filter
+                        && !scope.page
+                        && !plan.facts.development
+                        && !joins.last().is_some_and(|j| j.end == end)
+                        && !callbacks.last().is_some_and(|c| c.0 == end)
+                        && printer::find_first(plan, &ops[at + 1..], end, counted)
+                    {
+                        found_at = Some(end);
+                        if counted {
+                            Helper::ActionFind.require(plan);
+                            format!("$af($step,{list},")
+                        } else {
+                            format!("{list}.find(")
+                        }
+                    } else if counted || plan.facts.development {
                         each = true;
                         format!("$each({list},{},", i.op == Opcode::Filter)
                     } else if i.op == Opcode::Filter {
-                        // A join can supply a different list to the same first().
-                        let end = id as usize;
-                        if !joins.last().is_some_and(|j| j.end == end)
-                            && !callbacks.last().is_some_and(|c| c.0 == end)
-                            && printer::find_first(plan, &ops[at + 1..], end)
-                        {
-                            found_at = Some(end);
-                            format!("{list}.find(")
-                        } else {
-                            format!("{list}.filter(")
-                        }
+                        format!("{list}.filter(")
                     } else if let Some(count) = ops[..at]
                         .last()
                         .filter(|op| op.op == Opcode::Call && op.args[0] == Stdlib::Range as u64)
