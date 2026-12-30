@@ -653,6 +653,7 @@ icons
   view:
     column:
       image (other ? "seal" : "stamp") width=32 height=16 alt="Badge"
+      image "stamp" width=32 height=16 -exact-tint-color="#ff00ff" alt="Tinted"
       button "Choose" press=choose
 `, false, files);
   expect(choice.result.exitCode, choice.result.stdout.toString()).toBe(0);
@@ -660,8 +661,7 @@ icons
   const stamp = /\/assets\/stamp\.[a-f0-9]{12}\.svg$/;
   await visit(readFileSync(join(choice.out, 'index.html'), 'utf8'), async (page, url) => {
     await page.goto(url.href);
-    const badge = page.getByRole('img', {name: 'Badge'});
-    const original = badge.locator('image');
+    const original = page.getByRole('img', {name: 'Badge'}).locator('image');
     expect(await original.getAttribute('href')).toMatch(stamp);
     expect(await original.evaluate(image => image.decode().then(() => true, () => false))).toBe(false);
     offline = false;
@@ -671,9 +671,12 @@ icons
     await page.evaluate(() => dispatchEvent(new Event('online')));
     await retry;
     await original.evaluate(image => image.decode());
-    const {data, width} = decodePng(await badge.screenshot());
-    const inside = 4 * (8 * width + 3);
-    expect(Array.from(data.subarray(inside, inside + 3))).toEqual([255, 0, 0]);
+    // The original can decode while the mask still paints nothing.
+    for (const [name, color] of [['Badge', [255, 0, 0]], ['Tinted', [255, 0, 255]]]) {
+      const {data, width} = decodePng(await page.getByRole('img', {name}).screenshot());
+      const inside = 4 * (8 * width + 3);
+      expect(Array.from(data.subarray(inside, inside + 3))).toEqual(color);
+    }
     await page.getByRole('button', {name: 'Choose'}).click();
     expect(await original.getAttribute('href')).toMatch(/seal/);
   }, path => offline && stamp.test(path) ? new Response(null, {status: 503}) : file(choice.out, path));
