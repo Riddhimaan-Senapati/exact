@@ -862,12 +862,13 @@ fn reads_body_cold<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
             if !BOUND {
                 return None;
             }
-            if let Some(forms) = crate::guarded_forms::<ROWS>(p, &b, rows.parse) {
+            let (forms, open) = paint_forms::<ROWS>(p, &b, rows.parse);
+            if let Some(forms) = forms {
                 return forms.into_iter().try_fold(false, |reads, (_, decl)| {
                     Op::from(decl).map(|op| reads || matches!(op, Op::RootScalar(_)))
                 });
             }
-            (DYNAMIC && dynamic_paint::<ROWS>(p, &b)).then_some(true)
+            (DYNAMIC && dynamic_paint::<ROWS>(p, &b, open)).then_some(true)
         });
         if let Some(reads) = *reads {
             corner[index] = reads;
@@ -1008,11 +1009,12 @@ fn bind<const ROWS: u32, const DYNAMIC: bool, const OPEN_FILTERS: bool>(
 ) -> Option<Box<dyn crate::BoundStyle>> {
     use crate::{vocab::StyleId, BindingKey};
     let mut keys = Keys::default();
-    if let Some((range, _)) = keys.add::<ROWS>(p, b, parse, true, 0) {
+    let (forms, open) = paint_forms::<ROWS>(p, b, parse);
+    if let Some((range, _)) = keys.add(p, b, forms, true, 0) {
         Some(Box::new((keys, range)))
     } else if DYNAMIC
         && (OPEN_FILTERS || !b.is_style(StyleId::Filter))
-        && dynamic_paint::<ROWS>(p, b)
+        && dynamic_paint::<ROWS>(p, b, open)
     {
         Some(Box::new(DynamicChoice(*b)))
     } else {
@@ -1020,7 +1022,32 @@ fn bind<const ROWS: u32, const DYNAMIC: bool, const OPEN_FILTERS: bool>(
     }
 }
 
-fn dynamic_paint<const ROWS: u32>(p: &Plan, b: &BindingsRow) -> bool {
+type Forms = Vec<(Value, Declaration)>;
+
+// If no value reached the parser, a failed enumeration proves the domain is open.
+// A parse failure can instead hide a closed domain. Check those without parsing.
+fn paint_forms<const ROWS: u32>(
+    p: &Plan,
+    b: &BindingsRow,
+    parse: StyleLink,
+) -> (Option<Forms>, bool) {
+    let parsed = Cell::new(false);
+    let forms = crate::guarded_forms::<ROWS>(p, b, |p, b, v| {
+        parsed.set(true);
+        parse(p, b, v)
+    });
+    let open = forms.is_none() && !parsed.get();
+    let forms = forms.or_else(|| {
+        if const { ROWS & OPTIONAL_SCHEME != 0 } {
+            optional_scheme(p, b, parse)
+        } else {
+            None
+        }
+    });
+    (forms, open)
+}
+
+fn dynamic_paint<const ROWS: u32>(p: &Plan, b: &BindingsRow, open: bool) -> bool {
     use crate::support::Lower::{Paint, PlaceholderColour};
     use crate::{vocab::StyleId, BindingKey};
     // A build tool admits AppKit plans from a table that calls these metadata.
@@ -1030,7 +1057,7 @@ fn dynamic_paint<const ROWS: u32>(p: &Plan, b: &BindingsRow) -> bool {
             crate::support::binding(b.kind, b.id),
             Some(Paint(_) | PlaceholderColour)
         ))
-        && crate::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_none()
+        && (open || crate::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_none())
 }
 
 fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
@@ -1071,10 +1098,11 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
             if !BOUND {
                 return None;
             }
+            let (forms, open) = paint_forms::<ROWS>(p, &b, rows.parse);
             if let Some((choices, ops)) =
                 cache
                     .keys
-                    .add::<ROWS>(p, &b, rows.parse, rows.mounted, rows.ops.len.get())
+                    .add(p, &b, forms, rows.mounted, rows.ops.len.get())
             {
                 for op in ops {
                     rows.ops.push(op)?;
@@ -1083,7 +1111,7 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
                 cache.choices.push(choices);
                 return Some(Source::Choice(b.id, at));
             }
-            (DYNAMIC && dynamic_paint::<ROWS>(p, &b)).then(|| match inline_kind(b.id) {
+            (DYNAMIC && dynamic_paint::<ROWS>(p, &b, open)).then(|| match inline_kind(b.id) {
                 Some(kind) => Source::Inline(b.id, kind),
                 None => Source::Dynamic(b.id),
             })
