@@ -32,6 +32,44 @@ pub(super) fn lifted_end(
     Ok(end + margin.min(Z))
 }
 
+impl Cutter<'_, '_> {
+    /// An oversized child ends the scan before the next sibling. Its
+    /// margin can collapse with the sibling's start margin in unbroken
+    /// flow. Only the latter survives the forced break (CSS Break 3 §5.2).
+    pub(super) fn share_static_break(
+        &mut self,
+        parent: &Fragment,
+        top: U,
+        index: usize,
+    ) -> Result<(), LayoutRefusal> {
+        let ctx = self.ctx;
+        let Some(cut) = self.candidates.last_mut().filter(|cut| {
+            cut.at.leaves_tail()
+                && cut.pos < cut.fit
+                && cut.fit > self.end
+                && edges::absolute_tail(ctx, cut.at.owner)
+        }) else {
+            return Ok(());
+        };
+        let end = if parent.node == ctx.node {
+            self.segment.end
+        } else {
+            parent.children.len()
+        };
+        let next = parent
+            .children
+            .iter()
+            .take(end)
+            .skip(index + 1)
+            .find(|c| in_flow(ctx, c.fragment));
+        if let Some(next) = next {
+            let kept = following_margin(ctx, parent, next.fragment)?.full;
+            cut.pos = top + next.offset.y - kept;
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn collapsed_end_margin(
     ctx: &StepContext<'_>,
     frag: &Fragment,

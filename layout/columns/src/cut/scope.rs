@@ -192,6 +192,24 @@ impl Pieces<'_, '_> {
         self.refuse_crossing(frag, style, cut.continues)
     }
 
+    // After a forced sibling break, the inner child resumes at the
+    // break. The next top-level sibling follows the remaining height.
+    // An out-of-flow tail has its own break and is placed separately.
+    fn overlaps_sibling_after_break(&self, frag: &Fragment, top: U) -> bool {
+        if self.row.last == Some(frag.node)
+            || !self
+                .after
+                .is_some_and(|at| at.forced && at.owner == frag.node && at.ordinal != u32::MAX)
+            || edges::has_out_of_flow_tail(self.ctx, frag.node, true)
+        {
+            return false;
+        }
+        top + self.used > self.start
+            || edges::last_in_flow(self.ctx, frag).is_some_and(|c| {
+                bottom(&self.ctx.arena.borrow(c.fragment), top + c.offset.y) > self.end
+            })
+    }
+
     pub(super) fn check_piece(
         &self,
         frag: &Fragment,

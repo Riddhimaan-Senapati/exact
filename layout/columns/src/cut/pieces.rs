@@ -308,7 +308,10 @@ impl Pieces<'_, '_> {
         };
         // A definite block can finish before the sibling that follows
         // the break. Other pieces extend to hold an indivisible child.
-        if divides {
+        let shared_static = self.stop_at.is_some_and(|at| {
+            at.leaves_tail() && at.owner != frag.node && edges::absolute_tail(self.ctx, at.owner)
+        }) && self.ctx.tree.style(frag.node).size[1].is_auto();
+        if divides && !shared_static {
             return Ok(end.min(piece.end));
         }
         let held = children
@@ -317,6 +320,12 @@ impl Pieces<'_, '_> {
             .chain(lines.iter().map(|line| line.origin.y + line.height))
             .max()
             .map_or(piece.start, |end| piece.start + end);
+        if shared_static {
+            // End padding traps the collapsed margin before the
+            // break even when the child fills more than one column.
+            let margin = self.margin_before_break(frag, children, self.end - piece.start)?;
+            return Ok((end.max(held) + margin).max(piece.start));
+        }
         if self.forced_margin < Z && self.ctx.tree.style(frag.node).size[1].is_auto() {
             // The break owner holds the margin after its child. The
             // enclosing pieces already include the shortened child.
@@ -720,7 +729,7 @@ impl Pieces<'_, '_> {
             last.is_some_and(|c| {
                 let child = self.ctx.arena.borrow(c.fragment);
                 piece.start + c.offset.y + child.size.height >= end
-                    && edges::indivisible_contents(self.ctx, &child)
+                    && edges::starts_with_whole(self.ctx, &child)
             })
         };
         if edge == Z && !deferred && piece.end > self.end && held(piece.end) {

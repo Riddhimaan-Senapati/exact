@@ -500,26 +500,6 @@ pub(super) fn in_flow(ctx: &StepContext<'_>, id: FragmentId) -> bool {
     s.float == FloatSide::None && !positioned(s)
 }
 
-impl Pieces<'_, '_> {
-    // After a forced sibling break, the inner child resumes at the
-    // break. The next top-level sibling follows the remaining height.
-    // An out-of-flow tail has its own break and is placed separately.
-    pub(super) fn overlaps_sibling_after_break(&self, frag: &Fragment, top: U) -> bool {
-        if self.row.last == Some(frag.node)
-            || !self
-                .after
-                .is_some_and(|at| at.forced && at.owner == frag.node && at.ordinal != u32::MAX)
-            || has_out_of_flow_tail(self.ctx, frag.node, true)
-        {
-            return false;
-        }
-        top + self.used > self.start
-            || last_in_flow(self.ctx, frag).is_some_and(|c| {
-                bottom(&self.ctx.arena.borrow(c.fragment), top + c.offset.y) > self.end
-            })
-    }
-}
-
 pub(super) fn last_in_flow_index(ctx: &StepContext<'_>, frag: &Fragment) -> Option<usize> {
     (0..frag.children.len()).rev().find(|&i| {
         frag.children
@@ -707,14 +687,14 @@ pub(super) fn attached_end(
     }))
 }
 
-fn absolute_tail(ctx: &StepContext<'_>, node: NodeKey) -> bool {
+pub(super) fn absolute_tail(ctx: &StepContext<'_>, node: NodeKey) -> bool {
     last_box_child(ctx.tree, node).is_some_and(|n| ctx.tree.style(n).position == Position::Absolute)
 }
 
 /// A trailing float or absolute child keeps a place after a forced
 /// break. An absolute fragment can live on an ancestor, so consult
 /// the box tree even when no such child appears on the fragment.
-fn has_out_of_flow_tail(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bool {
+pub(super) fn has_out_of_flow_tail(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bool {
     tail_fits(ctx, node, fits_end, false)
 }
 
@@ -1176,7 +1156,17 @@ impl Cutter<'_, '_> {
         if (defer || tail_fits(ctx, frag.node, fits_end && enclosed, fits_max))
             && self.break_after_piece(id, end) == ColumnBreak::Force
         {
-            self.break_before_tail(frag.node, fit, fit, holds_content);
+            let child = ctx.arena.borrow(id);
+            let pos = if fit > self.end
+                && edge == Z
+                && absolute_tail(ctx, frag.node)
+                && monolithic(ctx.tree, child.node)
+            {
+                margins::lifted_end(ctx, frag, &child, fit)?
+            } else {
+                fit
+            };
+            self.break_before_tail(frag.node, pos, fit, holds_content);
         }
         // Keep the end edge here if it fits. Otherwise resume before
         // the edge, even when the break is in a descendant.

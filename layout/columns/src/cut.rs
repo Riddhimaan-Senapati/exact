@@ -949,6 +949,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     self.resume_tail = resume_tail;
                 }
                 if self.done {
+                    if !float && child.end_margin_strut.negative < Z {
+                        self.share_static_break(frag, top, index)?;
+                    }
                     return Ok(());
                 }
             }
