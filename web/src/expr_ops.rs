@@ -65,7 +65,16 @@ pub(super) fn lower_ops(
     let budget = counted.then_some(scope.page);
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
-    let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
+    // A branch can select the value without selecting the write. Forward
+    // jumps and list callbacks can only skip or repeat stores before their target.
+    let mut end = 0;
+    let straight_stores = defer_writes
+        && ops.iter().all(|i| {
+            if fns::target(i.op) {
+                end = end.max(i.args[0] as usize);
+            }
+            i.op != Opcode::StoreSlot || i.pc >= end
+        });
     let mut deferred_stores: Vec<String> = Vec::new();
     // Both arms can use the same function-scoped variables. At a join reserve
     // the larger range so later assignments cannot overwrite a captured value.
