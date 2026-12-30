@@ -475,6 +475,22 @@ fn needs_frames(plan: &Plan, body: Code) -> bool {
         || effects(plan, body).frames
 }
 
+// A conditional forwards both the row frame and its key. A match can
+// introduce a value, and a second loop gives the key a different owner.
+fn single_row(plan: &Plan, scope: &Scope, depth: u32) -> Option<exact_plan::RegionsId> {
+    use exact_plan::RegionKind;
+    let mut row = None;
+    for i in 0..depth {
+        let id = scope.frame_region(u64::from(i))?;
+        match plan.region(id).kind {
+            RegionKind::When => (),
+            RegionKind::Each if row.is_none() => row = Some(id),
+            _ => return None,
+        }
+    }
+    row
+}
+
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
@@ -540,7 +556,7 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
         // After dropping one row, all its siblings read the same inputs.
         // Use the enclosing key so removal retires the right cache entry.
         if scope.shift() == 0
-            && owner.shift() == 1
+            && owner.shift() != 0
             && scope.qualified_keys
             && scope.uses_route_frames(plan)
             && !plan.facts.development
@@ -551,10 +567,7 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             )
             && !effects(plan, d.body).instance
         {
-            if let Some(row) = scope
-                .frame_region(0)
-                .filter(|&r| plan.region(r).kind == exact_plan::RegionKind::Each)
-            {
+            if let Some(row) = single_row(plan, scope, owner.shift()) {
                 plan.facts.parent_keys.borrow_mut().insert(row);
                 key = "items.parentKey??k";
             }
