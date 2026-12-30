@@ -214,6 +214,14 @@ pub(super) fn single_row_template(
     p: &Plan,
     port: NodesId,
 ) -> Result<(ArmsId, NodesId), &'static str> {
+    template_in(p, port, p.nodes.iter().enumerate())
+}
+
+pub(super) fn template_in(
+    p: &Plan,
+    port: NodesId,
+    nodes: impl Iterator<Item = (usize, exact_plan::NodesRow)>,
+) -> Result<(ArmsId, NodesId), &'static str> {
     let mut content = p.regions.iter().filter(|r| r.parent == Some(port));
     let arm = content
         .next()
@@ -226,7 +234,7 @@ pub(super) fn single_row_template(
     // A sibling of the loop takes precedence over a second root, in either order.
     let mut root = None;
     let mut multiple = false;
-    for (i, node) in p.nodes.iter().enumerate() {
+    for (i, node) in nodes {
         if node.parent == Some(port) {
             return Err("list.window-content");
         }
@@ -617,6 +625,43 @@ pub fn spells(p: &Plan, b: &BindingsRow, part: &str) -> bool {
     })
 }
 
+/// The first child and next sibling of each declaration. Build this once,
+/// on the first list, including children inside conditional arms.
+#[derive(Default)]
+pub(crate) struct Rows {
+    links: Vec<(u32, u32)>,
+    members: Vec<NodesId>,
+}
+
+impl Rows {
+    pub(super) fn below(&mut self, p: &Plan, port: NodesId) -> &[NodesId] {
+        const END: u32 = u32::MAX;
+        if self.links.is_empty() {
+            self.links.resize(p.nodes.len(), (END, END));
+            for (i, node) in p.nodes.iter().enumerate().rev() {
+                if let Some(parent) = crate::sites::enclosing_row(p, &node) {
+                    self.links[i].1 =
+                        core::mem::replace(&mut self.links[parent.0 as usize].0, i as u32);
+                }
+            }
+        }
+        self.members.clear();
+        self.members.push(port);
+        let mut i = 0;
+        while i < self.members.len() {
+            let mut child = self.links[self.members[i].0 as usize].0;
+            while child != END {
+                self.members.push(NodesId(child));
+                child = self.links[child as usize].1;
+            }
+            i += 1;
+        }
+        // Diagnostics have plan order, even when a child precedes its parent.
+        self.members[1..].small_sort();
+        &self.members[1..]
+    }
+}
+
 /// Both the flow of eager siblings and the measured index add each row's extent.
 /// Resolve authored nodes through region arms so conditional descendants count too.
 pub(super) fn row_geometry<const COMPONENTS: bool>(
@@ -626,27 +671,13 @@ pub(super) fn row_geometry<const COMPONENTS: bool>(
     images: bool,
     styles: Option<&crate::StyleUnit>,
     fixed_children: &impl Fn(usize, usize) -> bool,
+    rows: &[NodesId],
     count: &mut impl FnMut(String, AdmissionSite),
 ) {
     let across = window && runs_across(p, port);
-    // A child belongs to the same list as its parent. The plan may put the
-    // parent later, in which case follow the remaining ancestors directly.
-    let mut inside = Vec::with_capacity(p.nodes.len());
-    for (i, node) in p.nodes.iter().enumerate() {
-        let parent = crate::sites::enclosing_row(p, &node);
-        let root = parent == Some(port);
-        let member = root
-            || parent.is_some_and(|n| {
-                inside
-                    .get(n.0 as usize)
-                    .copied()
-                    .unwrap_or_else(|| ancestors(p, n).any(|a| a == port))
-            });
-        inside.push(member);
-        if !member {
-            continue;
-        }
-        let id = NodesId(i as u32);
+    for &id in rows {
+        let node = p.node(id);
+        let root = crate::sites::enclosing_row(p, &node) == Some(port);
         if !images && node.node_type == NodeType::Image as u8 {
             count("list.row-image".into(), AdmissionSite::Node(id));
         }
@@ -751,6 +782,11 @@ fn rows_are_found_whatever_the_order_of_the_nodes() {
         (View, Some(2)),
         (Image, Some(3)),
         (Image, Some(0)),
+        (List, Some(2)),
+        (Image, Some(6)),
+        (List, Some(0)),
+        (Image, Some(8)),
+        (Image, Some(2)),
     ]
     .into_iter()
     .enumerate()
@@ -759,17 +795,26 @@ fn rows_are_found_whatever_the_order_of_the_nodes() {
         b.node(kind as u8, parent, None, order as u32, &[], &[], None);
     }
     let p = b.finish().unwrap();
-    let mut found = Vec::new();
-    row_geometry::<false>(
-        &p,
-        NodesId(2),
-        false,
-        false,
-        None,
-        &|_, _| false,
-        &mut |_, site| {
-            found.push(site);
-        },
-    );
-    assert_eq!(found, [1, 4].map(|i| AdmissionSite::Node(NodesId(i))));
+    let mut rows = Rows::default();
+    for (list, want) in [(2, &[1, 4, 7, 10][..]), (8, &[9]), (6, &[7])] {
+        let mut found = Vec::new();
+        row_geometry::<false>(
+            &p,
+            NodesId(list),
+            false,
+            false,
+            None,
+            &|_, _| false,
+            rows.below(&p, NodesId(list)),
+            &mut |_, site| {
+                found.push(site);
+            },
+        );
+        assert_eq!(
+            found,
+            want.iter()
+                .map(|&i| AdmissionSite::Node(NodesId(i)))
+                .collect::<Vec<_>>()
+        );
+    }
 }

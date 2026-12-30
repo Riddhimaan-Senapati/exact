@@ -23,6 +23,7 @@ use exact_plan::{ArmsId, BindingKind, BindingsRow, EventKind, NodesId, Plan, Reg
 mod margin;
 use margin::Margin;
 mod geometry;
+pub(super) use geometry::Rows;
 use geometry::{box_shape, row_geometry, single_row_template};
 pub use geometry::{names_share, spells};
 
@@ -929,6 +930,7 @@ pub(super) fn inspect<const SELECT: u32>(
     links: crate::Links,
     host: AdmissionHost,
     fixed_children: &impl Fn(usize, usize) -> bool,
+    rows: &mut Rows,
     count: &mut impl FnMut(String, AdmissionSite),
 ) {
     let n = p.node(id);
@@ -985,14 +987,15 @@ pub(super) fn inspect<const SELECT: u32>(
         return;
     }
     let img = crate::IMAGE_NODES || (SELECT & links.property_mask & crate::IMAGES != 0);
+    let rows = rows.below(p, id);
     let (s, fc) = (links.styles, fixed_children);
     let prove = if const { SELECT & crate::COMPONENTS != 0 } {
         box_shape::<true>(p, id, virtualized, count);
-        row_geometry::<true>(p, id, virtualized, img, s, fc, count);
+        row_geometry::<true>(p, id, virtualized, img, s, fc, rows, count);
         crate::code::boolean_choice::<true>
     } else {
         box_shape::<false>(p, id, virtualized, count);
-        row_geometry::<false>(p, id, virtualized, img, s, fc, count);
+        row_geometry::<false>(p, id, virtualized, img, s, fc, rows, count);
         crate::code::boolean_choice::<false>
     };
     if !virtualized {
@@ -1004,7 +1007,8 @@ pub(super) fn inspect<const SELECT: u32>(
     let row_err = if links.regions.is_none_or(|r| r.kept.is_none()) {
         Some("list.window-content")
     } else {
-        single_row_template(p, id).err()
+        let nodes = rows.iter().map(|&n| (n.0 as usize, p.node(n)));
+        geometry::template_in(p, id, nodes).err()
     };
     if let Some(r) = row_err {
         count(r.into(), AdmissionSite::Node(id));
