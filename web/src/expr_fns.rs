@@ -475,7 +475,7 @@ pub(super) fn is_analysis(scope: &Scope) -> bool {
 }
 
 /// Whether `scope` prints script that can read the page's shared functions and lists.
-fn shares(scope: &Scope) -> bool {
+pub(super) fn shares(scope: &Scope) -> bool {
     scope.shares_fns && !is_analysis(scope)
 }
 
@@ -716,7 +716,7 @@ fn is_const_table_ident(ident: &str) -> bool {
     let Some(hex) = parts.next() else {
         return false;
     };
-    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if hex.len() != 12 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return false;
     }
     match (parts.next(), parts.next()) {
@@ -729,7 +729,7 @@ fn is_const_table_ident(ident: &str) -> bool {
 /// Visit every non-string, non-comment JS code span `(start, end)` in `script`, skipping
 /// single/double-quoted strings, regex literals, line/block comments, and template literal text
 /// while descending into `${...}` interpolations with balanced brace tracking.
-pub(crate) fn scan_js_code(script: &str, mut on_span: impl FnMut(usize, usize)) {
+pub(super) fn scan_js_code(script: &str, mut on_span: impl FnMut(usize, usize)) {
     let bytes = script.as_bytes();
     let mut i = 0usize;
     let mut span_start = 0usize;
@@ -1025,6 +1025,9 @@ pub(super) fn intern_const_table(plan: &Plan, literal_js: &str) -> String {
 
 /// Visit every `$ct_...` identifier token outside JS strings/comments/regexes in `script`.
 fn for_each_const_table_ident<'a>(script: &'a str, mut on_hit: impl FnMut(usize, &'a str)) {
+    if !script.contains("$ct_") {
+        return;
+    }
     let bytes = script.as_bytes();
     scan_js_code(script, |start, end| {
         let mut i = start;
@@ -1040,7 +1043,10 @@ fn for_each_const_table_ident<'a>(script: &'a str, mut on_hit: impl FnMut(usize,
                     while j < end && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
                         j += 1;
                     }
-                    if j > i + 4 {
+                    if is_const_table_ident(&script[i..j])
+                        && !script[j..]
+                            .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
+                    {
                         on_hit(i, &script[i..j]);
                         i = j;
                         continue;
@@ -1052,193 +1058,120 @@ fn for_each_const_table_ident<'a>(script: &'a str, mut on_hit: impl FnMut(usize,
     });
 }
 
-/// Inline any `$ct_*` constant table that is referenced only once (or whose declaration +
-/// reference bytes would exceed inlining) in code outside strings across `script`, `extra`,
-/// and other `printed_fns` definitions.
-pub(crate) fn inline_singleton_const_tables(plan: &Plan, script: &mut String, extra: &[&str]) {
-    let has_ct = plan
-        .facts
-        .printed_fns
-        .borrow()
-        .keys()
-        .any(|k| k.starts_with("$ct_"));
-    if !has_ct {
-        return;
+/// Rewrite in one pass so a page with many uses only copies its text once.
+fn expand(script: &str, literals: &HashMap<&str, String>) -> String {
+    if literals.is_empty() || !script.contains("$ct_") {
+        return script.to_owned();
     }
-    for _pass in 0..3 {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        let mut extra_used: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for s in extra {
-            for_each_const_table_ident(s, |_, name| {
-                *counts.entry(name.to_owned()).or_default() += 1;
-                extra_used.insert(name.to_owned());
-            });
+    let mut out = String::with_capacity(script.len());
+    let mut start = 0;
+    for_each_const_table_ident(script, |at, name| {
+        if let Some(value) = literals.get(name) {
+            out.push_str(&script[start..at]);
+            out.push_str(value);
+            start = at + name.len();
         }
-        let mut script_hits: HashMap<String, Vec<usize>> = HashMap::new();
-        for_each_const_table_ident(script, |at, name| {
-            *counts.entry(name.to_owned()).or_default() += 1;
-            script_hits.entry(name.to_owned()).or_default().push(at);
-        });
-        let mut def_hits: HashMap<String, Vec<(String, usize)>> = HashMap::new();
-        {
-            let printed = plan.facts.printed_fns.borrow();
-            for (owner, function) in printed.iter() {
-                if function.definition.is_empty() {
-                    continue;
-                }
-                let scan_from = if owner.starts_with("$ct_") {
-                    function.definition.find('=').map_or(0, |eq| eq + 1)
-                } else {
-                    0
-                };
-                for_each_const_table_ident(&function.definition[scan_from..], |rel, name| {
-                    *counts.entry(name.to_owned()).or_default() += 1;
-                    def_hits
-                        .entry(name.to_owned())
-                        .or_default()
-                        .push((owner.clone(), scan_from + rel));
-                });
-            }
-        }
-        let mut to_inline: HashMap<String, String> = HashMap::new();
-        {
-            let printed = plan.facts.printed_fns.borrow();
-            for (name, function) in printed.iter() {
-                if !name.starts_with("$ct_") || extra_used.contains(name) {
-                    continue;
-                }
-                let count = counts.get(name).copied().unwrap_or(0);
-                if count == 0 {
-                    continue;
-                }
-                let Some(lit) = function
-                    .definition
-                    .strip_prefix(&format!("const {name}="))
-                    .and_then(|s| s.strip_suffix(';'))
-                else {
-                    continue;
-                };
-                // Keep interned only if strictly smaller than inlining every use:
-                // interned cost = "const ".len() + name.len() + "=".len() + lit.len() + ";".len() + count * name.len()
-                let interned_cost = 8 + name.len() + lit.len() + count * name.len();
-                let inline_cost = count * lit.len();
-                if count == 1 || interned_cost >= inline_cost {
-                    to_inline.insert(name.clone(), lit.to_owned());
-                }
-            }
-        }
-        if to_inline.is_empty() {
-            break;
-        }
-        let mut edits: Vec<(usize, usize, &str)> = Vec::new();
-        for (name, lit) in &to_inline {
-            if let Some(offsets) = script_hits.get(name) {
-                for &at in offsets {
-                    edits.push((at, at + name.len(), lit.as_str()));
-                }
-            }
-        }
-        edits.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        for (start, end, lit) in edits {
-            script.replace_range(start..end, lit);
-        }
-        let mut by_owner: HashMap<String, Vec<(usize, usize, String)>> = HashMap::new();
-        for (name, lit) in &to_inline {
-            if let Some(uses) = def_hits.get(name) {
-                for (owner, at) in uses {
-                    if !to_inline.contains_key(owner) {
-                        by_owner.entry(owner.clone()).or_default().push((
-                            *at,
-                            *at + name.len(),
-                            lit.clone(),
-                        ));
-                    }
-                }
-            }
-        }
-        if !by_owner.is_empty() {
-            let mut printed = plan.facts.printed_fns.borrow_mut();
-            for (owner, mut owner_edits) in by_owner {
-                if let Some(func) = printed.get_mut(&owner) {
-                    owner_edits.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-                    for (start, end, lit) in owner_edits {
-                        func.definition.replace_range(start..end, &lit);
-                    }
-                }
-            }
-        }
-    }
+    });
+    out.push_str(&script[start..]);
+    out
 }
 
-/// The functions and interned constant tables that `scripts` reference in code, transitively.
-/// Emits `$ct_*` definitions in topological (dependency-first) order so nested constant tables
-/// never hit a JS Temporal Dead Zone, followed by function/list definitions in deterministic order.
+/// Only the page body can be rewritten. Other readers keep their bindings.
+pub(crate) fn page_definitions(plan: &Plan, script: &mut String, extra: &[&str]) -> String {
+    emit(plan, Some(script), extra)
+}
+
 pub(crate) fn definitions(plan: &Plan, scripts: &[&str]) -> String {
+    emit(plan, None, scripts)
+}
+
+fn emit(plan: &Plan, body: Option<&mut String>, scripts: &[&str]) -> String {
     let printed = plan.facts.printed_fns.borrow();
-    let mut definitions = BTreeMap::new();
+    if printed.is_empty() {
+        return String::new();
+    }
     let mut pending = scripts.to_vec();
+    let mut fixed = HashSet::new();
+    for script in scripts {
+        for_each_const_table_ident(script, |_, name| {
+            fixed.insert(name);
+        });
+    }
+    if let Some(script) = body.as_deref() {
+        pending.push(script.as_str());
+    }
+    let mut definitions = BTreeMap::new();
+    let mut counts = HashMap::new();
     while let Some(script) = pending.pop() {
-        if definitions.len() == printed.len() {
-            break;
-        }
         let mut visit = |name: &str| {
             let Some((key, function)) = printed.get_key_value(name) else {
                 return;
             };
-            if function.definition.is_empty() {
+            let def = function.definition.as_str();
+            if def.is_empty() {
                 return;
             }
-            if definitions
-                .insert(key.as_str(), function.definition.as_str())
-                .is_none()
-            {
-                pending.push(&function.definition);
+            let name = key.as_str();
+            if definitions.insert(name, def).is_none() {
+                // Count references in the initializer, excluding the declaration.
+                pending.push(if name.starts_with("$ct_") {
+                    def.split_once('=').unwrap().1
+                } else {
+                    def
+                });
             }
         };
         for name in shared_calls(script).chain(list_names(script)) {
             visit(name);
         }
-        for_each_const_table_ident(script, |_, name| visit(name));
+        for_each_const_table_ident(script, |_, name| {
+            *counts.entry(name).or_insert(0usize) += 1;
+            visit(name);
+        });
     }
-    let mut out = String::new();
-    let mut emitted_ct: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    fn emit_ct<'a>(
+
+    // A table can only refer to earlier interned literals. Visit dependencies
+    // first so each cost includes any children folded into its initializer.
+    fn order<'a>(
         name: &'a str,
-        definitions: &BTreeMap<&'a str, &'a str>,
-        emitted: &mut std::collections::HashSet<&'a str>,
-        visiting: &mut std::collections::HashSet<&'a str>,
-        out: &mut String,
+        defs: &BTreeMap<&'a str, &'a str>,
+        seen: &mut HashSet<&'a str>,
+        tables: &mut Vec<(&'a str, &'a str)>,
     ) {
-        if emitted.contains(name) || !visiting.insert(name) {
+        let Some(def) = defs.get(name) else { return };
+        if !seen.insert(name) {
             return;
         }
-        if let Some(&def) = definitions.get(name) {
-            let rhs = def.find('=').map_or(def, |eq| &def[eq + 1..]);
-            let mut deps: Vec<&'a str> = Vec::new();
-            for_each_const_table_ident(rhs, |_, dep| {
-                if let Some((&k, _)) = definitions.get_key_value(dep) {
-                    deps.push(k);
-                }
-            });
-            deps.sort_unstable();
-            deps.dedup();
-            for dep in deps {
-                emit_ct(dep, definitions, emitted, visiting, out);
-            }
-            out.push_str(def);
-        }
-        visiting.remove(name);
-        emitted.insert(name);
+        let literal = def.split_once('=').unwrap().1.strip_suffix(';').unwrap();
+        for_each_const_table_ident(literal, |_, child| order(child, defs, seen, tables));
+        tables.push((name, literal));
     }
-    let mut visiting = std::collections::HashSet::new();
-    for (&name, _) in &definitions {
-        if name.starts_with("$ct_") {
-            emit_ct(name, &definitions, &mut emitted_ct, &mut visiting, &mut out);
+    let mut seen = HashSet::new();
+    let mut tables = Vec::new();
+    for &name in definitions.keys().filter(|k| k.starts_with("$ct_")) {
+        order(name, &definitions, &mut seen, &mut tables);
+    }
+    let mut out = String::new();
+    let mut literals = HashMap::new();
+    for (name, literal) in tables {
+        let value = expand(literal, &literals);
+        let uses = counts[name];
+        if !fixed.contains(name) && uses * value.len() <= 8 + value.len() + (uses + 1) * name.len()
+        {
+            literals.insert(name, value);
+        } else {
+            use std::fmt::Write;
+            write!(out, "const {name}={value};").unwrap();
         }
     }
-    for (&name, &def) in &definitions {
+    for (name, def) in definitions {
         if !name.starts_with("$ct_") {
-            out.push_str(def);
+            out.push_str(&expand(def, &literals));
+        }
+    }
+    if let Some(script) = body {
+        if !literals.is_empty() {
+            *script = expand(script, &literals);
         }
     }
     out
@@ -1270,8 +1203,7 @@ fn definitions_emits_topological_const_tables() {
         },
     );
     let mut script = format!("const r = [f7(0), f7(1), {outer}, {outer}];");
-    inline_singleton_const_tables(&plan, &mut script, &[]);
-    let defs = definitions(&plan, &[&script]);
+    let defs = page_definitions(&plan, &mut script, &[]);
     let pos_inner = defs
         .find(&format!("const {inner}="))
         .expect("inner emitted");
@@ -1299,9 +1231,12 @@ fn inline_singleton_const_tables_keeps_repeated_and_inlines_singleton_outside_st
         &plan,
         r#"["repeated","constant","array","used","multiple","times","in","this","script"]"#,
     );
-    let mut script =
-        format!(r#"const msg = "{single}"; const a = {single}; const b = [{multi}, {multi}];"#);
-    inline_singleton_const_tables(&plan, &mut script, &[]);
+    let protected = format!(r#"const pattern=/['"]{single}/;/* {single} */const t=`{single}`;"#);
+    let mut script = format!(
+        r#"{protected}const msg = "{single}"; const a = {single}; const b = [{multi}, {multi}];"#
+    );
+    page_definitions(&plan, &mut script, &[]);
+    assert!(script.starts_with(&protected));
     assert!(
         script.contains(&format!(r#"const msg = "{single}";"#)),
         "quoted string untouched: {script}"
@@ -1318,7 +1253,7 @@ fn inline_singleton_const_tables_keeps_repeated_and_inlines_singleton_outside_st
 }
 
 #[test]
-fn wide_record_update_emits_ru_helper_and_interns_repeated_const_records() {
+fn small_update_stays_inline_and_repeated_const_records_are_shared() {
     let compiled = contract::compile(
         r#"type Wide = {
   f0: string,
@@ -1349,10 +1284,10 @@ component App:
     };
     let js_a = super::lower(&plan, plan.derives[0].body, &scope).unwrap();
     assert!(
-        js_a.contains("$ru("),
-        "expected $ru helper in wide record update: {js_a}"
+        !js_a.contains("$ru("),
+        "a single small update must not pay for the helper: {js_a}"
     );
-    assert!(super::Helper::RecordUpdate.needed(&plan));
+    assert!(!super::Helper::RecordUpdate.needed(&plan));
 
     let js_b = super::lower(&plan, plan.derives[1].body, &scope).unwrap();
     assert!(
@@ -1423,8 +1358,7 @@ fn materialized_const_local_is_not_hoisted_into_const_table() {
     };
     let body = plan.actions[0].body;
     let mut js = super::lower(&plan, body, &scope).unwrap();
-    inline_singleton_const_tables(&plan, &mut js, &[]);
-    let defs = definitions(&plan, &[&js]);
+    let defs = page_definitions(&plan, &mut js, &[]);
     assert!(
         js.contains("var l0="),
         "expected materialized local l0 in lowered action: {js}"
@@ -1450,23 +1384,67 @@ fn materialized_const_local_is_not_hoisted_into_const_table() {
     let harness = format!(
         "{defs}\nconst $checkedList=(v)=>v;\nconst written={{}};\nconst write=(slot,v)=>{{written[slot]=v;}};\nfunction run(){{{js}}}\nrun();\nif(written[0].length!==3||written[1][2][1]!==\"short-two\")throw new Error(\"bad result\");\n"
     );
-    let runtime = if std::process::Command::new("bun")
-        .arg("--version")
-        .output()
-        .is_ok()
-    {
-        "bun"
-    } else {
-        "node"
+    crate::tests::run_js(&harness);
+}
+
+#[test]
+fn record_projection_copies_only_the_result_fields() {
+    let fields = |n: usize, value: &dyn Fn(usize) -> String| {
+        (0..n).map(value).collect::<Vec<_>>().join(", ")
     };
-    let out = std::process::Command::new(runtime)
-        .args(["-e", &harness])
-        .output()
-        .expect("run js harness");
-    assert!(
-        out.status.success(),
-        "JS execution failed:\nstdout: {}\nstderr: {}\nharness:\n{harness}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+    let ty = |n| fields(n, &|i| format!("f{i}: number"));
+    let source = format!(
+        "type Wide = {{ {} }}
+type Narrow = {{ {} }}
+component App:
+  state w = Wide({})
+  derive a = Narrow({})
+  view:
+    text `${{a.f2}}`
+",
+        ty(25),
+        ty(24),
+        fields(25, &|i| format!("f{i}={i}")),
+        fields(24, &|i| if i == 2 {
+            "f2=99".into()
+        } else {
+            format!("f{i}=w.f{i}")
+        })
     );
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    let js = super::lower(
+        &plan,
+        plan.derives[0].body,
+        &Scope {
+            shares_fns: true,
+            ..Scope::default()
+        },
+    )
+    .unwrap();
+    assert!(js.contains("$ru("), "{js}");
+    let helper = super::Helper::RecordUpdate.source();
+    crate::tests::run_js(&format!(
+        "{helper}
+const s0=Object.freeze(Array.from({{length:25}},(_,i)=>i)), result={js};
+if(result.length!==24 || result.some((v,i)=>v!==(i===2?99:i))) throw Error(result);"
+    ));
+}
+
+#[test]
+fn nested_singletons_leave_no_declarations() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"x\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    let mut script = intern_const_table(
+        &plan,
+        r#""a long repeated constant string literal for testing""#,
+    );
+    for _ in 0..6 {
+        script = intern_const_table(
+            &plan,
+            &format!("[{script},0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]"),
+        );
+    }
+    page_definitions(&plan, &mut script, &[]);
+    assert!(!script.contains("$ct_"), "{script}");
 }

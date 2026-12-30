@@ -313,11 +313,7 @@ pub(super) fn lower_ops(
                         if let Some(test) = scope.credential_alternatives {
                             value.credential.literal = test(text);
                         }
-                        if value.js.len() >= 28
-                            && scope.shares_fns
-                            && !fns::is_analysis(scope)
-                            && !scope.timer_gate
-                        {
+                        if value.js.len() >= 28 && fns::shares(scope) && !scope.timer_gate {
                             value.js = fns::intern_const_table(plan, &value.js);
                         }
                         value
@@ -635,76 +631,18 @@ pub(super) fn lower_ops(
                         && values.iter().all(|v| v.const_literal)
                         && fns::is_closed_const_literal(&raw_js);
                     let const_bounded = is_const && printer::bounded_const_literal(&raw_js);
-                    let js = if is_const
-                        && raw_js.len() >= 48
-                        && scope.shares_fns
-                        && !fns::is_analysis(scope)
-                    {
-                        let shared = fns::shared_list(plan, scope, ops, at, raw_js.clone());
-                        if shared.starts_with("$list") {
-                            shared
-                        } else {
-                            fns::intern_const_table(plan, &raw_js)
-                        }
+                    let mut js = fns::shared_list(plan, scope, ops, at, raw_js);
+                    if is_const && js.len() >= 48 && fns::shares(scope) {
+                        js = fns::intern_const_table(plan, &js);
                     } else if i.op == Opcode::Record
                         && n >= 6
                         && !is_const
                         && !fns::is_analysis(scope)
                     {
-                        let candidate_base = values.iter().enumerate().find_map(|(idx, v)| {
-                            let suffix = format!("[{idx}]");
-                            let prefix = v.js.strip_suffix(&suffix)?;
-                            (!prefix.is_empty()
-                                && prefix
-                                    .bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')))
-                            .then_some(prefix)
-                        });
-                        if let Some(base) = candidate_base {
-                            let mut kept = 0usize;
-                            let mut overrides: Vec<(usize, &str)> = Vec::new();
-                            for (idx, v) in values.iter().enumerate() {
-                                if v.js.len() > base.len() + 2
-                                    && v.js.starts_with(base)
-                                    && v.js.as_bytes()[base.len()] == b'['
-                                    && v.js.ends_with(']')
-                                    && v.js[base.len() + 1..v.js.len() - 1].parse::<usize>().ok()
-                                        == Some(idx)
-                                {
-                                    kept += 1;
-                                } else {
-                                    overrides.push((idx, v.js.as_str()));
-                                }
-                            }
-                            if kept >= 5 {
-                                let ru_js = if overrides.is_empty() {
-                                    format!("{base}.slice()")
-                                } else {
-                                    use std::fmt::Write;
-                                    let mut buf = format!("$ru({base}");
-                                    for (idx, val) in &overrides {
-                                        write!(buf, ",{idx},{val}").unwrap();
-                                    }
-                                    buf.push(')');
-                                    buf
-                                };
-                                if ru_js.len() < raw_js.len() {
-                                    if !overrides.is_empty() {
-                                        Helper::RecordUpdate.require(plan);
-                                    }
-                                    ru_js
-                                } else {
-                                    raw_js
-                                }
-                            } else {
-                                raw_js
-                            }
-                        } else {
-                            raw_js
+                        if let Some(update) = printer::record_update(plan, &values, js.len()) {
+                            js = update;
                         }
-                    } else {
-                        fns::shared_list(plan, scope, ops, at, raw_js)
-                    };
+                    }
                     let mut list = entry(js, false);
                     list.const_literal = is_const && !list.js.starts_with("$list");
                     list.style_type = values.iter().find_map(|v| v.style_type);

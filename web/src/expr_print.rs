@@ -432,50 +432,71 @@ pub(super) fn membership_count(visible: &str, selected: &str, budget: Option<boo
     }
 }
 
-/// Whether a closed JS literal string is guaranteed within the runtime value limits
-/// (`MAX_VALUE_BYTES`, `MAX_VALUE_NODES`, `MAX_VALUE_DEPTH`), so `$checkedList` can be elided.
-pub(super) fn bounded_const_literal(js: &str) -> bool {
-    if js.len() as u64 >= MAX_VALUE_BYTES
-        || js.len() as u64 >= MAX_VALUE_NODES
-        || js.contains("$ct_")
-        || js.contains("$list")
-    {
-        return false;
+/// A constructor can take its first fields from a wider record. Copy only
+/// the output width, even when every output field is a direct projection.
+pub(super) fn record_update(plan: &Plan, values: &[Entry], inline_bytes: usize) -> Option<String> {
+    use std::fmt::Write;
+    fn projected((index, field): (usize, &Entry)) -> Option<&str> {
+        let (base, id) = field.projection.as_ref()?;
+        (*id as usize == index && field.js == format!("{base}[{index}]")).then_some(base.as_str())
     }
-    let bytes = js.as_bytes();
-    let mut i = 0usize;
-    let mut depth = 0u32;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' | b'\'' => {
-                let q = bytes[i];
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i = (i + 2).min(bytes.len());
-                    } else if bytes[i] == q {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
-            b'[' => {
-                depth += 1;
-                if depth > MAX_VALUE_DEPTH {
-                    return false;
-                }
-                i += 1;
-            }
-            b']' => {
-                depth = depth.saturating_sub(1);
-                i += 1;
-            }
-            _ => i += 1,
+    let base = values.iter().enumerate().find_map(projected)?;
+    if base.is_empty()
+        || !base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+    {
+        return None;
+    }
+    let width = values.len();
+    let mut call = format!("$ru({base},{width}");
+    let mut kept = 0;
+    for (index, field) in values.iter().enumerate() {
+        if projected((index, field)) == Some(base) {
+            kept += 1;
+        } else {
+            write!(call, ",{index},{}", field.js).unwrap();
         }
     }
-    true
+    if kept == width {
+        return Some(format!("{base}.slice(0,{width})"));
+    }
+    call.push(')');
+    let helper = Helper::RecordUpdate;
+    let overhead = if helper.needed(plan) {
+        0
+    } else {
+        helper.source().len()
+    };
+    if kept < 5 || call.len() + overhead >= inline_bytes {
+        return None;
+    }
+    helper.require(plan);
+    Some(call)
+}
+
+// Each node costs at least one source byte and escaping never shrinks
+// UTF-8. A reference hides the size of its target, so keep the runtime check.
+pub(super) fn bounded_const_literal(js: &str) -> bool {
+    if js.len() as u64 >= MAX_VALUE_BYTES.min(MAX_VALUE_NODES) {
+        return false;
+    }
+    let mut depth = 0u32;
+    let mut bounded = true;
+    super::fns::scan_js_code(js, |start, end| {
+        for b in js[start..end].bytes() {
+            match b {
+                b'[' => {
+                    depth += 1;
+                    bounded &= depth <= MAX_VALUE_DEPTH;
+                }
+                b']' => depth = depth.saturating_sub(1),
+                b'$' => bounded = false,
+                _ => {}
+            }
+        }
+    });
+    bounded
 }
 
 // A flat list has one root and one node per item. Only text consumes bytes.
@@ -896,3 +917,12 @@ pub(super) fn call(
 #[cfg(test)]
 #[path = "expr_print_tests.rs"]
 mod tests;
+
+#[test]
+fn literal_bounds_ignore_quoted_brackets_and_keep_hidden_values_checked() {
+    let limit = MAX_VALUE_DEPTH as usize;
+    let nested = |n| format!("{}\"[$ct_\"{}", "[".repeat(n), "]".repeat(n));
+    assert!(bounded_const_literal(&nested(limit)));
+    assert!(!bounded_const_literal(&nested(limit + 1)));
+    assert!(!bounded_const_literal("[$ct_0123456789ab]"));
+}
