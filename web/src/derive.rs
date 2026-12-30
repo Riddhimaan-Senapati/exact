@@ -180,46 +180,10 @@ struct InputBody {
 }
 
 impl InputBody {
-    // In `row ?? resource`, a present row cannot observe a resource refresh.
-    // Keep the row itself so switching arms still invalidates equal payloads.
-    fn row_fallback(plan: &Plan, ops: &[Instruction]) -> Option<Self> {
-        use Opcode::{BindLocal, DropLocal, Jump, JumpIfNone, LoadLocal, Pop, Unwrap};
-        if ops.len() != 10
-            || ops[0].op != Opcode::LoadItem
-            || !ops[1..8].iter().map(|i| i.op).eq([
-                JumpIfNone, Unwrap, BindLocal, LoadLocal, DropLocal, Jump, Pop,
-            ])
-            || ops[9].op != Opcode::Return
-        {
-            return None;
-        }
-        let mut other = ops[8];
-        if other.op == Opcode::LoadDerive {
-            other = crate::plan::direct(plan, plan.derives[other.args[0] as usize].body)?;
-        }
-        if other.op != Opcode::LoadResource {
-            return None;
-        }
-        let depth = ops[0].args[0];
-        let fallback = resource_input(plan, other.args[0] as u32);
-        Some(Self {
-            conditional: true,
-            reads: vec![
-                (Opcode::LoadItem, depth, String::new()),
-                (Opcode::LoadItem, depth, format!("===null&&{fallback}")),
-            ],
-        })
-    }
-
-    fn new(plan: &Plan, code: Code, rows: bool) -> Self {
+    fn new(plan: &Plan, code: Code) -> Self {
         #[cfg(test)]
         crate::census::record_visit(&plan.facts.publication_work.input_body_decodes);
         let ops: Vec<_> = instructions(plan.code(code)).map(Result::unwrap).collect();
-        if rows {
-            if let Some(body) = Self::row_fallback(plan, &ops) {
-                return body;
-            }
-        }
         // A call following a callback consumes the map or filter result.
         let direct = !ops
             .iter()
@@ -251,8 +215,8 @@ pub(crate) fn binding_inputs(
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
     let mut inputs = BTreeSet::new();
+    let root = InputBody::new(plan, code);
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
-    let root = InputBody::new(plan, code, rows && scope.component_def.is_none());
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut lexical = false;
@@ -311,7 +275,7 @@ pub(crate) fn binding_inputs(
                         };
                         let reads = checks(plan, id)
                             .inputs
-                            .get_or_init(|| InputBody::new(plan, body, false));
+                            .get_or_init(|| InputBody::new(plan, body));
                         pending.push((body, offset, reads));
                         continue;
                     }
@@ -702,6 +666,36 @@ fn row_field(plan: &Plan, body: Code) -> bool {
     direct && ops.next().is_none() && !effects(plan, body).instance
 }
 
+// Both arms select an existing value. Keep the resource reader and skip
+// the per-row cache for the selection itself.
+fn row_fallback(plan: &Plan, body: Code) -> bool {
+    use Opcode::{
+        BindLocal, DropLocal, Jump, JumpIfNone, LoadDerive, LoadItem, LoadLocal, LoadResource, Pop,
+        Return, Unwrap,
+    };
+    let mut ops = instructions(plan.code(body)).map(Result::unwrap);
+    for op in [
+        LoadItem, JumpIfNone, Unwrap, BindLocal, LoadLocal, DropLocal, Jump, Pop,
+    ] {
+        if !ops.next().is_some_and(|i| i.op == op) {
+            return false;
+        }
+    }
+    let Some(next) = ops.next() else {
+        return false;
+    };
+    let resource = match next.op {
+        LoadResource => true,
+        LoadDerive => {
+            let d = &plan.derives[next.args[0] as usize];
+            d.owner.is_none()
+                && crate::plan::direct(plan, d.body).is_some_and(|i| i.op == LoadResource)
+        }
+        _ => false,
+    };
+    resource && ops.next().is_some_and(|i| i.op == Return) && ops.next().is_none()
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -794,10 +788,15 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 }
             }
         }
-        if literal || scalar {
+        let fallback = frames
+            && !plan.facts.development
+            && !plan.facts.test_hooks
+            && !thunk
+            && row_fallback(plan, d.body);
+        if literal || scalar || fallback {
             let cap = callee_cap.borrow();
             let mut body = instantiate_callees(&body_template, &cap.callees, &cap.route_slots);
-            if scalar {
+            if scalar || fallback {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
             let mut definition = format!("function d{id}(k{comma}{params}){{");

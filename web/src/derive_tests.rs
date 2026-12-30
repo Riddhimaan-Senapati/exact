@@ -275,7 +275,7 @@ if([0,1,2].some(id=>$work.derives[id]!==3))process.exit(1);
 }
 
 #[test]
-fn a_present_row_skips_changes_to_its_fallback_resource() {
+fn a_row_selects_its_item_or_the_live_resource_without_a_second_cache() {
     let compiled = contract::compile(
         r#"type Window = { width: number }
 component App:
@@ -290,29 +290,33 @@ component App:
 "#,
     )
     .unwrap();
-    let mut plan = Plan::new(&compiled);
-    plan.facts.development = true;
-    plan.facts.derive_cache.set(true);
-    plan.facts.joined.set(true).unwrap();
-    let scope = Scope::at_arm(&plan, plan.derives[1].owner);
-    let read = call(&plan, 1, &scope).unwrap();
-    crate::tests::run_js(&format!(
-        r#"{}{}
-const $work={{derives:{{}}}}, resources=[{{}}], k='row';
-function check(item,width,want,count){{
-  const items=[item];
-  resources[0].value=[width];
-  if({read}[0]!==want||$work.derives[1]!==count)throw Error('width '+want+' count '+$work.derives[1]);
+    for joined in [false, true] {
+        let plan = Plan::new(&compiled);
+        plan.facts.derive_cache.set(true);
+        plan.facts.joined.set(joined).unwrap();
+        define(&plan, 1).unwrap();
+        crate::tests::run_js(&format!(
+            r#"{}{}
+let reads=0,width;
+const resources=[{{get value(){{reads++;return [width]}}}}];
+function check(item,next,want){{
+  width=next;
+  reads=0;
+  if(d1('row',{joined}?[item]:item)[0]!==want)throw Error('width '+want);
+  if(item&&reads)throw Error('read the unused fallback');
+  if(deriveCache.has('1|row'))throw Error('cached the selection');
 }}
-check([30],10,30,1);
-check([30],11,30,1);
-check(null,11,11,2);
-check(null,12,12,3);
-check([12],12,12,4);
-check([13],14,13,5);"#,
-        prelude(&plan),
-        runtime(false, false, false),
-    ));
+check([30],10,30);
+check([30],11,30);
+check(null,11,11);
+check(null,12,12);
+check([12],12,12);
+check([13],14,13);
+check(null,15,15);"#,
+            prelude(&plan),
+            runtime(false, false, false),
+        ));
+    }
 }
 
 #[test]
