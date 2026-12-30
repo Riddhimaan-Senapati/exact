@@ -8,7 +8,8 @@ use exact_plan::bytecode::{
     PageProjection,
 };
 use exact_plan::{Code, Opcode, Stdlib, TypeKind};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ops::Range;
 
 pub(crate) type Pending = std::rc::Rc<std::cell::RefCell<VecDeque<u32>>>;
 
@@ -462,8 +463,9 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     let functions = &plan.facts.derive_functions;
     if d.owner.is_none() {
         if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {
-            functions.borrow_mut().entry(id).or_insert_with(|| {
-                format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}")
+            functions.borrow_mut().entry(id).or_insert_with(|| Reader {
+                js: format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}"),
+                inputs: 0..0,
             });
             return Ok(format!("d{id}()"));
         }
@@ -596,6 +598,41 @@ fn checked_field(plan: &Plan, body: Code) -> bool {
         && !effects(plan, body).instance
 }
 
+#[derive(Debug)]
+pub(crate) struct Reader {
+    js: String,
+    inputs: Range<usize>,
+}
+
+// Repeated rows often have different bodies and the same list of reads. Emit the
+// reads once. Each call builds its own array in the reader's current scope.
+pub(crate) fn emit(plan: &Plan, out: &mut String) {
+    let readers = plan.facts.derive_functions.borrow();
+    let mut copies = HashMap::new();
+    for reader in readers.values().filter(|r| !r.inputs.is_empty()) {
+        let inputs = &reader.js[reader.inputs.clone()];
+        *copies.entry(inputs).or_insert(0) += 1;
+    }
+    let mut names = HashMap::new();
+    for reader in readers.values() {
+        let range = reader.inputs.clone();
+        let inputs = &reader.js[range.clone()];
+        if range.is_empty() || copies[inputs] == 1 {
+            out.push_str(&reader.js);
+            continue;
+        }
+        let next = names.len();
+        let name = names.entry(inputs).or_insert_with(|| {
+            let name = format!("$di{next}(k,items)");
+            out.push_str(&format!("function {name}{{return {inputs};}}"));
+            name
+        });
+        out.push_str(&reader.js[..range.start]);
+        out.push_str(name);
+        out.push_str(&reader.js[range.end..]);
+    }
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -660,6 +697,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             })
             && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
         let scalar = release_scalar && (field || direct || row_scalar(plan, d.body, &mut 64));
+        let mut shared = 0..0;
         if literal || scalar {
             if scalar {
                 finite_writes::finish_derive(plan, id, &mut body, true);
@@ -693,12 +731,27 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 definition.push_str("return ");
                 ""
             };
-            definition.push_str(&format!(
-                "derived({id},k,{deps},()=>{body}{nested}){close};"
-            ));
+            definition.push_str(&format!("derived({id},k,"));
+            // Only joined rows with no instance slots can read all inputs via
+            // k, items and the session. Two copies must pay for a helper.
+            if joined
+                && frames
+                && !direct
+                && !plan.facts.development
+                && !plan.facts.test_hooks
+                && deps.len() >= 72
+                && !effects(plan, d.body).instance
+            {
+                shared = definition.len()..definition.len() + deps.len();
+            }
+            definition.push_str(&deps);
+            definition.push_str(&format!(",()=>{body}{nested}){close};"));
         }
         definition.push('}');
-        entry.insert(definition);
+        entry.insert(Reader {
+            js: definition,
+            inputs: shared,
+        });
     }
     // A failed probe must not leave a cached caller with a missing dependency.
     plan.facts.derive_functions.borrow_mut().extend(definitions);

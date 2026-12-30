@@ -4,13 +4,8 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
+    let mut definitions = String::new();
+    crate::derive::emit(plan, &mut definitions);
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -425,7 +420,7 @@ fn seeded_callback_read_is_lazy_and_local_to_one_evaluation() {
     plan.facts.derive_cache.set(true);
     let read = call(&plan, 1, &Scope::default()).unwrap();
     let functions = plan.facts.derive_functions.borrow();
-    let body = &functions[&1];
+    let body = &functions[&1].js;
     let check = r#"
 function verify(items, wanted, expected, n) {
     s0=items;
@@ -1026,11 +1021,11 @@ fn a_published_constant_needs_no_cache_entry() {
             define(&plan, id).unwrap();
         }
         let functions = plan.facts.derive_functions.borrow();
-        let cached = [0, 1, 2].map(|id| functions[&id].contains("derived("));
+        let cached = [0, 1, 2].map(|id| functions[&id].js.contains("derived("));
         assert_eq!(cached, [development, development, true], "{functions:?}");
         if !development {
-            assert_eq!(functions[&0], "function d0(k){return 5;}");
-            assert_eq!(functions[&1], r#"function d1(k){return "Total";}"#);
+            assert_eq!(functions[&0].js, "function d0(k){return 5;}");
+            assert_eq!(functions[&1].js, r#"function d1(k){return "Total";}"#);
         }
     }
 }
@@ -1088,4 +1083,52 @@ check("A");
         runtime(false, false, false)
     );
     crate::tests::run_js(&script);
+}
+
+#[test]
+fn row_readers_share_the_code_that_collects_their_inputs() {
+    let mut source = String::from("component App:\n");
+    let mut names = Vec::new();
+    for i in 0..24 {
+        source.push_str(&format!("  state rate{i} = {i}\n"));
+        names.push(format!("rate{i}"));
+    }
+    let rates = names.join(", ");
+    source.push_str(&format!(
+        "  view:
+    column:
+      for row in [1, 2] key=row:
+        column:
+          let a = [row, {rates}]
+          let b = [{rates}, row]
+          text a.length.toString()
+          text b.length.toString()
+"
+    ));
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    define(&plan, 0).unwrap();
+    assert!(!prelude(&plan).contains("$di"));
+    define(&plan, 1).unwrap();
+    let js = prelude(&plan);
+    assert_eq!(js.matches("s1,s10,s11").count(), 1, "{js}");
+    let state = (0..24)
+        .map(|i| format!("let s{i}={i};"))
+        .collect::<String>();
+    crate::tests::run_js(&format!(
+        r#"{js}{}{state}
+function check(row) {{
+  const a=d0('same',[row]),b=d1('same',[row]);
+  if(a[0]!==row||b[24]!==row||a[1]!==s0||b[0]!==s0) throw Error("stale row");
+}}
+check(1);
+check(2);
+s0=33;
+check(2);
+if(deriveCache.size!==2) throw Error("shared a cache entry");
+"#,
+        runtime(false, false, false)
+    ));
 }
