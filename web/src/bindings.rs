@@ -723,18 +723,21 @@ fn version_inputs(
                         let slot = &plan.slots[id as usize];
                         let root = slot.owner.is_none();
                         let field = ops.next_if(|i| root && i.op == Opcode::Field);
-                        // Equality and inequality against the same text change
+                        // Equality and inequality against the same literal change
                         // together. A second literal needs the original value.
-                        if let Some(text) = ops
+                        if let Some(literal) = ops
                             .next_if(|i| {
-                                root && !callback && count.is_none() && i.op == Opcode::Str
+                                root && !callback
+                                    && count.is_none()
+                                    && matches!(i.op, Opcode::Str | Opcode::None)
                             })
                             .filter(|_| {
                                 ops.peek()
                                     .is_some_and(|i| matches!(i.op, Opcode::Eq | Opcode::Ne))
                             })
                         {
-                            let test = exact_plan::StrId(text.args[0] as u32);
+                            let test = (literal.op == Opcode::Str)
+                                .then_some(exact_plan::StrId(literal.args[0] as u32));
                             let key = (index, field.map(|i| i.args[0]));
                             if *comparisons.entry(key).or_insert(test) == test {
                                 continue;
@@ -794,10 +797,9 @@ fn version_inputs(
         } else if matches!(kind, Version::Membership(view) if view.contains(&input)) {
             values.insert(input);
         } else {
-            values.insert(format!(
-                "{input}==={}",
-                crate::resource::quote(plan.str(test))
-            ));
+            let literal =
+                test.map_or_else(|| "null".into(), |id| crate::resource::quote(plan.str(id)));
+            values.insert(format!("{input}==={literal}"));
         }
     }
     // A whole-list read covers the count. Membership also reuses a whole

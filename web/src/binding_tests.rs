@@ -138,12 +138,13 @@ assert.equal(builds, 2);
 }
 
 #[test]
-fn a_list_tracks_the_result_of_a_mode_test() {
+fn a_list_tracks_the_result_of_a_literal_test() {
     let raw = contract::compile(
-        r#"type Settings = { mode: string, stamp: number }
+        r#"type Settings = { mode: string, stamp: number, note: string? }
 component App:
   state mode = "small"
-  state settings = Settings(mode="small", stamp=0)
+  state settings = Settings(mode="small", stamp=0, note=none)
+  state tag: string? = none
   derive detail = mode == "detail"
   derive plain = mode != "detail"
   derive large = mode == "large"
@@ -151,9 +152,15 @@ component App:
   derive full = settings.mode == "detail"
   derive caption = settings.mode
   derive group = settings
+  derive blank = tag == none
+  derive tagged = tag != none
+  derive name = tag ?? ""
+  derive noted = settings.note != none
+  derive message = settings.note ?? ""
   action show:
     mode = "detail"
-    settings = Settings(mode="detail", stamp=1)
+    settings = Settings(mode="detail", stamp=1, note=some("Note"))
+    tag = some("Tag")
   view:
     column:
       button "Show" press=show
@@ -180,6 +187,11 @@ component App:
     assert_eq!(read(&[4]), [r#"s1?.[0]==="detail""#]);
     assert_eq!(read(&[4, 5]), ["s1?.[0]"]);
     assert_eq!(read(&[4, 6]), ["s1"]);
+    assert_eq!(read(&[7, 8]), ["s2===null"]);
+    assert_eq!(read(&[7, 9]), ["s2"]);
+    assert_eq!(read(&[10]), ["s1?.[2]===null"]);
+    assert_eq!(read(&[10, 11]), ["s1?.[2]"]);
+    assert_eq!(read(&[10, 6]), ["s1"]);
 }
 
 #[test]
