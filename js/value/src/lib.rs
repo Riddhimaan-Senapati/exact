@@ -7,7 +7,6 @@
 use exact_plan::{Plan, TypeKind, TypesId, Value};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
-use std::rc::Rc;
 use std::sync::Arc;
 
 pub mod declared;
@@ -395,11 +394,18 @@ pub fn to_json(v: &Value, shape: &Shape) -> Result<serde_json::Value, String> {
             serde_json::Value::Null
         }
         (Shape::Option(inner), Value::Option(Some(v))) => to_json(v, inner)?,
-        (Shape::List(inner), Value::List(items)) => items
-            .iter()
-            .map(|i| to_json(i, inner))
-            .collect::<Result<Vec<_>, _>>()?
-            .into(),
+        (Shape::List(inner), Value::List(items)) => {
+            let Some((first, rest)) = items.split_first() else {
+                return Ok(serde_json::Value::Array(Vec::new()));
+            };
+            let first = to_json(first, inner)?;
+            let mut json = Vec::with_capacity(items.len());
+            json.push(first);
+            for item in rest {
+                json.push(to_json(item, inner)?);
+            }
+            serde_json::Value::Array(json)
+        }
         (Shape::Record(fields), Value::Record(values)) => {
             if fields.len() != values.len() {
                 return Err(format!(
@@ -528,6 +534,17 @@ impl Tree for serde_json::Value {
 }
 
 fn decode_tree<T: Tree>(j: &T, shape: &Shape, project: bool) -> Result<Value, String> {
+    decode_into(j, shape, project, &mut Vec::new())
+}
+
+// Each child drains its suffix into shared storage before its parent appends it.
+// The next child can then reuse the same space, including for nested records.
+fn decode_into<T: Tree>(
+    j: &T,
+    shape: &Shape,
+    project: bool,
+    values: &mut Vec<Value>,
+) -> Result<Value, String> {
     let shape = shape.without_default();
     Ok(match (shape, j.kind()) {
         (Shape::Number, Kind::Number(n)) => {
@@ -541,19 +558,26 @@ fn decode_tree<T: Tree>(j: &T, shape: &Shape, project: bool) -> Result<Value, St
         (Shape::String, Kind::String(s)) => Value::str(s),
         (Shape::Unit, Kind::Null) => Value::Unit,
         (Shape::Option(_), Kind::Null) => Value::Option(None),
-        (Shape::Option(inner), _) => Value::Option(Some(Rc::new(decode_tree(j, inner, project)?))),
-        (Shape::List(inner), Kind::Array(items)) => Value::list(
-            items
-                .iter()
-                .map(|i| decode_tree(i, inner, project))
-                .collect::<Result<_, _>>()?,
-        ),
+        (Shape::Option(inner), _) => Value::some(decode_into(j, inner, project, values)?),
+        (Shape::List(_), Kind::Array([])) => Value::List(Default::default()),
+        (Shape::List(inner), Kind::Array([first, rest @ ..])) => {
+            let first = decode_into(first, inner, project, values)?;
+            let start = values.len();
+            values.reserve(rest.len() + 1);
+            values.push(first);
+            for item in rest {
+                let value = decode_into(item, inner, project, values)?;
+                values.push(value);
+            }
+            Value::List(values.drain(start..).into())
+        }
         (Shape::Record(fields), Kind::Object) => {
-            let mut values = Vec::with_capacity(fields.len());
+            let start = values.len();
+            values.reserve(fields.len());
             let mut omitted = 0usize;
             for (name, shape) in fields {
                 let v = match (j.member(name), shape) {
-                    (Some(v), _) => decode_tree(v, shape, project),
+                    (Some(v), _) => decode_into(v, shape, project, values),
                     (None, _) if shape.has_default() => {
                         omitted += 1;
                         shape
@@ -571,7 +595,7 @@ fn decode_tree<T: Tree>(j: &T, shape: &Shape, project: bool) -> Result<Value, St
                     .unwrap_or_default();
                 return Err(format!("field `{extra}` is not in the shape"));
             }
-            Value::record(values)
+            Value::Record(values.drain(start..).into())
         }
         (shape, other) => {
             return Err(format!(
