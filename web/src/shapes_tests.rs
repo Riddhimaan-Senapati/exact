@@ -488,10 +488,11 @@ fn indexed_inputs_compare_siblings_before_following_the_last_child() {
     let check = |body: &str| {
         crate::tests::bun::run(&format!(
             r#"{}{}
-const row=(first,last)=>[[first],["tag",[last]]];
+const row=(first,last)=>[first,["tag",[last]]];
 const a=row(NaN,-0);
 if(!shapeSameInputs(a,row(NaN,-0))||
-    shapeSameInputs(a,row(1,-0))||shapeSameInputs(a,row(NaN,0)))process.exit(1);"#,
+    shapeSameInputs(a,row(1,-0))||shapeSameInputs(a,row(NaN,0))||
+    shapeSameInputs([[1],2],[[1],3]))process.exit(1);"#,
             crate::bindings::EQUALITY,
             body
         ))
@@ -499,5 +500,7 @@ if(!shapeSameInputs(a,row(NaN,-0))||
         .success()
     };
     assert!(check(&runtime));
-    assert!(!check(&runtime.replace("Object.is(x,y)", "x===y")));
+    assert!(!check(
+        &runtime.replace("Object.is(x=a[i],y=b[i])", "((x=a[i])===(y=b[i]))")
+    ));
 }

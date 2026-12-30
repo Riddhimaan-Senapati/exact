@@ -1,16 +1,18 @@
 /*shaped{*/function shapeSameInputs(a,b){/*indexed{*/
-// Equal prefixes leave only the final pair to compare.
-outer:for(;;){
+for(;;){
   const n=a.length;
   if(n!==b.length)return false;
-  for(let i=0;i<n;i++){
-    const x=a[i],y=b[i];
-    if(Object.is(x,y))continue;
-    if(!Array.isArray(x)||!Array.isArray(y))return false;
-    if(i+1===n){a=x;b=y;continue outer;}
-    if(!shapeSameInputs(x,y))return false;
+  let i=0,x,y;
+  while(i<n&&Object.is(x=a[i],y=b[i]))i++;
+  if(i===n)return true;
+  if(i+1!==n){
+    if(!cacheEqual(x,y))return false;
+    for(i++;i<n;i++)if(!cacheEqual(a[i],b[i]))return false;
+    return true;
   }
-  return true;
+  // Equal siblings leave no more work after the last pair.
+  if(!Array.isArray(x)||!Array.isArray(y))return false;
+  a=x;b=y;
 }
 /*}else{*/if(a.length!==b.length)return false;for(let i=0;i<a.length;i++)if(!cacheEqual(a[i],b[i]))return false;return true;/*}indexed*/}/*}else{*//*}shaped*//*journal{*/const bindingCache=cacheTrack(new Map()),regionCache=cacheTrack(new Map());/*}else{*/const bindingCache=new Map()/*region-cache{*/,regionCache=new Map()/*}else{*//*}region-cache*/;/*}journal*//*leaves{*//*leaf.runtime*//*}else{*//*}leaves*/
 function kept(id,key,inputs,compute/*shaped{*/,site/*}else{*//*}shaped*/){const identity=/*root{*/id/*}else{*/id+'|'+key/*}root*//*scoped{*/;scopeUse('b',identity);const /*}else{*/,/*}scoped*/old=bindingCache.get(identity);if(old&&/*shaped{*/shapeSameInputs(inputs,old.inputs)/*}else{*/cacheEqual(inputs,old.inputs)/*}shaped*/){/*scoped{*/scopeKeep(identity,old.scope);/*}else{*//*}scoped*/old.inputs=inputs;return old.value;}/*frame{*/site??=inputs.at(-1);/*}else{*//*}frame*//*scoped{*/const captured=String(id).startsWith('binding:')?{value:compute(/*shaped{*/site,key,inputs/*}else{*//*}shaped*/)}:scopeCapture(identity,compute/*shaped{*/,site,key,inputs/*prior{*/,old?.value/*}else{*//*}prior*//*}else{*//*}shaped*/),value=captured.value;/*}else{*/const value=compute(/*shaped{*/site,key,inputs/*prior{*/,old?.value/*}else{*//*}prior*//*}else{*//*}shaped*/);/*}scoped*/bindingCache.set(identity,{inputs,value/*scoped{*/,scope:captured.scope/*}else{*//*}scoped*/});/*leaves{*/leafLinks('b|'+identity,value);/*}else{*//*}leaves*/return value;}/*region{*/
