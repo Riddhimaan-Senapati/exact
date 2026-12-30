@@ -9,8 +9,8 @@ use crate::{
 };
 use exact_kernel_style::{NodeType, PropId};
 use exact_plan::{
-    bytecode::Instruction, ActionsId, Code, EventKind, HandlersRow, NodesId, NodesRow, Opcode,
-    ResourcesId, SlotsId, Stdlib, StrId,
+    bytecode::Instruction, ActionsId, Code, EventKind, HandlersRow, NodesRow, Opcode, ResourcesId,
+    SlotsId, Stdlib, StrId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,6 +43,7 @@ fn sort(plan: &Plan) -> Presses {
     let trip = routes(plan, placement.clone());
     let settles = settled(plan, placement, &around);
     let moving = stores(plan, &[Press, Submit, Input, Change]);
+    let blocked = std::cell::LazyCell::new(|| blocked_parents(plan));
     let mut presses = Presses {
         still: settles && !trip,
         ..Presses::default()
@@ -58,7 +59,7 @@ fn sort(plan: &Plan) -> Presses {
             "it is not a button or label element"
         } else if node.handlers.len > 1 {
             "it has another event handler"
-        } else if own_control(plan, NodesId(site as u32)) {
+        } else if blocked[site] {
             "a control in it has an action of its own"
         } else if commands {
             "another action of the app can run a command, which can open a dialog or change a field, before this press"
@@ -180,14 +181,29 @@ pub(crate) fn picks(plan: &Plan, node: &NodesRow) -> Option<super::Picks> {
     (still || !held(plan, node)).then_some(super::Picks { still })
 }
 
-/// Whether a control in this element has a press of its own, which does not reach the element.
-fn own_control(plan: &Plan, site: NodesId) -> bool {
-    plan.nodes.iter().any(|node| {
-        !crate::press_keys::widget(plan, &node)
-            && node.node_type != NodeType::Pressable as u8
-            && authored(plan, &node).any(|h| h.event == EventKind::Press)
-            && crate::mode::ancestry(plan, crate::mode::parent(plan, &node)).any(|id| id == site)
-    })
+/// A control consumes its own press. Once one child blocks the parent,
+/// its siblings can skip tag selection and the whole ancestor walk.
+fn blocked_parents(plan: &Plan) -> Vec<bool> {
+    let mut blocked = vec![false; plan.nodes.len()];
+    for node in plan.nodes.iter() {
+        if node.node_type == NodeType::Pressable as u8
+            || !authored(plan, &node).any(|h| h.event == EventKind::Press)
+        {
+            continue;
+        }
+        let Some(parent) = crate::mode::parent(plan, &node) else {
+            continue;
+        };
+        if blocked[parent.0 as usize] || crate::press_keys::widget(plan, &node) {
+            continue;
+        }
+        for id in crate::mode::ancestry(plan, Some(parent)) {
+            if std::mem::replace(&mut blocked[id.0 as usize], true) {
+                break;
+            }
+        }
+    }
+    blocked
 }
 
 /// The handlers as the source has them. A projection can turn a field's into a press.
@@ -656,7 +672,12 @@ component App:
       Pick(pick=add)
       Pick(pick=visit)
       Put(put=add)
-      input type="checkbox" press=add aria-label="Tick"
+      label role="button" press=add:
+        text "Group"
+        input type="checkbox" press=add aria-label="Tick"
+      label role="button" press=add:
+        text "Other"
+        input type="checkbox" aria-label="Unclaimed"
       input type="checkbox" checked=(looks > 3) aria-label="Full"
       for word in words key=word:
         button word press=store(word)
@@ -783,6 +804,7 @@ component Put:
             ("press=find", more),
             ("focus=look", "it has another event handler"),
             ("\"Inner\"", "it is not a button or label element"),
+            ("label role=", "a control in it has an action of its own"),
             ("checkbox", "it is not a button or label element"),
             ("press=pick", more),
         ];
