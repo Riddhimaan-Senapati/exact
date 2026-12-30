@@ -105,14 +105,44 @@ impl State {
     }
 }
 
+/// A turn can pass one immutable record through several derives, including
+/// lists of that record. Hold the widest shared record that passed its check.
+pub(super) type Checked = Option<(exact_plan::TypesId, exact_plan::Items)>;
+
 pub(super) fn check_derive(
+    checked: &mut Checked,
     plan: &Plan,
     ty: exact_plan::TypesId,
     id: DerivesId,
     v: &Value,
     pc: usize,
 ) -> Result<(), ActionError> {
+    if let Some((kind, prior)) = checked.as_ref() {
+        let same = |value: &Value| matches!(value, Value::Record(fields) if exact_plan::Items::ptr_eq(prior, fields));
+        if *kind == ty && same(v) {
+            return Ok(());
+        }
+        if let Value::List(items) = v {
+            let row = plan.type_(ty);
+            if row.kind == exact_plan::TypeKind::List
+                && row.elem == Some(*kind)
+                && plan.list_length_violation(ty, items.len()).is_none()
+                && items.iter().all(same)
+            {
+                return Ok(());
+            }
+        }
+    }
     if v.conforms(plan, ty) {
+        if let Value::Record(fields) = v {
+            if checked
+                .as_ref()
+                .is_none_or(|(_, prior)| fields.len() > prior.len())
+                && exact_plan::Items::strong_count(fields) > 1
+            {
+                *checked = Some((ty, fields.clone()));
+            }
+        }
         return Ok(());
     }
     if v.typed(plan, ty) {
