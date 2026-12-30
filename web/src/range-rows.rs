@@ -77,16 +77,37 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
         && plan.router.is_none()
         && rows.peek().is_some()
         && rows.all(|row| plain_key(plan, row));
-    if flat && !scoped {
+    let shared = scoped && crate::projection::props::idref::shared_suffix(plan);
+    const SHARED_IDS: &str =
+        "const $ids=[],$rowId=keys=>keys.suffix??=encodeURIComponent(JSON.stringify(keys));";
+    if flat && (!scoped || shared) {
         if !plan.facts.development && crate::tx_opt::fast_scopes(plan) {
             let (counts, out, id) = if primitive {
                 ("c", "a", "key(v,site)")
             } else {
                 ("counts", "out", "JSON.stringify(key(v,site))")
             };
-            return Ok(format!("function each(rows,key,emit,site){{const {counts}=new Map(),{out}=[];for(let i=0;i<rows.length;i++){{const v=rows[i],id={id},o={counts}.get(id)||0;{counts}.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++){out}.push(r[j]);}}return {out};}}"));
+            let (prefix, map, access, render) = if shared {
+                // Only multiple rows need an ordinal map. Both the scoped IDs
+                // and the renderer use the same key until that row returns.
+                (
+                    SHARED_IDS,
+                    "rows.length>1?new Map():null",
+                    "?.",
+                    "const row=id+':'+o,outer=$ids.suffix;$ids.suffix=null;$ids.push(row);\
+                     let r;try{r=emit(v,row,site);}finally{$ids.pop();$ids.suffix=outer;}",
+                )
+            } else {
+                ("", "new Map()", ".", "const r=emit(v,id+':'+o,site);")
+            };
+            return Ok(format!(
+                "{prefix}function each(rows,key,emit,site){{const {counts}={map},{out}=[];\
+                 for(let i=0;i<rows.length;i++){{const v=rows[i],id={id},o={counts}{access}get(id)||0;\
+                 {counts}{access}set(id,o+1);{render}\
+                 for(let j=0;j<r.length;j++){out}.push(r[j]);}}return {out};}}"
+            ));
         }
-        if primitive {
+        if primitive && !scoped {
             return Ok("function each(rows,key,emit,s){const c=new Map();return rows.flatMap(v=>{const id=key(v,s),o=c.get(id)||0;c.set(id,o+1);return emit(v,id+':'+o,s);});}".into());
         }
     }
@@ -107,12 +128,9 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
         each.patch(emit, prefixed)?;
         emit = prefixed;
     }
-    if scoped && crate::projection::props::idref::shared_suffix(plan) {
+    if shared {
         // The suffix belongs to the current row. A handler can keep its own copy of the keys.
-        each.before(
-            "function each(",
-            "const $ids=[],$rowId=keys=>keys.suffix??=encodeURIComponent(JSON.stringify(keys));",
-        )?;
+        each.before("function each(", SHARED_IDS)?;
         each.patch(
             emit,
             &format!("const outer=$ids.suffix;$ids.suffix=null;$ids.push(id+':'+ordinal);try{{{emit}}}finally{{$ids.pop();$ids.suffix=outer;}}"),

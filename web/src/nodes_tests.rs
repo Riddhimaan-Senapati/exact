@@ -584,7 +584,7 @@ fn row_ids_share_an_encoding_until_the_row_returns_or_throws() {
     assert!(!props::idref::shared_suffix(&mixed));
 
     let plan = contract::compile(source).unwrap();
-    let plan = crate::plan::Plan::new(&plan);
+    let mut plan = crate::plan::Plan::new(&plan);
     let each = crate::resource::RUNTIME
         .lines()
         .find(|s| s.starts_with("function each("))
@@ -596,14 +596,18 @@ fn row_ids_share_an_encoding_until_the_row_returns_or_throws() {
         .unwrap()
         .0;
     let id = props::idref::instance_id(&plan, site, site, "details");
-    for flat in [false, true] {
+    for (flat, fast) in [(false, false), (true, false), (true, true)] {
+        plan.facts.release_single_session = fast;
         let runtime = crate::resource::each_runtime(&plan, each, flat).unwrap();
         crate::tests::run_js(&format!(
             r#"{runtime}
 const encode=globalThis.encodeURIComponent;
 let calls=0;
 const encodeURIComponent=s=>{{calls++;return encode(s)}};
+let maps=0;
+class Map extends globalThis.Map {{ constructor(){{super();maps++}} }}
 const key=v=>v;
+if(each([],key,()=>{{throw 'empty'}}).length)throw 'empty';
 const ids=each([1,1],key,()=>{{
   const first={id};
   try{{each([2],key,()=>{{if({id}===first)throw 'parent';throw 'stop'}})}}
@@ -611,6 +615,7 @@ const ids=each([1,1],key,()=>{{
   if(first!=={id})throw 'lost parent';
   return [first];
 }});
+if({fast}&&maps!==1)throw Error('expected one ordinal map, got '+maps);
 if(ids[0]===ids[1]||$ids.length||calls!==4)throw Error([ids,calls]);"#
         ));
     }
