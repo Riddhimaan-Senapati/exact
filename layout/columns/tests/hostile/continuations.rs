@@ -292,6 +292,75 @@ fn two_floats(tree: &mut SimpleTree, parent: NodeKey, height: f32) -> [NodeKey; 
     ]
 }
 
+fn column_with_floats(
+    tree: &mut SimpleTree,
+    padding: f32,
+    nested: bool,
+) -> (NodeKey, NodeKey, NodeKey) {
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut relative = block(None);
+    relative.position = Position::Relative;
+    relative.padding[2] = LengthValue::Px(padding);
+    let outer = tree.insert(Some(root), relative);
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(2.);
+    let middle = tree.insert(Some(outer), padded);
+    let inner = tree.insert(Some(middle), block(None));
+    let mut first = block(Some(8.));
+    first.size_containment_mut();
+    position_after(tree, inner, first, 3.);
+    let parent = if nested { middle } else { outer };
+    two_floats(tree, parent, 5.);
+    (root, outer, parent)
+}
+
+#[test]
+fn clearance_can_free_room_for_the_same_blocks_padding() {
+    for (padding, nested, height, column, y) in [
+        (3., false, 10, 2, 0),
+        (9., false, 15, 2, 0),
+        (9., true, 21, 1, 4),
+    ] {
+        let mut tree = SimpleTree::default();
+        let (root, _, parent) = column_with_floats(&mut tree, padding, nested);
+        let mut cleared = block(Some(6.));
+        cleared.margin[0] = LengthValue::Px(-4.);
+        cleared.clear = ClearSide::Left;
+        let cleared = tree.insert(Some(parent), cleared);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, cleared),
+            [(0, column * w, y * 64, w, 6 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_forced_break_before_floats_preserves_the_next_blocks_margin() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut relative = block(None);
+    relative.position = Position::Relative;
+    relative.padding[2] = LengthValue::Px(9.);
+    let outer = tree.insert(Some(root), relative);
+    let inner = tree.insert(Some(outer), block(None));
+    let mut first = block(Some(8.));
+    first.size_containment_mut();
+    position_after(&mut tree, inner, first, 3.);
+    two_floats(&mut tree, inner, 5.);
+    let mut sibling = block(Some(6.));
+    sibling.margin[0] = LengthValue::Px(3.);
+    let sibling = tree.insert(Some(inner), sibling);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 18 * 64);
+    assert_eq!(geometry(&job, id, sibling), [(0, w, 3 * 64, w, 6 * 64)]);
+}
+
 #[test]
 fn a_forced_break_before_trailing_floats_is_taken_once() {
     let w = 200 * 64;

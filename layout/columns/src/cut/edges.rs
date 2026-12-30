@@ -118,6 +118,7 @@ impl Cutter<'_, '_> {
             && self
                 .after
                 .is_some_and(|at| at.boundary(self.ctx, frag).is_some())
+            && self.cleared_block != Some(frag.node)
             && self.candidates.iter().all(|c| c.appeal == LAST_RESORT)
         {
             self.required_growth = Some(end - self.end);
@@ -603,26 +604,21 @@ impl Cutter<'_, '_> {
         }
     }
 
-    fn leading_growth(
-        &self,
-        parent: &Fragment,
-        next: &Sibling,
-    ) -> Result<Option<U>, LayoutRefusal> {
+    fn leading_growth(&self, next: &Sibling, following: FollowingMargin) -> Option<U> {
         let limit = self.end - self.start;
         let gap = next.top - self.start;
-        let following = following_margin(self.ctx, parent, next.fragment)?;
         // Only the preserved margin can exhaust a column on its own.
         // The gap after a float can include clearance as well.
         let margin = next.float_end.map_or(gap, |_| gap.min(following.full));
         if margin < limit {
-            return Ok(None);
+            return None;
         }
         let child = self.ctx.arena.borrow(next.fragment);
         if !leading::divisible(self.ctx, &child) {
-            return Ok(following
+            return following
                 .first_whole
                 .map(|height| margin + height - limit)
-                .filter(|&needed| needed > Z));
+                .filter(|&needed| needed > Z);
         }
         let height = child.size.height;
         let mut target = leading::fit(margin, height, limit);
@@ -636,16 +632,27 @@ impl Cutter<'_, '_> {
                 target = target.min(limit + last_slice(extent, limit).min(height));
             }
         }
-        Ok((target > limit).then_some(target - limit))
+        (target > limit).then_some(target - limit)
     }
 
     pub(super) fn after_forced_break(
         &mut self,
         parent: &Fragment,
         next: Sibling,
+        avoid: bool,
     ) -> Result<(), LayoutRefusal> {
-        if next.top >= self.end {
-            self.required_growth = self.leading_growth(parent, &next)?;
+        if next.top >= self.end || next.float_end.is_some() {
+            let following = following_margin(self.ctx, parent, next.fragment)?;
+            if next.float_end.is_some()
+                && next.top > self.start + following.full.max(Z)
+                && !avoid
+                && edge_break(self.ctx, next.fragment, 0) != ColumnBreak::Avoid
+            {
+                self.cleared_block = Some(parent.node);
+            }
+            if next.top >= self.end {
+                self.required_growth = self.leading_growth(&next, following);
+            }
         }
         // The preceding box can end above the resumed scan. The
         // remaining margin may still take a column of its own.

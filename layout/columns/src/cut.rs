@@ -198,13 +198,16 @@ struct Cutter<'a, 'b> {
     start: U,
     end: U,
     candidates: Vec<Candidate>,
-    /// Only the first in-flow sibling may share the break before a trailing float or absolute child.
-    /// An empty sibling can leave the next boundary at the same offset.
+    /// Only the first in-flow sibling shares the break before a float
+    /// or absolute child. An empty sibling can leave the same offset.
     adjoining: Option<usize>,
     band: Option<Band>,
     done: bool,
     tallest: U,
     required_growth: Option<U>,
+    /// A break below a float can free space for this block's end edge.
+    /// Ancestors can still need a taller column for their own edges.
+    cleared_block: Option<NodeKey>,
     /// The current run can start above or below the row's origin.
     run_start: U,
     /// Whether the content holds a nested multi-column container.
@@ -306,6 +309,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             done: false,
             tallest: Z,
             required_growth: None,
+            cleared_block: None,
             run_start: start,
             nested: false,
             after,
@@ -674,11 +678,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
             };
             float_end = float.then_some(child_bottom);
             let mut leading = (child_top - self.run_start).min(Z);
-            if !float
-                && (std::mem::take(&mut self.resume_tail)
-                    || resumes && self.after.is_some_and(|b| b.forced))
-            {
-                self.after_forced_break(frag, next)?;
+            self.resume_tail |= resumes && self.after.is_some_and(|b| b.forced);
+            if !float && std::mem::take(&mut self.resume_tail) {
+                self.after_forced_break(frag, next, avoid)?;
             } else if let Some(previous) = previous {
                 leading = self.between_siblings(frag, previous, next, avoid, attached.is_some())?;
             }
@@ -740,12 +742,13 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     && (child_bottom <= self.end
                         || child_bottom - child.padding.bottom - child.border.bottom <= self.end
                             && edges::can_defer_end(ctx, &child));
-                // Breaks inside a float belong to a parallel flow. The
-                // enclosing end edge can still join the break before trailing out-of-flow children.
+                // A float's parallel flow cannot consume a sibling break.
                 let adjoining = self.adjoining.take_if(|_| float);
+                let resume_tail = float && std::mem::take(&mut self.resume_tail);
                 self.scan(&child, child_top, avoid, kept, fits)?;
                 if float {
                     self.adjoining = adjoining;
+                    self.resume_tail = resume_tail;
                 }
                 if self.done {
                     return Ok(());
