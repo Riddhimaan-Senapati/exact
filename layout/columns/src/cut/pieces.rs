@@ -22,36 +22,35 @@ impl Pieces<'_, '_> {
             .any(|b| b.node == node && b.end == BlockEnd::Deferred)
     }
 
-    // Moving the last whole child can spend the gap to the column
-    // edge. The next sibling starts after the unspent height, even
-    // when the moved child overflows it.
-    fn resume_after_limit(&mut self, parent: &Fragment, i: usize, end: U) {
-        let (Some(at), Some(open)) = (self.stop_at, self.next.last()) else {
+    // After the outer edge is placed, neither the inner padding nor
+    // an overflowing child separates the next sibling.
+    fn resume_after_static_tail(&mut self, open: OpenBox, end: U, at_cut: bool) {
+        match (open.end, open.remaining_max) {
+            (BlockEnd::Placed, Some(Z)) => self.next_start = end,
+            (BlockEnd::Placed, limit) if at_cut && (limit.is_some() || self.next_start > end) => {
+                self.next_start = end;
+            }
+            (BlockEnd::Deferred, Some(remaining)) => {
+                self.next_start = self.next_start.max(end - remaining);
+            }
+            _ => {}
+        }
+    }
+
+    fn resume_after_break(&mut self, parent: &Fragment, i: usize, end: U) {
+        let (Some(at), Some(&open)) = (self.stop_at, self.next.last()) else {
             return;
         };
         let ctx = self.ctx;
+        // A different resume offset already accounts for margins.
+        let at_cut = self.stop == Some(self.next_start);
         if at.leaves_tail() {
             if parent.node == ctx.node
                 && self.row.last != Some(open.node)
                 && open.node != at.owner
                 && edges::absolute_tail(ctx, at.owner)
             {
-                // Once the outer edge is placed, neither the inner padding
-                // nor an overflowing child separates the next sibling.
-                // A different resume offset already accounts for margins.
-                let at_cut = self.stop == Some(self.next_start);
-                match (open.end, open.remaining_max) {
-                    (BlockEnd::Placed, Some(Z)) => self.next_start = end,
-                    (BlockEnd::Placed, limit)
-                        if at_cut && (limit.is_some() || self.next_start > end) =>
-                    {
-                        self.next_start = end;
-                    }
-                    (BlockEnd::Deferred, Some(remaining)) => {
-                        self.next_start = self.next_start.max(end - remaining);
-                    }
-                    _ => {}
-                }
+                self.resume_after_static_tail(open, end, at_cut);
             }
             return;
         }
@@ -64,18 +63,33 @@ impl Pieces<'_, '_> {
         if at.moved_child(ctx, &child).is_none() {
             return;
         }
+        // The gap before a moved child can spend part of the maximum.
+        // From the third piece on, earlier cuts have already consumed
+        // some of the block's unbroken height.
         let origin = end - remaining;
-        let at_edge = origin == self.end && self.stop == Some(self.next_start);
+        let at_edge = origin == self.end && at_cut;
         let continues = remaining > Z && (self.after.is_none() || open.index > 1);
         let share = if parent.node == ctx.node {
             // A retained column cannot depend on the sizes of later
             // top-level siblings. Balancing will try the rest of the row.
-            at_edge
-                && continues
-                && child.padding.bottom + child.border.bottom == Z
-                && ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Balance
+            let edge = child.padding.bottom + child.border.bottom;
+            let fits = if edge == Z {
+                continues
+            } else {
+                edge <= remaining
+                    && self.after.is_some_and(|b| {
+                        b.owner == parent.node && b.ordinal as usize == i && !b.forced
+                    })
+            };
+            at_edge && fits && ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Balance
         } else {
-            let divisible = leading::divisible(ctx, &ctx.arena.borrow(sibling.fragment));
+            let next = ctx.arena.borrow(sibling.fragment);
+            let divisible = leading::divisible(ctx, &next);
+            let beside_leaf = ctx.tree.style(next.node).float != FloatSide::None
+                && parent.children.get(i + 2).is_some_and(|leaf| {
+                    sibling.offset.y == leaf.offset.y
+                        && leading::divisible(ctx, &ctx.arena.borrow(leaf.fragment))
+                });
             let rest = parent.size.height - bottom(&child, block.offset.y);
             let fits = continues
                 && edges::in_flow(ctx, sibling.fragment)
@@ -83,7 +97,7 @@ impl Pieces<'_, '_> {
             divisible && i + 2 == parent.children.len()
                 || at_edge
                     && parent.padding.bottom + parent.border.bottom == Z
-                    && (divisible || fits)
+                    && (divisible || beside_leaf || fits)
         };
         if share {
             self.next_start = self.next_start.max(origin);
@@ -845,7 +859,7 @@ impl Pieces<'_, '_> {
             holds_break && self.tail_only,
         )?;
         if holds_break {
-            self.resume_after_limit(container, index as usize, bottom);
+            self.resume_after_break(container, index as usize, bottom);
         }
         Ok(Some(PlacedChild {
             offset: point(c.offset.x, piece_top - parent_top),

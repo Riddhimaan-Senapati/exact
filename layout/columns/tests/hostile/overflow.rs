@@ -604,6 +604,51 @@ fn a_nested_limit_keeps_a_sibling_after_the_moved_child() {
 }
 
 #[test]
+fn a_float_and_a_divisible_sibling_follow_the_remaining_border_edge() {
+    for nested in [true, false] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(5.));
+        let (parent, limit, first, whole, leaf) = if nested {
+            let outer = tree.insert(Some(root), block(None));
+            let inner = tree.insert(Some(outer), block(None));
+            (inner, 20., block(Some(13.)), 21., 15.)
+        } else {
+            (root, 24., contained(21.), 6., 17.)
+        };
+        let mut capped = block(None);
+        capped.max_size[1] = LengthValue::Px(limit);
+        capped.padding[0] = LengthValue::Px(1.);
+        capped.padding[2] = LengthValue::Px(4.);
+        let capped = tree.insert(Some(parent), capped);
+        tree.insert(Some(capped), first);
+        tree.insert(Some(capped), contained(whole));
+        let mut float = block(Some(3.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(10.);
+        let float = tree.insert(Some(parent), float);
+        let next = tree.insert(Some(parent), block(Some(leaf)));
+        let last = tree.insert(Some(parent), contained(3.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        let (row, x, y) = if nested { (21, w, 9) } else { (25, 2 * w, 4) };
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 3 * w, row * 64)]);
+        assert_eq!(geometry(&job, id, float), [(0, x, y * 64, 10 * 64, 3 * 64)]);
+        if nested {
+            assert_eq!(
+                geometry(&job, id, next),
+                [(0, w, 9 * 64, w, 12 * 64), (1, 2 * w, 0, w, 3 * 64)]
+            );
+        } else {
+            assert_eq!(geometry(&job, id, next), [(0, 2 * w, 4 * 64, w, 17 * 64)]);
+        }
+        let end = if nested { 3 } else { 21 };
+        assert_eq!(geometry(&job, id, last), [(0, 2 * w, end * 64, w, 3 * 64)]);
+    }
+}
+
+#[test]
 fn a_nested_limit_cannot_separate_a_float_and_an_adjoining_sibling() {
     for limit in [14., 12., 10.] {
         let mut tree = SimpleTree::default();
