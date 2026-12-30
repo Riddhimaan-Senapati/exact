@@ -112,7 +112,17 @@ mod cache {
 
     /// Eligibility is fixed for the session, even when a guard changes its reads.
     #[derive(Default)]
-    pub struct Shareable(RefCell<Option<Box<Eligibility>>>);
+    pub struct Shareable {
+        eligibility: RefCell<Option<Box<Eligibility>>>,
+        pub(crate) measurement: RefCell<Option<Box<(exact_plan::Items, bounds::Size)>>>,
+    }
+
+    impl Shareable {
+        /// A scroll can span several turns. Drop the measured value when inputs settle.
+        pub fn clear_measurement(&mut self) {
+            *self.measurement.get_mut() = None;
+        }
+    }
 
     struct Eligibility {
         found: Vec<Option<bool>>,
@@ -121,7 +131,7 @@ mod cache {
 
     impl Shareable {
         fn get(&self, plan: &Plan, derive: u32) -> bool {
-            let mut cache = self.0.borrow_mut();
+            let mut cache = self.eligibility.borrow_mut();
             let Eligibility { found, checked } = cache
                 .get_or_insert_with(|| {
                     Box::new(Eligibility {

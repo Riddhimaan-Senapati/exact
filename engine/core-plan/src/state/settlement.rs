@@ -71,7 +71,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let mut writes = Some(writes);
         let mut before_settlement = Some(before_settlement);
-        self.settle_turn(
+        let result = self.settle_turn(
             context,
             &mut |plan, state| {
                 let writes = writes.take().ok_or(ActionError::MissingRouter)?;
@@ -86,7 +86,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             overlays.into_iter().collect(),
             #[cfg(feature = "app-modules")]
             samples,
-        )
+        );
+        #[cfg(exact_shared_derives)]
+        if let Some(state) = self.state.as_mut() {
+            state.shareable.clear_measurement();
+        }
+        result
     }
 
     /// Generic parameters here would compile the whole settlement once for each caller.

@@ -232,6 +232,11 @@ impl Args<'_> {
     }
     fn keep_list(&mut self, items: Vec<Value>) -> Result<Value, Trap> {
         let v = Value::list(items);
+        #[cfg(exact_shared_derives)]
+        if let Some(shared) = self.scope.shareable() {
+            self.fuel.sizes.check_list(&v, self.pc, shared)?;
+            return Ok(v);
+        }
         self.fuel.sizes.check(&v, self.pc)?;
         Ok(v)
     }

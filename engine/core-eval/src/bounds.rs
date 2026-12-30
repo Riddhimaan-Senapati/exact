@@ -38,7 +38,7 @@ impl Size {
     }
 }
 
-/// Keep the largest shared container measured during one evaluation.
+/// Keep the most recent of the largest measured shared containers.
 /// Holding the allocation prevents a later value from reusing its address.
 #[derive(Default)]
 pub(super) struct Sizes {
@@ -47,8 +47,8 @@ pub(super) struct Sizes {
 }
 
 impl Sizes {
-    // Every cached measurement came from this evaluation. A NaN anywhere
-    // makes us fall back, even if the result discards that number.
+    // Only clean measurements cross evaluations. A NaN in this evaluation
+    // still makes us fall back, even if the result discards that number.
     pub(super) fn clean(&self) -> Option<&Items> {
         self.largest
             .as_ref()
@@ -69,6 +69,33 @@ impl Sizes {
 
     pub(super) fn check(&mut self, value: &Value, pc: usize) -> Result<(), Trap> {
         self.size(value, pc).map(|_| ())
+    }
+    // Reuse only a clean, immutable descendant. Every occurrence still pays
+    // its full size, and a refusal repeats the walk without the shortcut.
+    #[cfg(exact_shared_derives)]
+    pub(super) fn check_list(
+        &mut self,
+        value: &Value,
+        pc: usize,
+        shared: &super::Shareable,
+    ) -> Result<(), Trap> {
+        let mut memo = shared.measurement.borrow_mut();
+        if self.largest.is_none() {
+            self.largest = memo.as_deref().cloned();
+        }
+        self.check(value, pc)?;
+        if !self.saw_nan {
+            if let Some((items, size)) = &self.largest {
+                if size.nodes >= 1024
+                    && memo
+                        .as_deref()
+                        .is_none_or(|(old, _)| !Items::ptr_eq(items, old))
+                {
+                    *memo = Some(alloc::boxed::Box::new((items.clone(), *size)));
+                }
+            }
+        }
+        Ok(())
     }
     pub(super) fn charge(
         &mut self,
@@ -151,7 +178,7 @@ impl Sizes {
                     if self
                         .largest
                         .as_ref()
-                        .is_none_or(|(_, old)| old.nodes < out.nodes)
+                        .is_none_or(|(_, old)| old.nodes <= out.nodes)
                     {
                         self.largest = Some((xs.clone(), out));
                     }
@@ -164,4 +191,35 @@ impl Sizes {
         }
         Ok(out)
     }
+}
+
+#[cfg(all(test, exact_shared_derives))]
+#[test]
+fn a_shared_measurement_counts_each_use_and_never_hides_a_nan() {
+    let mut shared = super::Shareable::default();
+    let row = Value::record(vec![Value::Unit; 1024]);
+    let slice = Value::list(vec![row.clone()]);
+    let check = |value: &Value, shared: &super::Shareable| {
+        let mut sizes = Sizes::default();
+        sizes.check_list(value, 17, shared)?;
+        Ok::<_, Trap>(sizes.clean().cloned())
+    };
+    let Value::Record(items) = &row else {
+        unreachable!()
+    };
+    check(&slice, &shared).unwrap();
+    assert_eq!(Items::strong_count(items), 3);
+    let dirty = Value::record(vec![Value::Number(f64::NAN); 1024]);
+    let other = Value::list(vec![dirty.clone()]);
+    for _ in 0..2 {
+        assert!(check(&other, &shared).unwrap().is_none());
+    }
+    let repeated = Value::list(vec![row.clone(); 16_385]);
+    assert_eq!(
+        check(&repeated, &shared),
+        Err(Trap::ValueTooLarge { pc: 17 })
+    );
+    drop(repeated);
+    shared.clear_measurement();
+    assert_eq!(Items::strong_count(items), 2);
 }
