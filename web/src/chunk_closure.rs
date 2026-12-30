@@ -347,10 +347,12 @@ fn close_arm<'a>(
         let name = pos.source_text(source);
         let count = locals.len();
         let alias = locals.entry(symbol).or_insert(count);
-        if !span.contains_inclusive(scope.symbol_span(symbol)) {
+        // Check each capture once, even if every queued write reads it.
+        if *alias == count && !span.contains_inclusive(scope.symbol_span(symbol)) {
             // The old closure reads through the caller's binding. Only
             // a stable binding can instead be passed by value.
-            if scope.symbol_span(symbol).start >= span.start
+            if args.len() >= 32
+                || scope.symbol_span(symbol).start >= span.start
                 || scope.get_resolved_references(symbol).any(|r| r.is_write())
                 || scope
                     .symbol_redeclarations(symbol)
