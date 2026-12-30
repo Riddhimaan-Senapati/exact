@@ -630,9 +630,9 @@ impl Pieces<'_, '_> {
                 piece_top..end.max(piece_top),
                 cut,
             )?;
-            // A soft cut can move the first overflowing child even
-            // when the entire containing block fits in this column.
-            let first_cut = open.is_none() && continues && !self.stop_forced;
+            // A sibling can move to the next column even when the
+            // entire containing block fits in this one.
+            let first_cut = open.is_none() && continues && !leaves_tail;
             if resumed || fixed && (nested_break || first_cut) {
                 drawn.min(bottom)
             } else {

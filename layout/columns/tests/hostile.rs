@@ -581,6 +581,25 @@ fn a_nested_forced_break_beyond_the_parent_is_not_deferred_padding() {
 }
 
 #[test]
+fn a_forced_sibling_break_stops_at_the_containing_blocks_end() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+    let parent = tree.insert(Some(root), relative_block(Some(15.), 0.));
+    let mut first = contained(10.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    let last = tree.insert(Some(parent), block(Some(4.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 15 * 64), (1, w, 0, w, 0)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 4 * 64)]);
+}
+
+#[test]
 fn a_later_sibling_cannot_hide_the_break_before_a_whole_child() {
     for forced in [false, true] {
         let mut tree = SimpleTree::default();
