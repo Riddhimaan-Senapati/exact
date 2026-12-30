@@ -255,7 +255,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,
             #[cfg(any(exact_core_product, exact_core_no_std))]
-            bars: if cfg!(all(exact_host_appkit, exact_sidebar_content)) {
+            bars: if cfg!(all(exact_host_appkit, exact_custom_sidebar)) {
                 Bars::NativeWithSidebar
             } else {
                 Bars::Native

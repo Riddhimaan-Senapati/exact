@@ -292,7 +292,10 @@ let macKeyFlags = SceneFlag.fieldKey
                 writeln!(swift, "private let readsDisplay: UInt32 = {display}").unwrap();
             }
             if selected.native_chain
-                && (selected.route_sheets || selected.dialog_sheets || selected.custom_sidebar)
+                && (selected.route_sheets
+                    || selected.dialog_sheets
+                    || selected.archive_plan.mac_sidebar_content
+                    || selected.custom_sidebar)
                 && selected.captured.is_some()
             {
                 header.push_str("typedef struct { ExactWindowRect pane, presenter, session, display; ExactSafeAreaInsets pane_safe, presenter_safe, session_safe, content, screen; uint32_t has_screen; ExactWindowRect auxiliary[2]; bool reads_auxiliary; } ExactSheetGeometry;\n");
@@ -345,12 +348,14 @@ let macKeyFlags = SceneFlag.fieldKey
 
   mutating func resize(_ view: SessionView, _ session: UnsafeMutableRawPointer) -> Int32 {
     let size = view.bounds.size
-    guard size.width > 0, size.height > 0, size != lastSize else { return 0 }
-    guard exact_session_resize(session, Float(size.width), Float(size.height), Float(NSFont.systemFontSize)) else { return -1 }
+    guard size.width > 0, size.height > 0, size != lastSize || previewFontChanged(view) else { return 0 }
+    guard exact_session_resize(session, Float(size.width), Float(size.height), previewFont(view) ?? Float(NSFont.systemFontSize)) else { return -1 }
     lastSize = size
     return 1
   }
 }
+@inline(__always) private func previewFont(_: some NSView) -> Float? { nil }
+@inline(__always) private func previewFontChanged(_: some NSView) -> Bool { false }
 "#,
         );
     }
@@ -549,7 +554,8 @@ func macTabContainer(_ role: SceneRole) -> Bool {{
         optional(panes, "  host.syncRouteHeader()\n"),
         "}\n"
     ]);
-    swift_sources!(swift; selected.custom_sidebar => [include_str!("../swift/CustomSidebar.swift")] else r#"@MainActor @inline(__always) func macSyncCustomSidebar(_ sidebar: AnyObject, _ snapshot: Snapshot) -> Bool { false }
+    swift_sources!(swift; selected.custom_sidebar => [include_str!("../swift/CustomSidebar.swift")] else r#"@MainActor @inline(__always) func customSidebarContainer(_ tabs: NSView) -> NSView { tabs }
+@MainActor @inline(__always) func macSyncCustomSidebar(_ sidebar: AnyObject, _ snapshot: Snapshot) -> Bool { false }
 @MainActor @inline(__always) func macCustomSidebarPane(_ host: SessionView) -> NSView? { nil }
 "#);
     let menus = selected.sidebar_menus && selected.context_menus && selected.native_hints;

@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 
 /// Marks an authored `aside toolbarPlacement="sidebar"` subtree hosted inside the native window
 /// sidebar split pane (`bar == 0`, distinct from iPadOS's 1024/2048/4096 tab-sidebar slots).
-#[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+#[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_custom_sidebar)))]
 pub(crate) const CUSTOM_SIDEBAR_FLAG: u32 = 8192;
 
 impl<const SELECT: u32> Sites<SELECT> {
@@ -46,11 +46,11 @@ impl<const SELECT: u32> Sites<SELECT> {
                 !self.drawn_bars(),
             );
         }
-        #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+        #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_custom_sidebar)))]
         self.publish_custom_sidebar(core, numbers, projection);
     }
 
-    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_custom_sidebar)))]
     fn publish_custom_sidebar(
         &self,
         core: &exact_core::CoreSession,

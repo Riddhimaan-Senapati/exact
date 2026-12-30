@@ -538,7 +538,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         last: &Projection,
         built: &Built,
     ) -> bool {
-        #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_sidebar_content)))]
+        #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_custom_sidebar)))]
         if self.custom_sidebar() && !self.drawn_bars() {
             use crate::viewport::owner::is_custom_sidebar_aside;
             let reader = core.reader();

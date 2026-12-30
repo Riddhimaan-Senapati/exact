@@ -23,9 +23,7 @@ class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
   }
 
   let list = MacTabList()
-  let listScroll: NSScrollView
-  let edgeContainer: NSView
-  var customStorage: AnyObject?
+  var edgeContainer: NSView { side.viewController.view }
   private let side: NSSplitViewItem
   unowned let host: SessionView
   private(set) var tabs: [Tab] = []
@@ -54,14 +52,9 @@ class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
-    scroll.autoresizingMask = [.width, .height]
-    scroll.documentView = list
-    let edgeRoot = NSView(frame: scroll.frame)
-    edgeRoot.addSubview(scroll)
-    listScroll = scroll
-    edgeContainer = edgeRoot
     let (edge, content) = (NSViewController(), NSViewController())
-    (edge.view, content.view) = (edgeRoot, body)
+    edge.view = customSidebarContainer(sidebarContainer(scroll, list))
+    content.view = body
     side = NSSplitViewItem(sidebarWithViewController: edge)
     super.init(nibName: nil, bundle: nil)
     let column = NSTableColumn(identifier: .init("tab"))
@@ -80,6 +73,7 @@ class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
     collapse = side.observe(\.isCollapsed) { [weak page] _, _ in
       MainActor.assumeIsolated {
         guard let page else { return }
+        updateSidebarVisibility(page)
         page.keyViewLoopDirty = true
         sampleTabPresentation(page)
       }
@@ -115,6 +109,7 @@ class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
     let nowActive = hasSidebar
     list.setAccessibilityLabel(label)
     updateRows(snapshot, active, old)
+    mountSidebarContent(side, host, snapshot, active)
     updateAccessibility()
     if !list.isAccessibilityElement(), list.window?.firstResponder === list {
       list.window?.makeFirstResponder(nil)
@@ -124,8 +119,8 @@ class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
       body.track(nowTabs ? splitView : nil)
     }
     if wasActive != nowActive || wasTabs != nowTabs {
+      if wasTabs && !nowTabs { closed = side.isCollapsed }
       if !nowActive {
-        if wasTabs { closed = side.isCollapsed }
         // AppKit saves what the person chose, and not that this page has no tabs.
         splitView.autosaveName = nil
         side.canCollapse = true
@@ -133,11 +128,12 @@ class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
       } else {
         if !nowTabs { body.reachTop() }
         side.canCollapse = true
+        if !nowTabs { splitView.autosaveName = nil }
         side.isCollapsed = false
-        splitView.autosaveName = saved
+        if nowTabs { splitView.autosaveName = saved }
         // The saved state can be older than what this window last showed.
         if nowTabs, let closed { side.isCollapsed = closed }
-        // Custom sidebars match Inspector.swift: visibility is owned by the app, not AppKit collapse.
+        // The app controls the visibility of a custom aside.
         side.canCollapse = nowTabs
         if customActive { macCustomSidebarPane(host)?.needsLayout = true }
       }
@@ -365,10 +361,25 @@ final class MacTabList: NSOutlineView {
   window.setFrame(frame, display: false)
 }
 
+@MainActor @inline(__always) private func sidebarContainer<T: NSView>(
+  _ scroll: NSScrollView, _ list: T
+) -> NSView {
+  scroll.documentView = list
+  return scroll
+}
+@inline(__always) private func updateSidebarVisibility<T>(_: T) {}
+@inline(__always) private func mountSidebarContent<T>(
+  _: NSSplitViewItem, _: T, _: Snapshot, _: UInt32?
+) {}
+@inline(__always) private func resizeSidebarContent<T>(_: T, _: Snapshot) {}
+
 @inline(__always) private func sampleTabPresentation<T: NSView>(_: T) {}
 
 @MainActor func updateMacSidebar(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {
-  defer { sampleTabPresentation(host) }
+  defer {
+    resizeSidebarContent(host, snapshot)
+    sampleTabPresentation(host)
+  }
   let (bar, label) = (SceneTable.tabbar.rawValue, SceneTable.label.rawValue)
   let isTab = { (id: UInt32) in
     (snapshot.row(id, .tabbaritem) as ExactSceneTabBarItem?) != nil

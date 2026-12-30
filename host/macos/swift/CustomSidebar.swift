@@ -2,6 +2,17 @@ import AppKit
 
 private let customSidebarFlag: UInt32 = 8192
 
+private final class CustomSidebarEdge: NSView {
+  var custom: MacCustomSidebarHost?
+}
+
+@MainActor func customSidebarContainer(_ tabs: NSView) -> NSView {
+  let edge = CustomSidebarEdge(frame: tabs.frame)
+  tabs.autoresizingMask = [.width, .height]
+  edge.addSubview(tabs)
+  return edge
+}
+
 @MainActor
 private final class MacCustomSidebarHost {
   let owner: ExactContentOwnerId
@@ -31,9 +42,11 @@ private final class MacCustomSidebarHost {
 }
 
 @MainActor private func retireCustomSidebar(_ sidebar: MacTabSidebar, _ snapshot: Snapshot?) {
-  guard let held = sidebar.customStorage as? MacCustomSidebarHost else { return }
-  sidebar.customStorage = nil
-  sidebar.listScroll.isHidden = false
+  guard let edge = sidebar.edgeContainer as? CustomSidebarEdge, let held = edge.custom else {
+    return
+  }
+  edge.custom = nil
+  edge.subviews.first?.isHidden = false
   held.safeObservation?.invalidate()
   if let area = held.trackingArea { held.pane.removeTrackingArea(area) }
   held.pane.onLayout = nil
@@ -58,6 +71,7 @@ private final class MacCustomSidebarHost {
 }
 
 @MainActor func macSyncCustomSidebar(_ sidebar: MacTabSidebar, _ snapshot: Snapshot) -> Bool {
+  guard let edge = sidebar.edgeContainer as? CustomSidebarEdge else { return false }
   var found: ExactContentOwnerId?
   if !sidebar.hasTabs {
     for id in snapshot.all {
@@ -72,22 +86,22 @@ private final class MacCustomSidebarHost {
     retireCustomSidebar(sidebar, snapshot)
     return false
   }
-  if let held = sidebar.customStorage as? MacCustomSidebarHost,
+  if let held = edge.custom,
     held.owner.node == owner.node, held.owner.generation == owner.generation
   {
-    sidebar.listScroll.isHidden = true
+    edge.subviews.first?.isHidden = true
     placeCustomSubtree(sidebar.host, owner.node, in: snapshot, into: held.pane)
     return true
   }
   retireCustomSidebar(sidebar, snapshot)
   let host = sidebar.host
-  let pane = AppRoutePane(frame: sidebar.edgeContainer.bounds)
+  let pane = AppRoutePane(frame: edge.bounds)
   pane.autoresizingMask = [.width, .height]
   pane.respectsSafeArea = true
   pane.splitOwner = owner
   pane.split = sidebar.splitView
-  sidebar.listScroll.isHidden = true
-  sidebar.edgeContainer.addSubview(pane)
+  edge.subviews.first?.isHidden = true
+  edge.addSubview(pane)
   host.routeOwners.mount(pane, for: owner)
   let held = MacCustomSidebarHost(owner: owner, pane: pane)
   held.trackingArea = host.trackPointer(in: pane, activity: .activeInKeyWindow)
@@ -106,7 +120,7 @@ private final class MacCustomSidebarHost {
       }
     }
   }
-  sidebar.customStorage = held
+  edge.custom = held
   host.keyViewLoopDirty = true
   placeCustomSubtree(host, owner.node, in: snapshot, into: pane)
   pane.onLayout?()
@@ -116,7 +130,7 @@ private final class MacCustomSidebarHost {
 @MainActor func macCustomSidebarPane(_ host: SessionView) -> NSView? {
   guard let sidebar = host.window?.contentViewController as? MacTabSidebar,
     !sidebar.splitViewItems[0].isCollapsed,
-    let held = sidebar.customStorage as? MacCustomSidebarHost
+    let held = (sidebar.edgeContainer as? CustomSidebarEdge)?.custom
   else { return nil }
   return held.pane
 }

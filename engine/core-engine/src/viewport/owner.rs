@@ -22,7 +22,7 @@ const NO_BANDS: NativeReport<'static> = NativeReport::chain(&[]);
     all(
         exact_native,
         exact_host_appkit,
-        any(not(exact_core_product), exact_sidebar_content)
+        any(not(exact_core_product), exact_custom_sidebar)
     )
 ))]
 pub(crate) fn is_custom_sidebar_aside(row: &exact_core::scene_delta::TextNode) -> bool {
@@ -45,7 +45,7 @@ pub(crate) fn is_custom_sidebar_aside(row: &exact_core::scene_delta::TextNode) -
     all(
         exact_native,
         exact_host_appkit,
-        any(not(exact_core_product), exact_sidebar_content)
+        any(not(exact_core_product), exact_custom_sidebar)
     )
 ))]
 pub(crate) fn select_custom_sidebar_aside(
@@ -646,7 +646,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(all(
             exact_native,
             exact_host_appkit,
-            any(not(exact_core_product), exact_sidebar_content)
+            any(not(exact_core_product), exact_custom_sidebar)
         ))]
         let custom_sidebar = snapshot
             .row::<exact_scene::TabBarItem>(owner.node)
@@ -654,7 +654,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(not(all(
             exact_native,
             exact_host_appkit,
-            any(not(exact_core_product), exact_sidebar_content)
+            any(not(exact_core_product), exact_custom_sidebar)
         )))]
         let custom_sidebar = false;
         #[cfg(not(exact_core_no_std))]
