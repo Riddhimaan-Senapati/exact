@@ -55,23 +55,33 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, None)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(scoped, journal, root_only, Some(plan))
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+// Pay for recent reads only where two row calculations share an input.
+fn shared_row_input(plan: &Plan) -> bool {
+    let mut seen = BTreeSet::new();
+    plan.facts.derive_functions.borrow().values().any(|entry| {
+        matches!(entry, DeriveEntry::Structured(row) if row.joined_frames
+            && row.callees.iter().any(|&id| !seen.insert(id)))
+    })
+}
+
+fn cache_runtime(scoped: bool, journal: bool, root_only: bool, plan: Option<&Plan>) -> String {
+    let recent = scoped && journal && !root_only && plan.is_none_or(shared_row_input);
     select(
         include_str!("derive.js"),
         &[
-            ("groups", groups),
+            ("groups", plan.is_some_and(group_lists)),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             // A turn keeps a bounded set of recent row lookups. The map's
             // revision covers both ordinary writes and a nested turn's undo.
-            ("recent", scoped && journal && !root_only),
+            ("recent", recent),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
         ],

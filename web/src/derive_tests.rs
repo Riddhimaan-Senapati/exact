@@ -1269,6 +1269,25 @@ fn development_counts_a_refused_derive_before_its_check() {
 
 #[test]
 fn scoped_reads_reuse_a_lookup_only_until_the_derive_changes() {
+    let compiled = contract::compile(
+        r#"component App:
+  state amount = 0
+  view:
+    column:
+      for item in [1, 2] key=item:
+        let raw = item * 3 + amount
+        let saving = raw > 500 ? 12 : 5
+        let shipping = raw > 200 ? 0 : 10
+        text `${saving} ${shipping}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    define(&plan, 1).unwrap();
+    assert!(!shared_row_input(&plan));
+    define(&plan, 2).unwrap();
     let journal = crate::tests::form(
         include_str!("binding-journal.js"),
         &["journal", "commit-blur"],
@@ -1314,6 +1333,6 @@ assert.equal(builds,7);
     crate::tests::run_js(&format!(
         "{}{journal}{scopes}{}{script}",
         crate::bindings::EQUALITY,
-        runtime(true, true, false)
+        for_page(&plan, true, true, false)
     ));
 }
