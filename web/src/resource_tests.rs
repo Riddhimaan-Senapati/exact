@@ -107,6 +107,27 @@ component Counter:
     let wide = publish_with_fields(511, source);
     assert!(wide.contains("routeLocal(511,k,()=>s511)"));
     assert!(wide.contains("init?init():read()[slot]"));
+    let (_, local) = wide.split_once("function routeLocal(").unwrap();
+    let (local, _) = local.split_once("function routeWrite(").unwrap();
+    crate::tests::run_js(&format!(
+        r#"
+const assert = require('node:assert/strict');
+const routeDepth = [], routeLocals = new Map(), routeSeen = new Set();
+routeDepth[511] = 1;
+function routeLocal({local}
+const row = [0, '"part,1":0'];
+const key = JSON.stringify([row]);
+const parse = JSON.parse;
+JSON.parse = () => assert.fail('parsed the owner key');
+const first = routeLocal(511, key, () => 7);
+assert.equal(routeLocal(511, key), first);
+JSON.parse = parse;
+assert.equal(first.value, 7);
+assert.equal(routeLocal(511, JSON.stringify([row, [1, 'true:0']])), first);
+assert.equal(routeLocal(511, JSON.stringify([row, ['s', 0]]), () => 8), first);
+assert.notEqual(routeLocal(511, '[[0,"true:1"]]', () => 7), first);
+"#
+    ));
     let narrow = publish_with_fields(510, source);
     assert!(narrow.contains("function routeLocal(slot,key){"));
 }

@@ -142,6 +142,15 @@ pub(crate) fn instances(
         // delayed locals, the fallback is always null (sources::initial).
         let shared = own || plan.facts.adoption.get().is_some_and(|a| a.locals);
         let (signature, value) = if shared || local_slots.any(|(id, _)| !plan.delayed_slot(id)) {
+            // Row initializers run at their own depth. A later read can
+            // use the same key while that owner lives. On a miss, children,
+            // shared components and fills still need the owner's prefix.
+            if plan.direct_local_defaults() && (!own || slots.ordinary) && !framed_slots {
+                runtime.patch(
+                    "const identity=JSON.stringify([slot,",
+                    r#"const row='['+slot+','+(key||'[]')+']',identity=init&&!key.includes('["')||routeLocals.has(row)?row:JSON.stringify([slot,"#,
+                )?;
+            }
             (
                 "function routeLocal(slot,key,init){",
                 "{value:init?init():read()[slot]}",
