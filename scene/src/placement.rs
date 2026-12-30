@@ -1,4 +1,4 @@
-use crate::{PaintOrder, Side};
+use crate::{snapshot::IdMap, PaintOrder, Side};
 use std::collections::BTreeMap;
 
 type Frames = BTreeMap<String, [f64; 4]>;
@@ -37,15 +37,22 @@ impl PaintOrder {
 impl crate::Tables {
     /// Project layout and transformed frames in scene order. `page` is how far the window has
     /// scrolled the roots. Without `LAYERS`, every box stands in its parent.
-    pub fn action_frames<const LAYERS: bool, K: Copy + Ord>(
+    /// Keys are internal slot identifiers, including their generation.
+    pub fn action_frames<const LAYERS: bool, K: Copy + Eq + core::hash::Hash>(
         &self,
         page: [f64; 2],
         mut read: impl FnMut(&crate::Node) -> Option<Mounted<K>>,
     ) -> (Frames, Frames) {
-        let mut origins = BTreeMap::new();
+        // Reserve for parents. A wide row can have many unnamed leaves with no origin.
+        let parents = self.items.iter().filter(|item| !item.children.is_empty()).count();
+        let mut origins = IdMap::default();
+        origins.reserve(parents);
         // Where the layout alone has each box.
-        let mut flats = BTreeMap::new();
-        let mut placements = BTreeMap::new();
+        let mut flats = IdMap::default();
+        if LAYERS {
+            flats.reserve(parents);
+        }
+        let mut placements = IdMap::default();
         let mut layout = Frames::new();
         let mut transformed = Frames::new();
         for item in &self.items {
