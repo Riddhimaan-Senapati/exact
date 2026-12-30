@@ -512,21 +512,22 @@ fn prepare_value(
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
-    subtree_inputs(plan, codes, scope, false)
+    Ok(version_inputs(plan, codes, scope, Version::Full, false)?.values)
 }
 
-pub(crate) fn subtree_inputs(
+pub(crate) fn list_inputs(
     plan: &Plan,
     codes: Vec<Code>,
     scope: &Scope,
     navigation: bool,
 ) -> Result<Vec<String>, String> {
-    Ok(version_inputs(plan, codes, scope, Version::Full, navigation)?.values)
+    Ok(version_inputs(plan, codes, scope, Version::List, navigation)?.values)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Version<'a> {
     Full,
+    List,
     Text,
     Membership(&'a [String]),
     Resource,
@@ -534,7 +535,7 @@ enum Version<'a> {
 
 impl Version<'_> {
     fn is_view(self) -> bool {
-        matches!(self, Self::Full | Self::Text)
+        matches!(self, Self::Full | Self::List | Self::Text)
     }
 }
 
@@ -617,6 +618,27 @@ fn row_choice(
     ))
 }
 
+// A long list can read the same local versions under many keys. Only group
+// consecutive slots. Previous guards keep their slices when a write clears the
+// cache. Restore and account changes replace the array, without its cache.
+fn local_versions(plan: &Plan, mut locals: BTreeSet<usize>, values: &mut BTreeSet<String>) {
+    let wide = locals.len() >= 64;
+    while let Some(first) = locals.pop_first() {
+        let mut end = first + 1;
+        while locals.remove(&end) {
+            end += 1;
+        }
+        if wide && end - first >= 8 {
+            plan.facts.version_slices.set(true);
+            values.insert(format!(
+                "($bv.c??={{}}).r{first}_{end}??=$bv.slice({first},{end})"
+            ));
+        } else {
+            values.extend((first..end).map(|i| format!("$bv[{i}]")));
+        }
+    }
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -634,6 +656,7 @@ fn version_inputs(
     let mut record_count = |value, presence| *counts.entry(value).or_insert(true) &= presence;
     let mut slots = BTreeMap::new();
     let mut choices = Vec::new();
+    let mut locals = BTreeSet::new();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -709,6 +732,10 @@ fn version_inputs(
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
+                        if kind == Version::List {
+                            locals.insert(index);
+                            continue;
+                        }
                         format!("$bv[{index}]")
                     } else if let Some(presence) = count.filter(|_| {
                         plan.slots[id as usize].owner.is_none()
@@ -745,6 +772,7 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    local_versions(plan, locals, &mut values);
     for (index, fields) in slots {
         let slot = format!("s{index}");
         if let Some(fields) = fields {
@@ -757,7 +785,7 @@ fn version_inputs(
                     .enclosing_kept
                     .as_deref()
                     .is_some_and(|parent| narrow.clone().all(|field| parent.contains(&field))),
-                Version::Full | Version::Resource => true,
+                Version::Full | Version::List | Version::Resource => true,
             };
             if project {
                 values.extend(narrow);
@@ -1086,7 +1114,7 @@ pub(crate) fn options(
     let node = plan.node(NodesId(id as u32));
     let (all, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
     let fast = crate::leaf_updates::indices(plan, &all);
-    let mut deps = subtree_inputs(plan, all, scope, navigation)?;
+    let mut deps = version_inputs(plan, all, scope, Version::Full, navigation)?.values;
     for slot in fast {
         deps.push(format!("s{slot}"));
     }

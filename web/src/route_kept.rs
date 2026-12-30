@@ -244,11 +244,8 @@ pub(super) fn session(plan: &Plan, source: &str, dev: bool) -> Result<String, St
     let source = select_template(&source, "owner-kept", own);
     let app_key = crate::route_window::app_id_hash(plan, plan.facts.app_id.as_deref());
     let source = source.replace("/*app.key*/", &app_key);
-    Ok(format!(
-        "const scopeKey=\"{}\";{}",
-        fingerprint,
-        select_template(&source, "kept-work", dev && own)
-    ))
+    let source = select_template(&source, "kept-work", dev && own);
+    Ok(format!("const scopeKey=\"{fingerprint}\";{source}"))
 }
 
 #[derive(Default)]
@@ -310,13 +307,16 @@ pub(super) fn instances(
         .map(|(position, slot)| (slot.index, position))
         .collect::<BTreeMap<_, _>>();
     let graph = plan.facts.binding_graph.get();
-    let source = select_template(include_str!("route-instances.js"), "graph", graph);
+    let slices = plan.facts.version_slices.get();
+    let source = select_template(include_str!("route-instances.js"), "slices", slices);
+    let source = select_template(&source, "graph", graph);
     let source = select_template(&source, "mixed-kept", slots.ordinary);
     let source = select_template(&source, "owner-kept", slots.keeps());
     if !slots.keeps() {
         return source;
     }
     let runtime = select_template(include_str!("route-kept.js"), "kept-work", dev);
+    let runtime = select_template(&runtime, "slices", slices);
     let runtime = select_template(&runtime, "startup", startup);
     let runtime = select_template(&runtime, "kept-initializer", delayed);
     let runtime = select_template(&runtime, "kept-bindings", graph);

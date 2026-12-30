@@ -1370,3 +1370,47 @@ fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
         );
     }
 }
+
+#[test]
+fn list_guards_share_exact_runs_until_a_local_or_kept_write() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Ready\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    let mut values = BTreeSet::new();
+    let slots = (0..32).chain(33..65).chain([67]).collect();
+    local_versions(&plan, slots, &mut values);
+    assert!(plan.facts.version_slices.get());
+    let fields = values.into_iter().collect::<Vec<_>>().join(",");
+    let locals = crate::tests::form(
+        include_str!("route-instances.js"),
+        &[
+            "graph",
+            "slices",
+            "route-locals",
+            "ordinary-local",
+            "owner-kept",
+            "mixed-kept",
+        ],
+    );
+    let kept = crate::tests::form(
+        include_str!("route-kept.js"),
+        &["kept-bindings", "slices", "startup"],
+    );
+    crate::tests::run_js(&format!(
+        r#"{locals}{kept}
+function scopeNew(){{return {{}}}}
+let $bv=Array(68).fill(0);
+const cacheEqual=Object.is, read=()=>Array(68).fill(0), key='[[0,1]]';
+const routeOwn={{63:0}}, routeDepth=Array(68).fill(1), get=()=>[{fields}];
+const old=get(), saved=$bv.slice();
+if(old.length!==3||!old.every((v,i)=>v===get()[i]))throw Error("unshared");
+routeWrite(32,key,1);
+if(get().flat().some(Boolean))throw Error("included gap");
+routeWrite(30,key,1);
+if(get().flat().reduce((a,b)=>a+b)!==1)throw Error("local");
+routeWrite(63,key,1);
+if(get().flat().reduce((a,b)=>a+b)!==2||old.flat().some(Boolean))throw Error("kept");
+$bv=saved;
+if(get().flat().some(Boolean))throw Error("undo");
+"#
+    ));
+}
