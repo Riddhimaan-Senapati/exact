@@ -43,8 +43,9 @@ impl crate::Tables {
         mut read: impl FnMut(&crate::Node) -> Option<Mounted<K>>,
     ) -> (Frames, Frames) {
         let mut origins = BTreeMap::new();
-        // Where the layout alone has each box.
-        let mut flats = BTreeMap::new();
+        // A layer can ignore ancestor scrolling. Keep both origins under one key
+        // when layers are in use, and only the scrolled origin otherwise.
+        let mut layered = BTreeMap::new();
         let mut placements = BTreeMap::new();
         let mut layout = Frames::new();
         let mut transformed = Frames::new();
@@ -60,14 +61,14 @@ impl crate::Tables {
                 continue;
             }
             let start = [-page[0], -page[1]];
-            let [mut px, mut py] =
-                parent.map_or(start, |p| origins.get(&p).copied().unwrap_or(start));
+            let ([mut px, mut py], flat) = if LAYERS {
+                parent.and_then(|p| layered.get(&p).copied()).unwrap_or((start, [0.; 2]))
+            } else {
+                (parent.and_then(|p| origins.get(&p).copied()).unwrap_or(start), [0.; 2])
+            };
             let [dx, dy, width, height] = [node.x, node.y, node.width, node.height].map(f64::from);
             let mut ancestor = parent.and_then(|p| placements.get(&p).copied());
             if LAYERS {
-                let flat: [f64; 2] =
-                    parent.and_then(|p| flats.get(&p).copied()).unwrap_or_default();
-                flats.insert(key, [flat[0] + dx, flat[1] + dy]);
                 let order = PaintOrder::of(&self.sides).get(&u64::from(node.node));
                 if stand == Stand::Parent && order.is_some_and(|(row, _)| row.pinned()) {
                     stand = Stand::Layout;
@@ -103,7 +104,12 @@ impl crate::Tables {
                 layout.insert(id, rect);
             }
             // Only descendants travel with the document, in the port's own axes.
-            origins.insert(key, [x - across, y - down]);
+            let scrolled = [x - across, y - down];
+            if LAYERS {
+                layered.insert(key, (scrolled, [flat[0] + dx, flat[1] + dy]));
+            } else {
+                origins.insert(key, scrolled);
+            }
             if let Some(mut map) = placement {
                 map.shift(-across, -down);
                 placements.insert(key, map);
