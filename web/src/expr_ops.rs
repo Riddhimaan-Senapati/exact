@@ -947,7 +947,7 @@ pub(super) fn lower_ops(
                             return Ok(known(Value::Bool(!value)));
                         }
                     }
-                    let mut value = if op == Opcode::Concat {
+                    if op == Opcode::Concat {
                         let folded = if scope.string_choices {
                             for arg in &mut args {
                                 finite_eval::unfold(plan, arg, scope, traps)?;
@@ -956,30 +956,13 @@ pub(super) fn lower_ops(
                         } else {
                             fold_concat(&args)
                         };
-                        folded.unwrap_or_else(|| {
-                            let mut value = entry(primitive(op, &args, true), true);
-                            if prove_id_text && !scope.string_choices {
-                                let right = args[1].id_text();
-                                value.id_text =
-                                    Some(Box::new(IdText::concat(args[0].id_text(), right)));
-                            }
-                            value
-                        })
-                    } else if scope.string_choices && op == Opcode::Not {
-                        match &args[0].negates {
-                            Some(positive) => Entry {
-                                condition_key: positive.key.clone(),
-                                ..entry(positive.js.clone(), true)
-                            },
-                            None => Entry {
-                                negates: Some(Box::new(args[0].condition())),
-                                ..entry(primitive(i.op, &args, true), true)
-                            },
+                        let dynamic = folded.is_none();
+                        let mut value = folded.unwrap_or_else(|| entry(String::new(), true));
+                        if dynamic && prove_id_text && !scope.string_choices {
+                            let right = args[1].id_text();
+                            value.id_text =
+                                Some(Box::new(IdText::concat(args[0].id_text(), right)));
                         }
-                    } else {
-                        entry(primitive(op, &args, true), true)
-                    };
-                    if op == Opcode::Concat {
                         value.text_bound = args[0]
                             .text_bound
                             .zip(args[1].text_bound)
@@ -1009,8 +992,26 @@ pub(super) fn lower_ops(
                             {
                                 checked(&mut value, &mut statements);
                             }
+                        } else if dynamic {
+                            value.js = primitive(op, &args, true);
                         }
-                    } else if matches!(
+                        return Ok(Some(value));
+                    }
+                    let mut value = if scope.string_choices && op == Opcode::Not {
+                        match &args[0].negates {
+                            Some(positive) => Entry {
+                                condition_key: positive.key.clone(),
+                                ..entry(positive.js.clone(), true)
+                            },
+                            None => Entry {
+                                negates: Some(Box::new(args[0].condition())),
+                                ..entry(primitive(i.op, &args, true), true)
+                            },
+                        }
+                    } else {
+                        entry(primitive(op, &args, true), true)
+                    };
+                    if matches!(
                         op,
                         Opcode::Lt | Opcode::Le | Opcode::Gt | Opcode::Ge | Opcode::Not
                     ) {

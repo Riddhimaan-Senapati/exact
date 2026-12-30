@@ -529,8 +529,10 @@ pub(crate) fn concat_fits(left: &str, right: &str) -> String {
 }
 
 pub(crate) fn checked_concat(left: &str, right: &str) -> String {
-    format!(
-        "$concat({left},{right},{})",
-        exact_plan::strings::MAX_STRING
-    )
+    use std::fmt::Write;
+    const LIMIT: usize = exact_plan::strings::MAX_STRING;
+    let extra = "$concat(,,)".len() + LIMIT.ilog10() as usize + 1;
+    let mut js = String::with_capacity(left.len() + right.len() + extra);
+    write!(js, "$concat({left},{right},{LIMIT})").unwrap();
+    js
 }
