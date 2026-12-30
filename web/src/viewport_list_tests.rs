@@ -45,7 +45,12 @@ component App:
             check_anchor(&generated, anchor, ordered);
         }
         let cursor = "let cursor=viewportCursor(parent,parent.firstChild)";
-        check_anchor(&generated, cursor, |s| preserve(&plan, s, &hooks));
+        for anchor in [cursor, "parent._rows=rows;"] {
+            check_anchor(&generated, anchor, |s| preserve(&plan, s, &hooks));
+        }
+        if !stable_focus {
+            check_empty_slots(&preserve(&plan, generated, &hooks).unwrap());
+        }
     }
     for source in [include_str!("mutation.js"), include_str!("region-turn.js")] {
         check_anchor(source, "/*control.adoption*/", |s| {
@@ -124,7 +129,7 @@ if(art.dataset.k!=='svg:n3:a'||field.dataset.k!=='n4:a')throw Error('lost row');
 #[test]
 fn viewport_retains_keys_without_staging_row_arrays() {
     let compiled = contained_plan();
-    let cursor = "let cursor=viewportCursor(parent,parent.firstChild);";
+    let cursor = "parent._rows=rows;let cursor=viewportCursor(parent,parent.firstChild);";
     let prune = preserve(
         &Plan::new(&compiled),
         cursor.to_owned(),
@@ -149,7 +154,7 @@ class Set extends globalThis.Set {
     let check = "if(removed.join()!=='gone'||old.size!==3)throw Error('wrong survivors');";
     check_edits(
         &prune,
-        |code| format!("{RUNTIME}{fixture}{code}{check}"),
+        |code| format!("{RUNTIME}{fixture}function prune(){{{code}}}prune();{check}"),
         &[
             (
                 "temporary key array",
@@ -460,4 +465,37 @@ component App:
     plan.facts.binding_graph.set(true);
     plan.facts.flat_view.set(true);
     assert!(!enabled(&plan));
+}
+
+fn check_empty_slots(generated: &str) {
+    let check = r#"
+const r={_slots:new Map()},empty={_slots:new Map()},full={_slots:new Map([['a',{}]])};
+const before=empty._slots,rows=[];
+patch(empty,rows);
+if(empty._slots!==before||empty._rows!==rows)throw Error('replaced empty slots');
+let visits=0;
+viewportOld=()=>{visits++;throw 'visit'};
+for(const [p,kids] of [[r,[]],[{},[]],[full,[]],[empty,[{key:'b'}]]]){
+  try{patch(p,kids)}catch(e){if(e!=='visit')throw e}
+}
+if(visits!==4)throw Error('skipped a patch');
+"#;
+    check_edits(
+        generated,
+        |js| format!("{js}{check}"),
+        &[
+            (
+                "replaced empty slots",
+                "&&parent!==r)return;",
+                "&&false)return;",
+            ),
+            ("skipped a patch", "&&parent!==r", ""),
+            (
+                "skipped a patch",
+                "parent._slots?.size===0",
+                "!parent._slots?.size",
+            ),
+            ("skipped a patch", "!rows.length&&", ""),
+        ],
+    );
 }

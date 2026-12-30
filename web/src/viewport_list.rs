@@ -527,7 +527,7 @@ pub(crate) fn preserve(
     };
     let retire = pick(!hooks.holds_leaving, hooks.retire.as_str());
     let open = choose(reuse, "if(!ordered&&old.size){", "if(old.size){");
-    let source = crate::active::events::replace_once(
+    let mut source = crate::active::events::replace_once(
         &source,
         anchor,
         &format!(
@@ -537,6 +537,12 @@ pub(crate) fn preserve(
     if reuse {
         ordered(source)
     } else {
+        // Keep an installed empty map. First adoption must check the markup,
+        // and the page root still has commit hooks to run.
+        source.after(
+            "parent._rows=rows;",
+            "if(!rows.length&&parent._slots?.size===0&&parent!==r)return;",
+        )?;
         Ok(source)
     }
 }
