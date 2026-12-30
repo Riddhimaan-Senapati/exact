@@ -609,15 +609,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let d = &plan.derives[id as usize];
         let joined = d.owner.is_some() && crate::routes::joined(plan);
         let thunk = crate::expr::capture_thunk(plan, d);
-        let release_scalar = joined
-            && !thunk
+        let release_scalar = !thunk
             && !plan.facts.development
             && !plan.facts.test_hooks
             && matches!(
                 plan.type_(d.ty).kind,
                 TypeKind::Bool | TypeKind::String | TypeKind::Number
             );
-        let field = release_scalar && checked_field(plan, d.body);
+        let field = joined && release_scalar && checked_field(plan, d.body);
         let mut declared = Scope::at_arm(plan, d.owner);
         declared.turns = true;
         declared.shares_fns = true;
@@ -646,20 +645,23 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined && frames, "const v=items[0];");
-        // A row projection and its negation each depend on just one value.
+        // A scalar resource read already costs no more than building its cache key.
         let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);
-        let direct = joined
-            && !thunk
+        let direct = !thunk
             && ops.next().is_some_and(|op| match op.op {
-                Opcode::LoadItem | Opcode::LoadIndex => true,
-                Opcode::LoadDerive => {
+                Opcode::LoadResource | Opcode::PendingResource | Opcode::FailedResource => {
+                    d.owner.is_none() && release_scalar
+                }
+                Opcode::LoadItem | Opcode::LoadIndex => joined,
+                Opcode::LoadDerive if joined => {
                     page_derive(plan, op.args[0] as usize).is_none()
                         && !lazy_input(plan, op.args[0] as u32)
                 }
                 _ => false,
             })
             && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
-        let scalar = release_scalar && (field || direct || row_scalar(plan, d.body, &mut 64));
+        let scalar =
+            release_scalar && (field || direct || joined && row_scalar(plan, d.body, &mut 64));
         if literal || scalar {
             if scalar {
                 finite_writes::finish_derive(plan, id, &mut body, true);
