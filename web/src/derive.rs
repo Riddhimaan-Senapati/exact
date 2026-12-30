@@ -188,7 +188,7 @@ impl InputBody {
     fn new(plan: &Plan, code: Code) -> Self {
         #[cfg(test)]
         crate::census::record_visit(&plan.facts.publication_work.input_body_decodes);
-        let ops: Vec<_> = instructions(plan.code(code)).map(Result::unwrap).collect();
+        let ops = crate::plan::decode(plan, code).expect("compiled input");
         // A call following a callback consumes the map or filter result.
         let direct = !ops
             .iter()

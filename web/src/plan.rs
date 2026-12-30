@@ -111,7 +111,17 @@ pub(crate) fn decode(
     plan: &RawPlan,
     code: Code,
 ) -> Result<Vec<Instruction>, exact_plan::bytecode::DecodeError> {
-    exact_plan::bytecode::instructions(plan.code(code)).collect()
+    let body = plan.code(code);
+    if body.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A load and its return usually take six bytes. Bound the initial
+    // reservation for longer expressions with variable-width operands.
+    let mut ops = Vec::with_capacity(body.len().div_ceil(3).clamp(2, 64));
+    for op in exact_plan::bytecode::instructions(body) {
+        ops.push(op?);
+    }
+    Ok(ops)
 }
 
 pub(crate) fn guard_ops(plan: &Plan, code: Code) -> Option<Vec<(Opcode, u64)>> {
