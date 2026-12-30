@@ -17,10 +17,13 @@ impl Pieces<'_, '_> {
     ) -> Result<Vec<PlacedChild>, LayoutRefusal> {
         let start = self.after.and_then(|at| at.boundary(self.ctx, frag));
         let stop = self.stop_at.and_then(|at| {
-            // A break in a following sibling leaves all of this block's
-            // children in the current column, including overflow.
             at.boundary(self.ctx, frag).or_else(|| {
-                (at.ordinal != u32::MAX).then_some(Boundary::Before(frag.children.len()))
+                // A break in a following sibling leaves this block's
+                // children here. Even a cut through the sibling's height
+                // can lie above a resumed static position in unbroken flow.
+                let resumed =
+                    start.is_some() && self.after.is_some_and(Break::leaves_static_position);
+                (resumed || at.ordinal != u32::MAX).then_some(Boundary::Before(frag.children.len()))
             })
         });
         let first = if self.first || self.lifted {
@@ -135,7 +138,12 @@ impl Pieces<'_, '_> {
         {
             return Ok(None);
         }
-        let bottom = bottom(&frag, top);
+        let open = self.open.iter().copied().find(|b| b.node == frag.node);
+        let bottom = if open.is_some_and(|b| b.end == BlockEnd::Placed) {
+            self.start
+        } else {
+            bottom(&frag, top)
+        };
         // The unbroken containing block has already resolved the child's
         // insets. A fragment of that block carries the part of the child in
         // its own band. An independently laid out subtree can move whole.
@@ -207,7 +215,6 @@ impl Pieces<'_, '_> {
         // its own block size.
         let continues = holds_break
             || ((stop.is_none() || absolute) && self.stop.is_some_and(|end| bottom > end));
-        let open = self.open.iter().copied().find(|b| b.node == frag.node);
         // A box no break enters is placed whole in the column it starts in,
         // even where a float beside it divides at the column end.
         let whole = monolithic(self.ctx.tree, frag.node);

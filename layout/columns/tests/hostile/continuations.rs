@@ -13,6 +13,47 @@ fn trailing_position(tree: &mut SimpleTree, parent: NodeKey, height: f32) -> Nod
 }
 
 #[test]
+fn dividing_a_lifted_sibling_does_not_reopen_a_finished_block() {
+    for (height, fill, margin) in [
+        (None, ColumnFill::Balance, -25.),
+        (Some(10.), ColumnFill::Auto, -15.),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, height, fill));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        relative.margin[2] = LengthValue::Px(margin);
+        let outer = tree.insert(Some(root), relative);
+        let inner = tree.insert(Some(outer), block(None));
+        let absolute = trailing_position(&mut tree, inner, 5.);
+        let sibling = tree.insert(Some(root), block(Some(20.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        for node in [outer, inner] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 0)]
+            );
+        }
+        let continuation = job
+            .arena()
+            .get(id)
+            .children
+            .iter()
+            .map(|c| job.arena().get(c.fragment))
+            .find(|piece| piece.node == outer && piece.index == 1)
+            .unwrap();
+        assert_eq!(continuation.overflow.height, LayoutUnit::ZERO);
+        assert_eq!(geometry(&job, id, absolute), [(0, w, 0, 20 * 64, 5 * 64)]);
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, w, 0, w, 10 * 64), (1, 2 * w, 0, w, 10 * 64)]
+        );
+    }
+}
+
+#[test]
 fn an_empty_sibling_consumes_the_adjacent_forced_break() {
     for nested in [false, true] {
         let mut tree = SimpleTree::default();
