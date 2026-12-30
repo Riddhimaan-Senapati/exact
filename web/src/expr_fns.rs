@@ -84,9 +84,15 @@ fn calls_stdlib(ops: &[Instruction], f: Stdlib) -> bool {
         .any(|i| i.op == Opcode::Call && i.args[0] == f as u64)
 }
 
-impl Body {
-    /// `ops` as a body of its own. `None` if it reads anything but its parameters.
-    fn new(ops: &[Instruction], note: &Expansion, inner: &[Call]) -> Option<Self> {
+impl Bodies {
+    /// Number the body once. A copy must still read only its own locals and parameters.
+    fn intern(
+        &mut self,
+        ops: &[Instruction],
+        note: &Expansion,
+        inner: &[Call],
+        body: &mut Vec<Instruction>,
+    ) -> Option<usize> {
         let arity = note.params.len() as u64;
         let param = |op, id| (note.params.iter()).position(|p| (p.0, u64::from(p.1)) == (op, id));
         let base = u64::from(note.locals);
@@ -96,25 +102,38 @@ impl Body {
             None if op == Opcode::LoadLocal && id >= base => Some((op, arity + id - base)),
             None => None,
         };
-        let mut body: Vec<_> = ops
-            .iter()
-            .map(|i| {
-                let mut i = *i;
-                if matches!(i.op, Opcode::LoadLocal | Opcode::LoadParam) {
-                    (i.op, i.args[0]) = read(i.op, i.args[0])?;
-                } else if target(i.op) {
-                    i.args[0] -= start as u64;
-                }
-                i.pc -= start;
-                closed(&i).then_some(i)
-            })
-            .collect::<Option<_>>()?;
+        body.clear();
+        for mut i in ops.iter().copied() {
+            if matches!(i.op, Opcode::LoadLocal | Opcode::LoadParam) {
+                (i.op, i.args[0]) = read(i.op, i.args[0])?;
+            } else if target(i.op) {
+                i.args[0] -= start as u64;
+            }
+            i.pc -= start;
+            if !closed(&i) {
+                return None;
+            }
+            body.push(i);
+        }
         body.push(Instruction {
             pc: note.end as usize - start,
             op: Opcode::Return,
             args: [0; 3],
             number: 0.,
         });
+        let types = || note.params.iter().map(|p| p.2);
+        if let Some(id) = self.all.iter().position(|known| {
+            known.ops.len() == body.len()
+                && known.result == note.result
+                && known.params.iter().copied().eq(types())
+                && known.ops.iter().zip(body.iter()).all(|(a, b)| same(a, b))
+        }) {
+            // Even an unused argument can refer to a local outside this body.
+            for &(op, id) in inner.iter().flat_map(|call| &call.args) {
+                read(op, id)?;
+            }
+            return Some(id);
+        }
         let calls = inner
             .iter()
             .map(|call| {
@@ -127,20 +146,17 @@ impl Body {
                 })
             })
             .collect::<Option<_>>()?;
-        Some(Self {
-            ops: body,
-            params: note.params.iter().map(|p| p.2).collect(),
+        self.all.push(Body {
+            ops: body.clone(),
+            params: types().collect(),
             result: note.result,
             calls: outer_first(calls),
-        })
+        });
+        Some(self.all.len() - 1)
     }
+}
 
-    fn equals(&self, other: &Self) -> bool {
-        (&self.params, self.result) == (&other.params, other.result)
-            && self.ops.len() == other.ops.len()
-            && self.ops.iter().zip(&other.ops).all(|(a, b)| same(a, b))
-    }
-
+impl Body {
     /// A declared number or bool can come from an unchecked record field. Conversely,
     /// a string may already be the bounded spelling of a checked number or bool.
     fn needs_caller_for_segment(&self, index: usize, arg: Option<&Entry>) -> bool {
@@ -161,9 +177,15 @@ fn outer_first(mut calls: Vec<Call>) -> Vec<Call> {
 impl Bodies {
     fn read(notes: &contract_lower::Expansions) -> Self {
         let mut bodies = Self::default();
+        // Reuse both buffers. Only distinct bodies keep a copy.
+        let mut body = Vec::new();
+        let mut ops = Vec::new();
         for (code, notes) in notes {
-            let ops: Result<Vec<_>, _> = exact_plan::bytecode::instructions(code).collect();
-            let Ok(ops) = ops else { continue };
+            ops.clear();
+            let mut decoded = exact_plan::bytecode::instructions(code);
+            if decoded.try_for_each(|op| op.map(|i| ops.push(i))).is_err() {
+                continue;
+            }
             // A body is noted when it ends, so those inside it are the last ones found.
             let mut calls: Vec<Call> = Vec::new();
             for note in notes {
@@ -179,7 +201,7 @@ impl Bodies {
                 if encodes_segment && note.result != TypeKind::String {
                     continue;
                 }
-                let Some(body) = Body::new(slice, note, &calls[inner..]) else {
+                let Some(id) = bodies.intern(slice, note, &calls[inner..], &mut body) else {
                     continue;
                 };
                 calls[inner..]
@@ -191,7 +213,7 @@ impl Bodies {
                     start,
                     end,
                     args: note.params.iter().map(|p| (p.0, u64::from(p.1))).collect(),
-                    body: bodies.intern(body),
+                    body: id,
                 });
             }
             bodies
@@ -199,14 +221,6 @@ impl Bodies {
                 .insert(code.as_slice().into(), outer_first(calls));
         }
         bodies
-    }
-
-    fn intern(&mut self, body: Body) -> usize {
-        let known = self.all.iter().position(|known| known.equals(&body));
-        known.unwrap_or_else(|| {
-            self.all.push(body);
-            self.all.len() - 1
-        })
     }
 }
 
