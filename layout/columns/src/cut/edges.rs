@@ -92,6 +92,11 @@ pub(super) fn end_margin(
     Ok(resolve_length(s.margin[2], Some(width), ctx.tree.calc_table())?.unwrap_or_default())
 }
 
+fn with_end_strut(own: U, block: &Fragment) -> U {
+    let strut = block.end_margin_strut;
+    own.max(strut.positive) + own.min(strut.negative)
+}
+
 pub(super) fn run_height(
     ctx: &StepContext<'_>,
     frag: &Fragment,
@@ -103,7 +108,14 @@ pub(super) fn run_height(
     for (i, c) in children.iter().enumerate() {
         let child = ctx.arena.borrow(c.fragment);
         let trailing = if margin && i + 1 == children.len() {
-            end_margin(ctx, frag, child.node)?.max(Z)
+            let own = end_margin(ctx, frag, child.node)?;
+            // A continuation with only a static position has already
+            // counted the collapsed margin in the preceding run.
+            if overflow.is_some() && child.index > 0 && child.size.height > Z {
+                with_end_strut(own, &child).max(Z)
+            } else {
+                own.max(Z)
+            }
         } else {
             Z
         };
@@ -148,17 +160,11 @@ impl Column {
             self.next.is_none() || direct.is_some(),
             Some(overflow),
         )?;
-        if self
-            .next
-            .as_ref()
-            .and_then(|n| n.after)
-            .is_some_and(Break::leaves_static_position)
-        {
+        if self.static_end {
             if let Some(last) = self.children.last() {
                 let block = ctx.arena.borrow(last.fragment);
                 let own = end_margin(ctx, content, block.node)?;
-                let strut = block.end_margin_strut;
-                let collapsed = own.max(strut.positive) + own.min(strut.negative);
+                let collapsed = with_end_strut(own, &block);
                 return Ok(height.max(last.offset.y + block.size.height + collapsed));
             }
         }

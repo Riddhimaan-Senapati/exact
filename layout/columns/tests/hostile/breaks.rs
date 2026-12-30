@@ -1060,6 +1060,40 @@ fn a_preserved_margin_can_fill_the_first_column_after_a_break() {
 }
 
 #[test]
+fn a_collapsed_end_margin_belongs_to_the_run_with_the_last_child() {
+    for (after, expected) in [(0., 20), (40., 25)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        relative.margin[2] = LengthValue::Px(30.);
+        let parent = tree.insert(Some(root), relative);
+        let inner = tree.insert(Some(parent), block(None));
+        let mut first = block(Some(10.));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), first);
+        let mut absolute = block(Some(6.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(20.);
+        absolute.inset[3] = LengthValue::Px(0.);
+        let child = tree.insert(Some(inner), absolute);
+        let mut next = block(Some(10.));
+        next.margin[2] = LengthValue::Px(after);
+        let sibling = tree.insert(Some(parent), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), expected * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, expected * 64), (1, w, 0, w, 10 * 64)]
+        );
+        assert_eq!(geometry(&job, id, child), [(0, w, 0, 20 * 64, 6 * 64)]);
+        assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 10 * 64)]);
+    }
+}
+
+#[test]
 fn a_collapsed_margin_precedes_the_trailing_static_position() {
     for (count, before, after, row, slice) in
         [(4, 8, 0, 20, 20), (4, -5, 4, 20, 20), (2, 8, 4, 18, 6)]

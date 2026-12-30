@@ -50,7 +50,7 @@ impl Pieces<'_, '_> {
                 children.push(placed);
             }
         }
-        if self.static_end {
+        if self.static_end && frag.node != self.ctx.node {
             if let Some(Boundary::Inside(i)) = stop {
                 self.static_end = !frag
                     .children

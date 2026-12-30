@@ -153,6 +153,8 @@ pub struct Column {
     /// The farthest point of the unbroken content the cut read: the column
     /// end or the last break point it weighed.
     pub reach: U,
+    /// The break leaves only a static position in the last top-level block.
+    static_end: bool,
     /// Pieces this column inserted, released by `release` once the caller
     /// holds what it placed.
     inserted: Vec<FragmentId>,
@@ -1026,6 +1028,7 @@ pub fn column_in(
     let children = pieces.children(content, Z, start, segment)?;
     Ok(Column {
         children,
+        static_end: pieces.static_end,
         next: chosen.map(|chosen| Resume {
             column: resume.column + 1,
             used: band.map_or(Z, |b| resume.used + b.extent),
