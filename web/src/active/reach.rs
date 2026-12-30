@@ -35,14 +35,22 @@ pub(crate) fn reached<'a>(plan: &'a Plan) -> &'a Reached {
         // timers out, and the slots that a test reads are known only to a projected page.
         let shared = plan.router.is_some()
             && !plan.facts.test_hooks
-            && unread.is_empty()
             && !plan.facts.drawings.enabled()
             && plan.timers.is_whole();
         if shared {
-            let reached = &plan.facts.view.reached;
-            return reached.get_or_init(|| reach(plan, unread).into()).clone();
+            let view = &plan.facts.view;
+            if unread.is_empty() {
+                return view.reached.get_or_init(|| reach(plan, &[]).into()).clone();
+            }
+            let (roots, reached) = view.checked_reach.get_or_init(|| {
+                let reached = reach(plan, &unread).into();
+                (unread.clone(), reached)
+            });
+            if *roots == unread {
+                return reached.clone();
+            }
         }
-        reach(plan, unread).into()
+        reach(plan, &unread).into()
     })
 }
 
@@ -129,7 +137,7 @@ impl Reached {
 }
 
 /// `unread` holds the bodies of the derives that run without a reader.
-fn reach(plan: &Plan, unread: Vec<Code>) -> Reached {
+fn reach(plan: &Plan, unread: &[Code]) -> Reached {
     #[cfg(test)]
     crate::census::record_visit(&plan.facts.publication_work.reach_walks);
     let mut result = Reached::default();
@@ -215,7 +223,7 @@ fn reach(plan: &Plan, unread: Vec<Code>) -> Reached {
         );
     }
     // The walk follows LoadDerive.
-    codes.extend(unread);
+    codes.extend_from_slice(unread);
     extend_async_inputs(plan, &mut codes);
     codes.extend(plan.route_guards.iter().map(|g| g.predicate));
     // Follow initializers only for reached slots. A slot already seeded by a

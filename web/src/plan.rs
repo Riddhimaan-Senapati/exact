@@ -281,6 +281,8 @@ pub(crate) struct ViewIndex {
     pub(crate) every_page_lists: OnceLock<bool>,
     /// What each page reaches when none has a validator of its own.
     pub(crate) reached: OnceLock<Arc<crate::active::Reached>>,
+    /// Keep one set of validator roots alongside the common case without validators.
+    pub(crate) checked_reach: OnceLock<(Vec<Code>, Arc<crate::active::Reached>)>,
     session_fieldset: OnceLock<bool>,
     /// Whether the window scrolls a page of the app, and whether one has a header.
     pub(crate) page_scroll: OnceLock<(bool, bool)>,

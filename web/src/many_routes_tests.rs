@@ -141,3 +141,38 @@ fn a_view_that_a_route_might_show_is_refused_at_its_line() {
         assert_eq!(range.line as usize, line.unwrap() + 1, "{finding:?}");
     }
 }
+
+#[test]
+fn routes_share_a_walk_only_with_the_same_validation_roots() {
+    use crate::{active::reached, plan::Plan};
+    let source = r#"routes nav:
+  home "/" render=build
+  next "/next" render=build
+component App:
+  state a = 1
+  state b = 2
+  derive first = a + a
+  derive second = b + b
+  action left:
+    a = a + 1
+  action right:
+    b = b + 1
+  view:
+    main:
+      if top(nav).name == "home":
+        button "Left" press=left
+      else:
+        button "Right" press=right
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    for (url, at) in [("/", 0), ("/", 0), ("/next", 1), ("/", 0)] {
+        let runner = crate::projection::boot(compiled.clone(), url).unwrap();
+        let mut page = plan.route_selection(false);
+        page.facts.route_arms = Some(crate::regions::selection(&plan, &runner)).into();
+        let codes = &reached(&page).codes;
+        assert!(codes.contains(&page.derives[at].body));
+        assert!(!codes.contains(&page.derives[1 - at].body));
+    }
+    assert_eq!(plan.facts.publication_work.reach_walks.get(), 2);
+}
