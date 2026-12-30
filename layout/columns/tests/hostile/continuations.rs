@@ -677,6 +677,33 @@ fn left_float(height: f32) -> BoxStyle {
 }
 
 #[test]
+fn a_float_follows_the_deferred_piece_of_its_preceding_sibling() {
+    for (height, inside, expected) in [(20., true, 8), (30., true, 8), (30., false, 10)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let parent = tree.insert(Some(root), relative_block(Some(height), 0.));
+        let mut outer = block(None);
+        outer.padding[2] = LengthValue::Px(2.);
+        let outer = tree.insert(Some(parent), outer);
+        let mut inner = block(None);
+        inner.padding[2] = LengthValue::Px(8.);
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), block(Some(10.)));
+        let mut last = contained(14.);
+        last.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), last);
+        let host = if inside { outer } else { parent };
+        let float = tree.insert(Some(host), left_float(3.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, float),
+            [(0, 400 * 64, expected * 64, 50 * 64, 3 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_float_uses_only_the_deferred_padding_before_it() {
     for (inside, padding, float_padding, y) in [
         (false, 6., 3, Some(6)),

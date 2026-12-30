@@ -15,20 +15,16 @@ impl Pieces<'_, '_> {
         &self,
         frag: &Fragment,
         piece_top: U,
-        start: Option<Boundary>,
+        index: usize,
+        placed: Option<&PlacedChild>,
     ) -> Result<Option<U>, LayoutRefusal> {
-        let Some(last) = start
-            .and_then(|b| b.end().checked_sub(1))
-            .and_then(|i| frag.children.get(i))
-        else {
+        let Some(last) = index.checked_sub(1).and_then(|i| frag.children.get(i)) else {
             return Ok(None);
         };
-        let resumes = self.open.iter().any(|b| {
-            b.node == frag.node
-                && (b.end == BlockEnd::Placed
-                    || b.end == BlockEnd::Deferred
-                        && self.after.is_some_and(|at| at.owner == frag.node))
-        });
+        let resumes = self
+            .open
+            .iter()
+            .any(|b| b.node == frag.node && matches!(b.end, BlockEnd::Placed | BlockEnd::Deferred));
         if !resumes {
             return Ok(None);
         }
@@ -39,12 +35,18 @@ impl Pieces<'_, '_> {
             .open
             .iter()
             .any(|b| b.node == child.node && b.end == BlockEnd::Deferred);
-        let origin = if deferred {
-            end - child.padding.bottom - child.border.bottom
+        // A single piece can hold the end decorations of several nested blocks.
+        let extent = if deferred {
+            placed
+                .and_then(|p| {
+                    let piece = self.ctx.arena.borrow(p.fragment);
+                    (piece.node == child.node).then_some(p.offset.y + piece.size.height)
+                })
+                .unwrap_or(Z)
         } else {
-            end
+            Z
         };
-        Ok(Some(piece_top - origin))
+        Ok(Some(piece_top + extent - end))
     }
 
     pub(super) fn children(
@@ -69,7 +71,7 @@ impl Pieces<'_, '_> {
             first_reaching(self.ctx, frag, top, self.start, start)
         };
         let mut children = Vec::new();
-        let float_origin = self.float_origin(frag, piece_top, start)?;
+        let mut float_origin = None;
         for (i, c) in frag
             .children
             .iter()
@@ -78,6 +80,9 @@ impl Pieces<'_, '_> {
             .skip(first.max(segment.start))
         {
             let mut y = top + c.offset.y;
+            if start.is_some_and(|b| i == b.end()) {
+                float_origin = self.float_origin(frag, piece_top, i, children.last())?;
+            }
             if let Some(origin) = float_origin {
                 let style = self.ctx.tree.style(self.ctx.arena.borrow(c.fragment).node);
                 if style.float != FloatSide::None && !positioned(style) {
