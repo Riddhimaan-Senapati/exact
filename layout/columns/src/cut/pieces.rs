@@ -145,7 +145,9 @@ impl Pieces<'_, '_> {
                 {
                     return Ok(piece.start + frag.padding.bottom + frag.border.bottom);
                 }
-                return edges::last_piece_end(self.ctx, frag, children, piece);
+                let deferred =
+                    open.end == BlockEnd::Deferred && self.after.is_some_and(Break::leaves_tail);
+                return edges::last_piece_end(self.ctx, frag, children, piece, deferred);
             }
             return Ok(piece.end);
         }

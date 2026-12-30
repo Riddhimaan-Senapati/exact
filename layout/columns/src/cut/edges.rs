@@ -337,11 +337,17 @@ pub(super) fn last_piece_end(
     frag: &Fragment,
     children: &[PlacedChild],
     piece: std::ops::Range<U>,
+    deferred: bool,
 ) -> Result<U, LayoutRefusal> {
     let decoration = frag.border.bottom + frag.padding.bottom;
     if let Some(c) = children.iter().rfind(|c| in_flow(ctx, c.fragment)) {
+        let end = c.offset.y + ctx.arena.borrow(c.fragment).size.height;
+        // An automatic block can carry a descendant's deferred edge.
+        // The unbroken offset can include space already used by its parent.
+        if deferred && ctx.tree.style(frag.node).size[1].is_auto() {
+            return Ok(piece.start + end.max(Z) + decoration);
+        }
         if let Some(margin) = collapsed_end_margin(ctx, frag, c.fragment)? {
-            let end = c.offset.y + ctx.arena.borrow(c.fragment).size.height;
             return Ok(piece.start + (end + margin).max(Z) + decoration);
         }
     }
@@ -616,6 +622,28 @@ impl BlockEnd {
     }
 }
 
+/// A chain of automatic blocks can share the same end edge.
+fn ends_with_decoration(ctx: &StepContext<'_>, mut id: FragmentId) -> bool {
+    for _ in 0..MAX_DEPTH {
+        let frag = ctx.arena.borrow(id);
+        if monolithic(ctx.tree, frag.node) || frag.lines.is_some() {
+            return false;
+        }
+        let Some(c) = last_in_flow(ctx, &frag) else {
+            return false;
+        };
+        let end = bottom(&ctx.arena.borrow(c.fragment), c.offset.y);
+        if frag.padding.bottom + frag.border.bottom > Z {
+            return can_slice_end(&frag, end);
+        }
+        if end != frag.size.height || !ctx.tree.style(frag.node).size[1].is_auto() {
+            return false;
+        }
+        id = c.fragment;
+    }
+    false
+}
+
 fn last_whole_start(ctx: &StepContext<'_>, frag: &Fragment) -> Option<U> {
     if frag.padding.bottom + frag.border.bottom > Z || !ctx.tree.style(frag.node).size[1].is_auto()
     {
@@ -694,7 +722,7 @@ impl Cutter<'_, '_> {
                 if bottom(&child, top + c.offset.y) > self.end {
                     return false;
                 }
-                rest.is_some() && can_defer_end(self.ctx, &child)
+                rest.is_some() && ends_with_decoration(self.ctx, c.fragment)
                     || self.row_last == Some(frag.node)
                         && (indivisible_contents(self.ctx, &child)
                             || last_whole_start(self.ctx, &child).is_some())
@@ -771,14 +799,7 @@ impl Cutter<'_, '_> {
                 .remaining_end(frag)
                 .is_some_and(|(_, rest)| rest <= self.end)
             {
-                // A trailing float supplies the break property, but the
-                // in-flow box still supplies the edge that had to fit.
-                let Some(last) = last_in_flow(ctx, frag) else {
-                    return;
-                };
-                let child = ctx.arena.borrow(last.fragment);
-                let content_end = fit - child.border.bottom - child.padding.bottom;
-                if let Some(i) = self.adjoining_tail(content_end) {
+                if let Some(i) = self.adjoining {
                     self.candidates[i].pos = end;
                 }
             }

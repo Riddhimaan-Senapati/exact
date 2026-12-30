@@ -223,11 +223,13 @@ fn a_taller_column_can_keep_the_whole_child_above_the_break() {
 
 #[test]
 fn deferred_inner_padding_keeps_the_sibling_at_the_outer_edge() {
-    for (height, last, padding, kept) in [
-        (20, 15, 5, 5),
-        (20, 15, 6, 0),
-        (20, 15, 10, 0),
-        (25, 12, 10, 0),
+    for (height, last, padding, kept, wrapped) in [
+        (20, 15, 5, 5, false),
+        (20, 15, 6, 0, false),
+        (20, 15, 10, 0, false),
+        (20, 15, 10, 0, true),
+        (25, 12, 10, 0, false),
+        (25, 12, 10, 0, true),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
@@ -235,9 +237,10 @@ fn deferred_inner_padding_keeps_the_sibling_at_the_outer_edge() {
             tree.insert(Some(root), contained(10.));
         }
         let parent = tree.insert(Some(root), relative_block(Some(height as f32), 0.));
+        let middle = wrapped.then(|| tree.insert(Some(parent), block(None)));
         let mut padded = block(None);
         padded.padding[2] = LengthValue::Px(padding as f32);
-        let inner = tree.insert(Some(parent), padded);
+        let inner = tree.insert(Some(middle.unwrap_or(parent)), padded);
         tree.insert(Some(inner), block(Some(10.)));
         let child = position_after(&mut tree, inner, contained(last as f32), 10.);
         let sibling = tree.insert(Some(root), contained(8.));
@@ -246,6 +249,9 @@ fn deferred_inner_padding_keeps_the_sibling_at_the_outer_edge() {
         let w = 150 * 64;
         assert_eq!(geometry(&job, id, sibling), [(0, 3 * w, 0, w, 8 * 64)]);
         assert_eq!(geometry(&job, id, child), [(0, 3 * w, 0, 20 * 64, 10 * 64)]);
+        if let Some(middle) = middle {
+            assert_eq!(geometry(&job, id, middle), geometry(&job, id, inner));
+        }
         assert_eq!(
             geometry(&job, id, inner),
             [
@@ -267,9 +273,10 @@ fn deferred_inner_padding_keeps_the_sibling_at_the_outer_edge() {
 
 #[test]
 fn a_finished_child_keeps_its_break_when_the_parent_has_space_left() {
-    for (height, fill, column) in [
-        (Some(20.), ColumnFill::Auto, 20 * 64),
-        (None, ColumnFill::Balance, (61 * 64 + 2) / 3),
+    for (height, fill, column, wrapped) in [
+        (Some(20.), ColumnFill::Auto, 20 * 64, false),
+        (Some(20.), ColumnFill::Auto, 20 * 64, true),
+        (None, ColumnFill::Balance, (61 * 64 + 2) / 3, false),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(4, height, fill));
@@ -279,9 +286,10 @@ fn a_finished_child_keeps_its_break_when_the_parent_has_space_left() {
         let mut relative = relative_block(Some(31.), 0.);
         relative.margin[2] = LengthValue::Px(-3.);
         let parent = tree.insert(Some(root), relative);
+        let middle = wrapped.then(|| tree.insert(Some(parent), block(None)));
         let mut padded = block(None);
         padded.padding[2] = LengthValue::Px(6.);
-        let inner = tree.insert(Some(parent), padded);
+        let inner = tree.insert(Some(middle.unwrap_or(parent)), padded);
         tree.insert(Some(inner), block(Some(10.)));
         let absolute = position_after(&mut tree, inner, contained(11.), 10.);
         let sibling = tree.insert(Some(root), contained(8.));
@@ -291,6 +299,9 @@ fn a_finished_child_keeps_its_break_when_the_parent_has_space_left() {
         let first = 10 * 64;
         let remaining = 31 * 64 - (column - first) - column;
         assert_eq!(job.arena().get(id).size.height.raw(), column);
+        if let Some(middle) = middle {
+            assert_eq!(geometry(&job, id, middle), geometry(&job, id, inner));
+        }
         assert_eq!(
             geometry(&job, id, inner),
             [
