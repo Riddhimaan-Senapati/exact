@@ -784,23 +784,26 @@ pub(super) fn lower_ops(
                     }
                 }
                 op if let Some(n) = primitive_arity(op) => {
-                    let mut args = stack.split_off(stack.len().checked_sub(n).ok_or("operands")?);
+                    let start = stack.len().checked_sub(n).ok_or("operands")?;
+                    let values = stack.write_from(start);
+                    let args = &mut values[start..];
                     if op == Opcode::Not && args[0].pure_known() {
                         if let Some(Value::Bool(value)) = args[0].value {
+                            values.truncate(start);
                             return Ok(known(Value::Bool(!value)));
                         }
                     }
                     let mut value = if op == Opcode::Concat {
                         let folded = if scope.string_choices {
-                            for arg in &mut args {
+                            for arg in args.iter_mut() {
                                 finite_eval::unfold(plan, arg, scope, traps)?;
                             }
                             finite_eval::concat_choices(&args[0], &args[1], scope)?
                         } else {
-                            fold_concat(&args)
+                            fold_concat(args)
                         };
                         folded.unwrap_or_else(|| {
-                            let mut value = entry(primitive(op, &args, true), true);
+                            let mut value = entry(primitive(op, args, true), true);
                             if prove_id_text && !scope.string_choices {
                                 let right = args[1].id_text();
                                 value.id_text =
@@ -816,11 +819,11 @@ pub(super) fn lower_ops(
                             },
                             None => Entry {
                                 negates: Some(Box::new(args[0].condition())),
-                                ..entry(primitive(i.op, &args, true), true)
+                                ..entry(primitive(i.op, args, true), true)
                             },
                         }
                     } else {
-                        entry(primitive(op, &args, true), true)
+                        entry(primitive(op, args, true), true)
                     };
                     if op == Opcode::Concat {
                         value.text_bound = args[0]
@@ -865,6 +868,7 @@ pub(super) fn lower_ops(
                             checked(&mut value, &mut statements);
                         }
                     }
+                    values.truncate(start);
                     Some(value)
                 }
                 Opcode::Field if std::mem::take(&mut projected_record) => None,
