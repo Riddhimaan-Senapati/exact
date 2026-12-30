@@ -558,6 +558,12 @@ pub(super) fn lower_ops(
                         let name = format!("$d{id}");
                         read = format!("({name}??={read})");
                         callback_reads.insert(name);
+                    } else if scope
+                        .timer_reads
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(&id))
+                    {
+                        read = format!("($t{id}??={read})");
                     } else if let Some(reads) = &scope.range_reads {
                         if d.owner.is_none() && !option {
                             reads.borrow_mut().insert(id);

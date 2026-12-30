@@ -114,3 +114,44 @@ fn timer_gates_preserve_grouping_and_evaluate_the_left_operand() {
     "#
     ));
 }
+
+#[test]
+fn a_timer_read_is_lazy_and_local_to_one_preparation() {
+    let source = r#"component App:
+  state armed = false
+  state ticks = 0
+  derive level = ticks + 1
+  action fire:
+    ticks = ticks + 1
+  task first when armed && level >= 0 key=level:
+    every(100, fire)
+  task second when armed && level > 0 key=level:
+    every(200, fire)
+  view:
+    text `${ticks}`
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    for handoff in [false, true] {
+        let runtime = "function keys(){/*clock.prepare*/return timing;}function release(){/*clock.release*//*clock.retire*/}/*clock.sample*/()=>performance.now();";
+        let script = wire(&plan, runtime.into(), true, handoff, false).unwrap();
+        crate::tests::run_js(&format!(
+            r#"{script}
+            let s0=false, reads=0, level=0;
+            function d0(){{reads++;return level}}
+            function check(armed,expected,count){{
+                s0=armed;
+                const actual=keys();
+                if(JSON.stringify(actual)!==expected||reads!==count)
+                    throw Error(JSON.stringify({{actual,reads}}));
+            }}
+            check(false,'[null,null]',0);
+            check(true,'[0,null]',1);
+            level=2;
+            check(true,'[2,2]',2);
+            check(false,'[null,null]',2);
+            "#
+        ));
+    }
+}

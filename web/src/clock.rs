@@ -2,7 +2,8 @@
 use crate::control_emission::{choose, optional, pick};
 use crate::events::Template;
 use crate::{expr::Scope, plan::Plan};
-use exact_plan::{Opcode, Stdlib};
+use exact_plan::{Opcode, Stdlib, TypeKind};
+use std::{collections::BTreeSet, rc::Rc};
 
 const HOOKS: [&str; 4] = [
     "/*clock.sample*/()=>performance.now()",
@@ -112,6 +113,34 @@ pub(crate) fn handoff(plan: &Plan, indices: &[usize]) -> String {
     )
 }
 
+// All root timers see the same candidate state. Keep the first successful
+// read local to this check so a closed gate still skips a fallible key.
+fn shared_reads(plan: &Plan, root: usize) -> BTreeSet<u32> {
+    if !plan.facts.derive_cache.get()
+        || plan.facts.development
+        || plan.facts.test_hooks
+        || crate::expr::Helper::ListSteps.needed(plan)
+    {
+        return BTreeSet::new();
+    }
+    let mut seen = BTreeSet::new();
+    plan.timers
+        .iter()
+        .take(root)
+        .flat_map(|t| std::iter::once(t.gate).chain(t.keyed.then_some(t.key)))
+        .flat_map(|code| exact_plan::bytecode::instructions(plan.code(code)).flatten())
+        .filter(|i| i.op == Opcode::LoadDerive)
+        .map(|i| i.args[0] as u32)
+        .filter(|&id| {
+            let d = &plan.derives[id as usize];
+            d.owner.is_none()
+                && !d.unsettled
+                && plan.type_(d.ty).kind != TypeKind::Option
+                && !seen.insert(id)
+        })
+        .collect()
+}
+
 pub(crate) fn wire(
     plan: &Plan,
     runtime: String,
@@ -152,6 +181,18 @@ pub(crate) fn wire(
     gate_scope.shares_fns = true;
     let mut expr_scope = Scope::default();
     expr_scope.shares_fns = true;
+    let shared = shared_reads(plan, root);
+    let mut locals = String::new();
+    if !shared.is_empty() {
+        let names = shared
+            .iter()
+            .map(|id| format!("$t{id}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        locals = format!("let {names};");
+        gate_scope.timer_reads = Some(Rc::new(shared));
+        expr_scope.timer_reads = gate_scope.timer_reads.clone();
+    }
     for t in plan.timers.iter().take(root) {
         let body = plan.action(t.action).body;
         let timer_clock = reads(plan, body);
@@ -197,8 +238,9 @@ pub(crate) fn wire(
     };
     let keys = format!("[{}]", keys.join(","));
     let timing = if handoff { "clockKeys()" } else { &keys };
+    expr_scope.timer_reads = None;
     // Prepare from candidate state. Do not change a live timer until the turn accepts.
-    let mut prepare = format!("const timing={timing};");
+    let mut prepare = format!("{}const timing={timing};", pick(!handoff, locals.as_str()));
     let mut release = String::new();
     for i in plan.timers.indices().take(root) {
         let Some(code) = plan.delay_code(i) else {
@@ -341,7 +383,13 @@ pub(crate) fn wire(
             START
         )
     });
-    let bridge = optional(handoff, || format!("const clockKeys=()=>{keys};"));
+    let bridge = optional(handoff, || {
+        if locals.is_empty() {
+            format!("const clockKeys=()=>{keys};")
+        } else {
+            format!("const clockKeys=()=>{{{locals}return {keys}}};")
+        }
+    });
     Ok(format!(
         "const T=[{}];{helper}{origin}{bridge}{runtime}",
         rows.join(",")

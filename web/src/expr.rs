@@ -98,6 +98,7 @@ pub(crate) struct Scope {
     pub(crate) page: bool,
     pub(crate) timer_clock: bool,
     pub(crate) timer_gate: bool,
+    pub(crate) timer_reads: Option<std::rc::Rc<std::collections::BTreeSet<u32>>>,
     /// The body runs for a caller that is not the person, so it leaves their view alone.
     pub(crate) tool: bool,
     pub(crate) root_background: bool,
