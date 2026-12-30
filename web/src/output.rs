@@ -300,19 +300,111 @@ pub(crate) fn document_sheet(css: &str) -> String {
     format!("{css}{DOCUMENT_BASE_CSS}")
 }
 
+// Skip ASCII runs even in a debug build. The block containing the first
+// byte of a scalar owns all its continuation bytes.
+fn wide_characters(s: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    const BLOCK: usize = 1024;
+    s.as_bytes()
+        .chunks(BLOCK)
+        .enumerate()
+        .filter(|(_, bytes)| !bytes.is_ascii())
+        .flat_map(move |(n, bytes)| {
+            let start = s.ceil_char_boundary(n * BLOCK);
+            let end = s.ceil_char_boundary(n * BLOCK + bytes.len());
+            s[start..end]
+                .char_indices()
+                .filter(|(_, c)| !c.is_ascii())
+                .map(move |(i, c)| (i + start, c))
+        })
+}
+
+/// One wide character can make a browser store the entire source in two-byte
+/// units. Escape string literals only if the result is all ASCII and grows by
+/// at most one byte per 1024 input bytes.
+fn narrow_session(script: &str) -> Option<String> {
+    use oxc_parser::{config::TokensParserConfig, Kind, ParseOptions, Parser};
+    use oxc_span::GetSpan;
+    use std::fmt::Write;
+
+    if script.len() < 1 << 20 || script.is_ascii() {
+        return None;
+    }
+    let limit = script.len() / 1024;
+    wide_characters(script).try_fold(limit, |left, (_, c)| {
+        left.checked_sub(6 * c.len_utf16() - c.len_utf8())
+    })?;
+
+    let mut body = script.strip_prefix("(()=>{")?.strip_suffix("})();")?;
+    let mut out = String::with_capacity(script.len() + limit);
+    out.push_str("(()=>{");
+    let mut arena = oxc_allocator::Allocator::default();
+    while !body.is_empty() {
+        // Reuse the parser arena across groups of top-level functions.
+        // A split inside a literal or comment must fail the parse or span check.
+        let from = body.ceil_char_boundary(128 << 10);
+        let end = body[from..]
+            .find("}function ")
+            .map_or(body.len(), |at| from + at + 1);
+        if end > 8 << 20 {
+            return None;
+        }
+        let (part, tail) = body.split_at(end);
+        arena.reset();
+        let parsed = Parser::new(&arena, part, oxc_span::SourceType::script())
+            .with_config(TokensParserConfig)
+            .with_options(ParseOptions {
+                allow_return_outside_function: true,
+                ..Default::default()
+            })
+            .parse();
+        if !parsed.diagnostics.is_empty()
+            || !tail.is_empty() && parsed.program.body.last()?.span().end as usize != end
+        {
+            return None;
+        }
+        let mut start = 0;
+        for (i, ch) in wide_characters(part) {
+            let at = parsed.tokens.partition_point(|t| t.end() as usize <= i);
+            let token = parsed.tokens.get(at)?;
+            if token.kind() != Kind::Str || token.start() as usize > i {
+                return None;
+            }
+            let prefix = &part[start..i];
+            if prefix.bytes().rev().take_while(|b| *b == b'\\').count() % 2 != 0 {
+                return None;
+            }
+            out.push_str(prefix);
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                write!(out, "\\u{unit:04x}").unwrap();
+            }
+            start = i + ch.len_utf8();
+        }
+        out.push_str(&part[start..]);
+        body = tail;
+    }
+    out.push_str("})();");
+    Some(out)
+}
+
 /// Keep the script in place so it can still read its parent through document.currentScript.
-pub(crate) fn session_asset(activation: &str) -> Option<(String, String, &[u8])> {
+pub(crate) fn session_asset(
+    activation: &str,
+) -> Option<(String, String, std::borrow::Cow<'_, [u8]>)> {
     let script = activation
         .strip_prefix("<script>")?
         .strip_suffix("</script>")?;
     if script.contains("</script>") {
         return None;
     }
-    let digest = Sha256::digest(script.as_bytes());
+    let bytes = match narrow_session(script) {
+        Some(narrow) => std::borrow::Cow::Owned(narrow.into_bytes()),
+        None => std::borrow::Cow::Borrowed(script.as_bytes()),
+    };
+    let digest = Sha256::digest(&bytes);
     let file = format!("assets/session.{}.js", &format!("{digest:x}")[..12]);
     let integrity = STANDARD.encode(digest);
     let tag = format!(r#"<script src="/{file}" integrity="sha256-{integrity}"></script>"#);
-    Some((file, tag, script.as_bytes()))
+    Some((file, tag, bytes))
 }
 
 /// Hash the final script after CSS expansion.
@@ -328,7 +420,7 @@ pub(crate) fn cache_session(
         let Some((file, tag, script)) = session_asset(activation) else {
             continue;
         };
-        let bytes = script.to_vec();
+        let bytes = script.into_owned();
         html.splice(range.clone(), tag.bytes());
         files.insert(file, bytes);
     }

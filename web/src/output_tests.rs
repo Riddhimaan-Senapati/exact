@@ -1458,3 +1458,43 @@ component App:
         }
     }
 }
+
+#[test]
+fn sparse_wide_text_in_a_session_stays_in_string_literals() {
+    let seam = format!("{}🪸", " ".repeat(1023));
+    assert_eq!(super::wide_characters(&seam).next(), Some((1023, '🪸')));
+    let padding = " ".repeat(1 << 20);
+    let asset = |body: &str| {
+        let source = format!("(()=>{{{padding}{body}}})();");
+        let input = format!("<script>{source}</script>");
+        let (path, _, bytes) = super::session_asset(&input).unwrap();
+        let digest = format!("{:x}", sha2::Sha256::digest(&bytes));
+        assert_eq!(path, format!("assets/session.{}.js", &digest[..12]));
+        String::from_utf8(bytes.to_vec()).unwrap()
+    };
+    use sha2::Digest;
+    let text = "אחד مرحبا 🪸\\雪";
+    let body = format!("const label={};", crate::resource::quote(text));
+    let script = asset(&format!("function start(){{}}function end(){{{body}}}"));
+    assert!(script.is_ascii());
+    assert!(asset(&format!("'{}';", "雪".repeat(340))).is_ascii());
+    assert!(!asset(&format!("'{}';", "雪".repeat(342))).is_ascii());
+    let (_, label) = script.split_once("label=").unwrap();
+    assert_eq!(
+        serde_json::from_str::<String>(label.split_once(';').unwrap().0).unwrap(),
+        text
+    );
+    for rest in [
+        "const word=/雪/;",
+        "const id=tag`雪`;",
+        "let 雪=1;",
+        "const seam='}function 雪';",
+        "// 雪\n",
+        "//}function f(){return '雪'}\n",
+        "const escaped='\\雪';",
+        &format!("const dense='{}';", "雪".repeat(1024)),
+    ] {
+        let original = format!("{body}{rest}");
+        assert!(asset(&original).contains(&original));
+    }
+}

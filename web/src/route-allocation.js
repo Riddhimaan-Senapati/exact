@@ -6,7 +6,7 @@ const allocationRoot = r.getRootNode();
 const allocationModalOrder = new WeakMap();
 let allocationOpened = 0;
 /* A dialog can block a pane without moving it. Track the order in which
-   dialogs actually open, including when one opens from another’s event handler. */
+   dialogs actually open, including when one opens from another's event handler. */
 const allocationChanges = new MutationObserver(records => {
   for (const {target, attributeName, oldValue} of records) {
     if (attributeName === 'open' && oldValue === null && target.localName === 'dialog') {
