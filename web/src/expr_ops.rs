@@ -65,8 +65,10 @@ pub(super) fn lower_ops(
     let budget = counted.then_some(scope.page);
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
-    let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
-    let mut deferred_stores: Vec<String> = Vec::new();
+    let static_stores = defer_writes && analysis::static_stores(ops);
+    let mut deferred_stores = String::new();
+    let mut declarations = String::new();
+    let mut selected = 0;
     // Both arms can use the same function-scoped variables. At a join reserve
     // the larger range so later assignments cannot overwrite a captured value.
     let next = std::cell::Cell::new(0usize);
@@ -89,10 +91,23 @@ pub(super) fn lower_ops(
         assign(&name, value, out);
         value.js = name;
     };
-    let store_input = |stack: &mut Slots, out: &mut String| -> Checked<Entry> {
+    let mut store_input = |stack: &mut Slots,
+                           out: &mut String,
+                           writes: &mut String,
+                           conditional: bool|
+     -> Checked<Entry> {
         let mut value = pop(stack)?;
-        // An ordered temporary already holds the value until the writes run.
-        if defer_writes && (!ordered || temporary_id(&value.js).is_none()) {
+        if static_stores && conditional {
+            // An arm can run in a separate function. Keep the input in the action
+            // scope and track selection independently of its value.
+            let bit = 1u32 << selected;
+            let name = format!("$v{selected}");
+            selected += 1;
+            declarations.push_str(&format!(",{name}"));
+            out.push_str(&format!("{name}={};$m|={bit};", value.js));
+            writes.push_str(&format!("if($m&{bit})"));
+            value.js = name;
+        } else if defer_writes && (!ordered || temporary_id(&value.js).is_none()) {
             save(&mut value, out);
         }
         Ok(value)
@@ -1033,7 +1048,12 @@ pub(super) fn lower_ops(
                     None
                 }
                 Opcode::StoreSlot if plan.router.is_some_and(|r| r.0 == id) => {
-                    let value = store_input(&mut stack, &mut statements)?;
+                    let value = store_input(
+                        &mut stack,
+                        &mut statements,
+                        &mut deferred_stores,
+                        !choices.is_empty() || !joins.is_empty(),
+                    )?;
                     if let Some(nav) = navigation.as_mut() {
                         nav.forwards = Some(
                             nav.forwards.is_none()
@@ -1048,8 +1068,8 @@ pub(super) fn lower_ops(
                     } else {
                         format!("nav={}", value.js)
                     };
-                    if straight_stores {
-                        deferred_stores.push(format!("{store};"));
+                    if static_stores {
+                        deferred_stores.push_str(&format!("{store};"));
                     } else if defer_writes {
                         statements.push_str(&format!("$stores.push(()=>{store});"));
                     } else {
@@ -1059,7 +1079,12 @@ pub(super) fn lower_ops(
                 }
                 Opcode::StoreSlot => {
                     let slot = &plan.slots[id as usize];
-                    let value = store_input(&mut stack, &mut statements)?;
+                    let value = store_input(
+                        &mut stack,
+                        &mut statements,
+                        &mut deferred_stores,
+                        !choices.is_empty() || !joins.is_empty(),
+                    )?;
                     let value =
                         crate::list_maximum::write(plan, slot.ty, value.js, plan.str(slot.name));
                     let site = finite_writes::Site::Store(code, i.pc);
@@ -1092,8 +1117,8 @@ pub(super) fn lower_ops(
                         true => format!("write({},{value});", state()?),
                     };
                     if defer_writes {
-                        if straight_stores {
-                            deferred_stores.push(store);
+                        if static_stores {
+                            deferred_stores.push_str(&store);
                         } else {
                             statements.push_str(&format!("$stores.push(()=>{{{store}}});"));
                         }
@@ -1238,8 +1263,11 @@ pub(super) fn lower_ops(
             // each required check before a local can discard its value.
             (true, 0) if action && (ordered || !needs_order()) => Ok(entry(String::new(), false)),
             (true, 1) => Ok(stack.pop().unwrap()),
-            (false, 0) if straight_stores => {
-                statements.push_str(&deferred_stores.concat());
+            (false, 0) if static_stores => {
+                if selected > 0 {
+                    statements.insert_str(0, &format!("let $m=0{declarations};"));
+                }
+                statements.push_str(&deferred_stores);
                 Ok(entry(statements, false))
             }
             (false, 0) if defer_writes => Ok(entry(

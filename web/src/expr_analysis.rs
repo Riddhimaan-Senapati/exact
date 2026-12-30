@@ -39,6 +39,26 @@ pub(super) fn defer_writes(
     ordered && checked && ops.iter().any(|i| super::printer::can_refuse(plan, i))
 }
 
+// A conditional write needs one bit. A callback can write more than once, and
+// a large branch can select very few writes. Keep the queue for those cases.
+pub(super) fn static_stores(ops: &[exact_plan::bytecode::Instruction]) -> bool {
+    let mut branch_end = 0;
+    let mut callback_end = 0;
+    let mut selected = 0;
+    for i in ops {
+        match i.op {
+            Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone => {
+                branch_end = branch_end.max(i.args[0] as usize);
+            }
+            Opcode::Map | Opcode::Filter => callback_end = callback_end.max(i.args[0] as usize),
+            Opcode::StoreSlot if i.pc < callback_end => return false,
+            Opcode::StoreSlot if i.pc < branch_end => selected += 1,
+            _ => {}
+        }
+    }
+    branch_end == 0 && callback_end == 0 || (1..=u32::BITS).contains(&selected)
+}
+
 pub(crate) fn capture_thunk(plan: &Plan, derive: &exact_plan::DerivesRow) -> bool {
     derive.unsettled
         && crate::active::numeric(plan, derive.ty)

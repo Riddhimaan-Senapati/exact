@@ -173,8 +173,8 @@ component App
         "straight-line actions should emit deferred stores directly without $stores: {straight} / {same_slot}"
     );
     assert!(
-        branch.contains("const $stores=[];"),
-        "a branching action with deferred stores must keep the $stores list: {branch}"
+        !branch.contains("$stores.push"),
+        "a small branching action should defer writes without callbacks: {branch}"
     );
     let probe = format!(
         r#"
@@ -821,4 +821,56 @@ expect(double, '', [[0, Array(32768).fill(2)]]);
 s0.push(1);
 expect(double, 'IterationLimit', []);"#
     ));
+}
+
+#[test]
+fn conditional_stores_preserve_the_snapshot_at_the_mask_boundary() {
+    for count in [32, 33] {
+        let repeats = "      name = old\n".repeat(count - 4);
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      for i in [1, 2] key=i:
+        Counter()
+component Counter:
+  state name = "A"
+  action change:
+    let old = name
+    if name == "A":
+      name = "B"
+{repeats}      name = "C"
+    else:
+      if name == "C":
+        name = "D"
+      else:
+        name = "A"
+  view:
+    button press=change:
+      text name
+"#
+        );
+        let compiled = contract::compile(&source).unwrap();
+        let plan = Plan::new(&compiled);
+        let mut scope = Scope::default();
+        scope.turns = true;
+        scope.instances = true;
+        let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+        assert_eq!(body.contains("$stores.push"), count > 32, "{body}");
+        crate::tests::run_js(&format!(
+            r#"const k = "row", writes = [];
+let name = "A";
+const routeLocal = () => ({{value: name}});
+const routeWrite = (i,key,v) => {{
+    if (i !== 0 || key !== k) throw Error(key);
+    writes.push(v);
+    name = v;
+}};
+const change = () => {{ {body} }};
+change();
+change();
+change();
+if (writes.join("") !== "B" + "A".repeat({count}-4) + "CDA") throw Error(writes);"#
+        ));
+    }
 }
