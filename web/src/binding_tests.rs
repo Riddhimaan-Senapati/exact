@@ -1467,3 +1467,30 @@ assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
 "#,
     );
 }
+
+#[test]
+fn a_fixed_range_guards_the_rows_that_read_its_inputs() {
+    let source = r#"type Screen = { width: number }
+component App:
+  resource screen = exactViewport() as shape Screen
+  state prices: number[] = [10, 20]
+  action change:
+    prices = [11, 21, 31]
+  view:
+    column:
+      button "Raise" press=change
+      text `Size ${prices.length} at ${screen.width}`
+      for units in range(COUNT) key=units:
+        row:
+          text `Item ${units} costs ${units * (first(prices) ?? 0)}`
+"#;
+    for (count, guard) in [("48", "s0?.[0]"), ("prices.length", "s0")] {
+        let (_temp, mut request) =
+            crate::regressions_tests::fixture(&source.replace("COUNT", count));
+        request.development = false;
+        let site = crate::prepare(&request).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(html.contains(&format!("viewportList(0,k,[{guard}],")));
+        assert_eq!(html.contains("[s0?.[0],v]"), count == "prices.length");
+    }
+}

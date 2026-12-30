@@ -234,6 +234,10 @@ pub(crate) fn retain_events(plan: &Plan) -> bool {
 pub(crate) const TOP: &str = "row.group?row.top:row.attrs['data-route-top']===true";
 
 pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc<str>>> {
+    Ok(dependencies(plan, id, scope)?.map(|deps| crate::shapes::inputs(plan, scope, deps).into()))
+}
+
+pub(crate) fn dependencies(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Vec<String>>> {
     if !retained(plan, id) {
         return Ok(None);
     }
@@ -251,7 +255,7 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
         deps.extend(crate::bindings::split_revision(plan));
         deps.extend(crate::bindings::presented(plan));
     }
-    Ok(Some(crate::shapes::inputs(plan, scope, deps).into()))
+    Ok(Some(deps))
 }
 
 pub(crate) fn region(

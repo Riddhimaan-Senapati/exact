@@ -543,7 +543,15 @@ pub(super) fn regions(
                 None => {}
             }
         }
-        let inputs = crate::viewport_list::inputs(plan, id, scope)?;
+        let mut deps = crate::viewport_list::dependencies(plan, id, scope)?;
+        let fixed = deps.is_some()
+            && scope.flat
+            && !plan.facts.development
+            && !joined
+            && region.kind == RegionKind::Each
+            && crate::list_hint::literal_range(plan, region.subject).is_some();
+        let inputs = if fixed { deps.clone() } else { deps.take() }
+            .map(|values| crate::shapes::inputs(plan, scope, values).into());
         let mut arms = Vec::with_capacity(region.arms.len as usize);
         for (n, a) in region.arms.iter().enumerate() {
             let skipped = !plan.baked_arm(a)
@@ -562,6 +570,10 @@ pub(super) fn regions(
             if !skipped {
                 if scope.flat && !plan.facts.development && scope.uses_route_frames(plan) {
                     inner.enclosing_list = inputs.clone();
+                } else if let Some(values) = deps.take() {
+                    // A fixed range supplies the same item at every position.
+                    // Its guard also covers any row with exactly those inputs.
+                    inner.enclosing_kept = Some(crate::shapes::inputs(plan, inner, values).into());
                 }
                 *body = Some(super::nested(plan, None, Some(a), census, inner, split)?);
             }
