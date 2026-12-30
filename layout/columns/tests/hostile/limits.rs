@@ -1,15 +1,21 @@
 use super::*;
 
 #[test]
-fn a_float_follows_the_nonzero_remainder_of_a_capped_block() {
-    for (margin, gap, end, y) in [(0., 0., 0., 11), (-2., 3., 2., 12), (3., -2., 2., 12)] {
+fn a_float_follows_the_remainder_of_a_capped_block() {
+    for (limit, padding, margin, gap, end, y, remaining) in [
+        (21., 10., 0., 0., 0., 11, 11),
+        (21., 10., -2., 3., 2., 12, 16),
+        (21., 10., 3., -2., 2., 12, 11),
+        (15., 2., 0., 3., 2., 0, 2),
+        (20., 0., 3., 3., 2., 3, 2),
+    ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(2, Some(25.), ColumnFill::Auto));
         tree.insert(Some(root), contained(5.));
         let parent = tree.insert(Some(root), relative_block(None, end));
         let mut inner = block(None);
-        inner.max_size[1] = LengthValue::Px(21.);
-        inner.padding[2] = LengthValue::Px(10.);
+        inner.max_size[1] = LengthValue::Px(limit);
+        inner.padding[2] = LengthValue::Px(padding);
         inner.margin[2] = LengthValue::Px(gap);
         let inner = tree.insert(Some(parent), inner);
         tree.insert(Some(inner), block(Some(15.)));
@@ -24,14 +30,46 @@ fn a_float_follows_the_nonzero_remainder_of_a_capped_block() {
         let w = 300 * 64;
         let first = (0, 0, 5 * 64, w, 20 * 64);
         assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 30 * 64)]);
-        assert_eq!(geometry(&job, id, inner), [first, (1, w, 0, w, 11 * 64)]);
+        let cap = (limit + padding) as i32;
+        assert_eq!(
+            geometry(&job, id, inner),
+            [
+                (0, 0, 5 * 64, w, cap.min(20) * 64),
+                (1, w, 0, w, (cap - 20).max(0) * 64)
+            ]
+        );
         assert_eq!(geometry(&job, id, float), [(0, w, y * 64, 22 * 64, 4 * 64)]);
-        let remaining = if gap > 0. { 16 } else { 11 };
         assert_eq!(
             geometry(&job, id, parent),
             [first, (1, w, 0, w, remaining * 64)]
         );
     }
+}
+
+#[test]
+fn a_lifted_float_cannot_hide_a_whole_child_below_an_uncut_maximum() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(25.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(5.));
+    let outer = tree.insert(Some(root), relative_block(None, 2.));
+    let mut inner = block(None);
+    inner.max_size[1] = LengthValue::Px(21.);
+    inner.margin[2] = LengthValue::Px(-3.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), block(Some(10.)));
+    tree.insert(Some(inner), contained(30.));
+    let mut float = block(Some(4.));
+    float.float = FloatSide::Left;
+    float.size[0] = LengthValue::Px(22.);
+    float.margin[0] = LengthValue::Px(-2.);
+    tree.insert(Some(outer), float);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "in-flow overflow across an uncut maximum height"
+        ))
+    );
 }
 
 #[test]

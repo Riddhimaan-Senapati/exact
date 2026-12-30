@@ -46,6 +46,17 @@ impl Pieces<'_, '_> {
             .iter()
             .any(|b| b.node == frag.node && matches!(b.end, BlockEnd::Placed | BlockEnd::Deferred));
         let child = self.ctx.arena.borrow(last.fragment);
+        let origin = |end: U, empty: bool| -> Result<Option<U>, LayoutRefusal> {
+            // An empty continuation leaves the preceding margin at
+            // the break. The float still keeps its own start margin.
+            let discarded = if empty {
+                let margin = margins::end_margin(self.ctx, frag, child.node)?;
+                margins::with_end_strut(margin, &child)
+            } else {
+                Z
+            };
+            Ok(Some(end - bottom(&child, last.offset.y) - discarded))
+        };
         if !resumes {
             let Some(p) = placed else { return Ok(None) };
             let piece = self.ctx.arena.borrow(p.fragment);
@@ -65,7 +76,7 @@ impl Pieces<'_, '_> {
                 .is_some_and(|at| at.boundary(self.ctx, frag).is_some());
             if self.spent_maximum(&piece) && (piece.size.height == Z || !divides) {
                 let end = bottom(&piece, piece_top + p.offset.y);
-                return Ok(Some(end - bottom(&child, last.offset.y)));
+                return origin(end, piece.size.height == Z);
             }
             let edge = piece.border.bottom + piece.padding.bottom;
             if self.purpose.placing()
@@ -96,14 +107,7 @@ impl Pieces<'_, '_> {
         } else {
             Z
         };
-        let discarded = if extent > Z {
-            Z
-        } else {
-            let margin = margins::end_margin(self.ctx, frag, child.node)?;
-            margins::with_end_strut(margin, &child)
-        };
-        let end = bottom(&child, last.offset.y) + discarded;
-        Ok(Some(piece_top + extent - end))
+        origin(piece_top + extent, extent <= Z)
     }
 
     pub(super) fn children(
@@ -867,8 +871,13 @@ impl Pieces<'_, '_> {
         }
         let end = piece.start + last.offset.y + child.size.height;
         let mut extra = frag.size.height - bottom(&unbroken, original.offset.y);
+        let edge = frag.padding.bottom + frag.border.bottom;
         if tail_break && end >= self.end && self.stop == Some(end) {
-            extra = extra.min(frag.padding.bottom + frag.border.bottom);
+            extra = extra.min(edge);
+        } else if spent && !tail_break && end <= self.end {
+            // The margin can use the rest of this column. Only the
+            // enclosing decoration can continue in the next one.
+            extra = extra.min(self.end - end + edge);
         }
         Some((end + extra).max(piece.start))
     }

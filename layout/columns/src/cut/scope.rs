@@ -461,12 +461,11 @@ impl Pieces<'_, '_> {
                 return Err(refuse("uncut end decoration around a whole child"));
             }
             // A whole first child may overflow from its block's start.
-            if fits
-                && parent.size[1].is_auto()
+            if parent.size[1].is_auto()
                 && !parent.max_size[1].is_auto()
                 && style.float == FloatSide::None
                 && bottom(&child, y) > self.end
-                && (!whole || y > top && y > self.start)
+                && (if whole { y > top.max(self.start) } else { fits })
             {
                 return Err(refuse("in-flow overflow across an uncut maximum height"));
             }
