@@ -822,3 +822,43 @@ s0.push(1);
 expect(double, 'IterationLimit', []);"#
     ));
 }
+
+#[test]
+fn a_row_of_optional_labels_keeps_only_the_chosen_children() {
+    let source = include_str!("../tests/workloads/routes.contract").replace(
+        "text `Item ${top(nav).params.id}, row ${i}`",
+        r#"row
+              if i == count
+                text "Current"
+              if i < count
+                text "Earlier"
+              if i > count
+                text "Later"
+              if i == 0
+                text "First"
+              if i == 1
+                text "Second"
+              if i == 2
+                text "Third""#,
+    );
+    let page = crate::expr_tests::build(&source).unwrap();
+    assert_eq!(page.matches("?kept(").count(), 6);
+    assert!(page.contains(":null)].filter(Boolean)"));
+
+    let short = source.replace(
+        "              if i == 2\n                text \"Third\"",
+        "",
+    );
+    assert!(!crate::expr_tests::build(&short)
+        .unwrap()
+        .contains(":null)].filter(Boolean)"));
+
+    // Two siblings in the same branch must both survive when it is selected.
+    let two = source.replace(
+        "text \"Current\"",
+        "text \"Current\"\n                text \"Now\"",
+    );
+    assert!(!crate::expr_tests::build(&two)
+        .unwrap()
+        .contains(":null)].filter(Boolean)"));
+}

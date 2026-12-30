@@ -125,6 +125,15 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
     Some(format!(",items.map((v,i)=>i==={at}?{value}:v)"))
 }
 
+fn inline_branches(plan: &Plan, scope: &Scope, census: &Census) -> bool {
+    scope.uses_route_frames(plan)
+        && !scope.root_text
+        && !census.development
+        && *plan.facts.inline_arms.get_or_init(|| {
+            crate::routes::split::selected(plan) || !crate::regions::data_blockers(plan).is_empty()
+        })
+}
+
 #[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
 pub(super) fn emit(
     plan: &Plan,
@@ -146,13 +155,7 @@ pub(super) fn emit(
     let params: String = env.iter().map(|name| format!(",{name}")).collect();
     // A condition binds no row. Keep short branches in the caller unless the
     // loader can move views to route modules. Split panes use one document.
-    let inline = kind == RegionKind::When
-        && joined
-        && !scope.root_text
-        && !census.development
-        && *plan.facts.inline_arms.get_or_init(|| {
-            crate::routes::split::selected(plan) || !crate::regions::data_blockers(plan).is_empty()
-        });
+    let inline = kind == RegionKind::When && inline_branches(plan, scope, census);
     let mut render = |expr: &Option<String>, arm: &Scope, args: &str| {
         let Some(expr) = expr else {
             return "[]".to_owned();
@@ -449,6 +452,19 @@ pub(super) fn regions(
         Some(ids) => Box::new(ids.iter().map(|&id| (id, &plan.regions[id]))),
         None => Box::new(plan.regions_at(parent, arm)),
     };
+    // A run of optional labels can share one child array. Each selected arm
+    // supplies one node. Remove absent entries after evaluating in view order.
+    // Dropping each spread saves three bytes. Six pay for .filter(Boolean).
+    const MIN_CHOICES: usize = 6;
+    let compact = rows.is_empty()
+        && parent.is_some()
+        && scope.flat
+        && lazy_window.is_none()
+        && plan.regions_at(parent, arm).nth(MIN_CHOICES - 1).is_some()
+        && plan.uses_at(parent, arm).next().is_none()
+        && plan.slots_at(parent, arm).next().is_none()
+        && inline_branches(plan, scope, census);
+    let mut choices = Vec::new();
     for (id, region) in regions {
         #[cfg(test)]
         {
@@ -553,6 +569,30 @@ pub(super) fn regions(
         if census.literal_regions && arms.iter().all(|(arm, _)| arm.is_none()) {
             continue;
         }
+        if compact
+            && region.kind == RegionKind::When
+            && !census.route_targets.contains(id)
+            && inputs.is_none()
+            && arms
+                .iter()
+                .skip(1)
+                .all(|(body, _)| body.as_deref().unwrap_or("[]") == "[]")
+        {
+            let child = region.arms.iter().next();
+            let body = arms.first().and_then(|(body, _)| body.as_deref());
+            if let Some(node) = body
+                .filter(|s| s.len() <= 128 && s.starts_with("[kept(") && s.ends_with(")]"))
+                .filter(|_| {
+                    plan.nodes_at(None, child).nth(1).is_none()
+                        && plan.uses_at(None, child).next().is_none()
+                        && plan.regions_at(None, child).next().is_none()
+                        && plan.slots_at(None, child).next().is_none()
+                })
+                .and_then(|s| s.strip_prefix('[')?.strip_suffix(']'))
+            {
+                choices.push((region.order, format!("({subject}?{node}:null)")));
+            }
+        }
         let value = if scope.flat {
             emit(
                 plan,
@@ -637,6 +677,11 @@ pub(super) fn regions(
             region.order,
             crate::viewport_list::region(plan, id, scope, value, census, inputs)?,
         ));
+    }
+    if choices.len() >= MIN_CHOICES && choices.len() == rows.len() {
+        choices.sort_by_key(|v| v.0);
+        let values = super::comma(choices.into_iter().map(|(_, value)| value));
+        return Ok(Some(format!("[{values}].filter(Boolean)")));
     }
     Ok(None)
 }
