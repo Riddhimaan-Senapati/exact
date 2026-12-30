@@ -193,8 +193,8 @@ impl Pieces<'_, '_> {
     }
 
     // A forced break can leave only static positions in the next
-    // column. The first piece then fixes both inset origins in this row.
-    // Floats can resume independently at a different margin edge.
+    // column. The first piece must hold all the in-flow content, including
+    // overflow from nested floats. A direct float can resume separately.
     fn static_continuation(
         &self,
         frag: &Fragment,
@@ -202,22 +202,31 @@ impl Pieces<'_, '_> {
         cut: ChildCut,
     ) -> bool {
         let style = self.ctx.tree.style(frag.node);
-        self.purpose == CutPurpose::Place(ColumnPlacement::DefiniteSequential)
-            && style.display == Display::Block
-            && style.size[1].is_auto()
-            && match cut.open {
-                Some(b) => b.end == BlockEnd::Placed,
-                None => {
-                    bounds.start >= self.start
-                        && bounds.end <= self.end
-                        && self
-                            .stop_at
-                            .is_some_and(|at| at.owner == frag.node && at.leaves_tail())
-                }
-            }
+        if self.purpose != CutPurpose::Place(ColumnPlacement::DefiniteSequential)
+            || style.display != Display::Block
+            || !style.size[1].is_auto()
+        {
+            return false;
+        }
+        if let Some(b) = cut.open {
+            return b.end == BlockEnd::Placed;
+        }
+        bounds.start >= self.start
+            && bounds.end <= self.end
+            && self
+                .stop_at
+                .is_some_and(|at| at.owner == frag.node && at.leaves_tail())
             && frag.children.iter().all(|p| {
-                let node = self.ctx.arena.borrow(p.fragment).node;
-                self.ctx.tree.style(node).float == FloatSide::None
+                let child = self.ctx.arena.borrow(p.fragment);
+                let style = self.ctx.tree.style(child.node);
+                if positioned(style) {
+                    return true;
+                }
+                let visible = child.overflow_for_parent(style);
+                let top = bounds.start + p.offset.y + visible.y;
+                style.float == FloatSide::None
+                    && top >= self.start
+                    && top + visible.height <= self.end
             })
     }
 

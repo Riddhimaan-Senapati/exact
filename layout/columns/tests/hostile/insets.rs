@@ -299,6 +299,38 @@ fn a_forced_break_after_a_spanner_can_leave_only_a_static_position() {
 }
 
 #[test]
+fn a_nested_float_can_outlast_the_block_before_a_static_position() {
+    let layout = |height| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(50.), ColumnFill::Auto));
+        tree.insert(Some(root), spanner());
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        let inner = tree.insert(Some(parent), block(None));
+        let mut float = block(Some(height));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(10.);
+        let float = tree.insert(Some(inner), float);
+        let mut first = contained(15.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), first);
+        let child = tree.insert(Some(parent), at_static_position(5., 0.));
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        result.map(|id| (geometry(&job, id, float), geometry(&job, id, child)))
+    };
+    let (float, child) = layout(45.).unwrap();
+    assert_eq!(float, [(0, 0, 5 * 64, 10 * 64, 45 * 64)]);
+    assert_eq!(child, [(0, 300 * 64, 5 * 64, 20 * 64, 5 * 64)]);
+    assert!(matches!(
+        layout(50.),
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "positioned box outside its fragmented containing block"
+        ))
+    ));
+}
+
+#[test]
 fn a_static_position_after_a_spanner_uses_only_its_own_row() {
     for following in [false, true] {
         let mut tree = SimpleTree::default();
