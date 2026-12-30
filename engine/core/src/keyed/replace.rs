@@ -17,6 +17,22 @@ struct OldEntry<'a> {
     claimed: usize,
 }
 
+// In [b, c, d, a], move a once. Compare original positions after
+// matching so each duplicate keeps its own slot. After a run starts,
+// another cannot start until the first remaining row changes.
+fn moved_down(entries: &[OldEntry<'_>], order: &[u32], first: usize) -> Option<(SlotId, usize)> {
+    for (offset, &index) in order.iter().enumerate() {
+        let row = entries.get(index as usize)?;
+        if row.index == first {
+            return (offset > 1).then_some((row.id, offset));
+        }
+        if row.index != first + offset + 1 {
+            break;
+        }
+    }
+    None
+}
+
 pub(super) type Sites<'a> = Option<(&'a [SlotId], &'a [u32])>;
 
 fn position(sites: Sites<'_>, index: usize) -> Result<u32, CoreFault> {
@@ -206,19 +222,28 @@ impl Turn<'_> {
             previous(current, selected).enumerate().for_each(retire);
         }
         let mut word = 0;
-        for (i, (row, index)) in rows.into_iter().zip(matched).enumerate() {
-            let at = position(selected, i)?;
+        let mut placed = 0;
+        // Partial sites have gaps. Position callbacks see intermediate orders.
+        let full = old_count == current.order().len() as usize
+            && current.binding.render_with_position.is_none();
+        for (i, (row, &index)) in rows.into_iter().zip(&matched).enumerate() {
             if let Some(entry) = entries.get(index as usize) {
                 let id = entry.id;
                 while remaining[word] == 0 {
                     word += 1;
                 }
                 let first = word * 64 + remaining[word].trailing_zeros() as usize;
-                if first != entry.index {
+                if i >= placed && first != entry.index {
+                    let (id, distance) = if full {
+                        moved_down(&entries, &matched[i..], first).unwrap_or((id, 0))
+                    } else {
+                        (id, 0)
+                    };
+                    placed = i + distance;
                     edits.try_reserve(1)?;
                     edits.push(KeyedEdit::Move {
                         id,
-                        dest_after_removal: at,
+                        dest_after_removal: position(selected, placed)?,
                     });
                 }
                 remaining[entry.index / 64] &= !(1 << (entry.index % 64));
@@ -228,7 +253,10 @@ impl Turn<'_> {
                 }
             } else {
                 edits.try_reserve(1)?;
-                edits.push(KeyedEdit::Insert { at, fields: row });
+                edits.push(KeyedEdit::Insert {
+                    at: position(selected, i)?,
+                    fields: row,
+                });
             }
         }
         if edits.is_empty() {

@@ -417,6 +417,14 @@ replacement has the same shape. A press and an edit from the old
 revision must both fail before the host acknowledges the new one
 (`replacing_a_keyed_row_refuses_its_press_and_edit`).
 
+For a complete replacement without position callbacks, match duplicate
+keys in display order before choosing moves. If the next rows run from
+the second remaining position through consecutive original positions
+and then return to the first, move the first row down once. In a list
+of 303 rows, moving the second past 300 others sends one slot in the
+reader’s insertions
+(`replacement_reuses_duplicate_slots_in_display_order_across_word_boundaries`).
+
 Consecutive insertions in one receipt advance both source and mixed
 ranks by one. Remember the next mixed rank and the following rendered
 sibling after the first insertion. A trailing site marker may stand

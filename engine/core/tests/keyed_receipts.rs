@@ -814,11 +814,30 @@ fn replacement_reuses_duplicate_slots_in_display_order_across_word_boundaries() 
     initial.push(row("dup", "dup-0"));
     initial.push(row("dup", "dup-1"));
     initial.push(row("dup", "dup-2"));
-    s.turn(|t| t.replace_keyed(parent, initial)).unwrap();
+    s.turn(|t| t.replace_keyed(parent, initial.clone()))
+        .unwrap();
     let initial_ids: Vec<_> = s.collection(parent).unwrap().iter().collect();
     let dup0 = initial_ids[300];
     let dup1 = initial_ids[301];
     let dup2 = initial_ids[302];
+
+    // A row crossing duplicate keys keeps its slot. Send that slot
+    // to the reader once, without moving all its neighbors.
+    settle(&mut s);
+    initial[1] = row("k-001", "changed");
+    initial[1..302].rotate_left(1);
+    s.turn(|t| t.replace_keyed(parent, initial)).unwrap();
+    let mut expected = initial_ids.clone();
+    expected[1..302].rotate_left(1);
+    assert!(s.collection(parent).unwrap().iter().eq(expected));
+    assert_eq!(s.reader().get(initial_ids[1]).unwrap().text, "changed");
+    let revision = s.take_revision().unwrap();
+    let sent = revision
+        .delta
+        .child_splices()
+        .flat_map(|r| r.inserted_slice);
+    assert!(sent.eq([initial_ids[1]]));
+    s.acknowledge(revision.epoch).unwrap();
 
     // Keep the first two duplicates on either side of a reversed run.
     let mut next = vec![row("fresh-head", "head"), row("dup", "dup-0-updated")];
