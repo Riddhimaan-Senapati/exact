@@ -392,18 +392,33 @@ fn an_oversized_child_can_leave_only_a_float_for_the_next_column() {
 
 #[test]
 fn an_oversized_child_cannot_hide_an_uncut_edge_under_a_maximum() {
-    for (padding, limit) in [(3., 13.), (0., 13.), (3., 21.)] {
+    for (padding, limit, layers, relative) in [
+        (3., 13., 0, false),
+        (0., 13., 0, false),
+        (3., 21., 0, false),
+        (3., 13., 2, false),
+        (3., 13., 0, true),
+        (3., 21., 1, false),
+        (3., 21., 2, true),
+    ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
         let mut outer = block(None);
+        if relative {
+            outer.position = Position::Relative;
+        }
         outer.padding[2] = LengthValue::Px(padding);
         let outer = tree.insert(Some(root), outer);
+        let mut parent = outer;
+        for _ in 0..layers {
+            parent = tree.insert(Some(parent), block(None));
+        }
         let mut inner = block(None);
         inner.max_size[1] = LengthValue::Px(limit);
         if padding == 0. {
             inner.padding[2] = LengthValue::Px(4.);
         }
-        let inner = tree.insert(Some(outer), inner);
+        let inner = tree.insert(Some(parent), inner);
         tree.insert(Some(inner), contained(16.));
         let position = tree.insert(Some(inner), at_static_position(5., 0.));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
@@ -415,10 +430,8 @@ fn an_oversized_child_cannot_hide_an_uncut_edge_under_a_maximum() {
                 geometry(&job, id, outer),
                 [(0, 0, 0, w, 16 * 64), (1, w, 0, w, 3 * 64)]
             );
-            assert_eq!(
-                geometry(&job, id, position),
-                [(0, 0, 16 * 64, 20 * 64, 5 * 64)]
-            );
+            let (x, y) = if relative { (w, 64) } else { (0, 16 * 64) };
+            assert_eq!(geometry(&job, id, position), [(0, x, y, 20 * 64, 5 * 64)]);
         } else {
             assert_eq!(
                 result,

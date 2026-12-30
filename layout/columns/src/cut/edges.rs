@@ -2,14 +2,15 @@ use super::margins::{collapsed_end_margin, end_margin, with_end_strut, Following
 use super::*;
 
 fn sole_child_at_start(ctx: &StepContext<'_>, frag: &Fragment) -> Option<FragmentId> {
-    if frag.children.len() != 1
-        || frag.lines.is_some()
-        || ctx.tree.style(frag.node).display != Display::Block
-    {
+    if frag.lines.is_some() || ctx.tree.style(frag.node).display != Display::Block {
         return None;
     }
-    let c = frag.children.get(0)?;
-    (c.offset.y == Z && in_flow(ctx, c.fragment)).then_some(c.fragment)
+    let mut children = frag
+        .children
+        .iter()
+        .filter(|c| !positioned(ctx.tree.style(ctx.arena.borrow(c.fragment).node)));
+    let c = children.next()?;
+    (c.offset.y == Z && in_flow(ctx, c.fragment) && children.next().is_none()).then_some(c.fragment)
 }
 
 /// Only the end decoration can break away from a single indivisible
@@ -25,12 +26,16 @@ pub(super) fn indivisible_contents(ctx: &StepContext<'_>, frag: &Fragment) -> bo
 /// The end edge can also belong to an enclosing block. A margin
 /// between that edge and the whole box can fall at the break.
 pub(super) fn starts_with_whole(ctx: &StepContext<'_>, frag: &Fragment) -> bool {
-    sole_child_at_start(ctx, frag).is_some_and(|id| {
+    let mut next = sole_child_at_start(ctx, frag);
+    for _ in 0..MAX_DEPTH {
+        let Some(id) = next else { break };
         let child = ctx.arena.borrow(id);
-        monolithic(ctx.tree, child.node)
-            || sole_child_at_start(ctx, &child)
-                .is_some_and(|inner| monolithic(ctx.tree, ctx.arena.borrow(inner).node))
-    })
+        if monolithic(ctx.tree, child.node) {
+            return true;
+        }
+        next = sole_child_at_start(ctx, &child);
+    }
+    false
 }
 
 /// A forced sibling break can leave just one empty leaf in an automatic
