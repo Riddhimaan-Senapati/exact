@@ -247,6 +247,9 @@ if(read('a')!==6 || read('b')!==4 || deriveCache.size!==2) throw Error('stale sl
         runtime(false, false, false),
         prelude(&plan),
     ));
+    let mut release = plan;
+    release.facts.release_single_session = true;
+    assert!(for_page(&release, true, true, false).contains("function deriveMap("));
 }
 
 #[test]
@@ -718,6 +721,9 @@ if (deriveCache.size) throw Error("cached a direct flag");
         prelude(&plan),
         runtime(false, false, false)
     ));
+    let mut release = plan;
+    release.facts.release_single_session = true;
+    assert!(!for_page(&release, true, true, false).contains("function deriveMap("));
 }
 
 #[test]

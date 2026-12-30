@@ -68,11 +68,15 @@ pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool
     )
 }
 
-// Only a row declaration can acquire a second path.
+// Both the owner and the reader choose from the same immutable plan.
+// A simple row projection can run without calling the cache at all.
 pub(crate) fn path_map(plan: &Plan) -> bool {
     (plan.facts.release_single_session || plan.facts.tx_split)
         && !plan.facts.development
-        && plan.derives.iter().any(|d| d.owner.is_some())
+        && plan
+            .derives
+            .iter()
+            .any(|d| d.owner.is_some() && !row_scalar(plan, d.body, &mut 64))
 }
 
 fn cache_runtime(
