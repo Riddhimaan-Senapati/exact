@@ -496,6 +496,13 @@ impl Pieces<'_, '_> {
             {
                 return Err(refuse("in-flow overflow across an uncut maximum height"));
             }
+            if fits
+                && y < self.end
+                && bottom(&child, y) > self.end
+                && leading::divisible(self.ctx, &child)
+            {
+                return Err(refuse("in-flow overflow across an uncut column end"));
+            }
             if style.float != FloatSide::None && whole {
                 self.check_whole_float(frag, &child, style, y)?;
             } else if style.float != FloatSide::None && bottom(&child, y) > self.end {

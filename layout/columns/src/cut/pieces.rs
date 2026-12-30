@@ -110,6 +110,50 @@ impl Pieces<'_, '_> {
         origin(piece_top + extent, extent <= Z)
     }
 
+    // A negative margin inside the resumed block can put its unbroken
+    // end above the column start. The next sibling follows the empty
+    // piece. It keeps its own margin unless the preceding block spent its maximum.
+    fn after_empty_piece(
+        &self,
+        frag: &Fragment,
+        top: U,
+        start: Option<Boundary>,
+        placed: Option<&PlacedChild>,
+        next: &PlacedChild,
+    ) -> Result<U, LayoutRefusal> {
+        if frag.node != self.ctx.node
+            || !self
+                .after
+                .is_some_and(|at| !at.forced && at.ordinal == u32::MAX)
+            || self.beside(next)
+        {
+            return Ok(Z);
+        }
+        let (Some(Boundary::Inside(j)), Some(placed)) = (start, placed) else {
+            return Ok(Z);
+        };
+        let Some(prev) = frag.children.get(j) else {
+            return Ok(Z);
+        };
+        let piece = self.ctx.arena.borrow(placed.fragment);
+        let before = self.ctx.arena.borrow(prev.fragment);
+        if piece.node != before.node
+            || piece.index == 0
+            || piece.size.height != Z
+            || !self.ctx.tree.style(piece.node).size[1].is_auto()
+        {
+            return Ok(Z);
+        }
+        let y = top + next.offset.y;
+        if self.open.iter().any(|b| b.remaining_max == Some(Z)) {
+            if y < self.start && bottom(&self.ctx.arena.borrow(next.fragment), y) <= self.start {
+                return Err(refuse("overflow across a following column sibling"));
+            }
+            return Ok(self.start - y);
+        }
+        Ok((self.start - bottom(&before, top + prev.offset.y)).max(Z))
+    }
+
     pub(super) fn children(
         &mut self,
         frag: &Fragment,
@@ -135,6 +179,7 @@ impl Pieces<'_, '_> {
         };
         let mut children = Vec::new();
         let mut float_origin = None;
+        let mut shift = Z;
         for (i, c) in frag
             .children
             .iter()
@@ -142,9 +187,22 @@ impl Pieces<'_, '_> {
             .take(segment.end)
             .skip(first.max(segment.start))
         {
-            let mut y = top + c.offset.y;
             if start.is_some_and(|b| i == b.end()) {
                 float_origin = self.float_origin(frag, piece_top, i, children.last())?;
+                shift = self.after_empty_piece(frag, top, start, children.last(), c)?;
+                // Moving the sibling up can invalidate the chosen break.
+                if shift < Z && stop == Some(Boundary::Before(i)) && !self.stop_forced {
+                    return Err(refuse("overflow across a following column sibling"));
+                }
+            }
+            let mut y = top + c.offset.y;
+            if shift != Z && stop.is_none_or(|b| i < b.end()) && !self.beside(c) {
+                y = y + shift;
+                if stop == Some(Boundary::Inside(i))
+                    || y > self.start && bottom(&self.ctx.arena.borrow(c.fragment), y) > self.end
+                {
+                    return Err(refuse("overflow across a following column sibling"));
+                }
             }
             if let Some(origin) = float_origin {
                 let style = self.ctx.tree.style(self.ctx.arena.borrow(c.fragment).node);
@@ -855,13 +913,13 @@ impl Pieces<'_, '_> {
             .and_then(|b| b.remaining_max);
         // A break before a sibling or a static position can pass through
         // several enclosing blocks after the innermost spends its maximum.
-        let nested = self.next.first().is_some_and(|b| {
-            b.remaining_max == Some(Z)
-                && self.stop_at.is_some_and(|at| {
-                    at.owner == b.node
-                        && (at.ordinal != u32::MAX || edges::absolute_tail(self.ctx, at.owner))
-                        && at.in_last_child(self.ctx, frag.node)
-                })
+        let nested = self.stop_at.is_some_and(|at| {
+            self.next.iter().any(|b| {
+                b.remaining_max == Some(Z)
+                    && (at.owner == b.node
+                        || at.ordinal != u32::MAX && at.in_last_child(self.ctx, b.node))
+            }) && (at.ordinal != u32::MAX || edges::absolute_tail(self.ctx, at.owner))
+                && at.in_last_child(self.ctx, frag.node)
         });
         if !spent && !nested && !(tail_break && remaining == Some(child.size.height)) {
             return None;
