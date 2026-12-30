@@ -189,14 +189,12 @@ impl InputBody {
         #[cfg(test)]
         crate::census::record_visit(&plan.facts.publication_work.input_body_decodes);
         let ops: Vec<_> = instructions(plan.code(code)).map(Result::unwrap).collect();
-        // A call following a callback consumes the map or filter result.
-        let direct = !ops
-            .iter()
-            .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter));
+        let mut callback_end = 0;
         let mut conditional = false;
         let mut reads = vec![];
         for (at, i) in ops.iter().enumerate() {
             use Opcode::*;
+            let callback = inside_callback(i, &mut callback_end);
             conditional |= matches!(i.op, JumpIfFalse | JumpIfNone);
             let collection = matches!(i.op, LoadSlot | LoadDerive | LoadItem | LoadBound);
             if !collection && i.op != LoadIndex && !crate::active::reads_request_state(i.op) {
@@ -207,7 +205,7 @@ impl InputBody {
                 plan,
                 &ops[at + 1..],
                 if nav { "nav".into() } else { String::new() },
-                direct && collection,
+                !callback && collection,
             );
             reads.push((i.op, i.args[0], projection));
         }
@@ -308,8 +306,15 @@ pub(crate) fn binding_inputs(
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
     }
+    // A list used by a callback can also supply its count. The sorted
+    // inputs put that count directly after the whole value in this case.
+    let mut values: Vec<_> = inputs.into_iter().collect();
+    values.dedup_by(|next, prior| {
+        next.strip_prefix(prior.as_str())
+            .is_some_and(|suffix| suffix == count_field(false) || suffix == count_field(true))
+    });
     Ok(BindingInputs {
-        values: inputs.into_iter().collect(),
+        values,
         separate_frame: !lexical
             && scope.flat
             && !scope.root_text
@@ -388,6 +393,15 @@ fn check_read(plan: &Plan, id: u32) -> bool {
         || crate::active::numeric(plan, derive.ty)
             && crate::resource::guarded(plan, Some(body))
             && lower_scalar().map_or(true, |lowered| !lowered.value.finite_by_construction())
+}
+
+// A call just past a callback reads the resulting list, even when the
+// callback ends with a slot read. Nested callbacks end no later than their parent.
+pub(crate) fn inside_callback(i: &Instruction, end: &mut usize) -> bool {
+    if matches!(i.op, Opcode::Map | Opcode::Filter) {
+        *end = (*end).max(i.args[0] as usize);
+    }
+    i.pc < *end
 }
 
 // A direct length comparison with zero observes only whether the list is empty.
