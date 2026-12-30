@@ -971,8 +971,10 @@ fn main() {
         let _ = writeln!(w, "        &[{layout}],");
     }
     let _ = writeln!(w, "    ]; LAYOUTS[self as usize] }}");
-    // WebAssembly has a smaller reader when it loads each field separately.
-    if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("wasm") {
+    // Field reads keep WebAssembly smaller and unoptimized short reads cheaper.
+    if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("wasm")
+        || std::env::var("OPT_LEVEL").as_deref() == Ok("0")
+    {
         w.push_str(
             "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
