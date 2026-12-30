@@ -41,11 +41,11 @@ function claim(event) {
     event.preventDefault();
     if (!event.repeat || policy.repeat.includes(chord)) button.click();
   }
-  // Space is a word in a chord. Both Plus and + can name the plus key.
-  const key = event.key === ' ' ? 'space' : event.key.toLowerCase();
+  // Space and Plus have aliases. Unicode case can depend on adjacent chords.
+  const key = /^[a-z0-9]+$/i.test(event.key) && event.key.toLowerCase();
   for (const button of (modal ?? root).querySelectorAll('button[aria-keyshortcuts]/*links{*/,a[href][aria-keyshortcuts]/*}else{*//*}links*/')) {
     const keys = button.getAttribute('aria-keyshortcuts');
-    if (!keys || key !== '+' && !keys.toLowerCase().includes(key)) continue;
+    if (!keys || key && !keys.toLowerCase().includes(key)) continue;
     const chord = keys.split(/\s+/).find(match);
     if (!chord || field && !policy.in_editors.includes(chord) || !root.contains(button) ||
         button.matches(':disabled,[aria-disabled=true]') || button.closest('[inert]')) continue;

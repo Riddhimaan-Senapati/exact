@@ -209,9 +209,11 @@ export async function explicitLink(build, visit) {
     await page.goto(url.href);
     await page.getByRole('link').evaluate(node => node.onclick = e => { e.preventDefault(); node.textContent += '!'; });
     for (const key of ['Meta+k','/']) await page.keyboard.press(key);
-    await page.getByRole('link').evaluate(node => node.setAttribute('aria-keyshortcuts', 'Plus'));
+    // This separator splits chords but lets the preceding A change the lowercase sigma.
+    await page.getByRole('link').evaluate(node => node.setAttribute('aria-keyshortcuts', 'Plus A\ufeffΣ'));
     await page.keyboard.press('+');
-    expect(await page.getByRole('link').textContent()).toBe('Help!!!');
+    await page.getByRole('link').dispatchEvent('keydown', {key:'σ'});
+    expect(await page.getByRole('link').textContent()).toBe('Help!!!!');
   });
 }
 
