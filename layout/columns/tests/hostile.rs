@@ -568,9 +568,12 @@ fn the_last_block_resumes_at_its_innermost_deferred_edge() {
 
 #[test]
 fn balancing_includes_overflowing_padding_beyond_a_nested_forced_break() {
-    for (height, padding, margin, whole, edges, length, rest) in [
-        (30., 3., -3., 12., &[2., 2., 10.][..], 66, 4),
-        (31., 4., 0., 18., &[8., 4.][..], 70, 8),
+    for (height, padding, margin, whole, edges, following, [length, middle, rest]) in [
+        (30., 3., -3., 12., &[2., 2., 10.][..], true, [66, 22, 4]),
+        (31., 4., 0., 18., &[8., 4.][..], true, [70, 22, 8]),
+        (30., 3., 0., 18., &[2., 4.][..], false, [64, 18, 6]),
+        (23., 8., 5., 18., &[4., 4., 5.][..], false, [71, 23, 8]),
+        (35., 0., -4., 12., &[2., 2., 10.][..], false, [66, 22, 4]),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(4, None, ColumnFill::Balance));
@@ -581,7 +584,7 @@ fn balancing_includes_overflowing_padding_beyond_a_nested_forced_break() {
         parent.margin[2] = LengthValue::Px(margin);
         let parent = tree.insert(Some(root), parent);
         let (outer, position) = nested_break_with_padding(&mut tree, parent, edges, whole);
-        let next = tree.insert(Some(root), contained(8.));
+        let next = following.then(|| tree.insert(Some(root), contained(8.)));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
         let w = 150 * 64;
@@ -591,7 +594,7 @@ fn balancing_includes_overflowing_padding_beyond_a_nested_forced_break() {
             geometry(&job, id, outer),
             [
                 (0, w, 10 * 64, w, share - 10 * 64),
-                (1, 2 * w, 0, w, 22 * 64),
+                (1, 2 * w, 0, w, middle * 64),
                 (2, 3 * w, 0, w, rest * 64),
             ]
         );
@@ -599,8 +602,41 @@ fn balancing_includes_overflowing_padding_beyond_a_nested_forced_break() {
             geometry(&job, id, position),
             [(0, 3 * w, 0, 20 * 64, 10 * 64)]
         );
-        assert_eq!(geometry(&job, id, next), [(0, 3 * w, 0, w, 8 * 64)]);
+        if let Some(next) = next {
+            assert_eq!(geometry(&job, id, next), [(0, 3 * w, 0, w, 8 * 64)]);
+        }
     }
+}
+
+#[test]
+fn a_nested_forced_break_keeps_only_unspent_padding_before_a_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(10.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(25.), 8.));
+    let (outer, position) = nested_break_with_padding(&mut tree, parent, &[4., 4., 5.], 15.);
+    let inner = tree.children(tree.children(outer)[0])[0];
+    let sibling = tree.insert(Some(root), contained(8.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    for (node, rest) in [(parent, 3), (outer, 8), (inner, 0)] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [
+                (0, w, 10 * 64, w, 10 * 64),
+                (1, 2 * w, 0, w, 20 * 64),
+                (2, 3 * w, 0, w, rest * 64),
+            ]
+        );
+    }
+    assert_eq!(
+        geometry(&job, id, position),
+        [(0, 3 * w, 0, 20 * 64, 10 * 64)]
+    );
+    assert_eq!(geometry(&job, id, sibling), [(0, 3 * w, 3 * 64, w, 8 * 64)]);
 }
 
 #[test]

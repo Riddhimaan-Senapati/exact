@@ -786,12 +786,21 @@ impl Cutter<'_, '_> {
             return self.fits_before_tail(child, child_top);
         }
         // The last child can fill the column even when the parent ends
-        // earlier. A resumed parent must still hold its full end decoration.
+        // earlier. Its break can divide the parent's remaining decoration.
         let edge = parent.border.bottom + parent.padding.bottom;
         if let Some((_, rest)) = self.remaining_end(parent) {
-            return rest <= self.end
-                && rest - self.start >= edge
+            return rest - self.start >= edge
+                && (rest <= self.end || self.fits_deferred_end(parent, top, rest))
                 && self.fits_before_tail(child, child_top);
+        }
+        // Without a following sibling, this is the only break that
+        // exposes the child's overflow to the unbounded measurement.
+        if self.end == U::MAX
+            && self.row.last == Some(parent.node)
+            && definite_container(self.ctx.tree.style(parent.node))
+            && deferred_overflow(self.ctx, parent, parent.size.height).is_some()
+        {
+            return true;
         }
         if edge > Z || !definite_container(self.ctx.tree.style(parent.node)) {
             return false;
@@ -810,6 +819,18 @@ impl Cutter<'_, '_> {
             })
     }
 
+    // With a sibling still to place, a partial edge must reach this
+    // column and the overflowing child must fit in the next one.
+    fn fits_deferred_end(&self, frag: &Fragment, top: U, rest: U) -> bool {
+        let space = self.end - top;
+        let edge = frag.padding.bottom + frag.border.bottom;
+        deferred_overflow(self.ctx, frag, space).is_some_and(|extent| {
+            rest <= self.end
+                || self.row.last == Some(frag.node)
+                || rest - edge <= self.end && extent - space <= self.end - self.start
+        })
+    }
+
     fn fits_before_tail(&self, frag: &Fragment, top: U) -> bool {
         // Earlier pieces can exhaust a definite height before the last
         // child finishes. A soft break can also leave a gap that counts
@@ -826,12 +847,13 @@ impl Cutter<'_, '_> {
         if end <= self.end {
             return true;
         }
-        let continuing = rest.is_some_and(|(_, end)| end <= self.end)
-            || self.used > Z
-                && self.band.is_none()
-                && self.ctx.tree.style(frag.node).size[1].is_auto()
-                && self.open.iter().any(|b| b.node == frag.node);
-        if continuing && deferred_overflow(self.ctx, frag, self.end - top).is_some() {
+        let automatic = self.used > Z
+            && self.band.is_none()
+            && self.ctx.tree.style(frag.node).size[1].is_auto()
+            && self.open.iter().any(|b| b.node == frag.node);
+        if rest.is_some_and(|(_, end)| self.fits_deferred_end(frag, top, end))
+            || automatic && deferred_overflow(self.ctx, frag, self.end - top).is_some()
+        {
             return true;
         }
         let edge = frag.padding.bottom + frag.border.bottom;
