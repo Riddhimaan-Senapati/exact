@@ -736,8 +736,14 @@ impl Cutter<'_, '_> {
             && self.ctx.tree.parent(frag.node) == Some(self.ctx.node)
             && last_in_flow(self.ctx, frag).is_some_and(|c| {
                 let child = self.ctx.arena.borrow(c.fragment);
-                if bottom(&child, top + c.offset.y) > self.end {
-                    return false;
+                let child_end = bottom(&child, top + c.offset.y);
+                if child_end > self.end {
+                    // A resumed containing block can finish its own piece
+                    // while the automatic child defers just its end edge.
+                    return rest.is_some()
+                        && self.ctx.tree.style(child.node).size[1].is_auto()
+                        && child_end - child.padding.bottom - child.border.bottom <= self.end
+                        && ends_with_decoration(self.ctx, c.fragment);
                 }
                 edge == Z && rest.is_some() && ends_with_decoration(self.ctx, c.fragment)
                     || can_divide
@@ -811,14 +817,14 @@ impl Cutter<'_, '_> {
             return;
         }
         if fit > self.end {
-            // The child can defer its padding beyond a finished parent.
-            // The next sibling still starts at the parent's unbroken end.
-            if self
-                .remaining_end(frag)
-                .is_some_and(|(_, rest)| rest <= self.end)
-            {
-                if let Some(i) = self.pending_tail {
-                    self.candidates[i].pos = end;
+            // The following sibling measures from the containing block's
+            // end. Reserve its remaining height, including any deferred edge.
+            if let (Some((_, rest)), Some(i)) = (self.remaining_end(frag), self.pending_tail) {
+                let cut = &mut self.candidates[i];
+                if rest <= self.end {
+                    cut.pos = end;
+                } else if cut.fit <= self.end && edge <= self.end - self.start {
+                    cut.pos = end - (rest - self.end).max(edge);
                 }
             }
             return;

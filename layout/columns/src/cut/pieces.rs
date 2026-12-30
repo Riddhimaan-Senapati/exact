@@ -150,11 +150,13 @@ impl Pieces<'_, '_> {
                 {
                     return Ok(piece.start + frag.padding.bottom + frag.border.bottom);
                 }
-                // Only a finished enclosing block can move the break away
-                // from the unbroken edge that includes the child's margin.
+                // A finished block or one dividing its definite height can
+                // move the break away from the child's unbroken edge.
                 let shifted = open.end == BlockEnd::Deferred
                     && self.after.is_some_and(Break::leaves_tail)
-                    && self.open.last().is_some_and(|b| b.end == BlockEnd::Placed);
+                    && self.open.last().is_some_and(|b| {
+                        b.end == BlockEnd::Placed || definite_container(self.ctx.tree.style(b.node))
+                    });
                 return edges::last_piece_end(self.ctx, frag, children, piece, shifted);
             }
             return Ok(piece.end);
@@ -527,7 +529,7 @@ impl Pieces<'_, '_> {
         {
             piece_top + edges::run_height(self.ctx, &frag, &children, true, None)?
         } else if pending_end {
-            let end = if deferred_child && edge <= self.end - self.start {
+            let end = if !fixed && deferred_child && edge <= self.end - self.start {
                 self.stop.unwrap_or(self.end)
             } else {
                 bottom - edge
@@ -543,11 +545,10 @@ impl Pieces<'_, '_> {
             };
             bottom.max(piece_top + edge)
         } else {
-            // Later siblings keep this block open. When the child has
-            // deferred its edge, this piece ends at the child's break.
+            // A definite height can continue past the child's break.
             let end = if !continues {
                 bottom
-            } else if deferred_child && leaves_tail {
+            } else if !fixed && deferred_child && leaves_tail {
                 self.stop.unwrap_or(self.end).min(self.end)
             } else if resumed || fixed && nested_break {
                 bottom.min(self.end)
