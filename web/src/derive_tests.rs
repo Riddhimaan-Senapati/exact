@@ -1113,7 +1113,7 @@ fn wide_root_reads_keep_the_same_inputs_until_one_changes() {
         source.push_str(&format!("  state n{i} = 0\n"));
     }
     source.push_str(&format!(
-        "  derive total = {}\n  view:\n    text total.toString()\n",
+        "  derive total = {0}\n  derive next = {0} + 1\n  view:\n    text (total + next).toString()\n",
         names.join(" + ")
     ));
     let compiled = contract::compile(&source).unwrap();
@@ -1121,6 +1121,7 @@ fn wide_root_reads_keep_the_same_inputs_until_one_changes() {
     plan.facts.joined.set(true).unwrap();
     plan.facts.derive_cache.set(true);
     define(&plan, 0).unwrap();
+    define(&plan, 1).unwrap();
     let slots = (0..20)
         .map(|i| format!("s{i}=0"))
         .collect::<Vec<_>>()
@@ -1139,9 +1140,10 @@ s9=4;
 if(read()!==4||seen.join()!=='d0|,d0|,d0|,d0|')throw Error('last slot or registration');
 deriveCache.clear();
 s19=3;
-if(read()!==7)throw Error('retired');
+if(read()!==7||d1('')!==8)throw Error('retired');
 "#,
         prelude(&plan),
         for_page(&plan, true, false, false)
     ));
+    assert_eq!(plan.facts.wide_derive_inputs.borrow().len(), 1);
 }

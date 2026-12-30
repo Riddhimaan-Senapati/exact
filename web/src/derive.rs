@@ -53,13 +53,27 @@ pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(
+    let readers = plan.facts.wide_derive_inputs.borrow();
+    let mut js = cache_runtime(
         scoped,
         journal,
         root_only,
         group_lists(plan),
-        plan.facts.wide_derive_inputs.get(),
-    )
+        !readers.is_empty(),
+    );
+    for (values, id) in readers.iter() {
+        let check = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!("Object.is(a[{i}],{v})"))
+            .collect::<Vec<_>>()
+            .join("&&");
+        let list = values.join(",");
+        js.push_str(&format!(
+            "function $di{id}(a){{return a&&{check}?a:[{list}]}}"
+        ));
+    }
+    js
 }
 
 fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool, wide: bool) -> String {
@@ -723,9 +737,11 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             } else {
                 // A projection above already read its source's slots to produce $input.
                 // Other bodies can reuse one local read across every row of a list.
+                let mut locals = false;
                 for slot in crate::active::access(plan, d.body, Opcode::LoadSlot) {
                     if plan.instance_value(slot) {
                         if let Ok(i) = slots(plan).binary_search(&slot) {
+                            locals = true;
                             definition.push_str(&format!("const s{i}=routeLocal({i},k).value;"));
                         }
                     }
@@ -740,22 +756,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     && !plan.facts.test_hooks
                     && !plan.facts.tx_split
                     && !declared.flat
+                    && !locals
                     && (16..=64).contains(&values.len())
                     && values.iter().all(|v| !v.contains('('))
                 {
-                    plan.facts.wide_derive_inputs.set(true);
-                    let check = values
-                        .iter()
-                        .enumerate()
-                        .map(|(i, v)| format!("Object.is(a[{i}],{v})"))
-                        .collect::<Vec<_>>()
-                        .join("&&");
-                    let list = values.join(",");
-                    definition.insert_str(
-                        0,
-                        &format!("function $di{id}(a){{return a&&{check}?a:[{list}]}}"),
-                    );
-                    format!("$di{id}")
+                    let mut readers = plan.facts.wide_derive_inputs.borrow_mut();
+                    let next = readers.len();
+                    let reader = readers.entry(values).or_insert(next);
+                    format!("$di{reader}")
                 } else {
                     crate::shapes::inputs(plan, &declared, values)
                 }
