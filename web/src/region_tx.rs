@@ -506,6 +506,10 @@ fn split_tx(
                 artwork.insert(name.clone());
             }
             let mut helpers = rows.helpers(plan, shared, local.defer_art);
+            // A cold document without a covered list can omit the row reader.
+            if !common_bound.contains("memberRows") {
+                helpers.push_str(crate::bindings::member_rows(&selected_plan));
+            }
             let facts = &selected_plan.facts;
             if facts.expr_finite.get() && !common_bound.contains("finite") {
                 crate::expr::Helper::Finite.require(&selected_plan);
@@ -581,6 +585,7 @@ fn split_tx(
         "derived",
         "region",
         "each",
+        "memberRows",
         "windowEach",
         "controlRow",
         "controlEditor",

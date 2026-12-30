@@ -1334,6 +1334,13 @@ pub(crate) fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, Strin
     Ok(source)
 }
 
+pub(crate) fn member_rows(plan: &Plan) -> &'static str {
+    pick(
+        plan.facts.member_collection.get() && crate::expr::indexed(plan),
+        include_str!("binding-rows.js"),
+    )
+}
+
 /// The scopes that own cache entries, and the state of the instances in `slots`. Cache entries
 /// still need owners when no instance can read or write local state.
 pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) -> String {
@@ -1343,6 +1350,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     let source = [
         include_str!("binding-scopes.js"),
         include_str!("scope-retire.js"),
+        member_rows(plan),
         pick(plan.router.is_some(), include_str!("binding-members.js")),
     ];
     let scopes = select(
@@ -1351,10 +1359,6 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
             ("prior", facts.range_prior.get()),
             ("shaped", crate::shapes::shared(plan)),
             ("narrow", facts.member_version.get()),
-            (
-                "indexed-members",
-                facts.member_collection.get() && crate::expr::indexed(plan),
-            ),
             ("flat", facts.flat_view.get()),
             ("locals", locals),
             (

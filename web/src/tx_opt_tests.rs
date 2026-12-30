@@ -452,8 +452,8 @@ fn a_split_page_waits_for_its_first_link_to_load_the_router() {
         "            for name in [\"a\", \"b\"] key=name:\n",
         "              scroll height=200:\n",
         "                column:\n",
-        "                  for i in range(40) key=i:\n",
-        "                    text `Row ${i}`\n",
+        "                  for i, pos in range(40) key=i:\n",
+        "                    text `Row ${pos}`\n",
     );
     let manifest = r#"{"name":"Store","app":{"id":"test.store","name":"Store"}}"#;
     let publish_text = |example: &str, visit: &str, scroller: &str| {
