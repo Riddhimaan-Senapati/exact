@@ -1,6 +1,6 @@
 //! Adjoining margins across column breaks and spanners (CSS Fragmentation 3 §5.2).
 use super::*;
-use edges::in_flow;
+use edges::{in_flow, Sibling};
 
 pub(super) fn content_width(frag: &Fragment) -> U {
     frag.size.width - frag.padding.left - frag.padding.right - frag.border.left - frag.border.right
@@ -33,6 +33,75 @@ pub(super) fn lifted_end(
 }
 
 impl Cutter<'_, '_> {
+    fn leading_growth(&self, next: &Sibling, following: FollowingMargin) -> Option<U> {
+        let limit = self.end - self.start;
+        let gap = next.top - self.start;
+        // Only the preserved margin can exhaust a column on its own.
+        // The gap after a float can include clearance as well.
+        let margin = next.float_end.map_or(gap, |_| gap.min(following.full));
+        if margin < limit {
+            return None;
+        }
+        let child = self.ctx.arena.borrow(next.fragment);
+        if !leading::divisible(self.ctx, &child) {
+            return following
+                .first_whole
+                .map(|height| margin + height - limit)
+                .filter(|&needed| needed > Z);
+        }
+        let height = child.size.height;
+        let mut target = leading::fit(margin, height, limit);
+        if let Some(end) = next.float_end.filter(|&end| end > self.end && limit > Z) {
+            // Beside the block, the float's last slice can fit with
+            // less growth. A cleared block follows the entire float.
+            let extent = end - self.start;
+            if gap > margin {
+                target = target.min(extent);
+            } else if height > Z {
+                target = target.min(limit + last_slice(extent, limit).min(height));
+            }
+        }
+        (target > limit).then_some(target - limit)
+    }
+
+    pub(super) fn after_forced_break(
+        &mut self,
+        parent: &Fragment,
+        next: Sibling,
+        avoid: bool,
+    ) -> Result<(), LayoutRefusal> {
+        if next.top >= self.end || next.float_end.is_some() {
+            let following = following_margin(self.ctx, parent, next.fragment)?;
+            if next.float_end.is_some()
+                && next.top > self.start + following.full.max(Z)
+                && !avoid
+                && edge_break(self.ctx, next.fragment, 0) != ColumnBreak::Avoid
+            {
+                self.cleared_block = Some(parent.node);
+            }
+            if next.top >= self.end {
+                self.required_growth = self.leading_growth(&next, following);
+            }
+        }
+        // The preceding box can end above the resumed scan. The
+        // remaining margin may still take a column of its own.
+        self.push(
+            Candidate {
+                pos: next.top,
+                fit: self.start,
+                appeal: LAST_RESORT,
+                forced: false,
+                at: Break {
+                    owner: parent.node,
+                    ordinal: next.index as u32,
+                    forced: false,
+                },
+            },
+            false,
+        );
+        Ok(())
+    }
+
     /// A soft break after deferred padding discards the next child's margin.
     pub(super) fn sibling_origin(&self, previous: FragmentId, top: U, fit: U, forced: bool) -> U {
         if forced || top >= fit {
@@ -121,7 +190,7 @@ pub(super) struct FollowingMargin {
     height: U,
     decoration: U,
     /// Height of the first size-contained box after a collapsed empty child.
-    pub(super) first_whole: Option<U>,
+    first_whole: Option<U>,
 }
 
 impl FollowingMargin {

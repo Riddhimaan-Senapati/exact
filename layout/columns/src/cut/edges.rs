@@ -1,4 +1,4 @@
-use super::margins::{collapsed_end_margin, end_margin, with_end_strut, FollowingMargin};
+use super::margins::{collapsed_end_margin, end_margin, with_end_strut};
 use super::*;
 
 fn sole_child_at_start(ctx: &StepContext<'_>, frag: &Fragment) -> Option<FragmentId> {
@@ -1249,75 +1249,6 @@ impl Cutter<'_, '_> {
         Ok(())
     }
 
-    fn leading_growth(&self, next: &Sibling, following: FollowingMargin) -> Option<U> {
-        let limit = self.end - self.start;
-        let gap = next.top - self.start;
-        // Only the preserved margin can exhaust a column on its own.
-        // The gap after a float can include clearance as well.
-        let margin = next.float_end.map_or(gap, |_| gap.min(following.full));
-        if margin < limit {
-            return None;
-        }
-        let child = self.ctx.arena.borrow(next.fragment);
-        if !leading::divisible(self.ctx, &child) {
-            return following
-                .first_whole
-                .map(|height| margin + height - limit)
-                .filter(|&needed| needed > Z);
-        }
-        let height = child.size.height;
-        let mut target = leading::fit(margin, height, limit);
-        if let Some(end) = next.float_end.filter(|&end| end > self.end && limit > Z) {
-            // Beside the block, the float's last slice can fit with
-            // less growth. A cleared block follows the entire float.
-            let extent = end - self.start;
-            if gap > margin {
-                target = target.min(extent);
-            } else if height > Z {
-                target = target.min(limit + last_slice(extent, limit).min(height));
-            }
-        }
-        (target > limit).then_some(target - limit)
-    }
-
-    pub(super) fn after_forced_break(
-        &mut self,
-        parent: &Fragment,
-        next: Sibling,
-        avoid: bool,
-    ) -> Result<(), LayoutRefusal> {
-        if next.top >= self.end || next.float_end.is_some() {
-            let following = following_margin(self.ctx, parent, next.fragment)?;
-            if next.float_end.is_some()
-                && next.top > self.start + following.full.max(Z)
-                && !avoid
-                && edge_break(self.ctx, next.fragment, 0) != ColumnBreak::Avoid
-            {
-                self.cleared_block = Some(parent.node);
-            }
-            if next.top >= self.end {
-                self.required_growth = self.leading_growth(&next, following);
-            }
-        }
-        // The preceding box can end above the resumed scan. The
-        // remaining margin may still take a column of its own.
-        self.push(
-            Candidate {
-                pos: next.top,
-                fit: self.start,
-                appeal: LAST_RESORT,
-                forced: false,
-                at: Break {
-                    owner: parent.node,
-                    ordinal: next.index as u32,
-                    forced: false,
-                },
-            },
-            false,
-        );
-        Ok(())
-    }
-
     /// A cut in trailing space leaves descendant breaks behind once the
     /// block fits. Deferring any enclosing edge consumes the child's break,
     /// even when the child's own block has finished.
@@ -1475,6 +1406,17 @@ impl Cutter<'_, '_> {
             return Ok(leading);
         }
         if !float && (!forced || leading > Z) {
+            // A whole box may overflow from the column start. A negative
+            // margin can still leave room for part of its next sibling.
+            if !forced && fit > self.end && (self.start..self.end).contains(&next.top) {
+                let previous = ctx.arena.borrow(id);
+                if fit - previous.size.height == self.start
+                    && monolithic(ctx.tree, previous.node)
+                    && leading::divisible(ctx, &child)
+                {
+                    return Ok(leading);
+                }
+            }
             let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
             // A negative margin can lift the next box above the preceding one.
             self.push(

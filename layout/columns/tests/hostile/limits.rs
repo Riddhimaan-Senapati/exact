@@ -944,6 +944,46 @@ fn an_exhausted_maximum_cannot_shift_a_sibling_below_continuing_overflow() {
 }
 
 #[test]
+fn a_sibling_lifted_beside_a_whole_box_can_use_the_rest_of_the_column() {
+    for nested in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        let mut parent = relative_block(None, 0.);
+        parent.max_size[1] = LengthValue::Px(16.);
+        let parent = tree.insert(Some(root), parent);
+        let inner = if nested {
+            tree.insert(Some(parent), block(None))
+        } else {
+            parent
+        };
+        let mut whole = contained(16.);
+        whole.margin[2] = LengthValue::Px(-5.);
+        let whole = tree.insert(Some(inner), whole);
+        let lifted = tree.insert(Some(inner), block(Some(8.)));
+        let following = tree.insert(Some(root), contained(5.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(geometry(&job, id, whole), [(0, 0, 0, w, 16 * 64)]);
+        assert_eq!(
+            geometry(&job, id, lifted),
+            [(0, 0, 11 * 64, w, 4 * 64), (1, w, 0, w, 4 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, 15 * 64), (1, w, 0, w, 64)]
+        );
+        if nested {
+            assert_eq!(
+                geometry(&job, id, inner),
+                [(0, 0, 0, w, 15 * 64), (1, w, 0, w, 4 * 64)]
+            );
+        }
+        assert_eq!(geometry(&job, id, following), [(0, w, 64, w, 5 * 64)]);
+    }
+}
+
+#[test]
 fn a_sibling_break_spends_the_height_available_under_a_maximum() {
     for (forced, limit, remaining) in [
         (false, 16., None),

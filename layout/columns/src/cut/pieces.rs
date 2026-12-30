@@ -311,7 +311,13 @@ impl Pieces<'_, '_> {
         let shared_static = self.stop_at.is_some_and(|at| {
             at.leaves_tail() && at.owner != frag.node && edges::absolute_tail(self.ctx, at.owner)
         }) && self.ctx.tree.style(frag.node).size[1].is_auto();
-        if divides && !shared_static {
+        // At a division inside a descendant, the column edge ends
+        // this piece even if a preceding whole child overflows it.
+        let inner_division = self.stop == Some(self.end)
+            && self
+                .stop_at
+                .is_some_and(|at| !at.forced && at.ordinal == u32::MAX && at.owner != frag.node);
+        if inner_division || divides && !shared_static {
             return Ok(end.min(piece.end));
         }
         let held = children
