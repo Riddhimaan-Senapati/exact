@@ -59,6 +59,17 @@ fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
         use Opcode as Op;
         let literal = |op| matches!(op, Op::Bool | Op::Number | Op::Str | Op::None);
         let (end, body) = ops[1..].split_last()?;
+        // A potentially refusing read leaves its transitive inputs in the
+        // binding key. The derive already checks them at this same read.
+        if body.is_empty() && end.op == Op::Return && !plan.facts.test_hooks {
+            let id = ops[0].args[0] as u32;
+            let ty = plan.derives[id as usize].ty;
+            if matches!(plan.type_(ty).kind, TypeKind::String | TypeKind::Bool)
+                && crate::derive::read_may_refuse(plan, id)
+            {
+                return Some(());
+            }
+        }
         let choice = match body {
             // An inlined function can bind its argument to a local.
             [bind, read, inner @ .., drop]
