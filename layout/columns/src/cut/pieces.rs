@@ -32,6 +32,7 @@ impl Pieces<'_, '_> {
             first_reaching(self.ctx, frag, top, self.start, start)
         };
         let mut children = Vec::new();
+        let mut float_origin = top;
         for (i, c) in frag
             .children
             .iter()
@@ -39,7 +40,22 @@ impl Pieces<'_, '_> {
             .take(segment.end)
             .skip(first.max(segment.start))
         {
-            let y = top + c.offset.y;
+            let mut y = top + c.offset.y;
+            if start == Some(Boundary::Inside(i))
+                && self
+                    .open
+                    .iter()
+                    .any(|b| b.node == frag.node && b.end == BlockEnd::Placed)
+            {
+                // The preceding piece kept the end decoration. A following
+                // float resumes from the last in-flow child's end.
+                float_origin = piece_top - bottom(&self.ctx.arena.borrow(c.fragment), c.offset.y);
+            } else if float_origin != top {
+                let style = self.ctx.tree.style(self.ctx.arena.borrow(c.fragment).node);
+                if style.float != FloatSide::None && !positioned(style) {
+                    y = float_origin + c.offset.y;
+                }
+            }
             if self.stop.is_some_and(|end| y > end)
                 && start.is_none_or(|bound| i >= bound.start())
                 && stop.is_none_or(|bound| i >= bound.end())

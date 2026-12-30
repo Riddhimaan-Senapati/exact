@@ -495,6 +495,7 @@ pub(super) struct Sibling {
     pub index: usize,
     pub fragment: FragmentId,
     pub top: U,
+    pub follows_float: bool,
 }
 
 impl Cutter<'_, '_> {
@@ -645,7 +646,9 @@ impl Cutter<'_, '_> {
         let shared = if float {
             None
         } else {
-            let index = self.adjoining_static(fit);
+            // Clearance belongs below the float in the new column.
+            // It cannot move the break the float already crossed.
+            let index = self.adjoining_static(fit).filter(|_| !next.follows_float);
             self.adjoining = None;
             index
         };
