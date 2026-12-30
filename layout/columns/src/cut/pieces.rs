@@ -322,6 +322,15 @@ impl Pieces<'_, '_> {
         }
         if !before_start && (whole || !continues) && open.is_none() {
             if self.purpose.placing()
+                && self.stop_forced
+                && !whole
+                && !absolute
+                && style.float == FloatSide::None
+                && style.display == Display::Block
+            {
+                self.check_nested_floats(&frag, top, self.depth)?;
+            }
+            if self.purpose.placing()
                 && parent == self.ctx.node
                 && self.displaced_positioned_overflow(&frag)
             {

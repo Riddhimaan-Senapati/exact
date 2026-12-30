@@ -255,6 +255,42 @@ impl Pieces<'_, '_> {
         Ok(())
     }
 
+    // An uncut block bypasses child placement. A nested float can still
+    // need a separate continuation alongside the forced break.
+    pub(super) fn check_nested_floats(
+        &self,
+        frag: &Fragment,
+        top: U,
+        depth: u32,
+    ) -> Result<(), LayoutRefusal> {
+        let visible = frag.overflow_for_parent(self.ctx.tree.style(frag.node));
+        if top + visible.y + visible.height <= self.end {
+            return Ok(());
+        }
+        if depth >= MAX_DEPTH {
+            return Err(refuse("boxes nested deeper than a cut visits"));
+        }
+        for p in frag.children.iter() {
+            let child = self.ctx.arena.borrow(p.fragment);
+            let style = self.ctx.tree.style(child.node);
+            if positioned(style) {
+                continue;
+            }
+            let y = top + p.offset.y;
+            let whole = monolithic(self.ctx.tree, child.node);
+            if style.float != FloatSide::None
+                && bottom(&child, y) > self.end
+                && (!whole || top > self.start)
+            {
+                return Err(refuse("nested float across a column end"));
+            }
+            if !whole {
+                self.check_nested_floats(&child, y, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+
     // A whole box at the column start may extend below the column.
     // A divisible float with the same bounds would need another piece.
     fn whole_overflow(&self, frag: &Fragment, top: U, depth: u32) -> bool {

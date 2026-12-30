@@ -509,6 +509,45 @@ mod continuations;
 mod insets;
 
 #[test]
+fn a_forced_break_cannot_leave_a_divided_float_in_an_uncut_block() {
+    for (lead, following) in [(0., false), (55., false), (0., true)] {
+        let mut tree = SimpleTree::default();
+        let height = if lead > 0. { 50. } else { 45. };
+        let root = tree.insert(None, container(2, Some(height), ColumnFill::Auto));
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        let wrapper = tree.insert(Some(parent), block(None));
+        if lead > 0. {
+            tree.insert(Some(wrapper), block(Some(lead)));
+        }
+        let host = tree.insert(Some(wrapper), block(Some(0.)));
+        let mut float = block(Some(50.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(10.);
+        tree.insert(Some(host), float);
+        let owner = if lead > 0. || following {
+            parent
+        } else {
+            wrapper
+        };
+        let mut breaker = contained(5.);
+        breaker.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(owner), breaker);
+        if following {
+            tree.insert(Some(owner), block(Some(10.)));
+        } else {
+            tree.insert(Some(owner), at_static_position(5., 0.));
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        assert!(matches!(
+            run(&mut job, root).0,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "nested float across a column end"
+            ))
+        ));
+    }
+}
+
+#[test]
 fn a_definite_inset_needs_no_column_start_reads() {
     for count in [16u16, 128] {
         for positioned in [false, true] {
