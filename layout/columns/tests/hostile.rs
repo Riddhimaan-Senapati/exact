@@ -14,6 +14,33 @@ fn block(height: Option<f32>) -> BoxStyle {
     }
 }
 
+fn contained(height: f32) -> BoxStyle {
+    let mut style = block(Some(height));
+    style.size_containment_mut();
+    style
+}
+
+fn relative_block(height: Option<f32>, padding: f32) -> BoxStyle {
+    let mut style = block(height);
+    style.position = Position::Relative;
+    style.padding[2] = LengthValue::Px(padding);
+    style
+}
+
+fn at_static_position(height: f32, left: f32) -> BoxStyle {
+    let mut style = block(Some(height));
+    style.position = Position::Absolute;
+    style.size[0] = LengthValue::Px(20.);
+    style.inset[3] = LengthValue::Px(left);
+    style
+}
+
+fn from_top(height: f32, top: f32, left: f32) -> BoxStyle {
+    let mut style = at_static_position(height, left);
+    style.inset[0] = LengthValue::Px(top);
+    style
+}
+
 fn container(count: u16, height: Option<f32>, fill: ColumnFill) -> BoxStyle {
     let mut style = BoxStyle {
         display: Display::Block,

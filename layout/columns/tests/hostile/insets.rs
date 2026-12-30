@@ -8,12 +8,6 @@ fn from_bottom(height: f32, inset: f32) -> BoxStyle {
     style
 }
 
-fn contained(height: f32) -> BoxStyle {
-    let mut style = block(Some(height));
-    style.size_containment_mut();
-    style
-}
-
 fn inset_parent(tree: &mut SimpleTree, root: NodeKey, height: f32) -> NodeKey {
     let mut relative = block(None);
     relative.position = Position::Relative;
@@ -25,27 +19,6 @@ fn inset_parent(tree: &mut SimpleTree, root: NodeKey, height: f32) -> NodeKey {
 fn first_block() -> BoxStyle {
     let mut style = contained(10.);
     style.column_style_mut().breaks[1] = ColumnBreak::Force;
-    style
-}
-
-fn relative_block(height: Option<f32>, padding: f32) -> BoxStyle {
-    let mut style = block(height);
-    style.position = Position::Relative;
-    style.padding[2] = LengthValue::Px(padding);
-    style
-}
-
-fn at_static_position(height: f32, left: f32) -> BoxStyle {
-    let mut style = block(Some(height));
-    style.position = Position::Absolute;
-    style.size[0] = LengthValue::Px(20.);
-    style.inset[3] = LengthValue::Px(left);
-    style
-}
-
-fn from_top(height: f32, top: f32, left: f32) -> BoxStyle {
-    let mut style = at_static_position(height, left);
-    style.inset[0] = LengthValue::Px(top);
     style
 }
 
