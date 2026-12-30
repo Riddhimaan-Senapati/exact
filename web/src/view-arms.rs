@@ -111,6 +111,16 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
         Some(fields) if fields.contains(&None) || fields.contains(&Some(field.args[0])) => {
             return None
         }
+        // Keep field offsets, padding unread slots with a constant. Through
+        // slot 11 even the sparsest literal is shorter than the map below.
+        Some(fields) if fields.last()? < &Some(12) => {
+            let mut values = Vec::new();
+            for &i in fields.iter().flatten() {
+                values.resize(i as usize, "0".to_owned());
+                values.push(format!("v[{i}]"));
+            }
+            format!("[{}]", values.join(","))
+        }
         Some(fields) => {
             let used = fields
                 .iter()

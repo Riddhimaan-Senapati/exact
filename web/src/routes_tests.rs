@@ -789,7 +789,7 @@ component App:
         .replace("group.id + 1", "group.rows")
         .replace("change(i)", "change(item)");
     assert_eq!(omitted(&alias), Some(0));
-    let projected = "v.map((x,j)=>j===0?x:undefined)";
+    let projected = "?[v[0]]:v)";
     assert!(emit(&source.replace("change(i)", "change(group.id)")).contains(projected));
     let named = source
         .replace("group.id + 1", "group.id")
@@ -805,7 +805,7 @@ component App:
         .replace("rows=range(n)", "rows=range(n), size=n")
         .replace("change(i)", "change(group.size)")
         .replace("\"Choose\"", "`${group.id}`");
-    assert!(emit(&pair).contains("v.map((x,j)=>j===0||j===2?x:undefined)"));
+    assert!(emit(&pair).contains("[v[0],0,v[2]]"));
     for read in ["group.rows.length", "group.id + group.rows.length", "label"] {
         let js = emit(&source.replace("change(i)", &format!("change({read})")));
         assert!(!js.contains("items.map((v,i)=>i==="), "{read}");
