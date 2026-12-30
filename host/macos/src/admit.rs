@@ -148,13 +148,13 @@ pub(crate) fn collection_product(
             "host commands other than scrolling",
         ),
         (selected.custom_fonts, "custom fonts"),
-        (selection::navigation_chrome(plan), "navigation bars"),
+        (selection::navigation_controls(plan), "navigation bars"),
         (selected.webview, "embedded pages"),
         (selected.video, "video"),
         (selected.audio, "audio"),
         (selected.menus, "menus"),
         (
-            selected.needs_window_geometry(plan) || selected.reads_window_preferences(),
+            selected.reads_window_geometry(plan) || selected.reads_window_preferences(),
             "viewport reads other than size, orientation and Liquid Glass availability",
         ),
     ] {
