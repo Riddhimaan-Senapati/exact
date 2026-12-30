@@ -72,8 +72,8 @@ pub(super) struct FlowContainer {
     first_positioned: NodeKey,
     /// An empty continuation for a static position leaves this end in place.
     last_end: (u32, U),
-    /// Column and unused height before a forced break that moves the end decoration.
-    deferred_after: Option<(u32, U)>,
+    /// Column and signed shift of the inset origin across its forced break.
+    shift_after: Option<(u32, U)>,
     /// Automatic blocks need the final piece even when no child overflows.
     pub bottom_insets: Option<BottomInsets>,
 }
@@ -84,7 +84,7 @@ impl FlowContainer {
             source,
             first_positioned,
             last_end: (0, ZERO),
-            deferred_after: None,
+            shift_after: None,
             bottom_insets: None,
         }
     }
@@ -92,13 +92,13 @@ impl FlowContainer {
     // All specified insets share the first positioned child's origin.
     // The last piece already includes the gap before a deferred edge.
     fn inset_shift(&self, starts: &StaticStarts, from_last: bool) -> U {
-        let Some((column, gap)) = self.deferred_after else {
+        let Some((column, shift)) = self.shift_after else {
             return ZERO;
         };
         let follows = matches!(starts.get(&self.first_positioned), Some(StaticStart::After(k)) if *k == column);
         match (follows, from_last) {
-            (true, false) => gap,
-            (false, true) => ZERO - gap,
+            (true, false) => shift,
+            (false, true) => ZERO - shift,
             _ => ZERO,
         }
     }
@@ -156,7 +156,7 @@ impl Anchors {
                 let node = ctx.arena.borrow(c.fragment).node;
                 let style = ctx.tree.style(node);
                 let needs_first =
-                    container.deferred_after.is_some() && node == container.first_positioned;
+                    container.shift_after.is_some() && node == container.first_positioned;
                 if exact_layout_block::positioned(style)
                     && (measuring || automatic(style) || needs_first)
                 {
@@ -368,7 +368,13 @@ impl Columns {
         (column, start, start + pitch)
     }
 
-    pub(super) fn record_flow_piece(&mut self, frag: &Fragment, style: &BoxStyle, y: U) -> bool {
+    pub(super) fn record_flow_piece(
+        &mut self,
+        ctx: &StepContext<'_>,
+        frag: &Fragment,
+        style: &BoxStyle,
+        y: U,
+    ) -> bool {
         let Some(container) = self.flow_containers.get_mut(&frag.node) else {
             return false;
         };
@@ -377,6 +383,18 @@ impl Columns {
         match self.resume.forced_end(frag.node) {
             // A continuation just for the static position has no new bottom edge.
             Some(cut::BlockEnd::Placed) => return true,
+            Some(cut::BlockEnd::Following)
+                if frag.size.height == ZERO && self.resume.continues_after_tail(frag.node) =>
+            {
+                // When only the end decoration remained before the
+                // break, later insets measure from its inner edge.
+                let source = ctx.arena.borrow(container.source.fragment);
+                let edge = source.padding.bottom + source.border.bottom;
+                let (column, end) = container.last_end;
+                if edge > ZERO && (source.size.height == edge || end > ZERO && end <= edge) {
+                    container.shift_after = Some((column, ZERO - edge));
+                }
+            }
             Some(cut::BlockEnd::Deferred) => {
                 let (column, end) = container.last_end;
                 // An automatic block follows the cut in the unbroken flow.
@@ -387,7 +405,7 @@ impl Columns {
                     }
                     _ => end,
                 };
-                container.deferred_after = Some((column, (self.available_block - end).max(ZERO)));
+                container.shift_after = Some((column, (self.available_block - end).max(ZERO)));
             }
             _ => {}
         }

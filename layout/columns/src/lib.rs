@@ -737,7 +737,7 @@ impl Columns {
             }
         }
         if child_style.position == Position::Relative
-            && self.record_flow_piece(&fragment, child_style, child.offset.y)
+            && self.record_flow_piece(ctx, &fragment, child_style, child.offset.y)
         {
             return;
         }

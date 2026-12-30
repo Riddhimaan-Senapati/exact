@@ -499,7 +499,10 @@ impl Pieces<'_, '_> {
                 piece_top..end.max(piece_top),
                 cut,
             )?;
-            if fixed && nested_break {
+            // A soft cut can move the first overflowing child even
+            // when the entire containing block fits in this column.
+            let first_cut = open.is_none() && continues && !self.stop_forced;
+            if fixed && (nested_break || first_cut) {
                 drawn.min(bottom)
             } else {
                 drawn
