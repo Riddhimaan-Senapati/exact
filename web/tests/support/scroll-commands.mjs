@@ -243,6 +243,28 @@ export function registerScrollCommands({modes, page, publisher, temp}) {
       }
     });
 
+  test('a routed row can focus its own field without visiting sibling fields', async () => {
+    const app = once(splitSource, '  view\n    column navigationSplit=280', `  action move
+    focus("entry")
+  view
+    column navigationSplit=280
+      for item in range(8) key=item
+        row
+          button "Move" press=move testId=\`move-\${item}\`
+          input id="entry" aria-label="Entry" testId=\`entry-\${item}\``);
+    await page('release', app, async p => {
+      expect(await p.evaluate(`(() => {
+        const closest = HTMLInputElement.prototype.closest, visits = [];
+        HTMLInputElement.prototype.closest = function(selector) {
+          if (this.dataset.testid?.startsWith('entry-')) visits.push(this);
+          return closest.call(this, selector);
+        };
+        ${press('move-7')};
+        return [document.activeElement.dataset.testid, visits.every(node => node === document.activeElement)];
+      })()`)).toEqual(['entry-7', true]);
+    });
+  });
+
   test('a command that opens a detail beside its list prefers the detail', async () => {
     const list = html => once(html, '[data-route-pane=""][inert],[data-route-top="false"]', '[inert]');
     for (const [command, place, seed] of [

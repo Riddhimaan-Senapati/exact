@@ -69,7 +69,7 @@ function focusRowTargets(rows,key,nodes){
     if(row?.size===1&&!blocked(row.values().next().value))return row;
     const path=JSON.parse(key).map(part=>JSON.stringify(part));
     let best=-1,match;
-    for(const node of nodes){
+    for(const node of nodes/*covered{*/()/*}else{*//*}covered*/){
       if(blocked(node))continue;
       const other=focusRows.get(node)?.[1];
       const parts=other?.[0]==='['?JSON.parse(other):[];
@@ -99,18 +99,20 @@ function commandTargets({nodes,rows},key){
   const own=page=>page?.dataset.k?.replace(/^n[0-9]+/,'').slice(0,-1);
   const holds=page=>own(page)&&key?.startsWith(own(page));
   // A command of a covered page finds nothing on the page above it.
-  const reached=only(node=>{
+  let reached,covered;
+  const reachable=()=>reached??=only(node=>{
     const page=node.closest('PAGE');
-    return holds(page)||!inCoveredPage(node)&&(!own(page)||![...r.querySelectorAll('COVERED')].some(holds));
+    return holds(page)||!inCoveredPage(node)&&
+      (!own(page)||!key||!(covered??=[...r.querySelectorAll('COVERED')].some(holds)));
   });
-  const row=focusRowTargets(rows,key,reached);
+  const row=focusRowTargets(rows,key,reachable);
   if(commandVisit!==null&&commandVisit!==routeTop()[0]){
     const under=node=>node.closest('UNDER');
     if(row&&![...row].some(under))return row;
     const opened=only(node=>!under(node));
     if(opened.size)return opened;
   }
-  return row??reached;
+  return row??reachable();
 }
 
 /*}else{*//*}covered*/function focusById(id,key/*control.target-arg*/){
