@@ -250,7 +250,7 @@ pub(super) fn emit(
                 && !plan.facts.index_reads.borrow().contains(&row);
             let index = index.filter(|_| !omit_index);
             let pattern = index.map_or_else(|| item.into(), |i| format!("[{item},{i}]"));
-            let layout = match (joined, env.as_slice()) {
+            let mut layout = match (joined, env.as_slice()) {
                 (true, _) => ",a".into(),
                 (false, []) => String::new(),
                 (false, [one]) => format!(",{one}"),
@@ -291,6 +291,8 @@ pub(super) fn emit(
                 )
             };
             let compared = plan.facts.compared_rows.borrow();
+            let mut arm = arm.as_deref().unwrap_or("[]");
+            let mut site = String::new();
             let instance = if scope.qualified_keys {
                 if compared.contains_key(&id) {
                     // A root item supplies the complete key. Its numeric spelling
@@ -309,6 +311,25 @@ pub(super) fn emit(
                         .any(|(_, region)| plan.region(region).kind == RegionKind::Each)
                 {
                     format!("'[[{id},'+JSON.stringify(key)+']]'")
+                } else if joined
+                    && plan.facts.release_single_session
+                    && !plan.facts.tx_split
+                    && lazy.is_none()
+                    && parent == ",items"
+                    && multiple_lists(plan)
+                {
+                    // The key reader still sees the parent. Only the row renderer
+                    // uses the prefix and body shared by this list's rows.
+                    let prefix = census
+                        .view_functions
+                        .declare("p,r", "return (p?p.slice(0,-1)+',':'[')+r");
+                    let render = census
+                        .view_functions
+                        .declare("k,items", &format!("return {arm}"));
+                    site = format!(",{prefix}(k,'[{id},'),{render}");
+                    layout.push_str(",prefix,render");
+                    arm = "render(k,items)";
+                    "prefix+JSON.stringify(key)+']]'".into()
                 } else if plan.facts.tx_split || plan.facts.release_single_session {
                     format!(
                         "(parentKey?parentKey.slice(0,-1)+',':'[')+'[{id},'+JSON.stringify(key)+']]'"
@@ -324,7 +345,6 @@ pub(super) fn emit(
                 "items.parentKey=parentKey;",
                 "",
             );
-            let arm = arm.as_deref().unwrap_or("[]");
             let mut row_function = |value: &str| {
                 census.view_functions.declare(
                     &format!("{pattern},key,[parentKey{layout}]"),
@@ -397,7 +417,7 @@ pub(super) fn emit(
                     "viewportEach({id},[{selectors}],{list_expr},{key},{row},[k{parent}]{source})"
                 )
             } else {
-                format!("each({list_expr},{key},{row},[k{parent}])")
+                format!("each({list_expr},{key},{row},[k{parent}{site}])")
             }
         }
         _ => return Err("resource region beyond keyed each and option match".into()),

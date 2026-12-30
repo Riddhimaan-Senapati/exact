@@ -564,3 +564,39 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn joined_lists_share_row_setup_and_keep_the_parent_frame() {
+    let compiled = contract::compile(include_str!(
+        "../../apps/web-fixture/routed-items/app.contract"
+    ))
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.flat_view.set(true);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.release_single_session = true;
+    plan.facts.test_hooks = true;
+    let mut census = Census::default();
+    let view = crate::resource::view(&plan, None, None, &mut census, true).unwrap();
+    let functions = census.view_functions.take();
+    let helper = |params: &str| {
+        let (before, _) = functions.split_once(params).expect("list helper");
+        before.rsplit_once("function ").unwrap().1
+    };
+    let prefix = helper("(p,r)");
+    let row = helper("([v,x],key,[parentKey,a,prefix,render])");
+    assert_eq!(
+        format!("{functions}{view}")
+            .matches(&format!(",{row},[k,"))
+            .count(),
+        2
+    );
+    crate::tests::run_js(&format!(
+        r#"{functions}
+        const p = JSON.stringify([[7,'a"b']]), a = ['outer',4];
+        const site = [p,a,{prefix}(p,'[3,'),(k,items)=>[JSON.parse(k),items]];
+        const got = {row}(['inner',1],'"x":1',site);
+        const want = [[[7,'a"b'],[3,'"x":1']],['inner',1,'outer',4]];
+        if (JSON.stringify(got)!==JSON.stringify(want)) throw Error(got);"#
+    ));
+}
