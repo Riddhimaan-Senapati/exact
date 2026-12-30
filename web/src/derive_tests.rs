@@ -112,10 +112,15 @@ fn a_replacement_list_is_compared_by_content_only_once() {
 for(const cache of [derived,kept]){{
 let reads=0, calls=0;
 const read=list=>cache(0,'',[list],()=>{{calls++;return list}});
-const first=read([1]), copy=[1];
+const first=read([1]), copy=[1], changed=[2], visitors=new Set();
+first.every=copy.every=changed.every=function(visit,other){{
+    visitors.add(visit);
+    return Array.prototype.every.call(this,visit,other);
+}};
 Object.defineProperty(copy,0,{{get(){{reads++;return 1;}}}});
 if(read(copy)!==first||read(copy)!==first||reads!==1||calls!==1)process.exit(1);
-if(read([2])[0]!==2||calls!==2)process.exit(2);
+if(read(changed)[0]!==2||calls!==2)process.exit(2);
+if(visitors.size>1)process.exit(3);
 }}"#
     )));
 }
