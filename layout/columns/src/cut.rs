@@ -386,6 +386,9 @@ struct Cutter<'a, 'b> {
     tallest: U,
     capped_ends: Vec<CappedEnd>,
     required_growth: Option<U>,
+    /// The break before a final whole child and its unbroken end,
+    /// before any enclosing end decoration.
+    whole_end: Option<(Break, U)>,
     /// A break below a float can free space for this block's end edge.
     /// Ancestors can still need a taller column for their own edges.
     cleared_block: Option<NodeKey>,
@@ -552,6 +555,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             tallest: Z,
             capped_ends: Vec::new(),
             required_growth: None,
+            whole_end: None,
             cleared_block: None,
             run_start: start,
             nested: false,
@@ -841,6 +845,21 @@ impl<'a, 'b> Cutter<'a, 'b> {
         }
     }
 
+    /// A resumed block without a maximum can leave its edges for
+    /// a later piece. On the first piece the child must adjoin the
+    /// preceding edge to supply a shortage before the decoration.
+    fn can_defer_decoration(&self, frag: &Fragment, adjoining: bool) -> bool {
+        if frag.node == self.ctx.node || !self.ctx.tree.style(frag.node).size[1].is_auto() {
+            return false;
+        }
+        if self.open.is_empty() {
+            return adjoining && frag.padding.bottom + frag.border.bottom > Z;
+        }
+        self.open
+            .iter()
+            .any(|b| b.node == frag.node && b.remaining_max.is_none())
+    }
+
     fn scan_box(
         &mut self,
         frag: &Fragment,
@@ -954,6 +973,22 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
             if self.done {
                 return Ok(());
+            }
+            if child_bottom > self.end
+                && index + 1 == frag.children.len()
+                && !float
+                && style.size_containment().is_some()
+                && self.can_defer_decoration(
+                    frag,
+                    previous.is_some_and(|(_, fit, _)| fit == child_top),
+                )
+            {
+                let at = Break {
+                    owner: frag.node,
+                    ordinal: index as u32,
+                    forced: false,
+                };
+                self.whole_end = Some((at, child_bottom));
             }
             content_end = content_end.max(child_bottom);
             let parallel = style.display != Display::Block && !stacked(&ctx.arena, &child);
@@ -1341,6 +1376,10 @@ pub fn column_in(
             .iter()
             .find(|n| n.appeal >= min_appeal && n.fit > end)
             .map_or(content_end, |n| n.fit);
+        let next = match cutter.whole_end {
+            Some((at, bottom)) if at == c.at => next.min(bottom),
+            _ => next,
+        };
         (next - end).max(U::from_raw(1))
     });
     if let Some((block, band)) = block.zip(band) {

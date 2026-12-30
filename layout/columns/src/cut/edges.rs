@@ -297,7 +297,11 @@ impl Cutter<'_, '_> {
                 .after
                 .is_some_and(|at| at.boundary(self.ctx, frag).is_some())
             && self.cleared_block != Some(frag.node)
-            && self.candidates.iter().all(|c| c.appeal == LAST_RESORT)
+            && (self.candidates.iter().all(|c| c.appeal == LAST_RESORT)
+                || content_end == self.end
+                    && open == Some(BlockEnd::InFlow)
+                    && sole_child_at_start(self.ctx, frag)
+                        .is_some_and(|id| self.only_inner_breaks(&self.ctx.arena.borrow(id))))
         {
             self.required_growth = Some(end - self.end);
         }

@@ -68,6 +68,7 @@ impl Pieces<'_, '_> {
         // some of the block's unbroken height.
         let origin = end - remaining;
         let at_edge = origin == self.end && at_cut;
+        let balancing = ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Balance;
         let continues = remaining > Z && (self.after.is_none() || open.index > 1);
         let share = if parent.node == ctx.node {
             // A retained column cannot depend on the sizes of later
@@ -81,7 +82,7 @@ impl Pieces<'_, '_> {
                         b.owner == parent.node && b.ordinal as usize == i && !b.forced
                     })
             };
-            at_edge && fits && ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Balance
+            balancing && at_cut && origin <= self.end && fits
         } else {
             let next = ctx.arena.borrow(sibling.fragment);
             let divisible = leading::divisible(ctx, &next);
@@ -94,7 +95,16 @@ impl Pieces<'_, '_> {
             let fits = continues
                 && edges::in_flow(ctx, sibling.fragment)
                 && remaining + rest <= self.end - self.start;
+            // A maximum above the natural height can start limiting the
+            // second piece. A whole sibling lifted into the first piece
+            // by a negative margin still needs its own break.
+            let shortened = balancing
+                && open.index == 1
+                && remaining > Z
+                && (origin < self.end || at_edge)
+                && (divisible || sibling.offset.y >= bottom(&child, block.offset.y));
             divisible && i + 2 == parent.children.len()
+                || shortened
                 || at_edge
                     && parent.padding.bottom + parent.border.bottom == Z
                     && (divisible || beside_leaf || fits)

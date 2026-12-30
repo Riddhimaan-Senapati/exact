@@ -33,6 +33,29 @@ pub(super) fn lifted_end(
 }
 
 impl Cutter<'_, '_> {
+    /// When a resumed child fills the column, only breaks inside that
+    /// child can make room for the outer padding. Overlapping siblings
+    /// can lift the preceding piece and leave a different origin.
+    pub(super) fn only_inner_breaks(&self, frag: &Fragment) -> bool {
+        let Some(at) = self.after.filter(|b| !b.forced && b.owner == frag.node) else {
+            return false;
+        };
+        let i = at.ordinal as usize;
+        let Some(next) = frag.children.get(i) else {
+            return false;
+        };
+        let Some(previous) = i.checked_sub(1).and_then(|j| frag.children.get(j)) else {
+            return false;
+        };
+        in_flow(self.ctx, previous.fragment)
+            && in_flow(self.ctx, next.fragment)
+            && next.offset.y >= bottom(&self.ctx.arena.borrow(previous.fragment), previous.offset.y)
+            && self
+                .candidates
+                .iter()
+                .all(|c| !c.forced && c.at.owner == frag.node)
+    }
+
     fn leading_growth(&self, next: &Sibling, following: FollowingMargin) -> Option<U> {
         let limit = self.end - self.start;
         let gap = next.top - self.start;
