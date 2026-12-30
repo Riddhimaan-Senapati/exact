@@ -36,7 +36,7 @@ use exact_apple_tool::{
         core_archive_recipe, delivery, draws_with_gpu, link_swift_product,
         native_views::{local, reuse},
         prebuilt::compile_clock_object,
-        scene_headers, uniform_archive, EmbeddedSwift,
+        uniform_archive, EmbeddedSwift,
     },
     reject_if, root, run_swift, sdk_tool, strings,
 };
@@ -205,10 +205,6 @@ fn code_of<'a>(
     }))
 }
 
-fn swift_driver(triple: &str, sdk: &str) -> Vec<String> {
-    strings(&["--sdk", "macosx", "swiftc", "-target", triple, "-sdk", sdk])
-}
-
 fn stage_mcp_relay(
     config: &MacosAppConfig,
     driver: &[String],
@@ -235,7 +231,11 @@ fn stage_mcp_relay(
 
 #[path = "swift_inputs.rs"]
 mod swift_inputs;
-use swift_inputs::{frameworks, host_sources, swift_imports, write_host_headers};
+use swift_inputs::{frameworks, host_sources, swift_imports};
+
+#[path = "swift_job.rs"]
+mod swift_job;
+use swift_job::{development_flags, swift_driver, swift_job_flags, write_host_headers};
 
 /// Select the AppKit presenters for a host that links a native session.
 /// Use this target's scene headers. UIKit can omit tables that AppKit reads.
@@ -268,27 +268,6 @@ pub fn embedded_swift(app: &Path, plan: &Plan, out: &Path) -> Result<EmbeddedSwi
     })
 }
 
-fn development_flags() -> Vec<String> {
-    strings(&["-Onone", "-D", "DEVELOPMENT"])
-}
-
-fn swift_job_flags(work: &Path, release: bool, help: &str) -> Vec<String> {
-    let mut flags = if release {
-        strings(&["-Osize", "-g", "-emit-object"])
-    } else {
-        development_flags()
-    };
-    flags.extend(strings(&[
-        "-whole-module-optimization",
-        "-module-name",
-        exact_apple_stamp::plist::APP_MODULE,
-    ]));
-    // Swift keys the job on the precompiled header path. Give it a stable
-    // directory under the build lock, outside the disposable generation.
-    flags.extend(reuse::swift_cache_options(work, help));
-    flags
-}
-
 #[cfg(all(test, unix))]
 #[path = "account_tests.rs"]
 mod account_tests;
@@ -298,6 +277,9 @@ mod dev_host_tests;
 #[cfg(all(test, unix))]
 #[path = "embedded_tests.rs"]
 mod embedded_tests;
+#[cfg(all(test, unix))]
+#[path = "build_store_tests.rs"]
+mod store_tests;
 #[cfg(all(test, unix))]
 #[path = "build_tests.rs"]
 mod tests;

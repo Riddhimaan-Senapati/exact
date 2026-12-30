@@ -283,6 +283,12 @@ selection_flags! {
         shared_labels: true from selection::shared_labels(plan),
         scroll_clip: true from exact_core_plan::scroll_clip_margin(plan),
         hover_look: true from exact_core_plan::hover_looks(plan),
+        focus_look: true [hint] from plan.looks.iter().any(|look| {
+            look.held() == 2 && look.up() == 0 && look.bindings.iter().any(|id| {
+                matches!(plan.binding(id).style_id(),
+                    Some(StyleId::BackgroundColor | StyleId::Opacity | StyleId::Scale))
+            })
+        }),
         scroll_zoom: true from exact_core_plan::max_zoom(plan),
         image_fade: true from exact_core_plan::image_fade(plan),
         box_edges: true from selection::box_edges(plan),
@@ -603,6 +609,7 @@ selection_flags! {
         menu_language_choice: true derived(base.menu_titles && base.menu_languages && plan.chooses_locale()),
         protocol_handlers: true,
         embedded_routes: false from embeds_routes(plan),
+        mac_file_read: false,
         mac_file_open: false from !config.viewers.is_empty(),
         multi_window: true [standard_library] => "macosHasMultiWindow" from exact_core_link::plan_uses_open_window(plan)
             || !plan.route_windows.is_empty()
