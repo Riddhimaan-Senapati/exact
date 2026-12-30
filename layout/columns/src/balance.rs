@@ -366,7 +366,9 @@ impl Balancer {
                     height,
                     self.segment.clone(),
                     row_block,
-                    cut::CutPurpose::Balance,
+                    cut::CutPurpose::Balance {
+                        last: *column + 1 == *count,
+                    },
                 )?;
                 let next = cut.next.clone();
                 if let Some(shortage) = cut.shortage {

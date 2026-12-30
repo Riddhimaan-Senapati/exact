@@ -1101,7 +1101,9 @@ pub fn balance_floor(
 pub(super) enum CutPurpose {
     /// An unbounded cut between forced breaks.
     Measure,
-    Balance,
+    Balance {
+        last: bool,
+    },
     Place(ColumnPlacement),
 }
 

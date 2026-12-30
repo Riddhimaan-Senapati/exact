@@ -648,6 +648,57 @@ fn a_direct_static_position_keeps_the_margin_before_a_lifted_sibling() {
 }
 
 #[test]
+fn a_piece_with_only_end_padding_can_require_a_taller_final_column() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(5.));
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(2.);
+    let parent = tree.insert(Some(root), padded);
+    let mut first = block(Some(13.));
+    first.margin[2] = LengthValue::Px(-8.);
+    let first = tree.insert(Some(parent), first);
+    let lifted = tree.insert(Some(parent), contained(2.));
+    let next = tree.insert(Some(root), block(Some(15.)));
+    let last = tree.insert(Some(root), contained(3.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, 18 * 64)]);
+    assert_eq!(geometry(&job, id, parent), [(0, 0, 5 * 64, w, 9 * 64)]);
+    assert_eq!(geometry(&job, id, first), [(0, 0, 5 * 64, w, 13 * 64)]);
+    assert_eq!(geometry(&job, id, lifted), [(0, 0, 10 * 64, w, 2 * 64)]);
+    assert_eq!(
+        geometry(&job, id, next),
+        [(0, 0, 14 * 64, w, 4 * 64), (1, w, 0, w, 11 * 64)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, w, 11 * 64, w, 3 * 64)]);
+}
+
+#[test]
+fn a_piece_with_only_end_padding_cannot_grow_the_row_past_an_available_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(12.));
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(2.);
+    let parent = tree.insert(Some(root), padded);
+    let mut first = block(Some(13.));
+    first.margin[2] = LengthValue::Px(-13.);
+    tree.insert(Some(parent), first);
+    tree.insert(Some(parent), contained(3.));
+    tree.insert(Some(root), block(Some(11.)));
+    tree.insert(Some(root), contained(2.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "overflow across a following column sibling"
+        ))
+    );
+}
+
+#[test]
 fn balancing_grows_past_a_sibling_shifted_by_an_empty_continuation() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(2, None, ColumnFill::Balance));

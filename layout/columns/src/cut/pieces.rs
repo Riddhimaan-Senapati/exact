@@ -188,7 +188,7 @@ impl Pieces<'_, '_> {
 
     // A negative margin inside the resumed block can put its unbroken
     // end above the column start. The next sibling follows the empty
-    // piece, even if a float also starts there.
+    // piece and any end decoration left there.
     fn after_empty_piece(
         &self,
         frag: &Fragment,
@@ -214,6 +214,7 @@ impl Pieces<'_, '_> {
         if piece.node != before.node
             || piece.index == 0
             || piece.size.height != Z
+                && piece.size.height != piece.padding.bottom + piece.border.bottom
             || !self.ctx.tree.style(piece.node).size[1].is_auto()
         {
             return Ok(None);
@@ -222,7 +223,14 @@ impl Pieces<'_, '_> {
         let unbroken = bottom(&before, origin);
         let mut end =
             automatic_max(self.ctx, &before)?.map_or(self.start, |m| self.start.min(origin + m));
-        let shift = (end - unbroken).max(Z);
+        // The decoration contributes only to the last piece. An earlier
+        // maximum or another cut already fixes where the sibling starts.
+        if piece.size.height > Z
+            && (self.stop.is_some() || unbroken >= self.start || end < self.start)
+        {
+            return Ok(None);
+        }
+        let shift = (end + piece.size.height - unbroken).max(Z);
         let spent = self.open.iter().any(|b| b.remaining_max == Some(Z));
         // Only the final column height fixes which siblings belong to
         // the preceding column. A nested maximum can end there even
@@ -343,7 +351,12 @@ impl Pieces<'_, '_> {
                 if self.purpose.placing() && (stop == Some(Boundary::Inside(i)) || overflow) {
                     return Err(refuse("overflow across a following column sibling"));
                 }
-                if self.purpose == CutPurpose::Balance && overflow && stop.is_none() {
+                // Another available column can take a separate break.
+                // Only overflow in the last column requires a taller row.
+                if matches!(self.purpose, CutPurpose::Balance { last: true })
+                    && overflow
+                    && stop.is_none()
+                {
                     self.required_growth = Some(
                         self.required_growth
                             .map_or(excess, |other| other.min(excess)),
