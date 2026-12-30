@@ -6,7 +6,11 @@ use crate::plan::Plan;
 use crate::projection::props::{self, idref};
 use crate::routes::select_template;
 use exact_plan::{ActionsId, Code, EventKind, Opcode};
-use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::BTreeSet,
+    rc::Rc,
+};
 
 mod scheme;
 pub(crate) use scheme::{scheme_head, scheme_path, scheme_turn, SchemeCookie};
@@ -84,7 +88,8 @@ pub(crate) struct Selection {
     copy_sends: bool,
     blur: bool,
     clear_selection: bool,
-    event_commands: bool,
+    /// Only pages with event commands need to check the callbacks.
+    event_commands: Vec<OnceCell<EventCommands>>,
     module_command: bool,
     pub(crate) scheme: bool,
     pub(crate) locale: bool,
@@ -156,23 +161,31 @@ pub(crate) fn requires_sync_activation(plan: &Plan) -> bool {
     selected(plan).activation_gated_handler
 }
 
+type EventCommands = BTreeSet<&'static str>;
+const EVENT_COMMANDS: [&str; 2] = ["preventDefault", "stopPropagation"];
+
 /// The event commands `action` can run, itself or through the actions a component receives.
-fn event_commands<'a>(plan: &'a Plan, action: ActionsId) -> BTreeSet<&'a str> {
-    let mut names = BTreeSet::new();
-    if !selected(plan).event_commands {
-        return names;
-    }
-    for target in plan.action_targets(vec![action]) {
-        for i in crate::active::walk(plan, vec![plan.action(target).body]) {
-            if i.op == Opcode::Command {
-                let name = plan.str(exact_plan::StrId(i.args[0] as u32));
-                if matches!(name, "preventDefault" | "stopPropagation") {
-                    names.insert(name);
-                }
+fn event_commands<'a>(plan: &'a Plan, action: ActionsId) -> &'a EventCommands {
+    static NONE: EventCommands = EventCommands::new();
+    let Some(commands) = selected(plan).event_commands.get(action.0 as usize) else {
+        return &NONE;
+    };
+    commands.get_or_init(|| {
+        let mut names = EventCommands::new();
+        let mut bodies = Vec::new();
+        plan.visit_actions(vec![action], |id, body| {
+            if id.is_some() {
+                bodies.push(body);
             }
-        }
-    }
-    names
+        });
+        crate::active::visit(plan, bodies, |ops, _| {
+            for i in ops.iter().filter(|i| i.op == Opcode::Command) {
+                let name = plan.str(exact_plan::StrId(i.args[0] as u32));
+                names.extend(EVENT_COMMANDS.into_iter().find(|&command| command == name));
+            }
+        });
+        names
+    })
 }
 
 /// The event argument of a component's callback, when `action` acts on the event. The
@@ -539,7 +552,10 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                             8 => at >= 2 && ops[at - 2].op != Opcode::None,
                             _ => false,
                         };
-                    seen.event_commands |= matches!(name, "preventDefault" | "stopPropagation");
+                    if seen.event_commands.is_empty() && EVENT_COMMANDS.contains(&name) {
+                        seen.event_commands
+                            .resize_with(plan.actions.len(), OnceCell::new);
+                    }
                 }
             }
         };
@@ -850,7 +866,7 @@ impl Selection {
             || self.outbound
             || self.show_file
             || self.copy_text
-            || self.event_commands
+            || !self.event_commands.is_empty()
             || self.post_message
             || self.game_message
             || self.module_command
