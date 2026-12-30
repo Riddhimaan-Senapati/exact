@@ -1104,6 +1104,8 @@ fn a_comparison_needs_no_input_when_the_binding_reads_both_operands() {
         let other = selected != code
         text `${active} ${code} ${selected} ${other}`
         text `${code} ${other}`
+        text `${code.length} ${selected} ${active}`
+        text `${code} ${selected.isEmpty()} ${other}`
 "#,
     )
     .unwrap();
@@ -1122,7 +1124,9 @@ fn a_comparison_needs_no_input_when_the_binding_reads_both_operands() {
         keys,
         [
             vec!["d0('')", "d1(k,items)"],
-            vec!["d1(k,items)", "d3(k,items)"]
+            vec!["d1(k,items)", "d3(k,items)"],
+            vec!["d0('')", "d1(k,items)?.length", "d2(k,items)"],
+            vec!["d0('')?.length>0", "d1(k,items)", "d3(k,items)"],
         ]
     );
 }

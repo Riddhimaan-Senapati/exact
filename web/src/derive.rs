@@ -269,7 +269,12 @@ pub(crate) fn binding_inputs(
                             TypeKind::Number | TypeKind::Bool | TypeKind::String
                         )
                     {
-                        scalars.insert(id);
+                        // A string's length or emptiness cannot stand in for its value.
+                        if !direct
+                            || count_input(&mut ops[at + 1..].iter().copied().peekable()).is_none()
+                        {
+                            scalars.insert(id);
+                        }
                         if let Some(ids) = derive.owner.and_then(|_| comparison_inputs(plan, body))
                         {
                             comparisons.push((value, ids));
