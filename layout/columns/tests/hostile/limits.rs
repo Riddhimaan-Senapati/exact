@@ -1065,6 +1065,68 @@ fn a_sibling_break_spends_the_height_available_under_a_maximum() {
 }
 
 #[test]
+fn an_empty_row_can_place_a_child_in_the_last_column_before_a_spanner() {
+    for (fill, height) in [
+        (ColumnFill::Auto, None),
+        (ColumnFill::Balance, None),
+        (ColumnFill::Auto, Some(60.)),
+    ] {
+        for (prefix, spans, top, child_height, x, y) in [
+            (None, 1, 0., 0., 0, 1),
+            (Some(0.), 1, 0., 0., 0, 1),
+            (Some(10.), 1, 0., 0., 300, 10),
+            (Some(10.), 1, -10., 5., 300, 0),
+            (Some(10.), 2, -10., 0., 0, 10),
+            (Some(10.), 2, -5., 1., 300, 5),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, container(2, height, fill));
+            if let Some(prefix) = prefix {
+                tree.insert(Some(root), contained(prefix));
+                if prefix > 0. {
+                    tree.insert(Some(root), contained(5.));
+                }
+            }
+            for _ in 0..spans {
+                let mut span = block(Some(5.));
+                span.column_style_mut().spans_all = true;
+                tree.insert(Some(root), span);
+            }
+            let parent = tree.insert(Some(root), relative_block(None, 0.));
+            let child = tree.insert(Some(parent), from_top(child_height, top, 0.));
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let id = run(&mut job, root).0.unwrap();
+            assert_eq!(
+                geometry(&job, id, child),
+                [(0, x * 64, y * 64, 20 * 64, child_height as i32 * 64)],
+                "{fill:?}, {height:?}, {prefix:?}, {spans}, {top}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_empty_position_cannot_cross_two_column_rows() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(60.), ColumnFill::Auto));
+    let mut span = block(Some(5.));
+    span.column_style_mut().spans_all = true;
+    tree.insert(Some(root), span.clone());
+    tree.insert(Some(root), contained(2.));
+    tree.insert(Some(root), span);
+    let parent = tree.insert(Some(root), relative_block(None, 0.));
+    tree.insert(Some(parent), from_top(0., -2., 0.));
+    tree.insert(Some(parent), contained(100.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "a positioned box starting before its row of columns"
+        ))
+    );
+}
+
+#[test]
 fn a_negative_inset_can_require_a_cut_before_the_spanner() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(2, Some(60.), ColumnFill::Auto));

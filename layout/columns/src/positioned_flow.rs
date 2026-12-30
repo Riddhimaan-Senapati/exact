@@ -398,14 +398,16 @@ impl Columns {
 
     /// Count whole tracks from the anchor even when a forced break
     /// leaves a track half empty. A negative offset can reach an earlier track.
-    fn flow_band(&self, original: u32, top: U, empty: bool) -> (u32, U, U) {
-        let pitch = self.available_block;
+    fn flow_band(pitch: U, last: u32, original: u32, top: U, empty: bool) -> (u32, U, U) {
+        if pitch == ZERO {
+            return (original, ZERO, U::MAX);
+        }
         let advance = i64::from(top.raw().div_euclid(pitch.raw())).max(-i64::from(original));
         let column = (i64::from(original) + advance).min(i64::from(u32::MAX)) as u32;
         let start = unit(advance * i64::from(pitch.raw()));
         // At a boundary a zero-height box fits at the preceding column's
         // end, but only if in-flow layout created that column.
-        if empty && top == start && column > 0 && column - 1 <= self.column {
+        if empty && top == start && column > 0 && column - 1 <= last {
             return (column - 1, start - pitch, start);
         }
         (column, start, start + pitch)
@@ -542,7 +544,7 @@ impl Columns {
             piece.next += 1;
             return Ok(());
         }
-        let placed = if self.available_block == ZERO {
+        let placed = if self.available_block == ZERO && self.previous_row.is_none() {
             child
         } else {
             let py = parent.offset.y - self.metrics.start.y - self.row;
@@ -648,21 +650,29 @@ impl Columns {
         let f = ctx.arena.get(child.fragment);
         let bottom = top + f.size.height;
         let whole = ctx.tree.style(f.node).size_containment().is_some();
-        let (k, band, end) = self.flow_band(anchor, start, f.size.height == ZERO);
+        let empty = f.size.height == ZERO;
+        let (k, band, end) =
+            Self::flow_band(self.available_block, self.column, anchor, start, empty);
         let done = whole || end >= bottom;
         if !done && end <= start {
             return Err(LayoutRefusal::UnsupportedFragmentation(
                 "a positioned box beyond the representable column extent",
             ));
         }
-        let (column, y) = match self.previous_column_end {
-            Some(_) if k == 0 && start < band => {
-                return Err(LayoutRefusal::UnsupportedFragmentation(
-                    "a positioned box starting before its row of columns",
-                ));
-            }
-            Some((last, bottom)) if k == 0 && start == band && f.size.height == ZERO => {
-                (last, bottom - self.row)
+        let (column, y) = match &self.previous_row {
+            Some(row) if k == 0 && (start < band || empty && start == band) => {
+                // Spanners separate the rows visually but take no space
+                // in the progression of columns used by a block inset.
+                let offset = row.height + (start - band);
+                let (prior, from, to) =
+                    Self::flow_band(row.height, row.last, row.last, offset, empty);
+                let earlier = prior == 0 && (offset < from || empty && offset == from);
+                if offset + f.size.height > to || earlier && !row.first {
+                    return Err(LayoutRefusal::UnsupportedFragmentation(
+                        "a positioned box starting before its row of columns",
+                    ));
+                }
+                (prior, row.origin + (offset - from) - self.row)
             }
             _ => (k, start - band + shift),
         };

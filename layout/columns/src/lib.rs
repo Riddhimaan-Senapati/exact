@@ -15,6 +15,7 @@ use exact_layout_block::BlockMetrics;
 
 type U = LayoutUnit;
 const ZERO: U = U::ZERO;
+const PIXEL: U = U::from_raw(U::SCALE);
 
 fn refuse_step(reason: &'static str) -> FrameStep {
     FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(reason))
@@ -176,6 +177,13 @@ enum Phase {
     Release,
 }
 
+struct PreviousRow {
+    origin: U,
+    height: U,
+    last: u32,
+    first: bool,
+}
+
 #[derive(Default)]
 struct Columns {
     space: ConstraintSpace,
@@ -194,8 +202,7 @@ struct Columns {
     segment: usize,
     /// Where the current row of columns starts, below the content edge.
     row: U,
-    /// Last column index and end before any intervening spanners.
-    previous_column_end: Option<(u32, U)>,
+    previous_row: Option<PreviousRow>,
     resume: Resume,
     column: u32,
     /// The columns of the container's last cut this layout may take back,
@@ -389,7 +396,6 @@ impl Columns {
         let natural = (end - start.start()).max(ZERO);
         let cap = self.metrics.clamp(1, U::MAX) - self.metrics.edges[1] - self.row;
         let remaining = self.metrics.inner(1).map(|inner| inner - self.row);
-        let pixel = U::from_raw(64);
         // A sequentially filled last row with an automatic height is as
         // tall as its content, under a pixel as well; a definite height
         // gets columns of at least a pixel, so content always advances.
@@ -397,12 +403,12 @@ impl Columns {
             self.sequential_extent =
                 (remaining.is_none() || alignment_divisor(style) != 0).then_some(ZERO);
             return Ok(Some(match remaining {
-                Some(remaining) => remaining.max(pixel),
-                None if natural < pixel => natural,
-                None => natural.min(cap).max(pixel),
+                Some(remaining) => remaining.max(PIXEL),
+                None if natural < PIXEL => natural,
+                None => natural.min(cap).max(PIXEL),
             }));
         }
-        let maximum = remaining.unwrap_or(cap).max(pixel);
+        let maximum = remaining.unwrap_or(cap).max(PIXEL);
         self.row_block = cut::ConstrainedBlock::new(ctx, content, segment, start.start(), maximum)?;
         let end = self
             .row_block
@@ -609,10 +615,15 @@ impl Columns {
         let Some(spanner) = content.children.get(segment.end) else {
             return self.start_positioning(ctx, &content, row_origin, shift, starts, _budget);
         };
-        // There is an initial column even before a leading spanner.
-        // Consecutive spanners have no column between them.
+        // Even an empty row has a one-pixel column for positioned
+        // children. Consecutive spanners have no column between them.
         if self.segment == 0 || !segment.is_empty() {
-            self.previous_column_end = Some((self.column, row_origin + used.max(U::from_raw(64))));
+            self.previous_row = Some(PreviousRow {
+                origin: row_origin,
+                height: used.max(PIXEL),
+                last: self.column,
+                first: self.segment == 0,
+            });
         }
         let node = ctx.arena.borrow(spanner.fragment).node;
         let style = ctx.tree.style(node);

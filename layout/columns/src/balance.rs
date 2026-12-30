@@ -303,7 +303,6 @@ impl Balancer {
         row_block: Option<&cut::ConstrainedBlock>,
         containers: &mut positioned_flow::FlowContainers,
     ) -> Result<Option<U>, LayoutRefusal> {
-        let pixel = U::from_raw(64);
         match &mut self.stage {
             Stage::Runs {
                 at,
@@ -348,7 +347,7 @@ impl Balancer {
                     *only = (*only).max(self.end - self.start.start());
                 }
                 let runs = std::mem::take(runs);
-                self.first_height(ctx, content, runs, row_block, pixel)
+                self.first_height(ctx, content, runs, row_block)
             }
             Stage::Probe {
                 count,
@@ -423,7 +422,6 @@ impl Balancer {
         content: &Fragment,
         runs: Vec<U>,
         row_block: Option<&cut::ConstrainedBlock>,
-        pixel: U,
     ) -> Result<Option<U>, LayoutRefusal> {
         let count = self.count.max(runs.len() as i64);
         let share = balanced_share(&runs, count);
@@ -462,7 +460,7 @@ impl Balancer {
             share,
         )?;
         let floor = row_block.map_or(natural, |block| block.floor(natural));
-        let mut low = share.max(floor).max(pixel);
+        let mut low = share.max(floor).max(PIXEL);
         if self.segment == (0..1) {
             if let Some(child) = cut::leading::leaf(ctx, content) {
                 let margin = child.offset.y;
