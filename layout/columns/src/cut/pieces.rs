@@ -668,13 +668,43 @@ impl Pieces<'_, '_> {
             }
         }
         let holds_break = stop == Some(Boundary::Inside(index as usize));
+        // A negative margin can lift the following leaf into this
+        // column. It owns the cut, but the float at the column edge
+        // starts alongside the leaf's continuation.
+        let beside_division = |at: Option<Break>, i: usize| {
+            style.float != FloatSide::None
+                && bottom > top
+                && (index as usize) + 1 == i
+                && self.ctx.tree.style(self.ctx.node).column_style().fill == ColumnFill::Auto
+                && at.is_some_and(|at| {
+                    !at.forced
+                        && at.ordinal == u32::MAX
+                        && container.children.get(i).is_some_and(|c| {
+                            let leaf = self.ctx.arena.borrow(c.fragment);
+                            leaf.node == at.owner && leading::divisible(self.ctx, &leaf)
+                        })
+                })
+        };
         let later = !absolute
             && match stop {
+                Some(Boundary::Inside(i))
+                    if top == self.end
+                        && self.stop == Some(top)
+                        && self.next_start == top
+                        && beside_division(self.stop_at, i) =>
+                {
+                    true
+                }
                 Some(bound) => index as usize >= bound.end(),
                 None => self.stop.is_some_and(|end| top >= end),
             };
         let earlier = !absolute
             && match start {
+                Some(Boundary::Inside(i))
+                    if top == self.start && beside_division(self.after, i) =>
+                {
+                    false
+                }
                 Some(bound) => (index as usize) < bound.start(),
                 None => bottom <= self.start && top < self.start && !self.first && !self.lifted,
             };

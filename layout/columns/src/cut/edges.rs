@@ -832,6 +832,25 @@ pub(super) struct Sibling {
     pub float_end: Option<U>,
 }
 
+impl Sibling {
+    /// Only the float directly before this sibling can share its
+    /// break. A float that fits before the cut stays in that piece.
+    fn float_starts_at(&self, ctx: &StepContext<'_>, parent: &Fragment, pos: U) -> bool {
+        let Some(end) = self.float_end.filter(|&end| end > pos) else {
+            return false;
+        };
+        let Some(c) = self
+            .index
+            .checked_sub(1)
+            .and_then(|i| parent.children.get(i))
+        else {
+            return false;
+        };
+        let float = ctx.arena.borrow(c.fragment);
+        ctx.tree.style(float.node).float != FloatSide::None && end - float.size.height == pos
+    }
+}
+
 impl Resume {
     /// The outermost open box owns the height spent in earlier columns.
     /// Both fitting and placement must deduct the same gap after a soft break.
@@ -1439,6 +1458,19 @@ impl Cutter<'_, '_> {
                 return Ok(leading);
             };
             let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
+            // A balanced row can still need an earlier cut inside the
+            // preceding block if the sibling needs an entire column.
+            let mut at = at;
+            if !forced
+                && pos == self.end
+                && fit == pos
+                && next.top == pos
+                && next.float_starts_at(ctx, parent, pos)
+                && (ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Auto
+                    || leading::divisible(ctx, &child) && child.size.height < self.end - self.start)
+            {
+                at.ordinal -= 1;
+            }
             self.push(
                 Candidate {
                     pos,

@@ -619,6 +619,72 @@ fn a_divisible_sibling_cannot_overflow_an_empty_continuation_uncut() {
 }
 
 #[test]
+fn a_float_before_a_whole_sibling_moves_only_at_the_column_end() {
+    let w = 300 * 64;
+    for (height, x, y) in [(24., 0, 20 * 64), (20., w, 0)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(height), ColumnFill::Auto));
+        tree.insert(Some(root), contained(20.));
+        let float = trailing_float(&mut tree, root);
+        let last = tree.insert(Some(root), contained(7.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(geometry(&job, id, float), [(0, x, y, 22 * 64, 4 * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 7 * 64)]);
+    }
+}
+
+#[test]
+fn a_float_at_the_column_end_starts_beside_a_divided_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(20.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(20.));
+    let float = trailing_float(&mut tree, root);
+    let mut lifted = block(Some(17.));
+    lifted.margin[0] = LengthValue::Px(-2.);
+    let sibling = tree.insert(Some(root), lifted);
+    let last = tree.insert(Some(root), contained(3.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(geometry(&job, id, float), [(0, w, 0, 22 * 64, 4 * 64)]);
+    assert_eq!(
+        geometry(&job, id, sibling),
+        [(0, 0, 18 * 64, w, 2 * 64), (1, w, 0, w, 15 * 64)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, w, 15 * 64, w, 3 * 64)]);
+}
+
+#[test]
+fn a_float_at_the_column_end_can_start_with_a_balanced_leaf() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(5.));
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(2.);
+    let outer = tree.insert(Some(root), padded.clone());
+    let inner = tree.insert(Some(outer), padded);
+    let mut capped = block(None);
+    capped.max_size[1] = LengthValue::Px(13.);
+    capped.padding[2] = LengthValue::Px(4.);
+    let parent = tree.insert(Some(inner), capped);
+    let mut first = block(Some(5.));
+    first.margin[2] = LengthValue::Px(-4.);
+    tree.insert(Some(parent), first);
+    tree.insert(Some(parent), contained(6.));
+    let float = trailing_float(&mut tree, inner);
+    let next = tree.insert(Some(inner), block(Some(5.)));
+    tree.insert(Some(inner), contained(6.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, 16 * 64)]);
+    assert_eq!(geometry(&job, id, parent), [(0, 0, 5 * 64, w, 11 * 64)]);
+    assert_eq!(geometry(&job, id, float), [(0, w, 0, 22 * 64, 4 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, w, 0, w, 5 * 64)]);
+}
+
+#[test]
 fn a_float_and_the_next_block_follow_an_empty_continuation() {
     for (limit, gap, y, margin) in [
         (13., 0., 0, 3),
