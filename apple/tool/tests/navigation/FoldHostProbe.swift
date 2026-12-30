@@ -85,6 +85,7 @@ extension ProbeSheets {
 }
 
 struct ProbeEntry {
+  var presentation: UInt32 = 0
   var column: UInt32 = 0
   var modal_group: UInt32 = 0
   var route: UInt32 = 1
@@ -189,7 +190,8 @@ final class SessionView: UIView {
 
   init(
     frame: CGRect, identity: UInt64 = 1, openAtCreation: Bool = true,
-    exactApp: UnsafeMutableRawPointer? = nil, isPrimary: Bool = true, rooted: Bool = false
+    exactApp: UnsafeMutableRawPointer? = nil, isPrimary: Bool = true, rooted: Bool = false,
+    screen: UIViewController? = nil
   ) {
     super.init(frame: frame)
   }

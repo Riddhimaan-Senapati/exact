@@ -232,7 +232,7 @@ final class SessionView: UIView {
   var publication = initialPublication(SessionView.self)
   var acknowledgement: CFRunLoopObserver?
   #if DIALOG_COMMANDS
-    var heldDialogPresses: [() -> Void] = []
+    var heldDialogPresses: [(Bool) -> Void] = []
   #endif
   #if RESIDENT && (DIALOG_COMMANDS || BACK_GUARDS)
     var dialogFeatures = 0
@@ -261,7 +261,12 @@ final class SessionView: UIView {
     #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
       var changeDrafts: [UInt32: FieldChangeDraft] = [:]
     #endif
-    var composingFields: [UInt32: FieldComposition] = [:], postedRuns = 0
+    var composingFields: [UInt32: FieldComposition] = [:]
+  #endif
+  #if FIELD || (CAPTURED_SHOWN && CAPTURED_CLOCK)
+    var postedRuns = 0
+  #else
+    var postedRuns: Int { 0 }
   #endif
   var applyingRevision = false, joinsLayout = false
   #if FIELD_KEYS
@@ -377,11 +382,18 @@ final class SessionView: UIView {
   }
   #if DEVELOPMENT
     private static let showDiagnostics = true
-    static func installDevelopmentSites(_ raw: UnsafeMutableRawPointer) throws {
-      guard let table = Bundle.main.url(forResource: "hello", withExtension: "sites") else {
-        throw NSError(domain: "embed the development site table; rebuild the bundle", code: 1)
+    static func installDevelopmentSites(_ raw: UnsafeMutableRawPointer, table override: Data? = nil)
+      throws
+    {
+      let sites: Data
+      if let override {
+        sites = override
+      } else {
+        guard let table = Bundle.main.url(forResource: "hello", withExtension: "sites") else {
+          throw NSError(domain: "embed the development site table; rebuild the bundle", code: 1)
+        }
+        sites = try Data(contentsOf: table)
       }
-      let sites = try Data(contentsOf: table)
       try requireSession(
         raw,
         sites.withUnsafeBytes {
@@ -473,7 +485,8 @@ final class SessionView: UIView {
   #endif
   init(
     frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
-    exactApp: UnsafeMutableRawPointer? = nil, isPrimary: Bool = true, rooted: Bool = false
+    exactApp: UnsafeMutableRawPointer? = nil, isPrimary: Bool = true, rooted: Bool = false,
+    screen: UIViewController? = nil
   ) {
     self.identity = identity
     super.init(frame: frame)
@@ -494,7 +507,7 @@ final class SessionView: UIView {
             openImmediately)
         }
         if raw == nil {
-          let bytes = try loadDeliveryPlan(self) ?? loadBundledPlan()
+          let bytes = try loadDeliveryPlan(self) ?? liveDevPlan(for: screen) ?? loadBundledPlan()
           #if RESIDENT && (DIALOG_COMMANDS || BACK_GUARDS || AUTHORED_INERT)
             let flags = bytes.withUnsafeBytes {
               exact_session_plan_flags($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
@@ -521,7 +534,7 @@ final class SessionView: UIView {
         enableListPlacement(raw)
         try prepareButtonMetrics(self, raw, openAtCreation)
         #if DEVELOPMENT
-          try Self.installDevelopmentSites(raw)
+          try Self.installDevelopmentSites(raw, table: liveDevSites(for: screen))
         #endif
         #if NOTES && !RESIDENT
           if !CommandLine.arguments.contains("--notes-suite") {
@@ -571,6 +584,7 @@ final class SessionView: UIView {
             committed = true
             followActivities(self)
             attachRangeReader(self, raw)
+            resumeCanvasLaunch(self)
             #if !VIEWPORT
               take()
             #endif
@@ -666,6 +680,7 @@ final class SessionView: UIView {
   }
   override func layoutSubviews() {
     super.layoutSubviews()
+    installPointerTips(self)
     #if APPEARANCE
       if needsAppearanceRefresh {
         needsAppearanceRefresh = false
@@ -885,6 +900,8 @@ final class SessionView: UIView {
       fieldValues.removeAll()
       dirtyFields.removeAll()
       composingFields.removeAll()
+    #endif
+    #if FIELD || (CAPTURED_SHOWN && CAPTURED_CLOCK)
       postedRuns = 0
     #endif
     detachAllGestureBridges()
@@ -911,6 +928,7 @@ final class SessionView: UIView {
       disposeSplitHost()
       modals.dispose()
       routeDetents.removeAll()
+      disposeWindowHost()
       windowHost = nil
       navigation.values.forEach {
         $0.delegate = nil
@@ -971,6 +989,10 @@ final class SessionView: UIView {
           s.firstIndex(of: upper).map { $0 > 0 && s[$0 - 1] === layer }
         }) != true
     else { return }
+    guard !wouldCycle(layer, under: parent) else {
+      NSLog("Refusing to mount a layer inside itself")
+      return
+    }
     parent.insertSublayer(layer, below: upper)
   }
   private func childPositions<T: AnyObject>(_ children: [T]) -> [ObjectIdentifier: Int] {
@@ -1073,9 +1095,12 @@ private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
 private func prepareDeliveryHost(_: some UIView) {}
 
 private func loadDeliveryPlan(_: some UIView) -> Data? { nil }
+@MainActor private func liveDevPlan<T: UIViewController>(for _: T?) -> Data? { nil }
+@MainActor private func liveDevSites<T: UIViewController>(for _: T?) -> Data? { nil }
 
 /// `Moments.swift` has the functions of this kind for what an app links.
 private func closeLinkedHosts(_: some UIView) {}
+@inline(__always) private func installPointerTips(_: some UIView) {}
 
 private func closeAuthHost(_: some UIView) {}
 
@@ -1166,3 +1191,5 @@ private func moveIntersections(_: some UIView, _: UInt32?) {}
 
 @inline(__always) private func disposeStatusBarPorts(_: some UIView) {}
 @inline(__always) private func disposeSuggestions<T>(_: T) {}
+
+@MainActor private func resumeCanvasLaunch(_: some UIView) {}

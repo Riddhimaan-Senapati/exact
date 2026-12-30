@@ -1,4 +1,6 @@
 //! Load the package beside this program, check it and run it (LLP 1271.000).
+#[cfg(all(windows, feature = "login-item"))]
+pub mod login;
 #[cfg(feature = "modules")]
 pub mod modules;
 #[cfg(feature = "standard")]
@@ -32,16 +34,14 @@ pub type Asked = (Request, Option<PathBuf>);
 
 pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<Asked, String> {
     let (first, package) = (args.next(), args.next().map(PathBuf::from));
-    let request = match first.as_ref().map(|a| a.to_string_lossy()).as_deref() {
+    let request = match first.as_deref() {
         None => Request::Open,
-        Some("--protocol") => Request::Protocol,
-        Some("--verify") => Request::Verify,
-        Some("--dev") => Request::Dev,
-        Some(other) => {
-            return Err(format!(
-                "unknown argument {other:?}. Use --protocol, --verify or --dev."
-            ))
-        }
+        #[cfg(feature = "login-item")]
+        Some(arg) if arg == exact_windows::LOGIN_ARGUMENT => Request::Open,
+        Some(arg) if arg == "--protocol" => Request::Protocol,
+        Some(arg) if arg == "--verify" => Request::Verify,
+        Some(arg) if arg == "--dev" => Request::Dev,
+        Some(_) => return Err("unknown argument. Use --protocol, --verify or --dev.".into()),
     };
     let extra = package.is_some() && !matches!(request, Request::Verify | Request::Dev);
     if extra || args.next().is_some() {
@@ -51,7 +51,7 @@ pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<Asked, String
 }
 
 /// Everything this program keeps for an app is under one folder.
-#[cfg(any(windows, feature = "script"))]
+#[cfg(any(windows, feature = "standard"))]
 pub(crate) fn folder(app: &App) -> Result<PathBuf, String> {
     let data = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
     let data = PathBuf::from(data);
@@ -184,6 +184,23 @@ impl Calls for Standard {
 }
 
 impl Sources for Standard {
+    #[cfg(feature = "canvas-capture")]
+    fn capture_files(&self) -> Option<([PathBuf; 3], String)> {
+        let app = self.app.as_ref()?;
+        let data = folder(app).ok()?;
+        // App ids contain a dot, so these siblings cannot be another app's data.
+        let cache = data.with_file_name("cache").join(&app.id);
+        let tmp = data.with_file_name("tmp").join(&app.id);
+        Some((
+            [data, cache, tmp],
+            app.grants
+                .iter()
+                .map(String::as_str)
+                .filter(|line| App::capture_write(line))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ))
+    }
     #[cfg(feature = "surfaces")]
     fn surface_library(&self) -> Option<std::sync::Arc<std::fs::File>> {
         self.surface.clone()
@@ -207,6 +224,14 @@ impl Sources for Standard {
     const FORMS: bool = true;
     #[cfg(feature = "standard")]
     const OUTSIDE: bool = true;
+    #[cfg(feature = "standard")]
+    const FILE_VIEWER: bool = true;
+    #[cfg(feature = "standard")]
+    fn preview_files(&self) -> Option<(PathBuf, String)> {
+        let app = self.app.as_ref()?;
+        let grants: Vec<_> = app.preview_reads().collect();
+        Some((folder(app).ok()?, grants.join("\n")))
+    }
     #[cfg(feature = "standard")]
     const TEXT_EXPORT: bool = true;
 
@@ -242,6 +267,19 @@ impl Sources for Standard {
         plan: &Plan,
         wake: std::sync::Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Option<Box<dyn exact_windows::Http>>, String> {
+        #[cfg(feature = "picture-cache")]
+        if let Some(cache) = self
+            .app
+            .as_ref()
+            .and_then(|app| app.picture_cache.as_deref())
+        {
+            let kept = self.kept.as_ref().ok_or("the app has no folder")?;
+            let root = kept.folder.path.join("pictures");
+            return Ok(Some(Box::new(exact_windows::Reads::cached(
+                root,
+                cache.clone(),
+            )?)));
+        }
         let local = self.app.as_ref().and_then(|app| app.local.clone());
         if local.is_none() && !writes(plan) {
             return Ok(None);
@@ -282,7 +320,7 @@ pub fn check_linked(
         #[cfg(feature = "surfaces")]
         surface: None,
         #[cfg(feature = "standard")]
-        artwork: match exact_windows::Artwork::needed(&plan) {
+        artwork: match exact_windows::Artwork::needed(&plan) || cfg!(feature = "clipboard-image") {
             true => Some(
                 exact_windows::Artwork::read(_art.pictures, &_art.symbols, &_art.vectors)?.into(),
             ),
@@ -342,10 +380,13 @@ fn web(
 
 /// The program's entry. On another system it can only explain itself.
 pub fn main(runner: Runner) {
-    start(runner, |_, _, _| Ok(()));
+    start(runner, |_, _, _, _| Ok(()));
 }
 
-fn start(runner: Runner, link: impl FnOnce(&App, &Plan, &mut Standard) -> Result<(), String>) {
+fn start(
+    runner: Runner,
+    link: impl FnOnce(Request, &App, &Plan, &mut Standard) -> Result<(), String>,
+) {
     #[cfg(windows)]
     window::main(runner, link);
     #[cfg(not(windows))]
@@ -354,4 +395,41 @@ fn start(runner: Runner, link: impl FnOnce(&App, &Plan, &mut Standard) -> Result
         eprintln!("run {} on Windows", runner.program());
         std::process::exit(1);
     }
+}
+
+#[cfg(all(test, feature = "canvas-capture"))]
+#[test]
+fn capture_files_keeps_only_app_writes() {
+    if std::env::var_os("LOCALAPPDATA").is_none() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new(std::env::current_exe().unwrap())
+            .env("LOCALAPPDATA", folder.path())
+            .args(["--exact", "capture_files_keeps_only_app_writes"])
+            .status()
+            .unwrap()
+            .success());
+        return;
+    }
+    let page = Standard {
+        app: Some(App {
+            id: "org.example.ink".into(),
+            grants: [
+                "fs.write screenshots:/",
+                "fs.write app:/data/meter.png",
+                "fs.read app:/data",
+                "fs.write doc:/chosen",
+                "fs.write app:/tmp\nfs.write app:/data",
+            ]
+            .map(String::from)
+            .into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let ([data, cache, tmp], lines) = page.capture_files().unwrap();
+    assert!(data.ends_with("Exact/apps/org.example.ink"));
+    assert!(cache.ends_with("Exact/apps/cache/org.example.ink"));
+    assert!(tmp.ends_with("Exact/apps/tmp/org.example.ink"));
+    exact_grants::GrantSet::parse(&lines).unwrap();
+    assert_eq!(lines, "fs.write app:/data/meter.png");
 }
