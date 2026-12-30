@@ -146,7 +146,7 @@ pub(crate) fn instances(
             // needs the session snapshot only when the cell does not exist.
             (
                 "function routeLocal(slot,key,init){",
-                "{value:typeof init==='function'?init():init===undefined?read()[slot]:init}",
+                "{value:typeof init==='function'?init():arguments.length<3?read()[slot]:init}",
             )
         } else if shared || local_slots.any(|(id, _)| !plan.delayed_slot(id)) {
             (

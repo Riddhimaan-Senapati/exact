@@ -196,6 +196,7 @@ const a='[[0,1]]', b='[[0,2]]';
 let calls=0;
 const delayed=()=>++calls;
 if(routeLocal(0,a,false).value!==false)throw Error('default');
+if(routeLocal(1,b,undefined).value!==undefined)throw Error('absent');
 routeLocal(0,a).value=true;
 if(routeLocal(0,b,false).value||!routeLocal(0,a,false).value)throw Error('shared cell');
 if(routeLocal(1,a,delayed).value!==1||routeLocal(1,a,delayed).value!==1||calls!==1)throw Error('initializer');
