@@ -189,7 +189,7 @@ struct Entry {
     bool_text: bool,
     scalar_text: bool,
     bool_val: bool,
-    lazy_derive: Option<(u32, Option<exact_plan::ArmsId>)>,
+    lazy_derive: Option<u32>,
 }
 
 #[derive(Clone, Default)]

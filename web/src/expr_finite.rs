@@ -580,10 +580,10 @@ pub(super) fn unfold(
     scope: &Scope,
     traps: &mut bool,
 ) -> Checked<()> {
-    if let Some((id, owner)) = value.lazy_derive {
-        let scope = scope.owner(plan, owner)?;
-        let body = plan.derives[id as usize].body;
-        let mut expanded = lower_checked(plan, body, &scope, None, traps, None)?;
+    if let Some(id) = value.lazy_derive {
+        let d = &plan.derives[id as usize];
+        let scope = scope.owner(plan, d.owner)?;
+        let mut expanded = lower_checked(plan, d.body, &scope, None, traps, None)?;
         expanded.js = std::mem::take(&mut value.js);
         expanded
             .condition_key
@@ -612,7 +612,8 @@ pub(super) fn finite_lower(
         code: Code,
         scope: &'a Scope,
         traps: &'a mut bool,
-        unfolded_cache: HashMap<(u32, u32), Entry>,
+        // One binding scope fixes each derive's owner offset for the whole visit.
+        unfolded_cache: HashMap<u32, std::rc::Rc<Entry>>,
     }
 
     // Literal sharing marks are removed before publication.
@@ -656,16 +657,16 @@ pub(super) fn finite_lower(
             Ok(condition.select(&yes, &no))
         } else if let Some(value) = &value.value {
             map(value)
-        } else if let Some((id, owner)) = value.lazy_derive {
-            let owner_scope = cx.scope.owner(cx.plan, owner)?;
-            let cache_key = (id, owner_scope.shift());
-            let unfolded = if let Some(cached) = cx.unfolded_cache.get(&cache_key) {
+        } else if let Some(id) = value.lazy_derive {
+            let unfolded = if let Some(cached) = cx.unfolded_cache.get(&id) {
                 cached.clone()
             } else {
                 let d = &cx.plan.derives[id as usize];
-                let mut u = lower_checked(cx.plan, d.body, &owner_scope, None, cx.traps, None)?;
+                let owner = cx.scope.owner(cx.plan, d.owner)?;
+                let mut u = lower_checked(cx.plan, d.body, &owner, None, cx.traps, None)?;
                 u.option = value.option;
-                cx.unfolded_cache.insert(cache_key, u.clone());
+                let u = std::rc::Rc::new(u);
+                cx.unfolded_cache.insert(id, u.clone());
                 u
             };
             visit(&unfolded, dimension, path, cx, map)
@@ -808,7 +809,7 @@ pub(super) fn lazy_derive_entry(
     Ok(Some(Entry {
         condition_key: scope.string_choices.then(|| js.clone()),
         option,
-        lazy_derive: Some((id, d.owner)),
+        lazy_derive: Some(id),
         ..super::entry(js, false)
     }))
 }
