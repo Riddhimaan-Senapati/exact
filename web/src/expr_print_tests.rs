@@ -251,7 +251,7 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
   state name = "item"
   state first = true
   action pick:
-    name = first ? name + "!" : (name + "?").trim()
+    name = first ? name + "!" + "é" : (name + "?").trim()
   view:
     button press=pick:
       text name
@@ -269,7 +269,7 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
     const $concat = (a,b) => {{ trace.push(b); return a+b; }};
     const write = (id, value) => trace.push(value);
     {pick}
-    if (trace.join() !== (s1 ? "!, item!" : "?,item?")) throw Error(trace);
+    if (trace.join() !== (s1 ? "!,é, item!é" : "?,item?")) throw Error(trace);
 }}"#
     ));
 }
