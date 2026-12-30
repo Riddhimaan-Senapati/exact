@@ -338,6 +338,39 @@ impl Census {
         }
     }
 
+    /// Whether [`Self::view_worker`] has all that this page's view reads. An embed, an edit and a
+    /// page with fixed choices keep state here that only their own thread can use.
+    pub(crate) fn shares_view(&self) -> bool {
+        self.development
+            && self.fragment.is_none()
+            && self.fragment_mode.is_none()
+            && self.embed.is_none()
+            && self.paint.is_none()
+            && self.edit_scripts.is_none()
+            && self.shadow_edit.is_none()
+            && self.row_markup.is_none()
+            && self.literal_window.is_none()
+            && !self.region_template
+    }
+
+    /// [`Self::worker`] for a part of the view of this page.
+    pub(crate) fn view_worker(&self) -> impl Fn() -> Self + Send + Sync + '_ {
+        let worker = self.worker();
+        let sites = self.sites.len();
+        let selections = self
+            .selections
+            .as_ref()
+            .map(crate::provenance::Selections::worker);
+        let (mounted_shadows, inline_ground) = (&self.mounted_shadows, self.inline_ground);
+        move || Self {
+            sites: vec![serde_json::Value::Null; sites],
+            selections: selections.as_ref().map(|selections| selections()),
+            mounted_shadows: mounted_shadows.clone(),
+            inline_ground,
+            ..worker()
+        }
+    }
+
     fn extract_worker_delta(
         &mut self,
         next_sheet: crate::css_sheet::Sheet,
@@ -402,8 +435,15 @@ impl Census {
         self.extract_worker_delta(next_sheet, initial_mixed)
     }
 
-    /// Extract the `Send` accumulated delta produced by a worker `Census`.
+    /// Extract the `Send` accumulated delta produced by a worker `Census` that projected whole
+    /// documents. What describes one document stays with the worker, which has written it.
     pub(crate) fn into_worker_delta(mut self) -> WorkerCensusDelta {
+        self.document_handlers.clear();
+        self.shared_buttons.clear();
+        self.layout_defaults = Default::default();
+        self.press_rules.clear();
+        self.styles.clear();
+        self.mode_children = false;
         self.extract_worker_delta(crate::css_sheet::Sheet::default(), false)
     }
 

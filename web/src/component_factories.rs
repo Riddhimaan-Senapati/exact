@@ -27,6 +27,9 @@ use exact_core_engine::style_snapshot::SsrOccurrence;
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingsRow, ComponentUsesId, DerivesId, Opcode, TypeKind};
 
+/// Below this size a page's view takes less time to emit than its workers take to start.
+const MIN_NODES: usize = 200;
+
 enum ParallelWork {
     Def(usize),
     Arm(exact_plan::ArmsId),
@@ -42,6 +45,26 @@ struct PreemitItem {
     sides: crate::projection::styles::Sides,
     delta: crate::census::WorkerCensusDelta,
     arm_body: Option<String>,
+}
+
+/// The arms of a region that serial emission visits in place. A range prints its row another way.
+fn plain_arms<'a>(
+    plan: &'a Plan,
+    region: usize,
+    def_arms: &'a std::collections::HashSet<u32>,
+) -> impl Iterator<Item = exact_plan::ArmsId> + 'a {
+    let dead = crate::bindings::dead_length_arms(plan);
+    let selected = plan.route_arm(region as u32);
+    let range = crate::resource::range_rows::admits(plan, region);
+    let arms = plan.regions[region].arms.iter().enumerate();
+    arms.filter(move |&(n, arm)| {
+        !range
+            && !def_arms.contains(&arm.0)
+            && plan.baked_arm(arm)
+            && !dead.contains(&arm)
+            && selected.is_none_or(|selected| selected == n)
+    })
+    .map(|(_, arm)| arm)
 }
 
 fn collect_parallel_arms(
@@ -64,18 +87,8 @@ fn collect_parallel_arms(
             def_arms,
         );
     }
-    let dead = crate::bindings::dead_length_arms(plan);
     for &rid in regions {
-        let region = &plan.regions[rid];
-        let selected = plan.route_arm(rid as u32);
-        for (n, a) in region.arms.iter().enumerate() {
-            if def_arms.contains(&a.0)
-                || !plan.baked_arm(a)
-                || dead.contains(&a)
-                || selected.is_some_and(|s| s != n)
-            {
-                continue;
-            }
+        for a in plain_arms(plan, rid, def_arms) {
             let aw = collect_parallel_arms(plan, weights, None, Some(a), def_arms);
             weights[a.0 as usize] = aw;
             w += aw;
@@ -109,18 +122,8 @@ fn pick_disjoint_arms(
             out,
         );
     }
-    let dead = crate::bindings::dead_length_arms(plan);
     for &rid in regions {
-        let region = &plan.regions[rid];
-        let selected = plan.route_arm(rid as u32);
-        for (n, a) in region.arms.iter().enumerate() {
-            if def_arms.contains(&a.0)
-                || !plan.baked_arm(a)
-                || dead.contains(&a)
-                || selected.is_some_and(|s| s != n)
-            {
-                continue;
-            }
+        for a in plain_arms(plan, rid, def_arms) {
             let aw = weights[a.0 as usize];
             if aw >= min_w && aw <= max_w {
                 out.push((aw, a));
@@ -161,35 +164,35 @@ fn parallel_preemit_defs_impl(
     threads: usize,
     min_work_items: usize,
 ) -> Result<usize, String> {
-    let n = plan.component_defs.len();
-    if !census.development
-        || census.paint.is_some()
-        || census.row_markup.is_some()
+    if !census.shares_view()
+        || plan.nodes.len() < MIN_NODES
         || !plan.facts.viewport_bake.is_empty()
+        || plan.facts.cold_region.is_some()
+        || (plan.facts.shapes.get()).is_some_and(crate::shapes::Shapes::selected)
     {
         return Ok(0);
     }
-    let tx_constant_derives = &plan.facts.tx_constant_derives;
 
     let mut work: Vec<(usize, u32, ParallelWork)> = Vec::new();
-    let mut def_arms = std::collections::HashSet::with_capacity(n);
+    let def_arms: std::collections::HashSet<u32> =
+        plan.component_defs.iter().map(|d| d.arm.0).collect();
+    let mut weights = vec![0u32; plan.arms.len()];
     let mut all_defs = std::collections::BTreeSet::new();
     for (idx, d) in plan.component_defs.iter().enumerate() {
-        def_arms.insert(d.arm.0);
         let def_id = exact_plan::ComponentDefsId(idx as u32);
-        if !plan.visit_timers(def_id) {
+        // Serial emission reaches only the bodies that this page can show.
+        if !plan.visit_timers(def_id) && crate::regions::included(plan, None, Some(d.arm)) {
             all_defs.insert(idx as u32);
-            work.push((work.len(), 12, ParallelWork::Def(idx)));
+            let weight = collect_parallel_arms(plan, &mut weights, None, Some(d.arm), &def_arms);
+            work.push((work.len(), weight, ParallelWork::Def(idx)));
         }
     }
     let can_split_arms = !split
         && !census.literal_regions
         && !census.shared_region_url
         && !plan.facts.tx_split
-        && !census.region_template
-        && plan.nodes.len() >= 200;
+        && !census.region_template;
     if can_split_arms {
-        let mut weights = vec![0u32; plan.arms.len()];
         let total = collect_parallel_arms(plan, &mut weights, None, None, &def_arms);
         if total >= 200 {
             let max_w = (total / (threads as u32 * 3)).max(36);
@@ -213,27 +216,8 @@ fn parallel_preemit_defs_impl(
     if work.len() < min_work_items {
         return Ok(0);
     }
-    let shared_ink = plan
-        .facts
-        .ink_boundaries
-        .get_or_init(|| crate::mode::ink_reach(plan).map(std::sync::Arc::new))
-        .as_ref()
-        .map_err(Clone::clone)?
-        .clone();
-    let shared_dead_length = crate::bindings::dead_length_arms(plan).clone();
-    let shared_outlet = crate::resource_heading::outlet_key(plan);
     let _ = plan.children_all(None, None);
-    let raw: &exact_plan::Plan = plan;
-    let facts_maker = plan.facts.worker();
-    let flat_view = plan.facts.flat_view.get();
-    let binding_graph = plan.facts.binding_graph.get();
-    let derive_cache = plan.facts.derive_cache.get();
-    let route_inputs = &plan.facts.route_inputs;
-    let route_arms: &Option<std::collections::BTreeMap<u32, usize>> = &plan.facts.route_arms;
-    let local_actions = plan.facts.local_actions;
-    let mounted_turn = plan.facts.mounted_turn;
-    let live_length = plan.facts.live_length;
-    let embed_non_doc = plan.facts.embed_non_doc.get();
+    let make_plan = plan.view_worker();
     let scope_shares_fns = scope.shares_fns;
     let scope_turns = scope.turns;
     let scope_flat = scope.flat;
@@ -242,12 +226,7 @@ fn parallel_preemit_defs_impl(
     let scope_guarded_resource = scope.guarded_resource;
     let work_items = work.len();
 
-    let site_count = census.sites.len();
-    let selections_maker = census
-        .selections
-        .as_ref()
-        .map(crate::provenance::Selections::worker);
-    let census_maker = census.worker();
+    let make_census = census.view_worker();
     let active_threads = threads.min(work.len()).max(1);
     work.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut buckets: Vec<Vec<(usize, ParallelWork)>> =
@@ -269,43 +248,18 @@ fn parallel_preemit_defs_impl(
         let handles: Vec<_> = buckets
             .into_iter()
             .map(|items| {
-                let shared_ink = shared_ink.clone();
-                let shared_dead_length = shared_dead_length.clone();
                 let all_defs = &all_defs;
-                let facts_maker = &facts_maker;
-                let census_maker = &census_maker;
-                let selections_maker = &selections_maker;
+                let (make_plan, make_census) = (&make_plan, &make_census);
                 std::thread::Builder::new()
                     .stack_size(16 * 1024 * 1024)
                     .spawn_scoped(s, move || -> Result<_, String> {
-                        let mut local_facts = facts_maker();
-                        local_facts.flat_view.set(flat_view);
-                        local_facts.binding_graph.set(binding_graph);
-                        local_facts.derive_cache.set(derive_cache);
-                        let _ = local_facts.ink_boundaries.set(Ok(shared_ink.clone()));
-                        let _ = local_facts.dead_length_arms.set(shared_dead_length.clone());
-                        let _ = local_facts.outlet_key.set(shared_outlet);
-                        local_facts.route_inputs = route_inputs.clone();
-                        local_facts.route_arms = route_arms.clone().into();
-                        local_facts.tx_constant_derives = tx_constant_derives.clone();
-                        local_facts.local_actions = local_actions;
-                        local_facts.mounted_turn = mounted_turn;
-                        local_facts.live_length = live_length;
-                        local_facts.embed_non_doc.set(embed_non_doc);
-                        let local_plan = Plan::with_facts(raw, local_facts);
-                        let mut local_census = census_maker();
-                        if site_count > 0 {
-                            local_census.sites = vec![serde_json::Value::Null; site_count];
-                        }
-                        local_census.selections = selections_maker.as_ref().map(|make| make());
+                        let local_plan = make_plan();
+                        let mut local_census = make_census();
                         let initial_mixed = local_census.mixed;
                         let base_control_paint = local_census.control_paint.clone();
                         local_census.emitted_component_defs = all_defs.clone();
                         let mut out = Vec::with_capacity(items.len());
                         for (order, item) in items {
-                            local_plan.facts.binding_graph.set(binding_graph);
-                            local_plan.facts.derive_cache.set(derive_cache);
-                            local_plan.facts.embed_non_doc.set(embed_non_doc);
                             let (arm_id, arm_body) = match item {
                                 ParallelWork::Def(idx) => {
                                     local_census.view_functions =
@@ -387,7 +341,7 @@ fn parallel_preemit_defs_impl(
             .map(|h| h.join().expect("view worker panicked"))
             .collect()
     });
-    drop(census_maker);
+    drop(make_census);
     let mut produced: Vec<(usize, Option<exact_plan::ArmsId>, PreemitItem)> =
         Vec::with_capacity(work_items);
     for res in results {
@@ -948,3 +902,7 @@ mod length_tests;
 #[cfg(test)]
 #[path = "component_factories_unit_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "component_factories_parallel_tests.rs"]
+mod parallel_tests;

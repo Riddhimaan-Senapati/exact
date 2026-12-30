@@ -595,157 +595,6 @@ impl Facts {
         )
     }
 
-    /// Take and reset per-item view-emission accumulators while preserving immutable `OnceCell` and
-    /// lookup caches so a worker thread can reuse one `Plan`/`Facts` across items.
-    pub(crate) fn take_view_worker_delta(&self) -> ViewWorkerDelta {
-        let live = self.live_rows.take();
-        self.command_key.set(false);
-        self.materials.borrow_mut().clear();
-        self.scalar_decoder.set(false);
-        self.array_decoder.set(false);
-        self.each_prefix.set(false);
-        self.leaving.take();
-        self.binding_only.set(false);
-        self.keeps_records.set(false);
-        self.keeps_static.set(false);
-        self.shared_derives.borrow_mut().clear();
-        ViewWorkerDelta {
-            expr_helpers: self.expr_helpers.take(),
-            flags: [
-                self.expr_finite.replace(false),
-                self.list_maximum.replace(false),
-                self.view_each.replace(false),
-                self.covered_regions.replace(false),
-                self.member_collection.replace(false),
-                self.member_version.replace(false),
-                self.visit_resource_inputs.replace(false),
-                self.binding_graph.get(),
-                self.derive_cache.get(),
-                self.route_href.replace(false),
-                self.fragment_href.replace(false),
-                self.route_encode.replace(false),
-                self.embed_non_doc.get(),
-                self.dynamic_setter.replace(false),
-                self.transition_css.replace(false),
-                self.container_units.replace(false),
-                self.emitted_press_haptic.replace(false),
-                self.scoped_dialog.replace(false),
-                self.unscoped_dialog.replace(false),
-                self.range_selection.replace(false),
-                self.fixed_text_range.replace(false),
-                self.range_prior.replace(false),
-                self.filtered_text.replace(false),
-                self.filtered_rows.replace(false),
-                self.route_blur.replace(false),
-                self.cache_journal.replace(false),
-            ],
-            fixed_buttons: self.fixed_buttons.take(),
-            compared_rows: self.compared_rows.take(),
-            display_rows: self.display_rows.take(),
-            local_insets: self.local_insets.replace(0),
-            part_rules: self.part_rules.take(),
-            dialog_row_ids: self.dialog_row_ids.take(),
-            dialog_row_handlers: self.dialog_row_handlers.take(),
-            index_reads: self.index_reads.take(),
-            parent_keys: self.parent_keys.take(),
-            outer_item_reads: self.outer_item_reads.take(),
-            derive_functions: self.derive_functions.take(),
-            printed_fns: self.printed_fns.take(),
-            action_functions: self.action_functions.take(),
-            live_flags: [
-                live.image,
-                live.media,
-                live.needs_href,
-                live.shortcuts,
-                live.motion,
-                live.exits,
-                live.symbols,
-                live.artwork,
-                live.file_mask,
-                live.kept,
-                live.lines,
-            ],
-        }
-    }
-
-    pub(crate) fn merge_view_worker_delta(&self, d: ViewWorkerDelta) {
-        self.expr_helpers
-            .set(self.expr_helpers.get().union(d.expr_helpers));
-        let cells = [
-            &self.expr_finite,
-            &self.list_maximum,
-            &self.view_each,
-            &self.covered_regions,
-            &self.member_collection,
-            &self.member_version,
-            &self.visit_resource_inputs,
-            &self.binding_graph,
-            &self.derive_cache,
-            &self.route_href,
-            &self.fragment_href,
-            &self.route_encode,
-            &self.embed_non_doc,
-            &self.dynamic_setter,
-            &self.transition_css,
-            &self.container_units,
-            &self.emitted_press_haptic,
-            &self.scoped_dialog,
-            &self.unscoped_dialog,
-            &self.range_selection,
-            &self.fixed_text_range,
-            &self.range_prior,
-            &self.filtered_text,
-            &self.filtered_rows,
-            &self.route_blur,
-            &self.cache_journal,
-        ];
-        for (cell, flag) in cells.into_iter().zip(d.flags) {
-            if flag {
-                cell.set(true);
-            }
-        }
-        if let Some(fb) = d.fixed_buttons {
-            self.fixed_buttons
-                .set(Some(self.fixed_buttons.get().unwrap_or(false) || fb));
-        }
-        self.compared_rows.borrow_mut().extend(d.compared_rows);
-        self.display_rows.borrow_mut().extend(d.display_rows);
-        self.local_insets
-            .set(self.local_insets.get().max(d.local_insets));
-        self.part_rules.borrow_mut().extend(d.part_rules);
-        self.dialog_row_ids.borrow_mut().extend(d.dialog_row_ids);
-        self.dialog_row_handlers
-            .borrow_mut()
-            .extend(d.dialog_row_handlers);
-        self.index_reads.borrow_mut().extend(d.index_reads);
-        self.parent_keys.borrow_mut().extend(d.parent_keys);
-        {
-            let mut target = self.outer_item_reads.borrow_mut();
-            for (k, v) in d.outer_item_reads {
-                target.entry(k).or_default().extend(v);
-            }
-        }
-        self.derive_functions
-            .borrow_mut()
-            .extend(d.derive_functions);
-        self.printed_fns.borrow_mut().extend(d.printed_fns);
-        self.action_functions
-            .borrow_mut()
-            .extend(d.action_functions);
-        let mut live = self.live_rows.borrow_mut();
-        live.image |= d.live_flags[0];
-        live.media |= d.live_flags[1];
-        live.needs_href |= d.live_flags[2];
-        live.shortcuts |= d.live_flags[3];
-        live.motion |= d.live_flags[4];
-        live.exits |= d.live_flags[5];
-        live.symbols |= d.live_flags[6];
-        live.artwork |= d.live_flags[7];
-        live.file_mask |= d.live_flags[8];
-        live.kept |= d.live_flags[9];
-        live.lines |= d.live_flags[10];
-    }
-
     fn share_view_with(&self, target: &mut Self) {
         target.replies.clone_from(&self.replies);
         target.asset_dims.clone_from(&self.asset_dims);
@@ -798,23 +647,73 @@ impl Facts {
     }
 }
 
-pub(crate) struct ViewWorkerDelta {
-    expr_helpers: crate::expr::Helpers,
-    flags: [bool; 26],
-    fixed_buttons: Option<bool>,
-    compared_rows: BTreeMap<usize, Vec<usize>>,
-    display_rows: BTreeSet<usize>,
-    local_insets: u32,
-    part_rules: BTreeSet<String>,
-    dialog_row_ids: BTreeMap<usize, String>,
-    dialog_row_handlers: BTreeSet<u32>,
-    index_reads: BTreeSet<RegionsId>,
-    parent_keys: BTreeSet<RegionsId>,
-    outer_item_reads: BTreeMap<(RegionsId, RegionsId), BTreeSet<Option<u64>>>,
-    derive_functions: BTreeMap<u32, crate::derive::DeriveEntry>,
-    printed_fns: crate::expr::fns::Printed,
-    action_functions: BTreeMap<u32, String>,
-    live_flags: [bool; 11],
+/// What the emission of one part of a view adds to the page's [`Facts`]. A fact that emission writes
+/// belongs in this list, and one that it reads belongs in [`Plan::view_worker`].
+macro_rules! view_worker_delta {
+    (flags: $($flag:ident),+; maps: $($map:ident: $ty:ty),+ $(,)?) => {
+        pub(crate) struct ViewWorkerDelta {
+            $($flag: bool,)+
+            $($map: $ty,)+
+            expr_helpers: crate::expr::Helpers,
+            fixed_buttons: Option<bool>,
+            local_insets: u32,
+            outer_item_reads: BTreeMap<(RegionsId, RegionsId), BTreeSet<Option<u64>>>,
+            live_rows: crate::projection::nodes::LiveRows,
+        }
+
+        impl Facts {
+            /// Take what the last part added, so that the next one starts without it.
+            pub(crate) fn take_view_worker_delta(&self) -> ViewWorkerDelta {
+                self.shared_derives.borrow_mut().clear();
+                ViewWorkerDelta {
+                    $($flag: self.$flag.take(),)+
+                    $($map: self.$map.take(),)+
+                    expr_helpers: self.expr_helpers.take(),
+                    fixed_buttons: self.fixed_buttons.take(),
+                    local_insets: self.local_insets.take(),
+                    outer_item_reads: self.outer_item_reads.take(),
+                    live_rows: self.live_rows.take(),
+                }
+            }
+
+            pub(crate) fn merge_view_worker_delta(&self, delta: ViewWorkerDelta) {
+                $(self.$flag.set(self.$flag.get() | delta.$flag);)+
+                $(self.$map.borrow_mut().extend(delta.$map);)+
+                self.expr_helpers
+                    .set(self.expr_helpers.get().union(delta.expr_helpers));
+                if let Some(live) = delta.fixed_buttons {
+                    let known = self.fixed_buttons.get().unwrap_or(false);
+                    self.fixed_buttons.set(Some(known || live));
+                }
+                self.local_insets
+                    .set(self.local_insets.get().max(delta.local_insets));
+                let mut reads = self.outer_item_reads.borrow_mut();
+                for (lists, fields) in delta.outer_item_reads {
+                    reads.entry(lists).or_default().extend(fields);
+                }
+                self.live_rows.borrow_mut().include(delta.live_rows);
+            }
+        }
+    };
+}
+
+view_worker_delta! {
+    flags:
+        expr_finite, list_maximum, view_each, covered_regions, member_collection, member_version,
+        visit_resource_inputs, route_href, fragment_href, route_encode, dynamic_setter,
+        transition_css, container_units, emitted_press_haptic, scoped_dialog, unscoped_dialog,
+        range_selection, fixed_text_range, range_prior, filtered_text, filtered_rows, route_blur,
+        cache_journal, command_key, scalar_decoder, array_decoder;
+    maps:
+        compared_rows: BTreeMap<usize, Vec<usize>>,
+        display_rows: BTreeSet<usize>,
+        part_rules: BTreeSet<String>,
+        materials: BTreeSet<String>,
+        index_reads: BTreeSet<RegionsId>,
+        parent_keys: BTreeSet<RegionsId>,
+        derive_functions: BTreeMap<u32, crate::derive::DeriveEntry>,
+        printed_fns: crate::expr::fns::Printed,
+        action_functions: BTreeMap<u32, String>,
 }
 
 #[derive(Clone)]
@@ -928,6 +827,76 @@ impl<'p> Plan<'p> {
             .publication_work
             .clone_from(&self.facts.publication_work);
         plan
+    }
+
+    /// Make plans in which worker threads emit parts of this page's view as this plan does. A cache
+    /// that is not copied here only costs the worker its own computation.
+    pub(crate) fn view_worker(&self) -> impl Fn() -> Plan<'p> + Send + Sync + use<'p> {
+        let base = self.facts.worker();
+        let plan = self.plan;
+        let (idref_sources, places) = (self.idref_sources, self.places);
+        let (event_fields, expansions, moved) = (self.event_fields, self.expansions, self.moved);
+        let timers = self.timers;
+        let page = &self.facts;
+        let (flat_view, each_prefix) = (page.flat_view.get(), page.each_prefix.get());
+        let (binding_graph, derive_cache) = (page.binding_graph.get(), page.derive_cache.get());
+        let embed_non_doc = page.embed_non_doc.get();
+        let (local_actions, mounted_turn) = (page.local_actions, page.mounted_turn);
+        let (live_length, late_popovers) = (page.live_length, page.late_popovers);
+        let (variable_address, split_navigation) = (page.variable_address, page.split_navigation);
+        let route_inputs = page.route_inputs.clone();
+        let route_arms = (*page.route_arms).clone();
+        let undrawn_routes = page.undrawn_routes.clone();
+        let scroll_keys = page.scroll_keys.clone();
+        let tx_constant_derives = page.tx_constant_derives.clone();
+        let dialog_row_ids = page.dialog_row_ids.borrow().clone();
+        let dialog_row_handlers = page.dialog_row_handlers.borrow().clone();
+        let dialog_copies = page.dialog_copies.get().cloned();
+        // Each of these scans the whole plan, so the workers share the answer.
+        let ink_boundaries = page
+            .ink_boundaries
+            .get_or_init(|| crate::mode::ink_reach(self).map(Arc::new))
+            .clone();
+        let dead_length_arms = crate::bindings::dead_length_arms(self).clone();
+        let outlet_key = crate::resource_heading::outlet_key(self);
+        move || Plan {
+            idref_sources,
+            places,
+            event_fields,
+            expansions,
+            moved,
+            timers,
+            ..Plan::with_facts(
+                plan,
+                Facts {
+                    flat_view: flat_view.into(),
+                    each_prefix: each_prefix.into(),
+                    binding_graph: binding_graph.into(),
+                    derive_cache: derive_cache.into(),
+                    embed_non_doc: embed_non_doc.into(),
+                    local_actions,
+                    mounted_turn,
+                    live_length,
+                    late_popovers,
+                    variable_address,
+                    split_navigation,
+                    route_inputs: route_inputs.clone(),
+                    route_arms: route_arms.clone().into(),
+                    undrawn_routes: undrawn_routes.clone(),
+                    scroll_keys: scroll_keys.clone(),
+                    tx_constant_derives: tx_constant_derives.clone(),
+                    dialog_row_ids: dialog_row_ids.clone().into(),
+                    dialog_row_handlers: dialog_row_handlers.clone().into(),
+                    dialog_copies: dialog_copies
+                        .clone()
+                        .map_or_else(OnceCell::new, OnceCell::from),
+                    ink_boundaries: ink_boundaries.clone().into(),
+                    dead_length_arms: Rc::new(dead_length_arms.clone().into()),
+                    outlet_key: outlet_key.into(),
+                    ..base()
+                },
+            )
+        }
     }
 
     /// A route writer needs the app's capabilities as well as the selected view.

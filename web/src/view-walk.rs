@@ -97,6 +97,10 @@ pub(crate) fn view(
         )?;
     }
     let mut body = nested(plan, parent, arm, census, &scope, split)?;
+    debug_assert!(
+        census.preemitted_arms.is_empty(),
+        "the view leaves out arms that its workers emitted"
+    );
     census.view_functions.share_literals(&mut body);
     Ok(body)
 }
