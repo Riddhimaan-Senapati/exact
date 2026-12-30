@@ -207,3 +207,31 @@ fn record_lists_keep_optional_numbers_and_bounded_enums_strict() {
         assert!(!bad.conforms(&plan, rows));
     }
 }
+
+#[test]
+fn wide_record_groups_check_each_row_and_the_remainder() {
+    let mut b = PlanBuilder::new(0, 1);
+    let number = b.primitive(TypeKind::Number);
+    let item = b.record("Item", &[("amount", number)]);
+    let fields: Vec<_> = (0..17).map(|i| format!("item{i}")).collect();
+    let columns: Vec<_> = fields.iter().map(|name| (name.as_str(), item)).collect();
+    let row = b.record("Row", &columns);
+    let rows = b.list(row);
+    let plan = b.finish().unwrap();
+    let line = |last| {
+        let mut values = vec![Value::record(vec![Value::Number(1.)]); 16];
+        values.push(Value::record(vec![last]));
+        Value::record(values)
+    };
+    let mut page = vec![line(Value::Number(0.)); 5];
+    assert!(Value::list(page.clone()).conforms(&plan, rows));
+    for i in 0..page.len() {
+        page[i] = line(Value::Number(f64::NAN));
+        let numbers = Value::list(page.clone());
+        assert!(!numbers.conforms(&plan, rows));
+        assert!(numbers.typed(&plan, rows));
+        page[i] = line(Value::Unit);
+        assert!(!Value::list(page.clone()).typed(&plan, rows));
+        page[i] = line(Value::Number(0.));
+    }
+}

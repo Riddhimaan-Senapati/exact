@@ -282,6 +282,34 @@ impl Value {
             .any(|f| plan.str(plan.field(f).name).as_bytes() == bytes)
     }
 
+    fn record_group(plan: &Plan, fields: FieldsRange, records: [&Value; 4], finite: bool) -> bool {
+        // Check the same column in four records while its type is in hand.
+        // Nested records can share that lookup too.
+        let mut rows = [&[][..]; 4];
+        for (row, value) in rows.iter_mut().zip(records) {
+            let Value::Record(values) = value else {
+                return false;
+            };
+            if values.len() != fields.len as usize {
+                return false;
+            }
+            *row = values.as_slice();
+        }
+        fields.iter().enumerate().all(|(i, f)| {
+            let ty = plan.field(f).ty;
+            let t = plan.type_(ty);
+            match t.kind {
+                TypeKind::Bool => rows.iter().all(|r| matches!(r[i], Value::Bool(_))),
+                TypeKind::String if t.fields.is_empty() => rows.iter().all(|r| r[i].is_str()),
+                TypeKind::Number => rows
+                    .iter()
+                    .all(|r| matches!(r[i], Value::Number(n) if !finite || n.is_finite())),
+                TypeKind::Record => Self::record_group(plan, t.fields, rows.map(|r| &r[i]), finite),
+                _ => rows.iter().all(|r| r[i].conforms_finite(plan, ty, finite)),
+            }
+        })
+    }
+
     fn conforms_finite(&self, plan: &Plan, ty: TypesId, finite: bool) -> bool {
         let row = plan.type_(ty);
         match (row.kind, self) {
@@ -387,6 +415,12 @@ impl Value {
                                     _ => false,
                                 })
                         })
+                    }
+                    TypeKind::Record => {
+                        let (groups, tail) = items.as_chunks::<4>();
+                        groups.iter().all(|g| {
+                            Self::record_group(plan, elem_row.fields, g.each_ref(), finite)
+                        }) && tail.iter().all(|v| v.conforms_finite(plan, e, finite))
                     }
                     _ => items.iter().all(|v| v.conforms_finite(plan, e, finite)),
                 }
