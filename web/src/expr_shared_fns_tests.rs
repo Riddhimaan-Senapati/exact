@@ -5,6 +5,8 @@ use serde_json::json;
 use std::{cell::Cell, collections::BTreeMap};
 
 thread_local! {
+    /// Whole expressions printed to count calls.
+    pub(super) static TRIALS: Cell<usize> = const { Cell::new(0) };
     /// Whether this test's builds print every call in place.
     pub(super) static IN_PLACE: Cell<bool> = const { Cell::new(false) };
 }
@@ -925,4 +927,41 @@ component App:
     assert_eq!(shared(&html).len(), 1);
     assert_eq!(printed(&html, "PathParameter:"), 2);
     assert!(html.len() < in_place(&twice).unwrap().len());
+}
+
+#[test]
+fn route_fields_do_not_need_a_trial_of_the_action() {
+    let page = |id: &str| {
+        format!(
+            r#"{ITEM_ROUTES}
+type Card = {{ code: number, label: string }}
+fn address(label: string, id: string) -> string = path("item", label + id)
+component App:
+  state item = Card(code=12, label="a")
+  state n = 1e21
+  state title = ""
+  action first:
+    title = item.label + `${{n}}`
+    nav = push(nav, address({id}, `${{item.code}}`))
+  action second:
+    nav = replace(nav, address({id}, `${{item.code}}`))
+  action change:
+    n = n + 1
+    item = Card(code=13, label="z")
+  view:
+    column:
+      text top(nav).url
+      text title
+      button "Open" press=first
+      button "Replace" press=second
+      button "Change" press=change
+"#
+        )
+    };
+    TRIALS.set(0);
+    let html = build(&page("`${item.code}`")).unwrap();
+    assert_eq!(shared(&html).len(), 1);
+    assert_eq!(TRIALS.get(), 0);
+    let _ = build(&page("`${n}`")).unwrap();
+    assert!(TRIALS.get() > 0);
 }

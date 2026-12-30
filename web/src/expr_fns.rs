@@ -24,6 +24,7 @@ pub(crate) struct Call {
     /// No other call is around this one in the code that holds it.
     outer: bool,
     encodes_segment: bool,
+    field_argument: bool,
 }
 
 /// A body whose parameters are its first locals and whose offsets start at zero.
@@ -212,9 +213,17 @@ impl Bodies {
                 calls[inner..]
                     .iter_mut()
                     .for_each(|call| call.outer = false);
+                let last_local = |p: &(Opcode, u16, TypeKind)| {
+                    p.0 == Opcode::LoadLocal && p.1.checked_add(1) == Some(note.locals)
+                };
+                let field_argument = encodes_segment
+                    && note.params.iter().any(last_local)
+                    && matches!(&ops[..first], [.., field, text, bind]
+                        if field.op == Opcode::Field && conversion(text) && bind.op == Opcode::BindLocal);
                 calls.push(Call {
                     outer: true,
                     encodes_segment,
+                    field_argument,
                     start,
                     end,
                     args: note.params.iter().map(|p| (p.0, u64::from(p.1))).collect(),
@@ -257,15 +266,53 @@ fn live(plan: &Plan, code: Code) -> bool {
     })
 }
 
-/// An interpolated segment can keep a call inline. Count only the calls that
-/// survive in the probe, where each function's number is its body index.
+fn conversion(i: &Instruction) -> bool {
+    i.op == Opcode::Call && i.args[0] == Stdlib::ToString as u64
+}
+
+/// Projected fields use the general encoder because they lack a scalar check.
+/// Text consumed by concatenation or a send cannot reach a call as an argument.
+fn may_interpolate(ops: &[Instruction], cached: bool) -> bool {
+    for (at, i) in ops.iter().enumerate() {
+        if !cached && i.op == Opcode::LoadDerive {
+            return true;
+        }
+        if !conversion(i) || at > 0 && ops[at - 1].op == Opcode::Field {
+            continue;
+        }
+        let tail = &ops[at + 1..];
+        let above = tail
+            .iter()
+            .take_while(|i| matches!(i.op, Opcode::Str | Opcode::LoadDerive))
+            .count();
+        match tail.get(above) {
+            Some(next) if next.op == Opcode::Concat && above < 2 => {}
+            Some(next) if next.op == Opcode::Send && above < next.args[2] as usize => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// A scalar interpolation can keep a call inline. When one is possible,
+/// count surviving calls in a trial where each function number is its body index.
 fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &mut [usize]) {
     let outer = calls.iter().filter(|call| call.outer);
     let mut uses = HashMap::new();
     let mut interpolates = false;
     let mut depth = 0;
     if outer.clone().any(|call| call.encodes_segment) {
-        crate::active::visit(plan, vec![code], |ops, _| {
+        // Only skip the trial if each builder receives a projected field.
+        // A builder with literal arguments may fold away completely.
+        let mut fields = outer
+            .clone()
+            .filter(|c| c.encodes_segment)
+            .all(|c| c.field_argument);
+        crate::active::visit(plan, vec![code], |ops, pending| {
+            if std::mem::take(&mut fields) && !may_interpolate(ops, plan.facts.derive_cache.get()) {
+                pending.clear();
+                return;
+            }
             interpolates |= calls_stdlib(ops, Stdlib::ToString);
             for i in ops {
                 if matches!(
@@ -278,6 +325,8 @@ fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &m
         });
     }
     if interpolates {
+        #[cfg(test)]
+        super::shared_fn_tests::TRIALS.set(super::shared_fn_tests::TRIALS.get() + 1);
         // The probe needs names for row and match bindings, but prints none of them.
         let scope = Scope {
             shares_fns: true,
