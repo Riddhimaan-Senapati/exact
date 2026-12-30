@@ -1,4 +1,4 @@
-use super::margins::{collapsed_end_margin, end_margin, with_end_strut};
+use super::margins::{collapsed_end_margin, end_margin, with_end_strut, SiblingCut};
 use super::*;
 
 fn sole_child_at_start(ctx: &StepContext<'_>, frag: &Fragment) -> Option<FragmentId> {
@@ -1447,9 +1447,14 @@ impl Cutter<'_, '_> {
             return Ok(leading);
         }
         if !float && (!forced || leading > Z) {
-            let Some((pos, fit)) = self.sibling_cut(parent, id, &next, fit, Break { forced, ..at })
-            else {
-                return Ok(leading);
+            let (pos, fit) = match self.sibling_cut(parent, id, &next, fit, Break { forced, ..at })
+            {
+                SiblingCut::KeepTogether => return Ok(leading),
+                SiblingCut::ShareStart => {
+                    self.row.shared_start = true;
+                    return Ok(leading);
+                }
+                SiblingCut::Cut { pos, fit } => (pos, fit),
             };
             let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
             // A final balanced row can still need an earlier cut inside the

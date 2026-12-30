@@ -2,6 +2,16 @@
 use super::*;
 use edges::in_flow;
 
+pub(super) enum SiblingCut {
+    KeepTogether,
+    ShareStart,
+    /// The next column's origin and the extent that must fit here.
+    Cut {
+        pos: U,
+        fit: U,
+    },
+}
+
 pub(super) fn content_width(frag: &Fragment) -> U {
     frag.size.width - frag.padding.left - frag.padding.right - frag.border.left - frag.border.right
 }
@@ -130,20 +140,17 @@ impl Cutter<'_, '_> {
         Ok(())
     }
 
-    /// The two offsets are the next column's origin and the extent
-    /// that must fit here. Return `None` to keep adjoining siblings
-    /// together when a cut would displace a better break.
     pub(super) fn sibling_cut(
-        &mut self,
+        &self,
         parent: &Fragment,
         previous: FragmentId,
         next: &Sibling,
         fit: U,
         at: Break,
-    ) -> Option<(U, U)> {
+    ) -> SiblingCut {
         let top = next.top;
         if at.forced || top >= fit {
-            return Some((top, fit));
+            return SiblingCut::Cut { pos: top, fit };
         }
         let ctx = self.ctx;
         let child = ctx.arena.borrow(next.fragment);
@@ -160,7 +167,7 @@ impl Cutter<'_, '_> {
             && (self.start..self.end).contains(&top)
             && leading::divisible(ctx, &child)
         {
-            return None;
+            return SiblingCut::KeepTogether;
         }
         if parent.node != ctx.node
             && top >= self.start
@@ -170,7 +177,11 @@ impl Cutter<'_, '_> {
             // A divisible leaf can keep its full height while the
             // enclosing piece ends at the adjoining negative margin.
             if fit <= self.end && leading::divisible(ctx, &previous) {
-                return (end + edge > self.end).then_some((top, top));
+                return if end + edge > self.end {
+                    SiblingCut::Cut { pos: top, fit: top }
+                } else {
+                    SiblingCut::KeepTogether
+                };
             }
             // The end decoration follows the lifted sibling. It can
             // overlap the preceding box without exceeding the maximum.
@@ -180,7 +191,7 @@ impl Cutter<'_, '_> {
                 && (fit <= self.end || starts_here)
                 && (fit > self.end || end + edge <= self.end)
             {
-                return None;
+                return SiblingCut::KeepTogether;
             }
         }
         if parent.node != ctx.node
@@ -199,10 +210,9 @@ impl Cutter<'_, '_> {
                     .last
                     .is_some_and(|last| parent.node == last || at.in_last_child(ctx, last))
             {
-                self.row.shared_start = true;
-                return None;
+                return SiblingCut::ShareStart;
             }
-            return Some((top, fit));
+            return SiblingCut::Cut { pos: top, fit };
         }
         let moves_whole = ctx.tree.style(child.node).size_containment().is_some()
             && top > self.start
@@ -211,7 +221,10 @@ impl Cutter<'_, '_> {
             .open
             .iter()
             .any(|b| b.node == previous.node && b.end == BlockEnd::Deferred);
-        Some((if moves_whole || deferred { top } else { fit }, fit))
+        SiblingCut::Cut {
+            pos: if moves_whole || deferred { top } else { fit },
+            fit,
+        }
     }
 
     /// An oversized child ends the scan before the next sibling. Its
