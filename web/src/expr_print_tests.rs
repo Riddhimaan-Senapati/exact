@@ -374,3 +374,29 @@ if(result.length!==24 || result.some((v,i)=>v!==(i===0?{first}:i===2?{third}:i))
         ));
     }
 }
+
+#[test]
+fn only_stable_reads_share_a_string_test() {
+    let choose = |a: &str, b: &str| conditional(a, "true", b);
+    let red = r#"(l0[2]==="red")"#;
+    let green = r#"(l0[2]==="green")"#;
+    let pair = choose(red, green);
+    assert_eq!(pair, format!("({red}||{green})"));
+    assert_eq!(
+        choose(&pair, r#"(l0[2]==="blue")"#),
+        r#"["red","green","blue"].includes(l0[2])"#
+    );
+    assert_eq!(
+        choose(&pair, &choose(green, red)),
+        r#"["red","green","green","red"].includes(l0[2])"#
+    );
+    for (a, b) in [
+        (pair.as_str(), r#"(l0[1]==="green")"#),
+        (&pair, r#"(l0[2]==="green"+read())"#),
+        (&pair, r#"["green",f()].includes(l0[2])"#),
+        (r#"((f()==="red")||(f()==="blue"))"#, r#"(f()==="green")"#),
+        (r#"((x[i++]==="r")||(x[i++]==="g"))"#, r#"(x[i++]==="b")"#),
+    ] {
+        assert_eq!(choose(a, b), format!("({a}||{b})"));
+    }
+}

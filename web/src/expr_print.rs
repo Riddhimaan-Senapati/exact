@@ -111,6 +111,58 @@ impl Condition {
     }
 }
 
+// Plan records are positional arrays. A local or one of its fields stays
+// fixed across literal comparisons. Never combine calls or computed keys.
+fn string_choices(js: &str) -> Option<(&str, std::borrow::Cow<'_, str>)> {
+    fn word(s: &str) -> bool {
+        s.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .is_some_and(|s| !s.contains(['"', '\\']))
+    }
+
+    let js = js.strip_suffix(')')?;
+    let (read, choices) = if let Some(list) = js.strip_prefix('[') {
+        let (values, read) = list.rsplit_once("].includes(")?;
+        values
+            .split(',')
+            .all(word)
+            .then_some((read, values.into()))?
+    } else if let Some(pair) = js.strip_prefix("((") {
+        let (a, b) = pair.strip_suffix(')')?.split_once(")||(")?;
+        let (read, x) = a.split_once("===")?;
+        let (other, y) = b.split_once("===")?;
+        (read == other && word(x) && word(y)).then(|| (read, format!("{x},{y}").into()))?
+    } else {
+        let (read, value) = js.strip_prefix('(')?.split_once("===")?;
+        word(value).then_some((read, value.into()))?
+    };
+    let name = if let Some((name, field)) = read.split_once('[') {
+        field.strip_suffix(']')?.parse::<u32>().ok()?;
+        name
+    } else {
+        read
+    };
+    (!name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'$' || b == b'_'))
+    .then_some((read, choices))
+}
+
+fn either(a: &str, b: &str) -> String {
+    // A pair costs less to test directly than to put in an array.
+    // Bound the text we recheck as a long chain grows.
+    let group = |s: &str| s.starts_with('[') || s.starts_with("((");
+    if (group(a) || group(b)) && a.len() + b.len() <= 512 {
+        if let (Some((read, left)), Some((other, right))) = (string_choices(a), string_choices(b)) {
+            if read == other {
+                return format!("[{left},{right}].includes({read})");
+            }
+        }
+    }
+    format!("({a}||{b})")
+}
+
 pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     let negated = condition
         .strip_prefix("(!")
@@ -126,10 +178,10 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
         return format!("({condition}&&{yes})");
     }
     if yes == "true" {
-        return format!("({condition}||{no})");
+        return either(condition, no);
     }
     if negated == Some(no) {
-        return format!("({no}||{yes})");
+        return either(no, yes);
     }
     // $num returns a number or null. Its fallback must stay lazy even for zero.
     if yes.starts_with("$num(") && condition == format!("({yes}!==null)") {
