@@ -543,7 +543,7 @@ struct VersionInputs {
     router: Option<usize>,
 }
 
-// A leading == or != changes exactly when the row gains or loses selection. The rest of
+// Only a row that gains or loses selection needs a new view. The rest of
 // the expression can depend on other inputs, including the selection itself.
 fn row_choice(
     plan: &Plan,
@@ -568,9 +568,19 @@ fn row_choice(
         (_, LoadItem, Field) => (b, c, a),
         _ => return None,
     };
-    if !matches!(ops.next()?.op, Eq | Opcode::Ne) {
-        return None;
-    }
+    let compare = ops.next()?;
+    let rest = ops.next()?;
+    let membership = match compare.op {
+        Eq | Opcode::Ne => false,
+        Opcode::Call
+            if compare.args[0] == exact_plan::Stdlib::Includes as u64
+                && a.op != LoadItem
+                && rest.op == Opcode::Return =>
+        {
+            true
+        }
+        _ => return None,
+    };
     let owner = scope.owner(plan, Some(arm)).ok()?;
     if plan.region(owner.frame_region(item.args[0])?).kind != exact_plan::RegionKind::Each {
         return None;
@@ -599,16 +609,27 @@ fn row_choice(
         ),
         _ => return None,
     };
-    if !matches!(
-        plan.type_(ty).kind,
-        exact_plan::TypeKind::String | exact_plan::TypeKind::Number
-    ) {
+    let ty = plan.type_(ty);
+    let element = match (membership, ty.kind) {
+        (true, TypeKind::List) => plan.type_(ty.elem?),
+        (true, _) => return None,
+        _ => ty,
+    };
+    if !matches!(element.kind, TypeKind::String | TypeKind::Number) {
         return None;
     }
     let row = owner.row_item(plan, item.args[0])?;
-    let consumed = ops.next()?.pc as u32;
+    let field = format!("{row}[{}]", field.args[0]);
+    let input = if membership {
+        // A short lookup cannot exhaust the iteration budget. Keep long lists
+        // intact so a cache hit never scans an unbounded selection per row.
+        format!("($ids=>$ids.length<=32?$ids.includes({field}):$ids)({value})")
+    } else {
+        format!("{field}==={value}")
+    };
+    let consumed = rest.pc as u32;
     Some((
-        format!("{row}[{}]", field.args[0]),
+        input,
         value,
         Code {
             offset: derive.body.offset + consumed,
@@ -671,10 +692,10 @@ fn version_inputs(
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
                 if !crate::derive::validates(plan, id) {
-                    if let Some((field, selection, rest)) =
+                    if let Some((input, selection, rest)) =
                         row_choice(plan, scope, &plan.derives[id as usize], kind)
                     {
-                        choices.push((field, selection));
+                        choices.push((input, selection));
                         pending.push(rest);
                     } else if effects.nonliteral {
                         pending.push(body);
@@ -776,9 +797,9 @@ fn version_inputs(
         }
     }
     // A direct read anywhere in the subtree already invalidates the row on every move.
-    for (field, selection) in choices {
+    for (input, selection) in choices {
         if !values.contains(&selection) {
-            values.insert(format!("{field}==={selection}"));
+            values.insert(input);
         }
     }
     if !scope.flat && kind != Version::Resource {

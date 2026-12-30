@@ -1238,6 +1238,43 @@ component App:
 }
 
 #[test]
+fn adding_a_track_to_a_selection_keeps_the_other_rows() {
+    use crate::component_factories::component_dom;
+    let page = crate::expr_tests::build(
+        r#"type Track = { id: number }
+component App:
+  state picked = range(31)
+  action add(id: number):
+    picked = picked.concat([id])
+  view:
+    column:
+      for track in [Track(id=32), Track(id=1), Track(id=31)] key=track.id:
+        let active = picked.includes(track.id)
+        button press=add(track.id) aria-pressed=active:
+          text (active ? "Added" : "Add")
+      text `Total ${picked.length}`
+"#,
+    )
+    .unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(&page),
+        r#"
+const assert = require('node:assert/strict');
+const tracks = buttons(root);
+const before = tracks.map(n => n._row);
+assert.ok(before.every(Boolean));
+tracks[2].onclick(ev());
+assert.deepEqual(walk(root), ['Add', 'Added', 'Added', 'Total 32']);
+assert.deepEqual(buttons(root).map((n,i) => n._row === before[i]), [true,true,false]);
+const atLimit = buttons(root).map(n => n._row);
+buttons(root)[0].onclick(ev());
+assert.deepEqual(walk(root), ['Added', 'Added', 'Added', 'Total 33']);
+assert.ok(buttons(root).every((n,i) => n._row !== atLimit[i]));
+"#,
+    );
+}
+
+#[test]
 fn a_local_selection_keeps_other_tracks_and_players() {
     use crate::component_factories::component_dom;
     let page = crate::expr_tests::build(
