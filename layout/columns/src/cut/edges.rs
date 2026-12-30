@@ -298,18 +298,17 @@ fn last_in_flow<'a>(ctx: &StepContext<'_>, frag: &'a Fragment) -> Option<&'a Pla
     frag.children.get(last_in_flow_index(ctx, frag)?)
 }
 
-/// A definite block can leave its decoration for the next column when
-/// its last child reaches that edge. The cut must leave some height
-/// before the decoration, even if the child extends into the padding.
-fn reaches_decoration(frag: &Fragment, end: U) -> bool {
+/// A definite block can keep unused space before the decoration.
+/// The first piece needs positive height and the last child must
+/// finish within the border box, even if it extends into the padding.
+fn can_slice_end(frag: &Fragment, end: U) -> bool {
     let edge = frag.padding.bottom + frag.border.bottom;
-    let start = frag.size.height - edge;
-    edge > Z && start > Z && (start..=frag.size.height).contains(&end)
+    edge > Z && frag.size.height > edge && end <= frag.size.height
 }
 
 pub(super) fn can_defer_end(ctx: &StepContext<'_>, frag: &Fragment) -> bool {
     last_in_flow(ctx, frag).is_some_and(|last| {
-        reaches_decoration(
+        can_slice_end(
             frag,
             last.offset.y + ctx.arena.borrow(last.fragment).size.height,
         )
@@ -355,7 +354,7 @@ pub(super) fn attached_end(
     let decoration = frag.padding.bottom + frag.border.bottom;
     let bottom = last.offset.y + height;
     if decoration > Z
-        && (style.size[1].is_auto() || reaches_decoration(frag, bottom))
+        && (style.size[1].is_auto() || can_slice_end(frag, bottom))
         && separates_end(ctx, frag.node, last.fragment)
     {
         return Ok(None);
@@ -597,7 +596,7 @@ impl Cutter<'_, '_> {
             cut.pos = end;
             cut.fit = end;
         } else if edge > Z
-            && (ctx.tree.style(frag.node).size[1].is_auto() || reaches_decoration(frag, fit - top))
+            && (ctx.tree.style(frag.node).size[1].is_auto() || can_slice_end(frag, fit - top))
         {
             cut.pos = end - edge;
             cut.fit = self.end.min(cut.pos);

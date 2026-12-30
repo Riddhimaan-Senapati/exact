@@ -22,6 +22,34 @@ fn position_after(
 }
 
 #[test]
+fn a_definite_block_can_keep_empty_space_before_deferred_padding() {
+    for (height, margin, limit) in [(15., -15., 20), (25., -19., 30)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut relative = block(Some(height));
+        relative.position = Position::Relative;
+        relative.margin[2] = LengthValue::Px(margin);
+        relative.padding[2] = LengthValue::Px(10.);
+        let parent = tree.insert(Some(root), relative);
+        let absolute = trailing_position(&mut tree, parent, 5.);
+        let sibling = tree.insert(Some(root), block(Some(limit as f32)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), limit * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, height as i32 * 64), (1, w, 0, w, 10 * 64)]
+        );
+        assert_eq!(geometry(&job, id, absolute), [(0, w, 0, 20 * 64, 5 * 64)]);
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, w, (10 + margin as i32) * 64, w, limit * 64)]
+        );
+    }
+}
+
+#[test]
 fn dividing_a_lifted_sibling_does_not_reopen_a_finished_block() {
     for (height, fill, margin) in [
         (None, ColumnFill::Balance, -25.),
