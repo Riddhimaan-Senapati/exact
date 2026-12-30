@@ -83,6 +83,7 @@ impl Fit {
         &mut self,
         ctx: &StepContext<'_>,
         containers: &positioned_flow::FlowContainers,
+        from: &Resume,
         column: &cut::Column,
         height: U,
         remaining: U,
@@ -97,7 +98,10 @@ impl Fit {
             };
             let overflow = insets.overflow;
             let origin = c.offset.y + piece.size.height;
-            if overflow == ZERO || origin + overflow <= height || column.continues(piece.node) {
+            if overflow == ZERO
+                || origin + overflow <= height
+                || !column.holds_end(from, piece.node)
+            {
                 continue;
             }
             self.violated |= origin + overflow > remaining;
@@ -337,7 +341,7 @@ impl Balancer {
                 }
                 if !containers.is_empty() {
                     let remaining = unit((*count - *column).saturating_mul(i64::from(low.raw())));
-                    fit.bottom_insets(ctx, containers, &cut, *low, remaining);
+                    fit.bottom_insets(ctx, containers, at, &cut, *low, remaining);
                 }
                 fit.violated |= cut.violates;
                 cut.release(&ctx.arena);

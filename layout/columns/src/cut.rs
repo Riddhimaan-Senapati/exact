@@ -194,10 +194,15 @@ pub struct Column {
 }
 
 impl Column {
-    pub(crate) fn continues(&self, node: NodeKey) -> bool {
-        self.next
-            .as_ref()
-            .is_some_and(|resume| resume.open.iter().any(|b| b.node == node))
+    /// A continuation for the static position alone leaves the bottom
+    /// edge in the column that placed it.
+    pub(crate) fn holds_end(&self, from: &Resume, node: NodeKey) -> bool {
+        from.forced_end(node) != Some(BlockEnd::Placed)
+            && self.next.as_ref().is_none_or(|next| {
+                next.open
+                    .iter()
+                    .all(|b| b.node != node || b.end == BlockEnd::Placed)
+            })
     }
 
     pub fn release(self, arena: &FragmentArena) {

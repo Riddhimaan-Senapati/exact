@@ -522,6 +522,34 @@ fn a_block_moved_whole_must_still_fit_its_bottom_inset() {
 }
 
 #[test]
+fn a_static_continuation_does_not_spend_a_column_of_bottom_overflow() {
+    let mut tree = SimpleTree::default();
+    let mut columns = container(4, None, ColumnFill::Balance);
+    columns.size[0] = LengthValue::Px(800.);
+    let root = tree.insert(None, columns);
+    tree.insert(Some(root), contained(16.));
+    tree.insert(Some(root), contained(16.));
+    let parent = tree.insert(Some(root), relative_block(None, 0.));
+    let inset = tree.insert(Some(parent), from_bottom(5., -25.));
+    tree.insert(Some(parent), first_block());
+    let tail = tree.insert(Some(parent), at_static_position(2., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    let share = (67 * 64 + 2) / 3;
+    assert_eq!(job.arena().get(id).size.height.raw(), share);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 2 * w, 0, w, 10 * 64), (1, 3 * w, 0, w, 0)]
+    );
+    assert_eq!(
+        geometry(&job, id, inset),
+        [(0, 3 * w, 30 * 64 - share, 20 * 64, 5 * 64)]
+    );
+    assert_eq!(geometry(&job, id, tail), [(0, 3 * w, 0, 20 * 64, 2 * 64)]);
+}
+
+#[test]
 fn a_bottom_inset_can_outgrow_the_columns_after_a_finished_block() {
     for (count, inset, height, y) in [
         (3, -12., 11 * 64 + 21, 5 * 64 + 43),
