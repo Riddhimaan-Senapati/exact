@@ -247,6 +247,7 @@ struct Places {
     route_index: OnceLock<exact_route::PatternIndex>,
     children: OnceLock<ChildrenIndex>,
     slot_callers: OnceLock<HashMap<ArmsId, ComponentUsesId>>,
+    prop_derives: OnceLock<Vec<bool>>,
     /// The arms that no loop repeats.
     single_arms: OnceLock<Vec<bool>>,
     keyed_fills: OnceLock<BTreeSet<ComponentDefsId>>,
