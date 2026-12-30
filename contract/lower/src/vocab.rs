@@ -51,6 +51,9 @@ pub fn host_note(name: &str) -> Option<&'static str> {
         "text-overflow" => Some(
             r#"`text-overflow="-exact-middle"` puts the ellipsis in the middle of a line that is too long, so the end of a file name or an address stays in view. iOS, macOS, Android and Linux support it on a `text` that has a literal `white-space="nowrap"`, `overflow="hidden"` and no elements inside it. Screen readers and copied text have the whole line. On the web, on Windows and in the terminal, give the ending a `text` of its own or write `ellipsis`."#,
         ),
+        "font-size" => Some(
+            r#"`font-size="-exact-scaled(20px, -exact-title2)"` starts at 20 points and follows the title2 Dynamic Type curve on iOS. On macOS it stays at 20 points. The same size applies to a fallback face. On other targets use a fixed size or a named text style."#,
+        ),
         "line-height" => Some(
             r#"`line-height="-exact-gap(4px)"` puts 4 px between one line and the next, and every line keeps the height that its text style or font gives. One line is as high as without it, and three lines are 8 px higher, at every text size. iOS, macOS, Android and Windows support it. The literal `line-height="calc(1lh + 4px)"` gives the same spacing. On the other targets write a height for every line, such as `line-height=1.5`."#,
         ),
@@ -70,7 +73,7 @@ pub fn host_note(name: &str) -> Option<&'static str> {
             "Designate one visible button with a press action. Use `page-next` or `magic-tap` on iOS, or `escape` on iOS and macOS.",
         ),
         "-exact-rotor" => Some(
-            "On iOS and macOS, offer a named subset of a fully mounted list in row order. Write `-exact-rotor=Rotor(name=\"Missed answers\", keys=missedIds)` with a list of stable string keys.",
+            "On iOS and macOS, offer a named subset of a list in row order. On iOS the list can use `virtualized=true`. Write `-exact-rotor=Rotor(name=\"Missed answers\", keys=missedIds)` with a list of stable string keys.",
         ),
         "-exact-input-labels" => Some(
             "The names that Voice Control takes for a button on iOS and macOS, in order: `-exact-input-labels=[\"Play pronunciation\", \"Listen\"]`. The first one is shown. VoiceOver keeps the button's own name, and an empty list gives that name back to Voice Control.",
@@ -512,6 +515,8 @@ pub fn attributes<'a>(
             tags::HEAD_FIELDS.contains(name)
         } else if tag == "datalist" {
             crate::options::datalist_attr(name)
+        } else if tag == "template" {
+            matches!(*name, "id" | "width" | "scale")
         } else if !ordinary {
             false
         } else {

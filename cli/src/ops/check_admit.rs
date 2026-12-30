@@ -210,12 +210,16 @@ pub(super) fn linux_findings(
     let has_video = exact_core_link::plan_uses_video(plan);
     let mut video = linux::VIDEO_REFUSAL.to_owned();
     if message != video {
-        let links = [
+        let windows = [
             linux::window_links(plan),
             linux::providers::links(plan),
             linux::account::links(plan),
-            linux::delivery::live_links(),
         ];
+        let closed = windows.map(|links| linux::without_browser(plan, links));
+        let links = windows
+            .into_iter()
+            .chain(closed)
+            .chain([linux::delivery::live_links()]);
         let Some((mut missing, mut sites)) = links.into_iter().find_map(|links| {
             let mut sites = Sites::new();
             let missing = links
@@ -426,7 +430,7 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "command.format" => FORMAT_REPAIR,
         "command.motion" => exact_core_link::MOTION_REPAIR,
         "command.motion.then" => exact_core_link::MOTION_THEN_REPAIR,
-        "command.captureScreenshot" | "handlers.event.capture" => "Keep `captureScreenshot` and `capture` in an entry for Android, iOS or macOS.",
+        "command.captureScreenshot" | "handlers.event.capture" => "Keep `captureScreenshot` and `capture` in an entry for Android, iOS, macOS or a Windows Rust surface.",
         "command.openFind" => "Remove `openFind` from this entry. Only iOS and macOS open the system's Find bar in an `iframe`.",
         "command.setSelectionRange.then" => "Remove `then=` from this call. Only the web, iOS, macOS and Linux can say what a field has selected.",
         "command.showModal.target" => "Give this id to a `dialog` for `showModal`. To open this popover, use a button with `popovertarget`.",

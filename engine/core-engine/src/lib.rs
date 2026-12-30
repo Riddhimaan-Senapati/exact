@@ -63,13 +63,15 @@ pub use style_snapshot::{
 mod development;
 #[cfg(all(exact_native, not(exact_core_no_std)))]
 mod dialogs;
+#[cfg(any(exact_engine_development, exact_phone_saves))]
+mod presentation_edit;
 #[cfg(not(exact_core_no_std))]
 pub use clock_arm::{ParkedInput, PostedInputs};
 #[cfg(exact_live_streams)]
 pub use data::events::{StreamCommand, StreamInput, StreamTurn};
 #[cfg(exact_engine_development)]
 pub use development::{
-    Compiled, Declaration, Detail, Exclusion, Place, SelectionMount, SourceSites,
+    Compiled, Declaration, Detail, Exclusion, Hit, Place, SelectionMount, SourceSites,
 };
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::{
@@ -93,13 +95,13 @@ pub mod ibex_carrier;
 mod image_sizes;
 #[cfg(not(exact_core_no_std))]
 pub use image_sizes::{CaptionAxis, ImageNodeRow, VectorNodeRow};
-#[cfg(exact_canvas_capture)]
+#[cfg(any(not(exact_core_product), exact_canvas_capture))]
 mod canvas_capture;
 #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
 pub mod drag;
 #[cfg(any(exact_native, all(feature = "form-controls", not(exact_core_no_std))))]
 pub mod forms;
-#[cfg(exact_canvas_capture)]
+#[cfg(any(not(exact_core_product), exact_canvas_capture))]
 pub use canvas_capture::CanvasCapture;
 #[cfg(not(exact_core_no_std))]
 mod host_commands;
@@ -1188,7 +1190,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             boot_now,
             launch_rooted,
             split_geom,
-            self.host.facts.as_deref().cloned(),
+            {
+                // The session that closed took its sequence with it.
+                #[cfg(exact_engine_development)]
+                if let Some(facts) = &mut self.host.facts {
+                    facts.transport = None;
+                }
+                self.host.facts.as_deref().cloned()
+            },
             kept_seed,
         );
         let mut session = opened.map_err(|detail| {
