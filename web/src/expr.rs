@@ -143,7 +143,7 @@ pub(crate) struct Scope {
     /// Whether the active compiled-once component def receives `$a` (action props) or `$s` (slot).
     pub(crate) component_def_has_actions: bool,
     pub(crate) component_def_has_slot: bool,
-    pub(crate) enclosing_list: Option<std::rc::Rc<str>>,
+    pub(crate) enclosing_list: Option<std::rc::Rc<crate::viewport_list::Inputs>>,
     pub(crate) enclosing_kept: Option<std::rc::Rc<str>>,
     frames: Vec<Frame>,
     // The innermost frames still exist where an owner's expression runs.

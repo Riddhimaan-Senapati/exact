@@ -324,6 +324,16 @@ pub(super) fn emit(
                 "items.parentKey=parentKey;",
                 "",
             );
+            let shared = arms[0]
+                .1
+                .enclosing_list
+                .as_ref()
+                .is_some_and(|list| list.shares(id));
+            let layout = if shared {
+                format!("{layout},$batch")
+            } else {
+                layout
+            };
             let arm = arm.as_deref().unwrap_or("[]");
             let mut row_function = |value: &str| {
                 census.view_functions.declare(
@@ -397,7 +407,13 @@ pub(super) fn emit(
                     "viewportEach({id},[{selectors}],{list_expr},{key},{row},[k{parent}]{source})"
                 )
             } else {
-                format!("each({list_expr},{key},{row},[k{parent}])")
+                let batch = choose(shared, ",$version[0]", "");
+                let parent = if shared {
+                    parent.trim_end_matches(',')
+                } else {
+                    &parent
+                };
+                format!("each({list_expr},{key},{row},[k{parent}{batch}])")
             }
         }
         _ => return Err("resource region beyond keyed each and option match".into()),
@@ -571,7 +587,7 @@ pub(super) fn regions(
                         && !(scope.instances && unused_tab(plan, scope, row))
                         && group_inputs(plan, scope, row).is_none()
                     {
-                        inner.enclosing_kept = inputs.clone();
+                        inner.enclosing_kept = inputs.as_ref().map(|list| list.code.clone());
                     }
                 }
                 *body = Some(super::nested(plan, None, Some(a), census, inner, split)?);

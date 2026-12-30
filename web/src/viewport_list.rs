@@ -233,7 +233,52 @@ pub(crate) fn retain_events(plan: &Plan) -> bool {
 
 pub(crate) const TOP: &str = "row.group?row.top:row.attrs['data-route-top']===true";
 
-pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc<str>>> {
+pub(crate) struct Inputs {
+    id: usize,
+    pub(crate) code: Rc<str>,
+    prefix: usize,
+    shared: std::cell::Cell<bool>,
+}
+
+impl Inputs {
+    pub(crate) fn shares(&self, id: usize) -> bool {
+        self.id == id && self.shared.get()
+    }
+
+    // A direct row can borrow the list's page reads. Its key, frame and
+    // any row-specific dependencies still guard the row independently.
+    pub(crate) fn row(&self, plan: &Plan, id: usize, inputs: &str) -> Option<String> {
+        if self.prefix == 0 {
+            return None;
+        }
+        let node = plan.node(exact_plan::NodesId(id as u32));
+        if node.parent.is_some() || plan.arm(node.arm?).region.0 as usize != self.id {
+            return None;
+        }
+        let rest = inputs.strip_prefix(&self.code[..self.prefix])?;
+        self.shared.set(true);
+        Some(format!("[$batch,{rest}"))
+    }
+}
+
+// Only page reads and their version counters are independent of the item.
+// Keep short guards inline to avoid paying for an extra array and parameter.
+fn page_reads(deps: &[String]) -> Option<&str> {
+    let mut readers = deps
+        .iter()
+        .take_while(|dep| {
+            dep.starts_with("$bv[")
+                || dep
+                    .strip_prefix('d')
+                    .and_then(|r| r.strip_suffix("('')"))
+                    .is_some_and(|id| id.parse::<u32>().is_ok())
+        })
+        .filter(|d| d.starts_with('d'));
+    let eighth = readers.nth(7)?;
+    Some(readers.last().unwrap_or(eighth))
+}
+
+pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc<Inputs>>> {
     if !retained(plan, id) {
         return Ok(None);
     }
@@ -251,7 +296,27 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
         deps.extend(crate::bindings::split_revision(plan));
         deps.extend(crate::bindings::presented(plan));
     }
-    Ok(Some(crate::shapes::inputs(plan, scope, deps).into()))
+    // An unwrapped inner list can bypass viewportList. Compared rows
+    // have a separate callback protocol and own their input selection.
+    let last = (scope.flat
+        && !scope.root_text
+        && !plan.facts.development
+        && scope.uses_route_frames(plan)
+        && r.parent.is_some()
+        && !plan.facts.compared_rows.borrow().contains_key(&id))
+    .then(|| page_reads(&deps))
+    .flatten()
+    .map(|read| format!("{read},"));
+    let code = crate::shapes::inputs(plan, scope, deps);
+    let prefix = last
+        .and_then(|read| code.find(&read).map(|at| at + read.len()))
+        .unwrap_or(0);
+    Ok(Some(Rc::new(Inputs {
+        id,
+        code: code.into(),
+        prefix,
+        shared: std::cell::Cell::new(false),
+    })))
 }
 
 pub(crate) fn region(
@@ -260,11 +325,13 @@ pub(crate) fn region(
     scope: &Scope,
     value: String,
     census: &mut crate::census::Census,
-    inputs: Option<Rc<str>>,
+    inputs: Option<Rc<Inputs>>,
 ) -> Checked<String> {
     let Some(inputs) = inputs else {
         return Ok(value);
     };
+    let prefix = inputs.shared.get().then_some(inputs.prefix);
+    let inputs = &inputs.code;
     let rows = value
         .strip_prefix("...")
         .ok_or("viewport list needs its declared spread")?;
@@ -288,11 +355,20 @@ pub(crate) fn region(
     };
     let compute = format!("const {children};return {{group:true,key:'viewport-list:{id}'+k,inert:children.every(row=>{inert}){top}{metadata},children}};");
     if scope.flat {
+        if let Some(prefix) = prefix {
+            let name = census.view_functions.declare("items,k,$version", &compute);
+            let group = &inputs[..prefix - 1];
+            let rest = &inputs[prefix..];
+            return Ok(format!("viewportList({id},k,[{group}],{rest},{name})"));
+        }
         let name = census.view_functions.compute(plan, scope, &compute);
         // The inner frame contains the outer items. If the same version
         // guards both lists, a miss outside is already a miss inside.
         if plan.regions[id].parent.is_none()
-            && scope.enclosing_list.as_ref() == Some(&inputs)
+            && scope
+                .enclosing_list
+                .as_ref()
+                .is_some_and(|outer| outer.code == *inputs)
             && metadata.is_empty()
         {
             if scope.uses_route_frames(plan) && !scope.root_text {

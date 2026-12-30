@@ -335,6 +335,15 @@ pub(crate) fn row_with(
         RowPlan::Shared(inputs) => (inputs, &[]),
         RowPlan::Local(inputs, fast) => (inputs, fast),
     };
+    let shared = if fast.is_empty() {
+        scope
+            .enclosing_list
+            .as_ref()
+            .and_then(|list| list.row(plan, id, inputs))
+    } else {
+        None
+    };
+    let inputs = shared.as_deref().unwrap_or(inputs);
     let id = format!("'n{id}'");
     if fast.is_empty() {
         let body = if scope.flat { row } else { format!("({row})") };

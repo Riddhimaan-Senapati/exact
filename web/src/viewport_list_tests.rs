@@ -477,3 +477,59 @@ component App:
     plan.facts.flat_view.set(true);
     assert!(!enabled(&plan));
 }
+
+#[test]
+fn direct_rows_borrow_long_page_reads_and_keep_the_frame() {
+    for count in [7, 8] {
+        let declarations = (0..count)
+            .map(|i| format!("  derive value{i} = step + {i}\n"))
+            .collect::<String>();
+        let caption = (0..count)
+            .map(|i| format!("${{value{i}}}"))
+            .collect::<String>();
+        let source = r#"type Screen = { width: number }
+routes nav:
+  tab home "/" render=client:
+    next "/next" render=client
+  notfound render=client
+component App:
+  resource screen = exactViewport() as shape Screen
+  state step = 0
+  state count = 3
+VALUES  action advance:
+    step = step + 1
+  action add:
+    count = count + 1
+  action open:
+    nav = push(nav, "/next")
+  view:
+    main navigationKey=top(nav).url:
+      button "Advance" press=advance
+      button "Add" press=add
+      button "Open" press=open
+      for t in nav.tabs key=t.name:
+        for visit in t.stack key=visit.id:
+          column navigationKey=visit.url:
+            for item in range(count) key=item:
+              column:
+                text `Item ${item} at ${screen.width}`
+                text `CAPTION`
+"#
+        .replace("VALUES", &declarations)
+        .replace("CAPTION", &caption);
+        let (_dir, mut request) = crate::regressions_tests::fixture(&source);
+        request.development = false;
+        let site = crate::prepare(&request).unwrap();
+        let script = site
+            .files
+            .values()
+            .filter_map(|buf| std::str::from_utf8(buf).ok())
+            .find(|s| s.contains("function viewportList("))
+            .unwrap();
+        assert_eq!(script.contains(",$version[0]"), count == 8);
+        assert_eq!(
+            script.contains("[$batch,resources[0].value,items]"),
+            count == 8
+        );
+    }
+}
