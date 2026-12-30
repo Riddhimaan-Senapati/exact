@@ -46,6 +46,8 @@ fn slice_is_javascripts_over_code_units() {
         ("a😀b", 1.0, 2.0, "\u{FFFD}"),
         ("a😀b", 2.0, 4.0, "\u{FFFD}b"),
         ("a😀b", 0.0, -1.0, "a😀"),
+        ("é漢abcde😀x😀y", 8.0, -2.0, "\u{FFFD}x\u{FFFD}"),
+        ("漢字😀", 7.0, inf, ""),
         ("ab", -0.0, 1.0, "a"),
         ("calc", 0.0, -1.0, "cal"),
         ("", 0.0, inf, ""),
