@@ -77,9 +77,10 @@ impl Fit {
         self.least = Some(self.least.map_or(amount, |least| least.min(amount)));
     }
 
-    /// A bottom inset is relative to the last piece of its containing block.
-    /// Later siblings can still use the columns that the child overflows into.
-    fn bottom_insets(
+    /// A whole block can move to a later column, leaving less room for
+    /// positioned overflow. After a split, only a bottom inset still
+    /// measures from the last piece. Other positions can start earlier.
+    fn positioned_overflow(
         &mut self,
         ctx: &StepContext<'_>,
         containers: &positioned_flow::FlowContainers,
@@ -93,7 +94,7 @@ impl Fit {
             let Some(container) = containers.get(&piece.node) else {
                 continue;
             };
-            let Some(insets) = &container.bottom_insets else {
+            let Some(insets) = &container.insets else {
                 continue;
             };
             let overflow = insets.overflow;
@@ -104,10 +105,13 @@ impl Fit {
             {
                 continue;
             }
-            self.violated |= origin + overflow > remaining;
-            for &(offset, child_height) in &insets.children {
-                let top = origin + offset;
-                let end = top + child_height;
+            for child in &insets.children {
+                if !child.from_bottom && c.fragment != container.source.fragment {
+                    continue;
+                }
+                let top = origin + child.offset;
+                let end = top + child.height;
+                self.violated |= end > remaining;
                 if top >= remaining || end <= height {
                     continue;
                 }
@@ -159,12 +163,15 @@ impl RowOverflow {
                 height = height.max(end);
                 let block = container
                     .get_or_insert_with(|| positioned_flow::FlowContainer::new(source, child.node));
-                if style.size[1].is_auto() && positioned_flow::from_bottom(child_style) {
-                    let insets = block.bottom_insets.get_or_insert_default();
+                let from_bottom = positioned_flow::from_bottom(child_style);
+                if style.size[1].is_auto() && (from_bottom || end > frag.size.height) {
+                    let insets = block.insets.get_or_insert_default();
                     insets.overflow = insets.overflow.max(end - frag.size.height);
-                    insets
-                        .children
-                        .push((positioned_flow::offset_from_end(frag, c), child.size.height));
+                    insets.children.push(positioned_flow::InsetChild {
+                        offset: positioned_flow::offset_from_end(frag, c),
+                        height: child.size.height,
+                        from_bottom,
+                    });
                 }
             }
         }
@@ -340,7 +347,7 @@ impl Balancer {
                 }
                 if !containers.is_empty() {
                     let remaining = unit((*count - *column).saturating_mul(i64::from(low.raw())));
-                    fit.bottom_insets(ctx, containers, at, &cut, *low, remaining);
+                    fit.positioned_overflow(ctx, containers, at, &cut, *low, remaining);
                 }
                 fit.violated |= cut.violates;
                 cut.release(&ctx.arena);

@@ -68,14 +68,14 @@ impl StaticStart {
 pub(super) type FlowContainers = std::collections::HashMap<NodeKey, FlowContainer>;
 
 pub(super) struct FlowContainer {
-    source: PlacedChild,
+    pub source: PlacedChild,
     first_positioned: NodeKey,
     /// An empty continuation for a static position leaves this end in place.
     last_end: (u32, U),
     /// Column and signed shift of the inset origin across its forced break.
     shift_after: Option<(u32, U)>,
-    /// Automatic blocks need the final piece even when no child overflows.
-    pub bottom_insets: Option<BottomInsets>,
+    /// Bottom insets need the final piece even when no child overflows.
+    pub insets: Option<Insets>,
 }
 
 impl FlowContainer {
@@ -85,7 +85,7 @@ impl FlowContainer {
             first_positioned,
             last_end: (0, ZERO),
             shift_after: None,
-            bottom_insets: None,
+            insets: None,
         }
     }
 
@@ -109,11 +109,17 @@ impl FlowContainer {
 }
 
 #[derive(Default)]
-pub(super) struct BottomInsets {
+pub(super) struct Insets {
     pub overflow: U,
     /// Each trial needs the offset from the block end and the child's
     /// height. A shorter child can supply the smallest shortage.
-    pub children: Vec<(U, U)>,
+    pub children: Vec<InsetChild>,
+}
+
+pub(super) struct InsetChild {
+    pub offset: U,
+    pub height: U,
+    pub from_bottom: bool,
 }
 
 pub(super) fn offset_from_end(parent: &Fragment, child: &PlacedChild) -> U {
@@ -252,7 +258,7 @@ impl PositionedRuns {
         for &c in children {
             let f = ctx.arena.borrow(c.fragment);
             if let Some(container) = containers.get(&f.node) {
-                if container.bottom_insets.is_some() || from.continues_after_tail(f.node) {
+                if container.insets.is_some() || from.continues_after_tail(f.node) {
                     self.ends
                         .insert((f.node, index), c.offset.y + f.size.height);
                 }
@@ -289,7 +295,7 @@ impl PositionedRuns {
                     // includes the containing block's definite height.
                     let end = if let Some(&end) = self.ends.get(&(node, run)) {
                         end
-                    } else if container.bottom_insets.is_some() {
+                    } else if container.insets.is_some() {
                         ZERO
                     } else {
                         let bottom = c.offset.y + parent.size.height;
@@ -517,7 +523,7 @@ impl Columns {
                         let base = self.record.len() - (self.column as usize + 1);
                         start.resolve(&self.record[base..], unbroken.offset.y + child.offset.y)
                     } else if from_bottom(style)
-                        && container.bottom_insets.is_some()
+                        && container.insets.is_some()
                         && container.last_end.0 != original
                     {
                         let (column, end) = container.last_end;
@@ -592,7 +598,7 @@ impl Columns {
         let tracks = self.tracks.as_ref().unwrap();
         // Positioned overflow can occupy balanced tracks beyond the
         // last one used by in-flow content.
-        let balanced = if style.column_style().fill == ColumnFill::Balance {
+        let balanced = if self.balances_row(style) {
             tracks.count
         } else {
             0

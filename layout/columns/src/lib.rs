@@ -365,6 +365,11 @@ impl Columns {
         Ok(self.ask_content(ctx))
     }
 
+    // A spanner ends a balanced row even with column-fill: auto.
+    fn balances_row(&self, style: &BoxStyle) -> bool {
+        style.column_style().fill == ColumnFill::Balance || self.segment + 1 < self.segments.len()
+    }
+
     /// Returns the row height or starts a search for it in `self.balancer`.
     fn row_block_size(
         &mut self,
@@ -401,12 +406,11 @@ impl Columns {
         let natural = (end - start.start()).max(ZERO);
         let cap = self.metrics.clamp(1, U::MAX) - self.metrics.edges[1] - self.row;
         let remaining = self.metrics.inner(1).map(|inner| inner - self.row);
-        let last = self.segment + 1 == self.segments.len();
         let pixel = U::from_raw(64);
         // A sequentially filled last row with an automatic height is as
         // tall as its content, under a pixel as well; a definite height
         // gets columns of at least a pixel, so content always advances.
-        if style.column_style().fill == ColumnFill::Auto && last {
+        if !self.balances_row(style) {
             self.sequential_extent =
                 (remaining.is_none() || alignment_divisor(style) != 0).then_some(ZERO);
             return Ok(Some(match remaining {

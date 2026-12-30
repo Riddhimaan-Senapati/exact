@@ -131,6 +131,66 @@ fn a_positioned_sibling_keeps_the_nested_break_in_its_row() {
 }
 
 #[test]
+fn positioned_overflow_can_move_a_whole_block_back_to_the_first_column() {
+    for before_spanner in [false, true] {
+        for inset in [at_static_position(4., 0.), from_top(4., 16., 0.)] {
+            let mut tree = SimpleTree::default();
+            let columns = if before_spanner {
+                container(2, Some(45.), ColumnFill::Auto)
+            } else {
+                container(2, None, ColumnFill::Balance)
+            };
+            let root = tree.insert(None, columns);
+            tree.insert(Some(root), block(Some(4.)));
+            let parent = inset_parent(&mut tree, root, 16.);
+            let child = tree.insert(Some(parent), inset);
+            let span = before_spanner.then(|| tree.insert(Some(root), spanner()));
+
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let id = run(&mut job, root).0.unwrap();
+            if let Some(span) = span {
+                assert_eq!(
+                    geometry(&job, id, span),
+                    [(0, 0, 20 * 64, 600 * 64, 5 * 64)]
+                );
+            } else {
+                assert_eq!(job.arena().get(id).size.height.raw(), 20 * 64);
+            }
+            assert_eq!(
+                geometry(&job, id, parent),
+                [(0, 0, 4 * 64, 300 * 64, 16 * 64)]
+            );
+            assert_eq!(
+                geometry(&job, id, child),
+                [(0, 300 * 64, 0, 20 * 64, 4 * 64)]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_positioned_child_can_use_all_balanced_tracks_before_a_spanner() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(45.), ColumnFill::Auto));
+    tree.insert(Some(root), block(Some(4.)));
+    let parent = inset_parent(&mut tree, root, 4.);
+    let child = tree.insert(Some(parent), from_top(17., 0., 0.));
+    let span = tree.insert(Some(root), spanner());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    assert_eq!(geometry(&job, id, span), [(0, 0, 8 * 64, 600 * 64, 5 * 64)]);
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, child),
+        [
+            (0, 0, 4 * 64, 20 * 64, 4 * 64),
+            (1, w, 0, 20 * 64, 8 * 64),
+            (2, 2 * w, 0, 20 * 64, 5 * 64)
+        ]
+    );
+}
+
+#[test]
 fn a_static_position_after_a_spanner_uses_only_its_own_row() {
     for following in [false, true] {
         let mut tree = SimpleTree::default();
