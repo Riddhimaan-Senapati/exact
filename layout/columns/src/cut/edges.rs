@@ -634,7 +634,18 @@ impl Cutter<'_, '_> {
             fit
         };
         let enclosed = fit <= end || direct && fit <= self.end;
-        if has_out_of_flow_tail(ctx, frag.node, fits_end && enclosed)
+        // If an earlier break can move the block whole, its last child
+        // carries the decoration with it. Otherwise a forced break can
+        // leave the decoration alone in the next column.
+        let edge = frag.padding.bottom + frag.border.bottom;
+        let defer = frag.node != ctx.node
+            && self.candidates.is_empty()
+            && fit == end - edge
+            && fit <= self.end
+            && self.end < end
+            && ctx.tree.style(frag.node).display == Display::Block
+            && ctx.tree.style(frag.node).size[1].is_auto();
+        if (defer || has_out_of_flow_tail(ctx, frag.node, fits_end && enclosed))
             && self.break_after_piece(id, end) == ColumnBreak::Force
         {
             self.break_before_tail(frag.node, fit, holds_content);
@@ -649,7 +660,6 @@ impl Cutter<'_, '_> {
         };
         let remaining = self.remaining_end(frag).map_or(end, |(_, end)| end);
         let cut = &mut self.candidates[index];
-        let edge = frag.padding.bottom + frag.border.bottom;
         self.tallest = self.tallest.max(edge);
         if end <= self.end || remaining <= self.end {
             // Siblings meet at the unbroken edge. Only the part left
@@ -733,13 +743,22 @@ impl Cutter<'_, '_> {
         Ok(())
     }
 
-    /// Once a cut in trailing space fits, descendant breaks belong to the
-    /// earlier piece. A break before out-of-flow children instead resumes
-    /// at the first such child, even if the offsets coincide.
+    /// A cut in trailing space leaves the descendant breaks behind once
+    /// the block fits. A deferred end edge has already used the last
+    /// child's break, even if the edge itself overflows a full column.
     fn break_after_piece(&self, id: FragmentId, end: U) -> ColumnBreak {
         let through = self
             .after
-            .filter(|at| end <= self.end && at.ordinal == u32::MAX && !at.forced)
+            .filter(|at| at.ordinal == u32::MAX)
+            .filter(|at| {
+                if at.forced {
+                    self.open
+                        .iter()
+                        .any(|b| b.node == at.owner && b.end == BlockEnd::Deferred)
+                } else {
+                    end <= self.end
+                }
+            })
             .map(|at| at.owner);
         edge_break_until(self.ctx, id, 1, through)
     }
