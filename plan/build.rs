@@ -971,10 +971,31 @@ fn main() {
         let _ = writeln!(w, "        &[{layout}],");
     }
     let _ = writeln!(w, "    ]; LAYOUTS[self as usize] }}");
+    let mut widths = vec![u8::MAX; wire_count];
+    for op in &schema.opcodes {
+        widths[op.wire_id] = match op.operands.as_slice() {
+            [] => 0,
+            [one] => codec_width(&parse_codec(one)) as u8,
+            _ => u8::MAX,
+        };
+    }
+    let _ = writeln!(w, "    const WIDTH: [u8; {wire_count}] = {widths:?};");
     w.push_str(
         "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
+    #[inline]
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
         let op = Self::from_wire(r.u8().ok()?)?;
+        let width = Self::WIDTH[op as usize];
+        if width <= 4 {
+            if let Some(value) = r.short_operand(width) {
+                return Some((op, [value, 0, 0]));
+            }
+        }
+        op.read_fields(r)
+    }
+    #[inline(never)]
+    fn read_fields(self, r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
+        let op = self;
         let args = match op {
 ",
     );

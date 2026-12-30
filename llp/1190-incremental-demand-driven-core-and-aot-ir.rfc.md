@@ -1238,7 +1238,11 @@ one handler selection per used opcode or standard call. The product checks
 the wire bytes for membership before `lower_linked` resolves a body with
 that selection. The compiler, the product and the dynamic evaluator share
 the instruction reader, operand decoding and jump checks. Generate each
-opcode’s reads in wire order from its operand widths. The evaluator takes
+opcode’s reads in wire order from its operand widths. A single operand
+of up to four bytes can use the word ending at its last byte. Discard
+any preceding bytes before returning the value. If the word would cross
+either end of the slice, read the fields in order. A short read leaves
+the cursor at the start of the missing field. The evaluator takes
 the raw bits of a number. The plan decoder puts its value in the separate
 number field and leaves the integer arguments zero.
 

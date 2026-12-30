@@ -553,6 +553,32 @@ mod tests {
     use crate::builder::PlanBuilder;
 
     #[test]
+    fn short_operands_ignore_preceding_bytes_and_stop_at_truncation() {
+        for (op, width, expected) in [
+            (Opcode::None, 0, 0),
+            (Opcode::Bool, 1, 0xf1),
+            (Opcode::Field, 2, 0xe2f1),
+            (Opcode::Str, 4, 0xc4d3e2f1),
+        ] {
+            let mut bytes = [0xff; 8];
+            bytes[3] = op as u8;
+            bytes[4..].copy_from_slice(&[0xf1, 0xe2, 0xd3, 0xc4]);
+            for start in 0..4 {
+                for available in 0..=width {
+                    let mut r = Reader::new(&bytes[start..4 + available]);
+                    r.bytes(3 - start).unwrap();
+                    let full = available == width;
+                    assert_eq!(
+                        Opcode::read_raw(&mut r),
+                        full.then_some((op, [expected, 0, 0]))
+                    );
+                    assert_eq!(r.position(), 4 - start + if full { width } else { 0 });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn checking_a_missing_input_preserves_the_callback_stack_and_pending_branches() {
         use stack::{Detail::Plain, Expression, Input, Resume, StackTypes};
         let builder = PlanBuilder::new(0, 0);

@@ -96,6 +96,17 @@ impl<'a> Reader<'a> {
         self.bytes.get(self.pos).copied()
     }
 
+    // Align the end of a short operand with the high byte of a word.
+    // Shifting in u64 also clears the whole word for an absent operand.
+    #[inline]
+    pub(crate) fn short_operand(&mut self, width: u8) -> Option<u64> {
+        let end = self.pos + usize::from(width);
+        let word = self.bytes.get(end.wrapping_sub(4)..end)?;
+        self.pos = end;
+        let word = u32::from_le_bytes(word.try_into().unwrap());
+        Some(u64::from(word) >> (8 * (4 - width)))
+    }
+
     /// One byte.
     #[inline]
     pub fn u8(&mut self) -> Result<u8, PlanError> {
