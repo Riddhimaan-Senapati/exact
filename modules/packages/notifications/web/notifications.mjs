@@ -98,6 +98,19 @@ export function validateTapUrl(raw, { allowedSchemes = ["https", "exact-notes"],
   return parsed.toString();
 }
 
+export function validateReminder(reminder) {
+  if (!reminder || typeof reminder.id !== "string" || reminder.id.length === 0 || reminder.id.length > 128) {
+    throw new Error("invalid id: reminder id must be 1..=128 chars");
+  }
+  if (typeof reminder.title !== "string" || reminder.title.length > 512) {
+    throw new Error("invalid title: title must be <= 512 chars");
+  }
+  if (reminder.body != null &&
+      (typeof reminder.body !== "string" || new TextEncoder().encode(reminder.body).length > 4096)) {
+    throw new Error("invalid body: expected at most 4096 UTF-8 bytes");
+  }
+}
+
 export function createNotificationsSession({
   sessionId,
   generation = 1,
@@ -256,12 +269,7 @@ export function createNotificationsSession({
 
   const scheduleLocal = async (reminder, signal) => {
     ensureAlive();
-    if (!reminder || typeof reminder.id !== "string" || reminder.id.length === 0 || reminder.id.length > 128) {
-      throw new Error("invalid id: reminder id must be 1..=128 chars");
-    }
-    if (typeof reminder.title !== "string" || reminder.title.length > 512) {
-      throw new Error("invalid title: title must be <= 512 chars");
-    }
+    validateReminder(reminder);
     if (reminder.repeats && (reminder.delayMs ?? 0) < 60_000) {
       throw new Error("invalid trigger: repeating reminder requires delayMs >= 60000");
     }
@@ -272,10 +280,6 @@ export function createNotificationsSession({
       reminder.tapUrl != null
         ? validateTapUrl(reminder.tapUrl, { allowedSchemes, allowedOrigins })
         : null;
-    if (reminder.body != null &&
-        (typeof reminder.body !== "string" || new TextEncoder().encode(reminder.body).length > 4096)) {
-      throw new Error("invalid body: expected at most 4096 UTF-8 bytes");
-    }
     const normalized = { ...reminder, tapUrl };
     requireShowable();
     if (normalized.requestPermission === true && notificationCtor?.permission === "default" &&

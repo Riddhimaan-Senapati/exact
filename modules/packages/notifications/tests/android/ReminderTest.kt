@@ -208,13 +208,20 @@ fun main() {
         context.permissions = { names ->
             check(ask)
             asked.add(names.single())
-            manager.enabled = checkNotNull(answer)
+            manager.enabled = answer ?: throw SecurityException("Permission request interrupted")
             mapOf(names.single() to manager.enabled)
         }
         val bytes = Answer().apply { list(emptyList<Unit>(), 1) {} }.finish()
         val operation = if (ask) "requestNotificationPermission" else "notificationStatus"
         return String(call(context, operation, bytes).getOrThrow(), Charsets.ISO_8859_1)
     }
+    val required = open.calls.presentation(ID, "requestNotificationPermission")
+    check(required == setOf("android.permission.POST_NOTIFICATIONS")) { "a request bypasses foreground activation" }
+    check(open.calls.presentation(ID, "notificationStatus") == null)
+    val interrupted = off(null)
+    val refused = runCatching { interrupted.permission(true) }
+    check(refused.denied()) { "reported a choice for an interrupted dialog" }
+    check("prompt" in interrupted.permission(false))
     for (grant in listOf(true, false)) {
         off(grant).run {
             check("prompt" in permission(false) && asked.isEmpty())
@@ -242,6 +249,7 @@ fun main() {
     // Android 12 has no permission to ask for.
     Build.VERSION.SDK_INT = 32
     val earlier = off(true)
+    check("denied" in earlier.permission(true) && earlier.asked.isEmpty())
     check(earlier.send("a", ask = true).denied() && earlier.asked.isEmpty())
 
     // A later run of the app removes what an earlier one posted. It needs no permission for that.

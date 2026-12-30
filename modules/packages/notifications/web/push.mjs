@@ -1,4 +1,4 @@
-/*local{*/import { implementation as reminders, hasDotSegmentTraversal } from "./notifications.mjs";
+/*local{*/import { implementation as reminders, hasDotSegmentTraversal, validateReminder } from "./notifications.mjs";
 /*}else{*//*}local*/
 const worker = new URL("../push-worker.js", import.meta.url); // One address for every release.
 
@@ -102,6 +102,7 @@ export function implementation(context) {
     /*route{*/async scheduleLocal(args, signal) {
       if (args.tapUrl == null) return local.scheduleLocal(args, signal);
       active(signal);
+      validateReminder(args);
       const path = args.tapUrl;
       if (!path.startsWith("/") || path.startsWith("//") || /[\x00-\x1f\x7f\\\s]/.test(path) ||
           new TextEncoder().encode(path).length > 2048 || hasDotSegmentTraversal(path.split(/[?#]/)[0])) {

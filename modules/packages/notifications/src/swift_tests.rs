@@ -138,9 +138,13 @@ struct Probe {
     let second = CallContext(
       sessionId: 8, generation: 1, owner: 0, requestId: 2, origin: .userGesture,
       userActivation: true, foreground: true)
-    for time: ExactReminderTime? in [nil, .at(Date().addingTimeInterval(60)), .daily(hour: 8, minute: 0)] {
-      let reminder = ExactLocalReminder(id: "waiting", title: "Later", body: "", time: time)
-      let (owner, context) = time == nil ? (plain, second) : (session, call)
+    let invalid: [(ExactReminderTime?, String?)] = [
+      (nil, nil), (.at(Date().addingTimeInterval(60)), nil), (.daily(hour: 8, minute: 0), nil),
+      (nil, "/imports/42"),
+    ]
+    for (time, path) in invalid {
+      let reminder = ExactLocalReminder(id: "waiting", title: "Later", body: "", time: time, tapUrl: path)
+      let (owner, context) = time == nil && path == nil ? (plain, second) : (session, call)
       do {
         try await owner.scheduleLocal(reminder, actions: [approve], context: context)
         fatalError("action without a lasting handler")
@@ -359,9 +363,15 @@ fn ios_tap_reaches_a_session_delivered_right_after_initialization() {
             "overlapping category reads",
         ),
         (
-            "unhandled",
+            "routed-actions",
+            "guard !reminder.lasting, hasTapHandler else",
             "guard reminder.time == nil, hasTapHandler else",
-            "guard reminder.time == nil else",
+            "action without a lasting handler",
+        ),
+        (
+            "unhandled",
+            "guard !reminder.lasting, hasTapHandler else",
+            "guard !reminder.lasting else",
             "action without a lasting handler",
         ),
     ] {
@@ -949,4 +959,72 @@ import UserNotifications
     );
     let failure = run_slice_probe("status", &stale, probe, "stale-permission").unwrap_err();
     assert!(failure.contains("wrong permission"), "{failure}");
+}
+
+#[test]
+#[ignore = "compiles the permission request with swiftc"]
+fn only_a_foreground_press_asks_once_and_reads_the_answer() {
+    let adapter = concat!(
+        include_str!("../swift/Permission.swift"),
+        include_str!("../swift/RequestPermission.swift")
+    )
+    .replace("import ExactAppModules\n", "")
+    .replace("UNUserNotificationCenter.current()", "self")
+    .replace("ProcessInfo.processInfo.arguments", "arguments");
+    let probe = r#"
+import ExactModules
+import Foundation
+import UserNotifications
+
+@MainActor final class ExactNotificationsModule {
+  var arguments = ProcessInfo.processInfo.arguments
+  var authorizationStatus = UNAuthorizationStatus.notDetermined
+  var prompts = 0
+  func notificationSettings() async -> ExactNotificationsModule { self }
+  func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
+    precondition(options == [.alert, .sound, .badge])
+    prompts += 1
+    authorizationStatus = .authorized
+    return true
+  }
+}
+
+@main struct Probe {
+  @MainActor static func main() async throws {
+    let module = ExactNotificationsModule()
+    func ask(_ press: Bool, _ foreground: Bool) async throws -> String {
+      let call = CallContext(
+        sessionId: 1, generation: 1, owner: 0, requestId: 1, origin: .app,
+        userActivation: press, foreground: foreground)
+      return try await module.requestNotificationPermission(context: call, args: .init()).state
+    }
+    for (press, foreground) in [(false, true), (true, false)] {
+      do {
+        _ = try await ask(press, foreground)
+        fatalError("accepted without a foreground press")
+      } catch ModuleCallError.grantDenied {}
+    }
+    do {
+      _ = try await ask(true, true)
+      fatalError("asked in a hidden run")
+    } catch ModuleCallError.permissionDenied {}
+    precondition(module.prompts == 0)
+    module.arguments = []
+    let first = try await ask(true, true)
+    let again = try await ask(true, true)
+    module.authorizationStatus = .denied
+    let denied = try await ask(true, true)
+    precondition(first == "granted" && again == first && denied == "denied", "wrong answer")
+    precondition(module.prompts == 1, "asked again")
+    print("ok")
+  }
+}
+"#;
+    run_slice_probe("permission", &adapter, probe, "request").unwrap();
+    let stale = adapter.replace(
+        "return notificationPermission(await center.notificationSettings().authorizationStatus)",
+        "return notificationPermission(before)",
+    );
+    let failure = run_slice_probe("permission", &stale, probe, "stale-request").unwrap_err();
+    assert!(failure.contains("wrong answer"), "{failure}");
 }

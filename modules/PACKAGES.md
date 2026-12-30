@@ -49,7 +49,7 @@ a host that cannot link these providers.
 - Standalone iOS, macOS, Android and Linux apps without collections can find
   devices on the network with [`@exact/local-network`](#exactlocal-network).
 - Standalone iOS apps without collections or Canvas drawers in `data/`
-  can call `scheduleLocal`, `cancelLocal`, `subscribePush` and `unsubscribePush`
+  can call `scheduleLocal`, `cancelLocal`, `pushSubscription`, `subscribePush` and `unsubscribePush`
   from [`@exact/notifications`](#exactnotifications).
 - The same iOS apps, standalone macOS apps without collections, Linux apps and installed
   web apps can [show a number on the app's icon](#show-a-number-on-the-apps-icon).
@@ -70,7 +70,7 @@ a host that cannot link these providers.
   with [`@exact/app-icon`](#exactapp-icon).
 - Standalone macOS and Android apps without collections can call
   `scheduleLocal` and `cancelLocal`. Those Android apps can also call
-  `subscribePush` and `unsubscribePush`, and read `pushEvents`.
+  `subscribePush` and `unsubscribePush`, and read `pushSubscription` and `pushEvents`.
 - On Linux, ordinary apps and device-local collections can call
   `scheduleLocal` and `cancelLocal` with or without `app.ts`. Omit `host.linux.updates`
   and `host.linux.drawing`.
@@ -129,7 +129,7 @@ Check each package's entry for browser requirements.
 | [`@exact/location`](#exactlocation) | Find where the device is | `getCurrentPosition`, `geolocationPermission` |
 | [`@exact/maps`](#exactmaps) | Draw routes, areas, markers and thousands of places and read the visible bounds | `Map` with MapLibre GL JS |
 | [`@exact/media`](#exactmedia) | Record audio or video, take photos and read the level of a playing sound | `startAudioRecording`, `stopAudioRecording`, `audioLevel`, `takePhoto`, `takeStillPhoto`, `playbackLevel`, the `Viewfinder` view |
-| [`@exact/notifications`](#exactnotifications) | Local reminders, push notifications and the number on the app's icon | `scheduleLocal`, `subscribePush`, `unsubscribePush`, `pushEvents`, `notificationshow`, `setAppBadge`, `clearAppBadge` |
+| [`@exact/notifications`](#exactnotifications) | Local reminders, push notifications and the number on the app's icon | `notificationStatus`, `requestNotificationPermission`, `notificationSettings`, `scheduleLocal`, `cancelLocal`, `notificationshow`, `notificationclick`, `pushSubscription`, `subscribePush`, `unsubscribePush`, `pushEvents`, `setAppBadge`, `clearAppBadge` |
 | [`@exact/oauth`](#exactoauth) | OAuth 2.0 and OpenID Connect | Refused |
 | [`@exact/passkeys`](#exactpasskeys) | Create a passkey and sign in with it | `create`, `get`, `isSupported`, `getClientCapabilities`, `signalCurrentUserDetails` |
 | [`@exact/pencil`](#exactpencil) | Handle Apple Pencil double taps and squeezes on iPad | Refused |
@@ -2858,6 +2858,12 @@ component App:
           button "Allow" press=ask
 ```
 
+In `exact test`, answer the read and the request separately. If you set
+`answer call "notificationStatus" with {"available":true,"state":"prompt"}`,
+refreshing the resource still returns `"prompt"` after a successful request.
+To test the screen after approval, answer `notificationStatus` with
+`{"available":true,"state":"granted"}` in a separate test.
+
 Permission alone cannot guarantee a banner. Provisional permission on iOS
 counts as granted, and Android can silence an individual channel.
 To tell the person that a reminder will not appear, read `notificationSettings()` on
@@ -3548,7 +3554,7 @@ its package name, which is `host.android.applicationId` or `app.id`. Save the
 `google-services.json` that Firebase gives you beside `app.json`, and explain
 `android.permission.POST_NOTIFICATIONS` under `permissions`. The build needs
 Gradle on `PATH` and downloads Firebase once. It links Firebase only if the
-app calls `subscribePush` or `unsubscribePush` or reads `pushEvents`.
+app calls `subscribePush` or `unsubscribePush`, reads `pushSubscription` or listens to `pushEvents`.
 
 `subscribePush()` asks for permission if needed and returns the registration
 token of this phone. Firebase can

@@ -182,6 +182,7 @@ internal class ReminderProvider(
             val answered = runCatching { context.requestPermission(POST_NOTIFICATIONS) }.isSuccess
             if (answered) asked(checkNotNull(context.androidContext)).edit().putString(ASKED, "yes").apply()
             release(answered)
+            if (!answered) throw ExactPermissionDenied("Request notification permission again from a foreground press")
         }
     }
 

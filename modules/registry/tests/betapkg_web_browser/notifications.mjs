@@ -347,6 +347,18 @@ test("permission follows focus and a routed reminder opens after its page closes
           errors.push(error.code);
         }
       }
+      for (const [field, value] of [
+        ["id", ""], ["id", "a".repeat(129)], ["title", "a".repeat(513)], ["body", "é".repeat(2049)],
+        ["id", 1], ["title", false], ["body", {}],
+      ]) {
+        const reminder = {id: "1", title: "Ready", tapUrl: "/imports/42", requestPermission: true};
+        try {
+          await session.scheduleLocal({...reminder, [field]: value});
+          throw new Error("accepted invalid " + field);
+        } catch (error) {
+          if (!error.message.startsWith("invalid " + field)) throw error;
+        }
+      }
       await session.destroy();
       return [window.prompts, (await navigator.serviceWorker.getRegistrations()).length, errors];
     }, adapter)).toEqual([0, 0, Array(3).fill("InvalidArgument")]);
