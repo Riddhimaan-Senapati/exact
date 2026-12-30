@@ -617,6 +617,44 @@ fn row_choice(
     ))
 }
 
+// A row can keep its view while a shared condition stays true or stays false.
+// Its key runs even for hidden branches, so it can only read initialized
+// values and use operations that cannot refuse.
+fn shared_condition(plan: &Plan, scope: &Scope, id: u32) -> bool {
+    use Opcode::*;
+    let d = &plan.derives[id as usize];
+    if d.owner.is_some()
+        || d.unsettled
+        || plan.type_(d.ty).kind != TypeKind::Bool
+        || plan.facts.development
+        || plan.facts.test_hooks
+        || !plan.facts.derive_cache.get()
+        || !scope.flat
+        || scope.component_def.is_some()
+        || scope
+            .frame_region(0)
+            .is_none_or(|r| plan.region(r).kind != exact_plan::RegionKind::Each)
+    {
+        return false;
+    }
+    let mut conditional = false;
+    for i in exact_plan::bytecode::instructions(plan.code(d.body)).map(Result::unwrap) {
+        let id = i.args[0] as u32;
+        match i.op {
+            LoadSlot
+                if plan.slots[id as usize].owner.is_none()
+                    && plan.router.is_none_or(|r| r.0 != id)
+                    && !plan.delayed_slot(id as usize)
+                    && !crate::leaf_updates::left_to_leaves(plan, id) => {}
+            JumpIfFalse => conditional = true,
+            PendingMutation | FailedMutation | BindLocal | LoadLocal | DropLocal | Bool
+            | Number | Str | Not | Eq | Ne | Lt | Gt | Le | Ge | Jump | Field | Return => {}
+            _ => return false,
+        }
+    }
+    conditional
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -671,7 +709,7 @@ fn version_inputs(
                 }
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
-                if !crate::derive::validates(plan, id) {
+                if !crate::derive::validates(plan, id) && !shared_condition(plan, scope, id) {
                     if let Some((field, selection, rest)) =
                         row_choice(plan, scope, &plan.derives[id as usize], kind)
                     {

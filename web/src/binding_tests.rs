@@ -1415,3 +1415,37 @@ fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
         );
     }
 }
+
+#[test]
+fn a_row_tracks_a_shared_condition_and_any_direct_reads() {
+    let raw = contract::compile(
+        r#"component App:
+  state filter = ""
+  state ready = false
+  mutation saved as shape string
+  derive visible = ready && filter != "" && !pending(saved)
+  view:
+    column:
+      for name in ["Oak", "Ash"] key=name:
+        text (visible ? name : "Hidden")
+        text filter
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    plan.facts.derive_cache.set(true);
+    let arm = plan.nodes.iter().find_map(|n| n.arm);
+    let mut scope = Scope::at_arm(&plan, arm);
+    scope.flat = true;
+    let rows = plan
+        .bindings
+        .iter()
+        .filter(|b| {
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_kernel_style::PropId::Text as u16
+        })
+        .map(|b| b.expr)
+        .collect::<Vec<_>>();
+    assert_eq!(inputs(&plan, vec![rows[0]], &scope).unwrap(), ["d0('')"]);
+    assert_eq!(inputs(&plan, rows, &scope).unwrap(), ["d0('')", "s0"]);
+}
