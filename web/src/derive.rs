@@ -261,7 +261,9 @@ pub(crate) fn binding_inputs(
                     if !expand && !effects(plan, body).nonliteral {
                         continue;
                     }
-                    if expand || page_derive(plan, id as usize).is_some() || lazy_input(plan, id) {
+                    if (expand || page_derive(plan, id as usize).is_some() || lazy_input(plan, id))
+                        && !pending_group(plan, id)
+                    {
                         // Each derive has one declaring arm, so every path to it
                         // from this caller uses the same offset.
                         if !seen.insert(id) {
@@ -316,6 +318,7 @@ pub(crate) struct BodyChecks {
     read: std::cell::OnceCell<bool>,
     candidate: std::cell::OnceCell<bool>,
     inputs: std::cell::OnceCell<InputBody>,
+    pending_group: std::cell::OnceCell<bool>,
 }
 
 /// Cache only checks of the declared body. Route selection still decides if it validates.
@@ -758,7 +761,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 }
             }
         }
-        if literal || scalar {
+        if literal || scalar || pending_group(plan, id) {
             let cap = callee_cap.borrow();
             let mut body = instantiate_callees(&body_template, &cap.callees, &cap.route_slots);
             if scalar {
@@ -1029,6 +1032,45 @@ fn active_on_route(plan: &Plan, id: u32) -> bool {
         return !validator_disjoint_on_route(plan, id);
     }
     crate::active::depends_on_route(plan, plan.derives[id as usize].body)
+}
+
+// An aggregate like pending(add) || pending(remove) can stay true while
+// either request settles. Even a conditional reader can test the aggregate
+// directly when it does no list work, owns no state and cannot refuse.
+pub(crate) fn pending_group(plan: &Plan, id: u32) -> bool {
+    fn flags(plan: &Plan, id: u32, left: &mut usize, reads: &mut bool) -> bool {
+        use Opcode::*;
+        let d = &plan.derives[id as usize];
+        settled_root(plan, id as usize)
+            && plan.type_(d.ty).kind == TypeKind::Bool
+            && instructions(plan.code(d.body))
+                .map(Result::unwrap)
+                .all(|op| {
+                    if *left == 0 {
+                        return false;
+                    }
+                    *left -= 1;
+                    match op.op {
+                        PendingMutation => {
+                            *reads = true;
+                            let slot = plan.mutations[op.args[0] as usize].slot;
+                            plan.slots[slot.0 as usize].owner.is_none()
+                        }
+                        LoadDerive => flags(plan, op.args[0] as u32, left, reads),
+                        BindLocal | LoadLocal | DropLocal | Bool | Not | Jump | JumpIfFalse
+                        | Return => true,
+                        _ => false,
+                    }
+                })
+    }
+    if plan.facts.development || plan.facts.test_hooks || plan.mutations.len() < 2 {
+        return false;
+    }
+    *checks(plan, id).pending_group.get_or_init(|| {
+        let mut reads = false;
+        // Count each occurrence, including repeated references to a shared child.
+        flags(plan, id, &mut 128, &mut reads) && reads
+    })
 }
 
 // The page transaction validates a projected list before exposing its new version.
