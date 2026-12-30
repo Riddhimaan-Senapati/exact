@@ -564,3 +564,55 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn list_versions_follow_overlapping_edits_and_retries() {
+    let compiled = exact_plan::Plan::default();
+    let plan = Plan::new(&compiled);
+    let scope = crate::expr::Scope::default();
+    let list = |start| {
+        let deps = (start..start + 64).map(|i| format!("$bv[{i}]")).collect();
+        encode_inputs(&plan, &scope, deps, Some(96))
+    };
+    let (left, right) = (list(0), list(32));
+    assert_eq!(left, list(0));
+    let writers = form(
+        include_str!("route-instances.js"),
+        &[
+            "graph",
+            "route-locals",
+            "owner-kept",
+            "mixed-kept",
+            "ordinary-local",
+        ],
+    ) + &form(include_str!("route-kept.js"), &["kept-bindings", "startup"]);
+    let runtime = crate::bindings::scope_runtime(&plan, &writers, Some(96));
+    crate::tests::run_js(&format!(
+        r#"{runtime}
+        const routeDepth=Array(96).fill(1),read=()=>[],cacheEqual=Object.is;
+        const routeOwn=routeDepth.map((_,i)=>i%2?i:undefined),key='[[0,1]]';
+        const values=()=>[{left},{right}].map(row=>{{
+            if(row.length!==1)throw Error('expected one stamp');
+            return row[0];
+        }});
+        const saved=$bv.slice();
+        let prior;
+        for(let i=0;i<96;i++){{
+            $bv=saved.slice();
+            const before=values();
+            routeWrite(i,key,1);
+            const [a,b]=values();
+            if((a!==before[0])!==(i<64)||(b!==before[1])!==(i>=32))throw Error(i);
+            if(i<64&&a===prior)throw Error('reused stamp');
+            prior=a;
+            routeWrite(i,key,1);
+            const [x,y]=values();
+            if(x!==a||y!==b)throw Error('unchanged value');
+        }}
+        $bv=$bv.map(v=>v+1);
+        const old=values();
+        routeWrite(32,key,2);
+        if(values().some((v,i)=>v===old[i]))throw Error('unchanged after reset');
+        "#
+    ));
+}

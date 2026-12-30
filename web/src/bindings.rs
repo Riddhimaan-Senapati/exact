@@ -1372,6 +1372,25 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
+        Some(slots) if !facts.list_versions.borrow().is_empty() => {
+            use std::fmt::Write;
+            let spans = facts.list_versions.borrow();
+            let mut runtime = format!(
+                "{scopes}let $bv=Array({}).fill(0),$edit=0;function $touch(i){{$bv[i]++;",
+                slots + spans.len()
+            );
+            // The stamps roll back with the slots. Keep the clock outside the snapshot
+            // so edits on a retry get fresh stamps, even after a login advanced them.
+            for (&(start, end), &slot) in spans.iter() {
+                let _ = write!(
+                    runtime,
+                    "if(i>={start}&&i<{end})$bv[{slot}]=$edit=Math.max($edit,$bv[{slot}])+1;"
+                );
+            }
+            runtime.push('}');
+            runtime.push_str(&instances.replace("$bv[slot]++", "$touch(slot)"));
+            runtime
+        }
         Some(slots) => format!("{scopes}let $bv=Array({slots}).fill(0);{instances}"),
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }

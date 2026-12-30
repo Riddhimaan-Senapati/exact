@@ -458,6 +458,7 @@ pub(crate) fn script(
     f.fixed_buttons.set(None);
     f.compared_rows.borrow_mut().clear();
     f.display_rows.borrow_mut().clear();
+    f.list_versions.borrow_mut().clear();
     let head_helpers = f.expr_helpers.take();
     census.mode_children = false;
     census.list_windows = Default::default();

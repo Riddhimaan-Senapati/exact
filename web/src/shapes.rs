@@ -276,7 +276,23 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
     }
 }
 
-pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<String>) -> String {
+pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, deps: Vec<String>) -> String {
+    encode_inputs(plan, scope, deps, None)
+}
+
+pub(crate) fn list_inputs(plan: &Plan, scope: &crate::expr::Scope, deps: Vec<String>) -> String {
+    // A split publication can fill a list from a different script's writers.
+    let slots = (deps.len() >= 64 && plan.facts.release_single_session && !plan.facts.tx_split)
+        .then(|| crate::resource::slots(plan).len());
+    encode_inputs(plan, scope, deps, slots)
+}
+
+fn encode_inputs(
+    plan: &Plan,
+    scope: &crate::expr::Scope,
+    mut deps: Vec<String>,
+    slots: Option<usize>,
+) -> String {
     if scope.flat {
         deps.extend(environment(plan, scope));
     }
@@ -301,6 +317,17 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
         } else {
             let start = index(&run[0]).unwrap();
             let end = start + run.len();
+            if let Some(base) = slots.filter(|_| run.len() >= 32) {
+                let mut spans = plan.facts.list_versions.borrow_mut();
+                // Bound the tests on a write even on pages with many distinct lists.
+                let next = spans.len();
+                if next < 48 || spans.contains_key(&(start, end)) {
+                    let slot = spans.entry((start, end)).or_insert(base + next);
+                    inputs.push_if(inputs.len() > 1, ",");
+                    let _ = write!(inputs, "$bv[{slot}]");
+                    continue;
+                }
+            }
             if run.len() == deps.len() {
                 return format!("$bv.slice({start},{end})");
             }

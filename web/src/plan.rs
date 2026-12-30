@@ -362,6 +362,7 @@ pub(crate) struct Facts {
     pub(crate) viewport_lists: OnceCell<bool>,
     pub(crate) compared_rows: RefCell<BTreeMap<usize, Vec<usize>>>,
     pub(crate) display_rows: RefCell<BTreeSet<usize>>,
+    pub(crate) list_versions: RefCell<BTreeMap<(usize, usize), usize>>,
     pub(crate) filtered_rows: Cell<bool>,
     pub(crate) range_selection: Cell<bool>,
     pub(crate) fixed_text_range: Cell<bool>,
