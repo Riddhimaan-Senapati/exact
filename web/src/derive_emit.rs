@@ -639,7 +639,6 @@ impl StructuredDerive {
         out.push_str(");}");
     }
 
-    /// Fixed-arity extra-arg count passed through `$dt` flat table (excluding `$id` and `k,<params>`).
     fn extra_arg_count(&self) -> usize {
         usize::from(self.check_fn.is_some()) + self.callees.len() + self.route_slots.len()
     }
@@ -668,20 +667,15 @@ impl DeriveEntry {
     }
 }
 
-/// Emit a specialized, zero-spread, zero-row-array flat-stride table factory `$dt{p}_{e}`.
-/// `param_arity`: number of user params after `k` (0 for `(k)`, 1 for `(k,items)`, etc.).
-/// `extra_arity`: number of per-instance metadata args after `id` (label + callees + route_slots).
+/// Bind the template once per group, then capture each reader's arguments
+/// directly. No metadata array, result array or iterator at page startup.
 fn write_dt_helper(param_arity: usize, extra_arity: usize, out: &mut String) {
     use std::fmt::Write;
-    let stride = 1 + extra_arity;
-    let _ = write!(
-        out,
-        "function $dt{param_arity}_{extra_arity}(f,r){{const o=[];for(let i=0;i<r.length;i+={stride}){{const x0=r[i]"
-    );
-    for j in 1..stride {
-        let _ = write!(out, ",x{j}=r[i+{j}]");
+    let _ = write!(out, "function $dt{param_arity}_{extra_arity}(f){{return(x0");
+    for j in 1..=extra_arity {
+        let _ = write!(out, ",x{j}");
     }
-    out.push_str(";o.push($D[x0]=(k");
+    out.push_str(")=>$D[x0]=(k");
     for p in 0..param_arity {
         let _ = write!(out, ",p{p}");
     }
@@ -689,10 +683,10 @@ fn write_dt_helper(param_arity: usize, extra_arity: usize, out: &mut String) {
     for p in 0..param_arity {
         let _ = write!(out, ",p{p}");
     }
-    for j in 1..stride {
+    for j in 1..=extra_arity {
         let _ = write!(out, ",x{j}");
     }
-    out.push_str("));}return o;}");
+    out.push_str(");}");
 }
 
 fn dt_helper_len(param_arity: usize, extra_arity: usize) -> usize {
@@ -815,19 +809,15 @@ fn dt_table_len(
     label_prefix: Option<&str>,
     tabled_ids: &BTreeSet<u32>,
 ) -> usize {
-    let mut len = "var []=$dt_($df,[]);".len()
+    let mut len = "var $j=$dt_($df);".len()
         + digits_len(param_arity)
         + digits_len(extra_arity)
         + digits_len(tpl_idx);
-    for (idx, &id) in ids.iter().enumerate() {
+    for &id in ids {
         let DeriveEntry::Structured(t) = &entries[&id] else {
             unreachable!()
         };
-        if idx > 0 {
-            len += 2;
-        }
-        len += 1 + digits_len(id as usize);
-        len += digits_len(id as usize);
+        len += ",d=$j()".len() + 2 * digits_len(id as usize);
         if t.check_fn.is_some() {
             len += 1 + t.label_arg(label_prefix).len();
         }
@@ -1158,26 +1148,16 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             if is_first {
                 t.write_template(g.tpl_idx, g.label_prefix, &g.callee_modes, &mut out);
                 if g.use_table {
-                    out.push_str("var [");
-                    for (idx, &mid) in g.ids.iter().enumerate() {
-                        if idx > 0 {
-                            out.push(',');
-                        }
-                        let _ = write!(out, "d{mid}");
-                    }
                     let _ = write!(
                         out,
-                        "]=$dt{}_{}($df{},[",
+                        "var $j=$dt{}_{}($df{})",
                         g.param_arity, g.extra_arity, g.tpl_idx
                     );
-                    for (idx, &mid) in g.ids.iter().enumerate() {
-                        if idx > 0 {
-                            out.push(',');
-                        }
+                    for &mid in &g.ids {
                         let DeriveEntry::Structured(mt) = &entries[&mid] else {
                             unreachable!()
                         };
-                        let _ = write!(out, "{mid}");
+                        let _ = write!(out, ",d{mid}=$j({mid}");
                         if mt.check_fn.is_some() {
                             out.push(',');
                             out.push_str(mt.label_arg(g.label_prefix));
@@ -1188,8 +1168,9 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                         for &s in mt.route_slots.iter() {
                             let _ = write!(out, ",{s}");
                         }
+                        out.push(')');
                     }
-                    out.push_str("]);");
+                    out.push(';');
                 } else {
                     t.write_wrapper(id, g.tpl_idx, g.label_prefix, &tabled_ids, &mut out);
                 }
