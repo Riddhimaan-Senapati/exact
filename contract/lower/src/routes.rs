@@ -2,7 +2,7 @@
 
 use super::*;
 pub(crate) use contract_syntax::inline::routes::is_stack_list;
-use contract_types::routes::ANDROID_DETENTS;
+use contract_types::routes::{PathPart, Reservation, ANDROID_DETENTS};
 
 mod place;
 pub(crate) use place::{matches_id, split_placeholder, NavPlace};
@@ -629,8 +629,20 @@ impl Lowerer<'_> {
         scope: &Scope,
         locals: &mut u16,
     ) -> Result<Ty, LowerError> {
-        use contract_types::routes::PathPart;
-        use exact_plan::{Opcode, Stdlib};
+        let (parts, reservations) = self.path_parts(args, span, scope)?;
+        let [PathPart::Text(prefix), tail @ ..] = &parts[..] else {
+            unreachable!("an absolute path starts with a literal")
+        };
+        asm.str(self.b.str(prefix));
+        self.append_path(asm, tail, &reservations, scope, locals, span)
+    }
+
+    fn path_parts<'a>(
+        &self,
+        args: &'a [Expr],
+        span: Span,
+        scope: &Scope,
+    ) -> Result<(Vec<PathPart<'a>>, Vec<Reservation>), LowerError> {
         let lower = |e: contract_types::TypeError| LowerError {
             id: e.id,
             message: e.message,
@@ -645,8 +657,101 @@ impl Lowerer<'_> {
             }
             None => Vec::new(),
         };
+        Ok((parts, reservations))
+    }
+
+    // In a chain of routes with the same trailing segments, only the literal
+    // prefix depends on the tests. Keep every test before the first encoder.
+    pub(crate) fn compile_path_choice(
+        &mut self,
+        asm: &mut Asm,
+        mut choice: &Expr,
+        scope: &Scope,
+        locals: &mut u16,
+    ) -> Result<bool, LowerError> {
+        let mut arms = Vec::new();
+        let mut common: Option<Vec<PathPart<'_>>> = None;
+        loop {
+            let (condition, path) = match choice {
+                Expr::Ternary(test, yes, no, _) => {
+                    choice = no;
+                    (Some(test), yes.as_ref())
+                }
+                other => (None, other),
+            };
+            let Expr::Call(name, args, span) = path else {
+                return Ok(false);
+            };
+            if name != "path" || args.len() < 2 {
+                return Ok(false);
+            }
+            let Ok((mut parts, guards)) = self.path_parts(args, *span, scope) else {
+                return Ok(false);
+            };
+            let [PathPart::Text(prefix), tail @ ..] = &mut parts[..] else {
+                return Ok(false);
+            };
+            if !guards.is_empty() {
+                return Ok(false);
+            }
+            if let Some(expected) = &common {
+                let same = |(left, right): (&PathPart<'_>, &PathPart<'_>)| match (left, right) {
+                    (PathPart::Text(a), PathPart::Text(b)) => a == b,
+                    (
+                        PathPart::Segment(Expr::Ident(a, _)),
+                        PathPart::Segment(Expr::Ident(b, _)),
+                    ) => a == b,
+                    _ => false,
+                };
+                if tail.len() + 1 != expected.len()
+                    || !expected[1..].iter().zip(tail.iter()).all(same)
+                {
+                    return Ok(false);
+                }
+            }
+            arms.push((condition, std::mem::take(prefix)));
+            common = Some(parts);
+            if condition.is_none() {
+                break;
+            }
+        }
+        let end = asm.label();
+        for (test, text) in arms {
+            if let Some(test) = test {
+                crate::expr::compile(self, asm, test, scope, locals)?;
+                let next = asm.label();
+                asm.jump_if_false(next);
+                asm.str(self.b.str(&text));
+                asm.jump(end);
+                asm.place(next);
+            } else {
+                asm.str(self.b.str(&text));
+            }
+        }
+        asm.place(end);
+        self.append_path(
+            asm,
+            &common.unwrap()[1..],
+            &[],
+            scope,
+            locals,
+            choice.span(),
+        )?;
+        Ok(true)
+    }
+
+    fn append_path(
+        &mut self,
+        asm: &mut Asm,
+        parts: &[PathPart<'_>],
+        reservations: &[Reservation],
+        scope: &Scope,
+        locals: &mut u16,
+        span: Span,
+    ) -> Result<Ty, LowerError> {
+        use exact_plan::{Opcode, Stdlib};
         let base = *locals;
-        for (i, part) in parts.iter().enumerate() {
+        for part in parts {
             match part {
                 PathPart::Text(s) => {
                     asm.str(self.b.str(s));
@@ -662,7 +767,7 @@ impl Lowerer<'_> {
                         if !reservations.is_empty() {
                             let value = next_local(locals, span)?;
                             asm.bind_local();
-                            self.guard_segment(asm, base, value, &reservations);
+                            self.guard_segment(asm, base, value, reservations);
                         }
                         asm.call(Stdlib::EncodeRouteSegment);
                     } else {
@@ -670,9 +775,7 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            if i != 0 {
-                asm.simple(Opcode::Concat);
-            }
+            asm.simple(Opcode::Concat);
         }
         while *locals > base {
             asm.drop_local();
@@ -868,4 +971,44 @@ pub(super) fn receiver(
     ex.root.actions.iter().enumerate().position(|(i, a)| {
         ex.action_instances[i] == owner && contract_syntax::inline::calls::shown(&a.name) == name
     })
+}
+
+#[cfg(test)]
+#[test]
+fn a_path_choice_encodes_each_shared_segment_once() {
+    let encoders = |last: &str| {
+        let source = format!(
+            r#"routes nav:
+  home "/"
+    red "/red/:id"
+    blue "/blue/:id"
+    gold "/gold/:id"
+  notfound render=build
+
+component App:
+  state tab = 0
+  state item = "a b"
+  state other = "c"
+  action visit:
+    nav = push(nav, tab == 0 ? path("red", item) : tab == 1 ? path("blue", item) : path("gold", {last}))
+  view:
+    column:
+      button "Visit" press=visit
+      text top(nav).url
+"#
+        );
+        let file = contract_syntax::parse(&source).unwrap();
+        let checked = contract_types::check(&file, crate::tags::style).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        let plan = crate::lower(&checked, &analysis, None).unwrap();
+        exact_plan::bytecode::instructions(plan.code(plan.actions[0].body))
+            .map(Result::unwrap)
+            .filter(|op| {
+                op.op == exact_plan::Opcode::Call
+                    && op.args[0] == exact_plan::Stdlib::EncodeRouteSegment as u64
+            })
+            .count()
+    };
+    assert_eq!(encoders("other"), 3);
+    assert_eq!(encoders("item"), 1);
 }

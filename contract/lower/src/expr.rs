@@ -1115,6 +1115,12 @@ fn compile_ternary(
     b: &Expr,
     ValueScope(scope, locals, motion): ValueScope<'_>,
 ) -> Result<Ty, LowerError> {
+    if matches!(a, Expr::Call(name, ..) if name == "path")
+        && !l.fns.contains_key("path")
+        && l.compile_path_choice(asm, e, scope, locals)?
+    {
+        return Ok(Ty::String);
+    }
     compile(l, asm, c, scope, locals)?;
     let key = e as *const Expr;
     let is_outer = !l.fn_budget.ternary_types.contains_key(&key);
