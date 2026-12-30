@@ -5,6 +5,10 @@ fn short_circuit_chains_print_each_operand_once() {
     assert_eq!(conditional("ready", "true", "false"), "ready");
     assert_eq!(conditional("ready", "allow", "false"), "(ready&&allow)");
     assert_eq!(conditional("ready", "true", "allow"), "(ready||allow)");
+    assert_eq!(
+        conditional("check()", "read()", "read()"),
+        "(check(),read())"
+    );
     let mut js = "(start)".to_owned();
     for _ in 0..6 {
         js = conditional(&js, "ready", &js);

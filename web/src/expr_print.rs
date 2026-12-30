@@ -124,6 +124,10 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     if yes.starts_with("$num(") && condition == format!("({yes}!==null)") {
         return format!("({yes}??{no})");
     }
+    // Even when both arms print the same value, the test can refuse.
+    if yes == no {
+        return format!("({condition},{yes})");
+    }
     format!("({condition}?{yes}:{no})")
 }
 
