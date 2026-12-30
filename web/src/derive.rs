@@ -170,14 +170,32 @@ pub(crate) fn binding_inputs(
     code: Code,
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
-    let mut inputs = BTreeSet::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
+    collect_inputs(plan, scope, vec![(code, 0)], conditional)
+}
+
+// A list reads settled roots in every enclosing row. Check their combined
+// dependencies once without entering a conditional branch of a root.
+pub(crate) fn root_inputs(
+    plan: &Plan,
+    bodies: impl Iterator<Item = Code>,
+) -> Result<Vec<String>, String> {
+    let pending = bodies.map(|code| (code, 0)).collect();
+    Ok(collect_inputs(plan, &Scope::default(), pending, true)?.values)
+}
+
+fn collect_inputs(
+    plan: &Plan,
+    scope: &Scope,
+    mut pending: Vec<(Code, u32)>,
+    conditional: bool,
+) -> Result<BindingInputs, String> {
+    let mut inputs = BTreeSet::new();
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut lexical = false;
-    let mut pending = vec![(code, 0)];
     let mut seen = BTreeSet::new();
     while let Some((code, offset)) = pending.pop() {
         if !seen.insert((code.offset, code.len, offset)) {

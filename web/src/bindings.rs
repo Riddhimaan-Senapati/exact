@@ -524,9 +524,30 @@ pub(crate) fn subtree_inputs(
     Ok(version_inputs(plan, codes, scope, Version::Full, navigation)?.values)
 }
 
+pub(crate) fn list_inputs(
+    plan: &Plan,
+    site: usize,
+    codes: Vec<Code>,
+    scope: &Scope,
+    navigation: bool,
+) -> Result<Vec<String>, String> {
+    let kind = if scope.flat
+        && scope.frame_region(0).is_some()
+        && plan.facts.derive_cache.get()
+        && !plan.facts.development
+        && !plan.facts.test_hooks
+    {
+        Version::List(site)
+    } else {
+        Version::Full
+    };
+    Ok(version_inputs(plan, codes, scope, kind, navigation)?.values)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Version<'a> {
     Full,
+    List(usize),
     Text,
     Membership(&'a [String]),
     Resource,
@@ -534,7 +555,7 @@ enum Version<'a> {
 
 impl Version<'_> {
     fn is_view(self) -> bool {
-        matches!(self, Self::Full | Self::Text)
+        matches!(self, Self::Full | Self::List(_) | Self::Text)
     }
 }
 
@@ -634,6 +655,7 @@ fn version_inputs(
     let mut record_count = |value, presence| *counts.entry(value).or_insert(true) &= presence;
     let mut slots = BTreeMap::new();
     let mut choices = Vec::new();
+    let mut roots = BTreeMap::new();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -680,7 +702,11 @@ fn version_inputs(
                         pending.push(body);
                     }
                 } else if kind != Version::Resource || effects.resource {
-                    values.insert(crate::derive::call(plan, id, scope)?);
+                    let call = crate::derive::call(plan, id, scope)?;
+                    if matches!(kind, Version::List(_)) {
+                        roots.insert(call.clone(), body);
+                    }
+                    values.insert(call);
                 }
                 continue;
             }
@@ -757,7 +783,7 @@ fn version_inputs(
                     .enclosing_kept
                     .as_deref()
                     .is_some_and(|parent| narrow.clone().all(|field| parent.contains(&field))),
-                Version::Full | Version::Resource => true,
+                Version::Full | Version::List(_) | Version::Resource => true,
             };
             if project {
                 values.extend(narrow);
@@ -779,6 +805,20 @@ fn version_inputs(
     for (field, selection) in choices {
         if !values.contains(&selection) {
             values.insert(format!("{field}==={selection}"));
+        }
+    }
+    if let Version::List(site) = kind {
+        if roots.len() >= 8 {
+            let guard = crate::derive::root_inputs(plan, roots.values().copied())?;
+            let reads = roots.into_keys().collect::<Vec<_>>();
+            for call in &reads {
+                values.remove(call);
+            }
+            values.insert(format!(
+                "kept('list-inputs:{site}','',[{}],()=>[{}])",
+                guard.join(","),
+                reads.join(",")
+            ));
         }
     }
     if !scope.flat && kind != Version::Resource {

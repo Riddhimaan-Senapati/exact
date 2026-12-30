@@ -441,3 +441,50 @@ component App:
         assert_eq!(scripts.contains("viewportList(1,"), extra);
     }
 }
+
+#[test]
+fn repeated_ranges_share_only_their_settled_root_inputs() {
+    let prices = (1..=16)
+        .map(|i| format!("  derive price{i} = rate * {i} + tax\n"))
+        .collect::<String>();
+    let labels = (1..=16)
+        .map(|i| format!(" ${{price{i}}}"))
+        .collect::<String>();
+    let source = format!(
+        r#"type Screen = {{ width: number }}
+routes nav:
+  home "/" render=client
+  detail "/next" render=client
+  notfound render=client
+component App:
+  state rate = 1
+  state tax = 1
+  resource screen = exactViewport() as shape Screen
+{prices}  action next:
+    rate = rate + 1
+  action adjust:
+    tax = tax + 1
+  action open:
+    nav = push(nav, "/next")
+  view:
+    main navigationKey=top(nav).url:
+      button "Rate" press=next
+      button "Tax" press=adjust
+      button "Detail" press=open
+      for i in range(16) key=i:
+        column:
+          for row in [i + 1] key=row:
+            text `${{screen.width}} ${{row}}{labels}`
+"#
+    );
+    let (_dir, mut request) = crate::regressions_tests::fixture(&source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let scripts = site
+        .files
+        .values()
+        .filter_map(|b| std::str::from_utf8(b).ok())
+        .find(|s| s.contains("function viewportList("))
+        .unwrap();
+    assert!(scripts.contains("kept('list-inputs:1','',[s0,s1],"));
+}
