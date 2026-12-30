@@ -533,7 +533,8 @@ fn lower_expanded<'a>(
     let ordinary = origin.is_none();
     let excluded = full_ex.folded_arms || full_ex.decided_arms;
     let reusable = !full_ex.too_large && full_ex.decided_arms && full_ex.owning_arms;
-    let retry = (ordinary && excluded).then(|| options.clone());
+    let retry = (ordinary && excluded && selective.as_ref().is_none_or(|p| p.can_prune()))
+        .then(|| options.clone());
     let undecided =
         |c: &contract_syntax::Component| crate::buttons::undecided(&c.view).next().is_some();
     let refers = crate::labelled_by::has_reference(&full_ex.root.view, describes);

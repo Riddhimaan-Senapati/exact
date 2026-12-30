@@ -370,3 +370,25 @@ component Card(big: bool):
         }
     }
 }
+
+#[test]
+fn a_shared_condition_needs_no_second_plan() {
+    let source = r#"enum Mode = Compact | Full
+component App:
+  view:
+    column:
+      Card(mode=Mode.Compact)
+      Card(mode=Mode.Full)
+component Card(mode: Mode):
+  view:
+    column:
+      if mode == Mode.Compact:
+        button "Save"
+      else:
+        text "Details"
+"#;
+    let (plan, map) =
+        contract::compile_path_source_all("card.contract".as_ref(), source, true).unwrap();
+    assert_eq!(plan.component_uses.len(), 2);
+    assert!(map.unwrap().unpruned().is_none());
+}
