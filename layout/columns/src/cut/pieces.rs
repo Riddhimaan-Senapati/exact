@@ -66,10 +66,12 @@ impl Pieces<'_, '_> {
         let start = self.after.and_then(|at| at.boundary(self.ctx, frag));
         let stop = self.stop_at.and_then(|at| {
             at.boundary(self.ctx, frag).or_else(|| {
-                // A lifted sibling can break above the resumed children.
-                // They still belong to this column.
+                // A forced break can start above the end of an earlier
+                // subtree. Keep its children in tree order even when
+                // a negative margin lifts the float that follows them.
                 let resumed = start.is_some() && self.after.is_some_and(Break::leaves_tail);
-                (resumed || at.ordinal != u32::MAX).then_some(Boundary::Before(frag.children.len()))
+                (resumed || at.forced || at.ordinal != u32::MAX)
+                    .then_some(Boundary::Before(frag.children.len()))
             })
         });
         let first = if self.first || self.lifted {
@@ -405,12 +407,19 @@ impl Pieces<'_, '_> {
         }
         self.depth += 1;
         let outer = std::mem::replace(&mut self.lifted, lifted);
+        let pending = self.next.len();
         let children = self.children(&frag, top, piece_top, 0..frag.children.len());
         self.depth -= 1;
         self.lifted = outer;
+        let children = children?;
+        // A break in a later sibling cannot resume a descendant of a
+        // block that has finished. That needs two parallel continuations.
+        if self.purpose.placing() && !continues && self.next.len() != pending {
+            return Err(refuse("overflow across a following column sibling"));
+        }
         let id = self.finish_piece(
             frag,
-            children?,
+            children,
             (top, piece_top),
             cut,
             holds_break && self.tail_only,

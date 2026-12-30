@@ -1028,6 +1028,50 @@ fn a_whole_first_child_can_overflow_its_maximum_from_its_own_start() {
 }
 
 #[test]
+fn a_cut_inside_a_sibling_cannot_abandon_an_overflowing_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(12.));
+    let parent = tree.insert(Some(root), block(None));
+    let mut inner = block(None);
+    inner.max_size[1] = LengthValue::Px(7.);
+    inner.padding[2] = LengthValue::Px(4.);
+    let inner = tree.insert(Some(parent), inner);
+    tree.insert(Some(inner), block(Some(15.)));
+    tree.insert(Some(inner), block(Some(16.)));
+    tree.insert(Some(parent), block(Some(17.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "overflow across a following column sibling"
+        ))
+    );
+}
+
+#[test]
+fn a_negative_margin_cannot_erase_a_block_before_a_trailing_float() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    let mut parent = block(None);
+    parent.max_size[1] = LengthValue::Px(45.);
+    parent.padding[2] = LengthValue::Px(10.);
+    let parent = tree.insert(Some(root), parent);
+    let inner = tree.insert(Some(parent), block(None));
+    tree.insert(Some(inner), block(Some(15.)));
+    let mut last = block(Some(5.));
+    last.margin[2] = LengthValue::Px(-5.);
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let last = tree.insert(Some(inner), last);
+    let float = trailing_float(&mut tree, parent);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, last), [(0, w, 5 * 64, w, 5 * 64)]);
+    assert_eq!(geometry(&job, id, float), [(0, 2 * w, 0, 22 * 64, 4 * 64)]);
+}
+
+#[test]
 fn end_padding_holds_a_split_childs_negative_margin_at_a_forced_break() {
     for (lead, height, padding) in [(12., 30., 4.), (5., 17., 4.), (5., 17., 0.)] {
         let mut tree = SimpleTree::default();
@@ -1084,10 +1128,7 @@ fn a_float_cannot_delay_a_sibling_beside_an_overflowing_child() {
         child.margin[2] = LengthValue::Px(8.);
         child.column_style_mut().breaks[1] = ColumnBreak::Force;
         tree.insert(Some(inner), child);
-        let mut float = block(Some(4.));
-        float.float = FloatSide::Left;
-        float.size[0] = LengthValue::Px(22.);
-        tree.insert(Some(parent), float);
+        trailing_float(&mut tree, parent);
         let sibling = tree.insert(Some(root), contained(5.));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let result = run(&mut job, root).0;
