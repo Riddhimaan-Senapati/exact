@@ -1153,7 +1153,20 @@ A `role` must be an ARIA role: `exact check` refuses a misspelt one, such as `ro
 | `article`, `complementary`, `main`, `meter`, `navigation`, `note`, `row`, `table`, `toolbar` and `tooltip` | iOS |
 | `treegrid` | macOS |
 | `menu` and `menuitem`, except in a [menu](interactions.md#dialogs-menus-and-sheets) | iOS |
-| `img` | macOS |
+| `img`, except on a button, a link, an `image` or a box that does not scroll | macOS |
+
+To present several texts as one picture, put `role="img"` and an `aria-label` on the box around them:
+
+```contract
+component App:
+  view:
+    row role="img" aria-label="Rated 2 of 3":
+      text "★"
+      text "★"
+      text "☆"
+```
+
+This app passes `exact check` on the web, iOS, macOS, Android, Linux and Windows. On iOS, macOS and Windows, assistive technology gets one image named "Rated 2 of 3" and none of the texts inside. Android exposes the image and also each text. Linux exposes the texts, but does not present the box as an image.
 
 These roles pass on every host: `alert`, `dialog`, `grid`, `group`, `heading`, `list`, `listbox`, `listitem`, `log`, `progressbar`, `radiogroup`, `search`, `separator`, `status`, `tablist`, `tabpanel`, `tree`, `treeitem`, `gridcell` and `option`, and on a button, `button`, `checkbox`, `link`, `radio`, `switch` and `tab`. `searchbox` passes on an `input` on every host.
 

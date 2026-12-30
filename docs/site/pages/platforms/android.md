@@ -42,15 +42,17 @@ The first build from a source checkout compiles the Android host, which can take
 
 ## Keep a secret
 
-An `app.ts` that imports [`exact:secrets`](../typescript.md#keep-a-secret) builds with `exact build android`. The app keeps each value in its own file under `noBackupFilesDir`, encrypted with an AES-GCM key that the Android Keystore holds and never gives out. Android leaves the folder out of Auto Backup and device transfer, and the key stays on the device, so a copy of the folder on another device cannot be read.
+An `app.ts` that imports [`exact:secrets`](../typescript.md#keep-a-secret) builds with `exact build android`. In an app without `app.ts`, so does a [Rust data crate](../rust-data.md#keep-a-secret) with a `secret.keep` grant, from a checkout on macOS or Linux.
 
-- Set `app.id` in `app.json`. Android also accepts `host.android.applicationId` or a top-level `id`. Without an identity, apps would share a default package name, so `exact check android` refuses the app.
+In both cases the app keeps each value in its own file under `noBackupFilesDir`, encrypted with an AES-GCM key that the Android Keystore holds and never gives out. Android leaves the folder out of Auto Backup and device transfer, and the key stays on the device, so a copy of the folder on another device cannot be read.
+
+- Set `app.id` in `app.json`. Without it, `exact check android` refuses the app. The Android package comes from `app.id`, unless you also set `host.android.applicationId`.
 - Android refuses grants that require a presence policy or StrongBox. For example, use `secret.keep totp.entries` only if the app can read the value without a prompt.
-- A store failure is an error with the code `SecretUnavailable`, such as when the Keystore refuses to open a value.
+- In `app.ts`, a store failure is an error with the code `SecretUnavailable`, such as when the Keystore refuses to open a value. In a Rust data crate, the query fails.
 
 ## Test the app on a device
 
-Test what the app does with [`exact test --target android`](../testing.md#run-the-tests-as-another-platform), which needs no device. The commands that drive a running app work on the web and iOS only, except `exact press`. For the rest, use `adb`. Both need a development build, which is what `exact build android` makes.
+Test what the app does with [`exact test --target android`](../testing.md#run-the-tests-as-another-platform), which needs no device. On Android, `exact press` is the only command that drives a running app. For the rest, use `adb`. `exact press` and the [list of elements](#list-the-elements-on-the-screen) need a development build, which is what `exact build android` makes.
 
 ### Press by testId
 

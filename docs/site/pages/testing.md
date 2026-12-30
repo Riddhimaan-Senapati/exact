@@ -924,7 +924,7 @@ If a step names a test ID that no element on screen has, the message says why. I
 
 Add `--json` for each test's file, inputs, failures, injected replies and checkpoint. The [command reference](../../@main/cli/REFERENCE.md#test) has the full result schema.
 
-On Windows x64, run `exact test windows` in the app folder to open a real window on a private desktop. Each test starts with fresh app storage. Install the [Windows build tools](platforms/windows.md) and the matching Windows host source. Exact builds a test program for the app.
+On Windows x64, run `exact test windows` in the app folder to run each test without `on`, or with `windows` in its list, in a real window on a private desktop. Each test starts with fresh app storage. Install the [Windows build tools](platforms/windows.md#install-the-tools) and the matching Windows host source. Exact builds a test program for the app.
 
 Use a plain `tap` to press the center of a visible element by `testId`, including a Rust canvas. Check the text the window presented after the tap. For example, in the meter app, run this test.
 
@@ -936,7 +936,7 @@ test "The meter receives the tap":
 
 A tap waits for the window to present after pointer down and again after release. For a link that wraps, the tap lands on its first visible fragment. A Rust surface or an app call can reply later. If the next tap depends on that reply, put an `expect text` between the taps to wait for the update. Exact reads the visible text inside the named element and reports a mismatch after three seconds without a change. Each wait has a 15-second limit.
 
-The Windows driver supports these two steps. It reports other steps, including screenshot comparisons, as `unknown` before opening the window. Use `exact test --target windows` to exercise Windows branches without opening a window.
+The Windows driver supports these two steps. It reports a test for other hosts, or with any other step (including screenshot comparisons), as `unknown` before opening the window. Use `exact test --target windows` to exercise Windows branches without opening a window.
 
 ### Run the tests as another platform
 

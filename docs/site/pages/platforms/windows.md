@@ -30,6 +30,10 @@ exact test --target windows --strict
 
 The first test run uses your shared files. The [Windows target](../testing.md#run-the-tests-as-another-platform) loads the Windows versions of your files and sets `exactPage().platform` to `"windows"`. Neither run opens a window.
 
+On 64-bit x86 Windows, `exact test windows` runs each test without `on`, or with `windows` in its list, in a real window on a private desktop, which does not appear on your screen. It supports a plain `tap` and `expect text`, each with a `testId`, and reports a test for other hosts, or with any other step, as `unknown`. See [Run the tests](../testing.md#run-the-tests) for an example.
+
+The command compiles a test program for every app. Install Rust and the C++ build tools, and keep the Exact clone, as [Install the tools](#install-the-tools) describes.
+
 ## Install the tools
 
 On Windows x64, install [Git](https://git-scm.com), [rustup](https://rustup.rs/), [Bun](https://bun.com/) and the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). Follow [Install Exact](../start.md#install-exact). The `exact` command looks beside itself for six programs, one of which it copies into each app. Install them from the clone.
