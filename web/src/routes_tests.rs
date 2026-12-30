@@ -802,11 +802,24 @@ component App:
     assert!(emit(&between.replace("key=item", "key=(item + group.id)")).contains(projected));
     let pair = source
         .replace("rows: number[]", "rows: number[], size: number")
-        .replace("rows=range(n)", "rows=range(n), size=n")
+        .replace("rows=range(n)", "rows=range(n), size=n");
+    let both = "v.map((x,j)=>j===0||j===2?x:undefined)";
+    let direct = pair
         .replace("change(i)", "change(group.size)")
         .replace("\"Choose\"", "`${group.id}`");
-    assert!(emit(&pair).contains("v.map((x,j)=>j===0||j===2?x:undefined)"));
-    for read in ["group.rows.length", "group.id + group.rows.length", "label"] {
+    assert!(emit(&direct).contains(both));
+    let price = pair
+        .replace("let label = group.id + 1", "let base = group.id")
+        .replace(
+            "for item, i",
+            "let tax = group.size\n                let price = base * 10 + tax\n                for item, i",
+        )
+        .replace("change(i)", "change(price)");
+    assert!(emit(&price).contains(both));
+    let full = price.replace("tax = group.size", "tax = group.rows.length");
+    assert!(!emit(&full).contains("items.map((v,i)=>i==="));
+    assert!(emit(&source.replace("change(i)", "change(label)")).contains(projected));
+    for read in ["group.rows.length", "group.id + group.rows.length"] {
         let js = emit(&source.replace("change(i)", &format!("change({read})")));
         assert!(!js.contains("items.map((v,i)=>i==="), "{read}");
     }
