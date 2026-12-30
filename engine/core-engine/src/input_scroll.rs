@@ -747,6 +747,24 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         WindowTarget::NativeEnd { completed }
                     }
                     Some(_) if cfg!(exact_host_appkit) && !places => WindowTarget::NativeClip,
+                    // A jump beyond the visible rows has no reading row to
+                    // preserve. Keep the clip when the destination shrinks.
+                    Some(_)
+                        if !places
+                            && native.is_none()
+                            && !remeasures
+                            && matches!(axis, Along::Column)
+                            && session.core().scroll_port(id).is_some_and(|port| {
+                                (at - offset).abs() >= f64::from(port.height)
+                            })
+                            && session.handler(id, Reachstart).is_none()
+                            && session.handler(id, Reachend).is_none()
+                            && session
+                                .list_rows(id)
+                                .is_some_and(|rows| rows.end_slack == 0.) =>
+                    {
+                        WindowTarget::NativeClip
+                    }
                     _ if matches!(motion, ScrollMotion::End) => WindowTarget::End,
                     _ => WindowTarget::Anchor,
                 };
