@@ -220,8 +220,8 @@ impl StructuredDerive {
         match (self.joined_frames, self.shared_input) {
             (false, false) => "",
             (true, false) => "const v=items[0];",
-            (false, true) => "let $z;",
-            (true, true) => "const v=items[0];let $z;",
+            (false, true) => "let Z;",
+            (true, true) => "const v=items[0];let Z;",
         }
     }
 

@@ -690,25 +690,25 @@ fn row_field(plan: &Plan, body: Code) -> bool {
 }
 
 // Inputs are sorted. Keep each projection at its original position, but
-// evaluate the common call once. Five reads pay for the local even for d0.
+// evaluate the common call once. Three reads pay for the local even for d0.
 fn share_input(inputs: &mut [String], body: &mut String) -> bool {
-    for i in 0..inputs.len().saturating_sub(4) {
+    for i in 0..inputs.len().saturating_sub(2) {
         let (prefix, rest) = inputs.split_at_mut(i + 1);
         let Some((call, _)) = prefix[i].split_once("?.") else {
             continue;
         };
-        if !call.starts_with(CALLEE_MARK) || !call.ends_with("('')") || !rest[3].starts_with(call) {
+        if !call.starts_with(CALLEE_MARK) || !call.ends_with("('')") || !rest[1].starts_with(call) {
             continue;
         }
         // The marker cannot occur in a quoted string. A cache miss
         // can use the same value in the body.
         if body.contains(call) {
-            *body = body.replace(call, "$z");
+            *body = body.replace(call, "Z");
         }
-        let first = format!("($z={call})");
+        let first = format!("(Z={call})");
         let len = call.len();
         for next in rest.iter_mut().take_while(|next| next.starts_with(call)) {
-            next.replace_range(..len, "$z");
+            next.replace_range(..len, "Z");
         }
         prefix[i].replace_range(..len, &first);
         return true;

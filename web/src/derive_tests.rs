@@ -1245,13 +1245,13 @@ fn development_counts_a_refused_derive_before_its_check() {
 }
 
 #[test]
-fn five_field_checks_read_the_same_record_once() {
+fn three_field_checks_read_the_same_record_once() {
     let compiled = contract::compile(
-        r#"type Scores = { a: number, b: number, c: number, d: number, e: number }
+        r#"type Scores = { a: number, b: number, c: number }
 component App:
   state score = 1
-  derive scores = Scores(a=score, b=2, c=3, d=4, e=5)
-  derive total = scores.a + scores.b + scores.c + scores.d + scores.e
+  derive scores = Scores(a=score, b=2, c=3)
+  derive total = scores.a + scores.b + scores.c
   view:
     text `${total}`
 "#,
@@ -1263,5 +1263,5 @@ component App:
     let raw = plan.facts.derive_functions.borrow()[&1].render_raw(1);
     let (guards, _) = raw.split_once(",()=>").unwrap();
     assert_eq!(raw.matches("d0('')").count(), 1, "{raw}");
-    assert_eq!(guards.matches("?.[").count(), 5, "{guards}");
+    assert_eq!(guards.matches("?.[").count(), 3, "{guards}");
 }
