@@ -68,3 +68,26 @@ fn plain_subscription_storage() {
         core::mem::size_of::<BTreeSet<usize>>()
     );
 }
+
+#[test]
+fn a_kept_list_cannot_claim_another_lists_update() {
+    let mut sites = Siblings::<usize>::default();
+    sites.parts = vec![Siblings::part("a"), Siblings::part("b")];
+    let hold = |sites: &mut Siblings<usize>, index| {
+        let leaves = Leaves {
+            path: "row".into(),
+            items: index,
+            fixed: 0,
+        };
+        sites.hold(index, leaves, Some(Refreshed::new(vec![], vec![index])));
+    };
+    hold(&mut sites, 0);
+    hold(&mut sites, 1);
+    let updates = sites.refreshed();
+    assert_eq!(sites.parts[1].update(updates).unwrap().values, [1]);
+    sites.take_refreshed();
+    hold(&mut sites, 1);
+    let updates = sites.refreshed();
+    assert!(sites.parts[0].update(updates).is_none());
+    assert_eq!(sites.parts[1].update(updates).unwrap().values, [1]);
+}

@@ -180,6 +180,8 @@ pub(super) struct Part<V> {
     reads: Option<Rc<BTreeSet<usize>>>,
     children: Option<Rc<[Part<V>]>>,
     leaves: Option<Rc<Leaves<V>>>,
+    /// Low bits of this part's position among the lists refreshed together.
+    refresh: u16,
     bytes: usize,
     outer: usize,
     pub(super) rows: usize,
@@ -191,6 +193,16 @@ pub(super) struct Part<V> {
 }
 
 impl<V> Part<V> {
+    fn update<'a>(&self, refreshed: &'a [(Rc<str>, Refreshed<V>)]) -> Option<&'a Refreshed<V>> {
+        // A kept part can carry an old position. Check the path even on the first hit.
+        // One chunk covers as many lists as there are slots, but empty lists need none.
+        refreshed
+            .chunks(1 << u16::BITS)
+            .filter_map(|chunk| chunk.get(usize::from(self.refresh)))
+            .find(|(path, _)| Rc::ptr_eq(path, &self.path))
+            .map(|(_, rows)| rows)
+    }
+
     fn merge_reads(&self, reads: &mut BTreeSet<usize>) {
         match &self.reads {
             Some(own) if reads.is_empty() => reads.clone_from(own),
@@ -568,6 +580,7 @@ impl<V> Siblings<V> {
             part.rows = part.old_rows;
             part.reuse = true;
             self.reused += 1;
+            part.refresh = self.refreshed.len() as u16;
             self.refreshed.push((part.path.clone(), rows));
         }
     }
@@ -686,8 +699,7 @@ impl Replaced {
                     positions.push(u32::try_from(at).map_err(|_| CoreFault::IntegerOverflow)?);
                 }
             } else if REFRESHES {
-                let list = refreshed.iter().find(|(p, _)| Rc::ptr_eq(p, &part.path));
-                if let Some((_, list)) = list {
+                if let Some(list) = part.update(refreshed) {
                     let slots = order.by_ref().skip(skip).take(part.rows).collect();
                     _ = list.slots.set(slots);
                 }
