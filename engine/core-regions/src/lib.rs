@@ -858,25 +858,38 @@ impl Keys {
         Ok(())
     }
 
+    fn raw(&self) -> impl Iterator<Item = &str> {
+        let mut start = 0;
+        self.ends.iter().map(move |&end| {
+            let key = &self.text[start..end];
+            start = end;
+            key
+        })
+    }
+
     fn numbered<'a>(
         &'a self,
         kept: &'a dyn template::Kept,
         prefix: usize,
     ) -> impl Iterator<Item = alloc::borrow::Cow<'a, str>> {
         use alloc::borrow::Cow;
+        // Strict order proves uniqueness. Compare lengths first so that
+        // successive decimal indices stay ordered across powers of ten.
+        let ordered = prefix == 0 && self.raw().is_sorted_by(|a, b| (a.len(), a) < (b.len(), b));
         // In a unique list each key occurs at most once in the unchanged prefix, and the
         // index tells where. Look up the changed keys when there are fewer of them.
         let indexed = prefix > self.ends.len() && kept.unique_len(true).is_some();
         let scan = if indexed { 0 } else { prefix };
         #[cfg(not(exact_core_no_std))]
-        let mut counts = std::collections::HashMap::with_capacity(scan + self.ends.len());
+        let mut counts = std::collections::HashMap::with_capacity(if ordered {
+            0
+        } else {
+            scan + self.ends.len()
+        });
         #[cfg(exact_core_no_std)]
         let mut counts = BTreeMap::new();
         if indexed {
-            let mut start = 0;
-            for &end in &self.ends {
-                let key = &self.text[start..end];
-                start = end;
+            for key in self.raw() {
                 if kept.identity_index(key).is_some_and(|i| i < prefix) {
                     counts.insert(key, 1);
                 }
@@ -892,10 +905,10 @@ impl Keys {
             let count = counts.entry(key).or_insert(0usize);
             *count = (*count).max(next);
         }
-        let mut start = 0;
-        self.ends.iter().map(move |&end| {
-            let key = &self.text[start..end];
-            start = end;
+        self.raw().map(move |key| {
+            if ordered {
+                return Cow::Borrowed(key);
+            }
             let n = counts.entry(key).or_insert(0usize);
             let id = if *n == 0 {
                 Cow::Borrowed(key)

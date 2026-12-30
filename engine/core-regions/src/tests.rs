@@ -130,7 +130,13 @@ fn direct_item_key_fast_path_evaluates_fields_errors_and_budget() {
     let reg_bare = forest_bare.region_exec(&p_bare, region_bare).unwrap();
     assert_eq!(reg_bare.key.as_ref().unwrap().direct_item0(), Some(None));
     let mut bare_scope = ListScope {
-        list: Value::list(vec![Value::str("z"), Value::str("z"), Value::Number(7.)]),
+        list: Value::list(vec![
+            Value::Number(9.),
+            Value::Number(10.),
+            Value::Number(9.),
+            Value::str("z"),
+            Value::str("z"),
+        ]),
     };
     let bare_occ = forest_bare
         .occurrences(region_bare, &p_bare, &mut bare_scope, &template::Fresh(0))
@@ -140,7 +146,7 @@ fn direct_item_key_fast_path_evaluates_fields_errors_and_budget() {
         .iter()
         .map(|(_, r)| r.identity.as_str())
         .collect();
-    assert_eq!(bare_ids, vec!["s:z", "d1:s:z", "n:7"]);
+    assert_eq!(bare_ids, vec!["n:9", "n:10", "d1:n:9", "s:z", "d1:s:z"]);
 }
 
 #[test]
