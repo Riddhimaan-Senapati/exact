@@ -552,6 +552,13 @@ forcing a key table takes at least one, and that a swap or prepend
 keeps each surviving key with its original mount
 (`seeded_scrolling_matches_rows_and_spaces_without_a_key_table`).
 
+A jump that replaces all rows and renders every spacer builds the
+complete index of fields, frames and handlers. Install it directly.
+If a row survives or a spacer keeps its fields, apply the edits to the
+previous index. After jumping 40 rows and advancing one more, a retained
+button still runs the action for its row
+(`a_jump_replaces_handlers_and_a_short_scroll_keeps_the_overlapping_rows`).
+
 A list window shares one pending stack across its subtree walks. Visit
 children in preorder and assign their mount generations before the
 wrapper's. Assign spacers after the rows. Retire the departed slots

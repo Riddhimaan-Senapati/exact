@@ -29,7 +29,11 @@ impl List {
             self.drop_sections();
         }
         let (mut survivors, mut rendered_rows, mut in_order, mut last_prior) = (0, 0, true, None);
-        for (_, prior, fresh) in &children {
+        // A jump can replace every row. When it also renders every spacer,
+        // the new instances already contain all fields, frames and handlers.
+        let mut complete = true;
+        for (child, prior, fresh) in &children {
+            complete &= fresh.is_some() && (prior.is_none() || matches!(child, Child::Space(..)));
             if let Some(at) = *prior {
                 in_order &= last_prior.is_none_or(|prev| prev < at);
                 last_prior = Some(at);
@@ -45,7 +49,8 @@ impl List {
                 .for_each(|at| flags[at] = true);
             flags
         });
-        let (track_removed, departed) = (previous.len() > 0, old.mounted.len() - survivors);
+        let track_removed = !complete && previous.len() > 0;
+        let departed = old.mounted.len() - survivors;
         let mut order = Vec::with_capacity(if in_order { 0 } else { survivors });
         let mut removed = Vec::with_capacity(if track_removed { departed } else { 0 });
         let mut dropped = Vec::with_capacity(departed * 8);
@@ -190,7 +195,11 @@ impl List {
             #[cfg(test)]
             rendered,
             list: self,
-            live: previous.staged(&removed, &dropped, live),
+            live: if complete {
+                live
+            } else {
+                previous.staged(&removed, &dropped, live)
+            },
         })
     }
 }

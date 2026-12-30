@@ -676,6 +676,27 @@ fn drain(session: &mut Session) {
 }
 
 #[test]
+fn a_jump_replaces_handlers_and_a_short_scroll_keeps_the_overlapping_rows() {
+    let plan = arm_windows(128);
+    let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 250 * 64)).unwrap();
+    let list = s.target("window-1").unwrap();
+    settle(&mut s, list, 0.);
+    let first = s.target("grow-1-2").unwrap();
+    settle(&mut s, list, 960.);
+    assert!(s.reader().get(first).is_none());
+    let button = s.target("grow-1-42").unwrap();
+    settle(&mut s, list, 984.);
+    assert_eq!(s.target("grow-1-42"), Some(button));
+    s.dispatch(button, EventKind::Press, None).unwrap();
+    assert!(s.target("tall-1-42").is_some());
+    settle(&mut s, list, 0.);
+    assert!(s.reader().get(button).is_none());
+    let back = s.target("grow-1-2").unwrap();
+    s.dispatch(back, EventKind::Press, None).unwrap();
+    assert!(s.target("tall-1-2").is_some());
+}
+
+#[test]
 fn the_refused_and_aborted_arm_exchange_keeps_both_windows_and_their_slots() {
     for n in [64, 512] {
         check_arm_exchange(n);
