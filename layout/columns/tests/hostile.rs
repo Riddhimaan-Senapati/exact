@@ -745,6 +745,10 @@ fn a_forced_break_cannot_leave_a_divided_float_in_an_uncut_block() {
 fn a_whole_float_can_overflow_only_from_its_own_column_start_or_a_fitting_margin() {
     for (lead, before, after, height, stays) in [
         (0., 5., 0., 50., true),
+        (5., 1., 0., 38., true),
+        (5., 1., 0., 39., false),
+        (5., 0., 4., 36., true),
+        (5., 0., 4., 37., false),
         (20., 3., -4., 23., true),
         (20., 3., -4., 24., false),
         (20., 0., 0., 50., false),

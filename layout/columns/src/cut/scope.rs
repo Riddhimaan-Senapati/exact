@@ -263,8 +263,11 @@ impl Pieces<'_, '_> {
         top: U,
         depth: u32,
     ) -> Result<(), LayoutRefusal> {
-        let visible = frag.overflow_for_parent(self.ctx.tree.style(frag.node));
-        if top + visible.y + visible.height <= self.end {
+        // Visible overflow omits the margins that can move a whole float.
+        if frag.children.is_empty()
+            || self.ctx.tree.style(frag.node).overflow[1] != Overflow::Visible
+                && bottom(frag, top) <= self.end
+        {
             return Ok(());
         }
         if depth >= MAX_DEPTH {
@@ -278,7 +281,7 @@ impl Pieces<'_, '_> {
             }
             let y = top + p.offset.y;
             let whole = monolithic(self.ctx.tree, child.node);
-            if style.float != FloatSide::None && bottom(&child, y) > self.end {
+            if style.float != FloatSide::None && whole {
                 let margin = sides(
                     style.margin,
                     Some(edges::content_width(frag)),
@@ -289,9 +292,11 @@ impl Pieces<'_, '_> {
                 // column. Farther down, Chromium reserves a positive top
                 // margin beyond the bottom margin edge when testing fit.
                 let end = bottom(&child, y) + margin.bottom + margin.top.max(Z);
-                if !whole || y - margin.top > self.start && end > self.end {
+                if y - margin.top > self.start && end > self.end {
                     return Err(refuse("nested float across a column end"));
                 }
+            } else if style.float != FloatSide::None && bottom(&child, y) > self.end {
+                return Err(refuse("nested float across a column end"));
             }
             if !whole {
                 self.check_nested_floats(&child, y, depth + 1)?;
