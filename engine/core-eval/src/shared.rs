@@ -88,9 +88,23 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
 
 /// Whether a plan has a derive whose value readers can share.
 pub fn shares(plan: &Plan) -> bool {
+    if !plan.derives.iter().any(|d| d.unsettled) {
+        return false;
+    }
     let mut checked = CheckedInputs::default();
-    plan.derives.iter().any(|d| d.unsettled)
-        && readers(plan)
+    // An alias reads its target outside any ordinary binding. A repeated
+    // index or a collision just leaves the decision to the full count.
+    let mut tried = [false; 256];
+    plan.derives
+        .iter()
+        .filter(|d| d.body.len == 6)
+        .take(tried.len())
+        .filter_map(|d| exact_plan::bytecode::direct(&plan.code_at(d.body), Opcode::LoadDerive))
+        .any(|id| {
+            !core::mem::replace(&mut tried[id as u8 as usize], true)
+                && candidate(plan, id, &mut checked)
+        })
+        || readers(plan)
             .iter()
             .enumerate()
             .any(|(i, v)| v.is_none() && candidate(plan, i as u32, &mut checked))
