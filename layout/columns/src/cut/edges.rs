@@ -587,13 +587,12 @@ pub(super) struct Sibling {
 }
 
 impl Cutter<'_, '_> {
-    // A resumed child can extend past its containing block and still
-    // finish in the same column. An end decoration can move separately.
+    // A resumed child can outgrow the remaining definite height. The
+    // containing block must still have room for its entire end decoration.
     pub(super) fn resumed_end_fits(&self, frag: &Fragment) -> bool {
-        frag.border.bottom + frag.padding.bottom == Z
-            && self
-                .remaining_end(frag)
-                .is_some_and(|(_, end)| end <= self.end)
+        self.remaining_end(frag).is_some_and(|(_, end)| {
+            end <= self.end && end - self.start >= frag.border.bottom + frag.padding.bottom
+        })
     }
 
     pub(super) fn fits_before_tail(&self, frag: &Fragment, top: U) -> bool {
