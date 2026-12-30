@@ -153,24 +153,11 @@ impl<
         if !self.enabled(node) || self.inert(node) {
             return Ok(());
         }
-        #[cfg(feature = "color-picker")]
-        if self.color_input(node) {
-            self.run(node, event)?;
-            if self.prevented || !self.enabled(node) || self.inert(node) {
-                return Ok(());
-            }
-            let current = self.field_text(node).to_owned();
-            let picked = self
-                .color_picker
-                .as_mut()
-                .and_then(|picker| picker(node, &current));
-            if let Some(value) = picked.filter(|value| value != &current) {
-                self.enter(node, value)?;
-            }
-            return Ok(());
-        }
         #[cfg(feature = "toggles")]
-        if self.kind(node) == Some(exact_scene::Kind::Select) {
+        if matches!(
+            self.kind(node),
+            Some(exact_scene::Kind::Select | exact_scene::Kind::File)
+        ) {
             self.opened = Some(node);
             return Ok(());
         }
@@ -557,6 +544,8 @@ impl<
     /// focus, and from everything for a press on none. A disabled control leaves the
     /// focus where it is. A focus a pointer placed is not shown, but on a field.
     fn aim(&mut self, target: Option<u32>) {
+        #[cfg(feature = "focus-groups")]
+        self.leave_stop();
         let flags = |node: u32| self.snapshot.item(node).map_or(0, |item| item.node.flags);
         let takes = flag::FOCUSABLE | flag::EDITABLE;
         let before = self.painted_focus();

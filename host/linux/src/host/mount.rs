@@ -127,8 +127,6 @@ impl<
             browse: None,
             #[cfg(feature = "web-links")]
             scheme: None,
-            #[cfg(feature = "color-picker")]
-            color_picker: None,
             #[cfg(feature = "text-export")]
             export: None,
             #[cfg(feature = "desktop-audio")]
@@ -159,6 +157,8 @@ impl<
             captures: Vec::new(),
             presented: None,
             focus: None,
+            #[cfg(feature = "focus-groups")]
+            last_stops: None,
             scroll: HashMap::new(),
             #[cfg(feature = "pointing")]
             across: HashMap::new(),

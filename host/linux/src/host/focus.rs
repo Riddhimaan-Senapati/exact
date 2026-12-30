@@ -72,25 +72,13 @@ impl<
             .is_some_and(|kind| crate::paint::text_action(kind, self.companion.node(node)))
     }
 
-    pub(super) fn color_input(&self, node: u32) -> bool {
-        #[cfg(feature = "color-picker")]
-        {
-            self.companion
-                .node(node)
-                .is_some_and(|meta| meta.color_input)
-        }
-        #[cfg(not(feature = "color-picker"))]
-        {
-            let _ = node;
-            false
-        }
-    }
-
     /// A button, or a box an author made pressable.
     pub(super) fn button(&self, node: u32) -> bool {
         self.text_action(node)
-            || self.color_input(node)
-            || matches!(self.kind(node), Some(Kind::Button | Kind::Pressable))
+            || matches!(
+                self.kind(node),
+                Some(Kind::Button | Kind::Pressable | Kind::File)
+            )
     }
 
     pub(super) fn pressable(&self, node: u32) -> bool {
@@ -228,6 +216,8 @@ impl<
 
     /// A key moved the focus to `node`: it is shown there and scrolled into view.
     pub(super) fn focus_by_key(&mut self, node: u32) {
+        #[cfg(feature = "focus-groups")]
+        self.leave_stop();
         self.focus = Some(node);
         self.ring = true;
         self.stale = true;

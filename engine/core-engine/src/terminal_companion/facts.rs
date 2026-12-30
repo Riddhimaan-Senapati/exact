@@ -298,9 +298,6 @@ pub struct TerminalNodeMeta {
     pub image_source: Option<String>,
     pub object_fit: u32,
     pub semantic_tag: Option<String>,
-    /// The node is an `input type="color"` control, even when the compact scene
-    /// catalogue presents it as an ordinary field for this host.
-    pub color_input: bool,
     pub aria_keyshortcuts: Option<String>,
     pub secure: bool,
     pub role_log: bool,
