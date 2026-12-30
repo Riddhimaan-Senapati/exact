@@ -543,15 +543,15 @@ struct VersionInputs {
     router: Option<usize>,
 }
 
-// A leading == or != changes exactly when the row gains or loses selection. The rest of
-// the expression can depend on other inputs, including the selection itself.
+// Keep a row while a selection or progress test gives the same answer.
+// The rest of the expression can still read the value directly.
 fn row_choice(
     plan: &Plan,
     scope: &Scope,
     derive: &exact_plan::DerivesRow,
     kind: Version,
 ) -> Option<(String, String, Code)> {
-    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadItem, LoadSlot};
+    use exact_plan::Opcode::{Eq, Field, Ge, Gt, Le, LoadDerive, LoadItem, LoadSlot, Lt, Ne};
     if !kind.is_view()
         || plan.facts.development
         || !scope.flat
@@ -568,9 +568,14 @@ fn row_choice(
         (_, LoadItem, Field) => (b, c, a),
         _ => return None,
     };
-    if !matches!(ops.next()?.op, Eq | Opcode::Ne) {
-        return None;
-    }
+    let operator = match (ops.next()?.op, a.op == LoadItem) {
+        (Eq | Ne, _) => "===",
+        (Lt, true) | (Gt, false) => "<",
+        (Le, true) | (Ge, false) => "<=",
+        (Gt, true) | (Lt, false) => ">",
+        (Ge, true) | (Le, false) => ">=",
+        _ => return None,
+    };
     let owner = scope.owner(plan, Some(arm)).ok()?;
     if plan.region(owner.frame_region(item.args[0])?).kind != exact_plan::RegionKind::Each {
         return None;
@@ -599,16 +604,15 @@ fn row_choice(
         ),
         _ => return None,
     };
-    if !matches!(
-        plan.type_(ty).kind,
-        exact_plan::TypeKind::String | exact_plan::TypeKind::Number
-    ) {
-        return None;
+    match plan.type_(ty).kind {
+        TypeKind::Number => {}
+        TypeKind::String if operator == "===" => {}
+        _ => return None,
     }
     let row = owner.row_item(plan, item.args[0])?;
     let consumed = ops.next()?.pc as u32;
     Some((
-        format!("{row}[{}]", field.args[0]),
+        format!("{row}[{}]{operator}{value}", field.args[0]),
         value,
         Code {
             offset: derive.body.offset + consumed,
@@ -672,10 +676,10 @@ fn version_inputs(
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
                 if !crate::derive::validates(plan, id) {
-                    if let Some((field, selection, rest)) =
+                    if let Some((test, selection, rest)) =
                         row_choice(plan, scope, &plan.derives[id as usize], kind)
                     {
-                        choices.push((field, selection));
+                        choices.push((test, selection));
                         pending.push(rest);
                     } else if effects.nonliteral {
                         pending.push(body);
@@ -810,9 +814,9 @@ fn version_inputs(
         }
     }
     // A direct read anywhere in the subtree already invalidates the row on every move.
-    for (field, selection) in choices {
+    for (test, selection) in choices {
         if !values.contains(&selection) {
-            values.insert(format!("{field}==={selection}"));
+            values.insert(test);
         }
     }
     if !scope.flat && kind != Version::Resource {
