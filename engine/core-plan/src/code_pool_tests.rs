@@ -204,3 +204,40 @@ fn the_presentation_interface_replaces_the_paged_pool() {
     assert_eq!(fixed, expected);
     assert!(!paged.is_code_materialized());
 }
+
+#[test]
+fn repeated_large_actions_read_current_slots_without_lowering_again() {
+    thread_local! {
+        static LOWERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let mut links = DYNAMIC;
+    links.body.lower = |wire| {
+        LOWERS.set(LOWERS.get() + 1);
+        exact_core_eval::lower(wire)
+    };
+    const TABLES: u128 = DYNAMIC.inspection_tables::<{ u32::MAX }>();
+    let plan = large_action_plan(3, 32_000);
+    let input = PlanInput::decode::<TABLES>(&plan.encode()).unwrap();
+    let admitted = Admitted::<true, { u32::MAX }>::new(input, links).unwrap();
+    let mut session = admitted
+        .boot(1, Constraints::new(20480, 40960), "/", 0.)
+        .unwrap();
+    LOWERS.set(0);
+    let mut total = 0.;
+    for (action, count) in [
+        (0, 1),
+        (1, 2),
+        (0, 3),
+        (1, 4),
+        (0, 4),
+        (1, 4),
+        (2, 5),
+        (1, 5),
+        (0, 6),
+    ] {
+        session.action(ActionsId(action), &[]).unwrap();
+        total += f64::from(action + 1);
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(total)));
+        assert_eq!(LOWERS.get(), count);
+    }
+}

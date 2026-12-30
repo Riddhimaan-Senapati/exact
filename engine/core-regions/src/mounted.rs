@@ -17,8 +17,14 @@ type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
 
 type Span = (u32, u32);
 
+struct Action {
+    body: Code,
+    steps: Option<Rc<[Step]>>,
+}
+
 #[derive(Default)]
 struct BodyCache {
+    actions: [Option<Action>; 2],
     by_span: FastMap<Span, Rc<[Step]>>,
     by_hash: FastMap<u64, Span>,
     order: VecDeque<(Span, u64)>,
@@ -37,6 +43,35 @@ impl Bodies {
             lower: Some(lower),
             cache: RefCell::default(),
         }
+    }
+
+    /// A key can run both a capture handler and a field handler. Keep
+    /// their instructions on repeat, without evicting mounted arguments.
+    pub fn resolve_action(&self, plan: &Plan, code: Code) -> Result<Rc<[Step]>, String> {
+        if code.len as usize <= BODY_CACHE_STEP_LIMIT {
+            return self.resolve(plan, code);
+        }
+        for action in self.cache.borrow().actions.iter().flatten() {
+            if action.body == code {
+                if let Some(steps) = &action.steps {
+                    return Ok(steps.clone());
+                }
+            }
+        }
+        let steps = self.resolve(plan, code)?;
+        if (BODY_CACHE_STEP_LIMIT + 1..=65_536).contains(&steps.len()) {
+            let actions = &mut self.cache.borrow_mut().actions;
+            if let Some(action) = actions.iter_mut().flatten().find(|a| a.body == code) {
+                action.steps = Some(steps.clone());
+            } else {
+                actions.rotate_right(1);
+                actions[0] = Some(Action {
+                    body: code,
+                    steps: None,
+                });
+            }
+        }
+        Ok(steps)
     }
 
     pub fn resolve(&self, plan: &Plan, code: Code) -> Result<Rc<[Step]>, String> {
