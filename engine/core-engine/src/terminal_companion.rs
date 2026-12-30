@@ -311,7 +311,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let paint = reader.paint(site.declaration, row, [frame[2], frame[3]]);
             let declaration = (&*self.plan, site.declaration);
             if self.view.moves {
-                let (motion, own_ink) =
+                let (motion, own_ink, _) =
                     crate::terminal_motion::read(session, row.id, declaration, paint.as_ref());
                 if own_ink != prev.own_ink || motion != prev.motion {
                     return true;
@@ -1204,11 +1204,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         Some(paint.as_ref().and_then(|p| p.translate).unwrap_or_default());
                 }
             }
-            if let Some((_, site)) = site_info.filter(|_| self.view.moves) {
-                let declaration = (&*self.plan, site.declaration);
-                (meta.motion, meta.own_ink) =
-                    crate::terminal_motion::read(session, slot_id, declaration, paint.as_ref());
-            }
             meta.object_fit = paint.as_ref().map_or(0, |p| p.object_fit);
             meta.glass_tint = paint.as_ref().and_then(|p| p.glass_tint);
             (meta.tint, meta.tint_role) = tint(row, paint.as_ref(), meta.image_source.as_deref());
@@ -1226,10 +1221,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let looks = |(_, site)| sites.held_looks(core, row, site, paint, meta.opacity);
                 meta.held = site_info.and_then(looks).map(Box::new);
             }
-            let holds = self.view.fades && (self.view.moves || !item.children.is_empty());
-            meta.opacity_varies = site_info.filter(|_| holds).is_some_and(|(_, site)| {
-                crate::terminal_motion::opacity_varies(&self.plan, site.declaration)
-            });
+            if let Some((_, site)) = site_info {
+                if self.view.moves {
+                    let declaration = (&*self.plan, site.declaration);
+                    (meta.motion, meta.own_ink, meta.opacity_varies) =
+                        crate::terminal_motion::read(session, slot_id, declaration, paint.as_ref());
+                    meta.opacity_varies &= self.view.fades;
+                } else if self.view.fades && !item.children.is_empty() {
+                    meta.opacity_varies =
+                        crate::terminal_motion::opacity_varies(&self.plan, site.declaration);
+                }
+            }
             if let Some(ext) = reader.reader_extended(slot_id) {
                 if let Some(scroll) = ext.scroll() {
                     meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);

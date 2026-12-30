@@ -110,10 +110,11 @@ pub(super) fn read<const DATA: bool, const SELECT: u32>(
     slot: exact_core::SlotId,
     (plan, declaration): (&Plan, u32),
     paint: Option<&PaintInputs<'_>>,
-) -> (Option<Box<MotionStyle>>, bool) {
+) -> (Option<Box<MotionStyle>>, bool, bool) {
     if declaration == lists::VIEW {
-        return (None, false);
+        return (None, false, false);
     }
+    let mut varies = false;
     let (mut color, mut transition, mut animation, mut exit) = (None, None, None, None);
     let mut visibility = None;
     #[cfg(not(exact_core_product))]
@@ -121,6 +122,9 @@ pub(super) fn read<const DATA: bool, const SELECT: u32>(
     for binding in node_bindings(plan, &plan.node(NodesId(declaration))) {
         match binding.style_id() {
             Some(StyleId::TextColor) => color = Some(binding),
+            Some(StyleId::Opacity) => {
+                varies |= exact_core_plan::literal_value(plan, &binding).is_none()
+            }
             Some(StyleId::Transition) => transition = Some(binding),
             Some(StyleId::Animation) => animation = Some(binding),
             Some(StyleId::ExitAnimation) => exit = Some(binding),
@@ -185,7 +189,7 @@ pub(super) fn read<const DATA: bool, const SELECT: u32>(
         timeline,
     };
     let motion = (style.plays() || style.timeline.is_some()).then(|| Box::new(style));
-    (motion, own_ink)
+    (motion, own_ink, varies)
 }
 
 /// The transform that the styles of a box give it, as an affine in the axes of its parent.

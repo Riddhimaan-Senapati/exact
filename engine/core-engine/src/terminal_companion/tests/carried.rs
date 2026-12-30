@@ -50,19 +50,26 @@ fn desktop_text_wrap_balances_only_headings_that_request_it() {
 
 #[test]
 fn only_an_app_that_declares_motion_has_its_nodes_read_for_it() {
-    for (style, reads) in [
-        ("opacity=0.5", false),
-        ("scale=2", true),
-        ("translate=\"4px 50%\"", true),
-        ("transition=\"opacity 1s\"", true),
+    for (style, reads, varies) in [
+        ("opacity=0.5", false, false),
+        ("opacity=alpha", false, true),
+        ("opacity=alpha scale=2", true, true),
+        ("scale=2", true, false),
+        ("translate=\"4px 50%\"", true, false),
+        ("transition=\"opacity 1s\"", true, false),
     ] {
-        let source = format!("component App:\n  view:\n    column {style}:\n      text \"Card\"\n");
+        let source = format!("component App:\n  state alpha = 1\n  view:\n    column {style}:\n      text \"Card\"\n");
         let plan = contract::compile(&source).unwrap();
         let mut engine = open_display(plan, desktop(), 360., 200.);
         let (_, display) = engine.take_revision_with_display(None).unwrap().unwrap();
         let moving = display.nodes.values().filter(|m| m.motion.is_some());
         let found = (engine.view.moves, moving.count());
         assert_eq!(found, (reads, usize::from(reads)), "{style}");
+        assert_eq!(
+            display.nodes.values().any(|m| m.opacity_varies),
+            varies,
+            "{style}"
+        );
     }
 }
 
