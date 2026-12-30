@@ -541,8 +541,8 @@ pub(crate) fn preserve(
 }
 
 // The accepted slot map already names each element and group. Reuse it
-// only when every child key stays in place. Both paths share one writer
-// for text, controls, events and attributes.
+// only when every child key stays in place. Collect changed rows while
+// checking keys. If every row changes, use the input array directly.
 const ORDERED_HOOKS: &[(&str, &str)] = &[
     (
         "function patch(parent,rows",
@@ -551,7 +551,7 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
     (
         "parent._rows=rows;const old=viewportOld(parent),next=new Map();parent._slots=next;",
         concat!(
-            "const before=parent._rows,ordered=changes||viewportOrdered(parent,before,rows);",
+            "const ordered=changes||viewportChanged(parent,rows);",
             "parent._rows=rows;let position=0;",
             "const old=ordered?parent._slots:viewportOld(parent),next=ordered?old:new Map();",
             "parent._slots=next;"
@@ -564,7 +564,7 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
     (
         "for(const row of rows){if(row.group){",
         concat!(
-            "for(const row of changes||rows){if(ordered&&!changes&&before[position++]===row)continue;",
+            "for(const row of ordered||rows){",
             "if(row.group){if(ordered){viewportGroup(old.get(row.key),row);continue;}"
         ),
     ),
@@ -860,9 +860,20 @@ function viewportGroup(unit,row){
   }
   patch(unit,row.children);
 }
-function viewportOrdered(parent,before,rows){
-  return parent._slots&&before&&before.length===rows.length&&
-    rows.every((row,i)=>row.key===before[i].key);
+function viewportChanged(parent,rows){
+  const before=parent._rows;
+  if(!parent._slots||before?.length!==rows.length)return;
+  let changed=rows;
+  for(let i=0;i<rows.length;i++){
+    const row=rows[i];
+    if(row===before[i]){
+      if(changed===rows)changed=rows.slice(0,i);
+    }else{
+      if(row.key!==before[i].key)return;
+      if(changed!==rows)changed.push(row);
+    }
+  }
+  return changed;
 }
 "#;
 // A slot can itself hold a range. Compare the nodes that would move,

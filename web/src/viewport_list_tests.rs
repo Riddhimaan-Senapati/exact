@@ -234,6 +234,15 @@ if(after.changes.map(r=>r.key).join()!=='0:0,2:0,2:1,3:0')throw Error('subset');
 if(!after.children[2].open||after.children[2].on||!after.children[3].on)throw Error('multiple');
 if(before.children[0].open!==true||after.children[0].open)throw Error('snapshot');
 if(after.children[4]!==before.children[4])throw Error('untouched');
+const owner={_rows:before.children,_slots:new Map()};
+const edited=after.children;
+const changes=viewportChanged(owner,edited);
+if(changes.length!==after.changes.length||changes.some((r,i)=>r!==after.changes[i]))throw Error('sparse');
+const last=edited.at(-1),tail={...last};
+if(viewportChanged({...owner,_rows:edited},edited.with(-1,tail))[0]!==tail)throw Error('tail');
+if(viewportChanged(owner,owner._rows.slice()).length)throw Error('unchanged');
+const swapped=edited.with(-1,edited[0]);
+if(viewportChanged(owner,swapped)||viewportChanged(owner,edited.slice(1)))throw Error('placement');
 const group={compared:after,children:after.children};
 function patch(parent,rows,changes){
   if(rows!==after.children||changes!==parent.expected)throw Error('predecessor');
@@ -312,6 +321,9 @@ if(!Object.is(back.children[0].x,0)||back.children[3]!==mixed.children[5])throw 
                 "v===prior.values[index]",
             ),
             ("snapshot", "before.slice()", "before"),
+            ("placement", "if(row.key!==before[i].key)return;", ""),
+            ("sparse", "changed=rows.slice(0,i)", "changed=[]"),
+            ("tail", "if(changed!==rows)changed.push(row);", ""),
             ("predecessor", "unit._rows===compared.before&&", ""),
             ("predecessor", "&&unit._slots", ""),
         ],
