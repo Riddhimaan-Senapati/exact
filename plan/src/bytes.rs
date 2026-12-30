@@ -24,7 +24,7 @@ pub const RESERVE: usize = 1024;
 #[derive(Debug, Clone)]
 pub struct Reader<'a> {
     bytes: &'a [u8],
-    pos: usize,
+    len: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -36,13 +36,16 @@ impl<'a> Reader<'a> {
 
     #[inline]
     pub(crate) fn at(bytes: &'a [u8], pos: usize) -> Self {
-        Reader { bytes, pos }
+        Reader {
+            bytes: &bytes[pos..],
+            len: bytes.len(),
+        }
     }
 
     /// Bytes not yet read.
     #[inline]
     pub fn remaining(&self) -> usize {
-        self.bytes.len() - self.pos
+        self.bytes.len()
     }
 
     /// How many of `n` announced elements, each at least `each` bytes
@@ -57,7 +60,7 @@ impl<'a> Reader<'a> {
     /// Current offset.
     #[inline]
     pub fn position(&self) -> usize {
-        self.pos
+        self.len - self.remaining()
     }
 
     /// Whether everything has been read.
@@ -69,14 +72,11 @@ impl<'a> Reader<'a> {
     /// Take `n` bytes.
     #[inline]
     pub fn bytes(&mut self, n: usize) -> Result<&'a [u8], PlanError> {
-        if self.remaining() < n {
-            return Err(PlanError::Truncated {
-                needed: n,
-                available: self.remaining(),
-            });
-        }
-        let out = &self.bytes[self.pos..self.pos + n];
-        self.pos += n;
+        let (out, rest) = self.bytes.split_at_checked(n).ok_or(PlanError::Truncated {
+            needed: n,
+            available: self.remaining(),
+        })?;
+        self.bytes = rest;
         Ok(out)
     }
 
@@ -93,7 +93,7 @@ impl<'a> Reader<'a> {
     /// The next byte, not read.
     #[inline]
     pub fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+        self.bytes.first().copied()
     }
 
     /// One byte.
@@ -142,9 +142,7 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn str(&mut self) -> Result<&'a str, PlanError> {
         let n = self.count()?;
-        let bytes = &self.bytes[self.pos..self.pos + n];
-        self.pos += n;
-        from_utf8(bytes).map_err(|_| PlanError::BadUtf8)
+        from_utf8(self.bytes(n)?).map_err(|_| PlanError::BadUtf8)
     }
 }
 
