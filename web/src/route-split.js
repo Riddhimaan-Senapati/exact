@@ -304,9 +304,14 @@ function routeSplitColumns(stack,w,fold/*field-panes{*/,panes/*}else{*//*}field-
   /*}else{*//*}split-columns*/const modal=typeof routeSplitModal==='function'&&routeSplitModal(/*field-modal{*/panes/*}else{*//*}field-modal*/);
   const cols=new Array(modal||stack.length).fill(0);
   for(let i=1,col=0;i<cols.length;i++){
-    const [below,route]=[stack[i-1],stack[i]].map(visit=>routeRows.findIndex(x=>x.name===visit[1]));
     const spec=/*split-asks{*/routeSplitSpec(stack[i-1]/*field-panes{*/,panes/*}else{*//*}field-panes*/)/*}else{*/routeSplits[stack[i-1][1]]/*}split-asks*/;
-    if(col<2&&spec&&routeRows[route]?.anc?.includes(below)&&/*split-reader{*/routeSplitOpen(spec,w,fold)/*}else{*/(fold||w>=spec[1])/*}split-reader*/)col++;
+    if(col<2&&spec&&/*split-reader{*/routeSplitOpen(spec,w,fold)/*}else{*/(fold||w>=spec[1])/*}split-reader*/){
+      let row=routeRows.find(x=>x.name===stack[i][1]);
+      for(let n=routeRows.length;n--&&row?.up!=null;){
+        row=routeRows[row.up];
+        if(row.name===stack[i-1][1]){col++;break;}
+      }
+    }
     cols[i]=col;
   }
   /*split-columns{*/return {cols,modal};
