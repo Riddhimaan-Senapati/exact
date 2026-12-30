@@ -6,10 +6,13 @@ use crate::{expr, plan::Plan, projection::props};
 use exact_kernel_style::PropId;
 use exact_plan::{RegionKind, RegionsId, Value};
 
-pub(crate) fn reachable(plan: &Plan, site: usize) -> bool {
+fn included(plan: &Plan, site: usize) -> bool {
     let node = plan.node(exact_plan::NodesId(site as u32));
     crate::regions::included(plan, node.parent, node.arm)
-        && enclosing(plan, site).all(|(region, arm)| may_show(plan, region, arm))
+}
+
+pub(crate) fn reachable(plan: &Plan, site: usize) -> bool {
+    included(plan, site) && enclosing(plan, site).all(|(region, arm)| may_show(plan, region, arm))
 }
 
 /// The arms that can show: [`reachable`] accepts them, and no constant subject leaves one out.
@@ -72,12 +75,19 @@ fn row_sites(plan: &Plan, site: usize) -> Vec<RegionsId> {
 }
 
 fn mounted_count(plan: &Plan, site: usize, within: bool) -> usize {
-    enclosing(plan, site).fold(1usize, |count, (id, arm)| match plan.region(id).kind {
-        RegionKind::Each if within => count,
-        RegionKind::Each => count.saturating_mul(row_count(plan, id).unwrap_or(0)),
-        RegionKind::When if selected_arm(plan, id, arm) == Some(true) => count,
-        _ => 0,
-    })
+    let mut count = 1usize;
+    for (id, arm) in enclosing(plan, site) {
+        match plan.region(id).kind {
+            RegionKind::Each if within => {}
+            RegionKind::Each => match row_count(plan, id) {
+                Some(n @ 1..) => count = count.saturating_mul(n),
+                _ => return 0,
+            },
+            RegionKind::When if selected_arm(plan, id, arm) == Some(true) => {}
+            _ => return 0,
+        }
+    }
+    count
 }
 
 pub(crate) fn validate(
@@ -99,11 +109,41 @@ pub(crate) fn validate(
     let mut nearest = 0;
     let mut same_row_mounted = 0usize;
     let mut mounted = 0usize;
-    let aliases = plan.facts.dialog_row_ids.borrow();
-    for site in 0..plan.nodes.len() {
-        let named = aliases.get(&site).map(String::as_str) == Some(id)
-            || props::literal(plan, site, PropId::Id).as_deref() == Some(id);
-        if !named || !reachable(plan, site) {
+
+    // A derive can name a literal target only when it is inlined.
+    let inline = props::inline_derives(plan);
+    let names = plan.facts.focus_targets[usize::from(inline)].get_or_init(|| {
+        let mut names = std::collections::BTreeMap::new();
+        for site in 0..plan.nodes.len() {
+            if let Some(id) = props::literal(plan, site, PropId::Id) {
+                names.entry(id).or_insert_with(Vec::new).push(site);
+            }
+        }
+        names
+    });
+    // Dialog aliases can be assigned after the first command.
+    let mut named = names.get(id).cloned().unwrap_or_default();
+    for (&site, alias) in plan.facts.dialog_row_ids.borrow().range(..plan.nodes.len()) {
+        if alias == id && props::literal(plan, site, PropId::Id).as_deref() != Some(id) {
+            named.push(site);
+        }
+    }
+
+    // A single declaration outside a loop can mount at most once.
+    if matches!(named.as_slice(), [site] if !props::idref::repeated_site(plan, *site)) {
+        return Ok(());
+    }
+    for site in named {
+        // With no calling row only the total matters. A positive count
+        // already proves every enclosing condition in reachable().
+        if origin.is_empty() {
+            let count = mounted_count(plan, site, false);
+            if count > 0 && included(plan, site) {
+                mounted = mounted.saturating_add(count);
+            }
+            continue;
+        }
+        if !reachable(plan, site) {
             continue;
         }
         let target = row_sites(plan, site);
@@ -127,6 +167,49 @@ pub(crate) fn validate(
         return Err(format!("browser Command {command} target {id:?} is ambiguous; use an id unique to the mount or call {command} from its keyed row"));
     }
     Ok(())
+}
+
+#[test]
+fn focus_targets_track_aliases_and_repeated_rows() {
+    let raw = contract::compile(
+        r#"component App:
+  state show = true
+  derive label = "name"
+  view:
+    column:
+      if show:
+        input id="entry" aria-label="Name"
+      input id="other" aria-label="Other"
+      input id=label aria-label="Derived"
+      for item in ["a", "b"] key=item:
+        input id="copy" aria-label=item
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let check = |id| validate(&plan, None, id, "focus");
+    check("entry").unwrap();
+    let before = plan.facts.publication_work.arm_visits.get();
+    check("entry").unwrap();
+    assert_eq!(plan.facts.publication_work.arm_visits.get(), before);
+
+    let site = (0..plan.nodes.len())
+        .find(|&site| props::direct(&plan, site, PropId::Id) == Some("other"))
+        .unwrap();
+    let alias = |id: &str| {
+        plan.facts
+            .dialog_row_ids
+            .borrow_mut()
+            .insert(site, id.into());
+    };
+    alias("other");
+    check("other").unwrap();
+    assert!(check("copy").unwrap_err().contains("ambiguous"));
+
+    alias("name");
+    assert!(check("name").unwrap_err().contains("ambiguous"));
+    plan.facts.derive_cache.set(true);
+    check("name").unwrap();
 }
 
 pub(crate) fn row(plan: &Plan, site: usize) -> String {

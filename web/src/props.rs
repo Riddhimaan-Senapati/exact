@@ -809,9 +809,12 @@ pub(crate) fn written(plan: &Plan, site: usize, id: PropId) -> Option<(&'static 
 }
 
 pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
-    // A cached or instrumented derive stays a runtime read in the emitted property.
-    let inline = !plan.facts.derive_cache.get() && !plan.facts.development;
-    constant(plan, site, id, inline)
+    constant(plan, site, id, inline_derives(plan))
+}
+
+// A cached or instrumented derive stays a runtime read in the emitted property.
+pub(crate) fn inline_derives(plan: &Plan) -> bool {
+    !plan.facts.derive_cache.get() && !plan.facts.development
 }
 
 /// `derives` admits global derives whose bodies are constant.

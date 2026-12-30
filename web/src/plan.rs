@@ -312,6 +312,7 @@ pub(crate) struct Facts {
     pub(crate) web_tools: OnceCell<Result<crate::webmcp::Offered, String>>,
     pub(crate) development: bool,
     pub(crate) test_hooks: bool,
+    pub(crate) focus_targets: [OnceCell<BTreeMap<String, Vec<usize>>>; 2],
     pub(crate) id_declarations: OnceCell<crate::projection::props::idref::Declarations>,
     pub(crate) grouped_parts: OnceCell<BTreeMap<usize, crate::grouped::Part>>,
     argument_proofs: Cell<Option<Box<Facts>>>,
