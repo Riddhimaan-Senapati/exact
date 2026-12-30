@@ -1054,3 +1054,22 @@ fn hidden_percentage_rows_leave_no_gap() {
     settle(&mut s, id, 0.);
     assert_eq!(s.window_extent(id), Some(0.));
 }
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn a_jump_to_the_last_cards_measures_the_short_card_before_them() {
+    let source = r#"component App:
+  view:
+    list virtualized=true listStyle="none" height=100 width=120 estimated-item-height=90 testId="window":
+      for i in range(40) key=i:
+        view height=(i == 37 ? 50 : 90)
+"#;
+    // The true end and a jump past it both fall short of the estimate.
+    for at in [3460., 3490.] {
+        let (mut s, id) = uikit_list(source, 100);
+        drain(&mut s);
+        settle(&mut s, id, 0.);
+        settle(&mut s, id, at);
+        assert_eq!(s.window_position(id).unwrap().1, 3460.);
+    }
+}
