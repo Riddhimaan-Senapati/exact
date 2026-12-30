@@ -269,15 +269,37 @@ impl Cutter<'_, '_> {
             }
             return SiblingCut::Cut { pos: top, fit };
         }
-        let moves_whole = ctx.tree.style(child.node).size_containment().is_some()
+        // A soft break discards the negative start margin. The start
+        // edge must overlap the preceding box or leave the larger end
+        // edge in control of the balancing floor.
+        let style = ctx.tree.style(child.node);
+        let start_edge = child.padding.top + child.border.top;
+        let end_edge = child.padding.bottom + child.border.bottom;
+        let restart = parent.node == ctx.node
+            && self.row.kind.balances()
+            && previous_top >= self.start
             && top > self.start
-            && end > self.end;
+            && (top + start_edge <= fit.min(self.end) || fit < self.end && start_edge < end_edge)
+            && end_edge > Z
+            && style.size[1].is_auto()
+            && style.max_size[1].is_auto()
+            && edges::last_in_flow(ctx, &child).is_some_and(|c| {
+                ctx.tree
+                    .style(ctx.arena.borrow(c.fragment).node)
+                    .size_containment()
+                    .is_some()
+            });
+        let moves_whole = style.size_containment().is_some() && top > self.start && end > self.end;
         let deferred = self
             .open
             .iter()
             .any(|b| b.node == previous.node && b.end == BlockEnd::Deferred);
         SiblingCut::Cut {
-            pos: if moves_whole || deferred { top } else { fit },
+            pos: if restart || moves_whole || deferred {
+                top
+            } else {
+                fit
+            },
             fit,
         }
     }

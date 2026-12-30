@@ -563,3 +563,82 @@ fn a_padded_block_must_resolve_the_overlap_before_raising_the_balancing_floor() 
         }
     }
 }
+
+#[test]
+fn a_soft_break_before_a_padded_block_discards_its_negative_margin() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(7.));
+    let mut padded = block(None);
+    padded.margin[0] = LengthValue::Px(-1.);
+    padded.padding[0] = LengthValue::Px(1.);
+    padded.padding[2] = LengthValue::Px(3.);
+    let parent = tree.insert(Some(root), padded);
+    let first = tree.insert(Some(parent), contained(9.));
+    let last = tree.insert(Some(parent), contained(2.));
+    tree.insert(Some(root), block(Some(18.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, 12 * 64)]);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, w, 0, w, 12 * 64), (1, 2 * w, 0, w, 5 * 64)]
+    );
+    assert_eq!(geometry(&job, id, first), [(0, w, 64, w, 9 * 64)]);
+    assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 2 * 64)]);
+}
+
+#[test]
+fn a_lifted_block_can_split_its_first_leaf_before_the_whole_child() {
+    for (count, lead, margin, pad, first, last, tail, height, slice) in [
+        (4, 10., -2., 8., 7, 3, block(Some(16.)), 14, 2),
+        (3, 18., -1., 3., 2, 17, contained(8.), 22, 1),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(lead));
+        let mut padded = block(None);
+        padded.margin[0] = LengthValue::Px(margin);
+        padded.padding[0] = LengthValue::Px(4.);
+        padded.padding[2] = LengthValue::Px(pad);
+        let parent = tree.insert(Some(root), padded);
+        let leaf = tree.insert(Some(parent), block(Some(first as f32)));
+        let whole = tree.insert(Some(parent), contained(last as f32));
+        tree.insert(Some(root), tail);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, height * 64)]);
+        assert_eq!(
+            geometry(&job, id, leaf),
+            [
+                (0, 0, (height - slice) * 64, w, slice * 64),
+                (1, w, 0, w, (first - slice) * 64),
+            ]
+        );
+        let (x, y) = if count == 4 { (2 * w, 0) } else { (w, 64) };
+        assert_eq!(geometry(&job, id, whole), [(0, x, y, w, last * 64)]);
+    }
+}
+
+#[test]
+fn a_fully_overlapping_start_edge_leaves_the_leaf_in_the_first_column() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(20.));
+    let mut padded = block(None);
+    padded.margin[0] = LengthValue::Px(-1.);
+    padded.padding[0] = LengthValue::Px(1.);
+    padded.padding[2] = LengthValue::Px(1.);
+    let parent = tree.insert(Some(root), padded);
+    let leaf = tree.insert(Some(parent), block(Some(3.)));
+    let whole = tree.insert(Some(parent), contained(19.));
+    tree.insert(Some(root), block(Some(9.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 3 * w, 23 * 64)]);
+    assert_eq!(geometry(&job, id, leaf), [(0, 0, 20 * 64, w, 3 * 64)]);
+    assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 19 * 64)]);
+}
