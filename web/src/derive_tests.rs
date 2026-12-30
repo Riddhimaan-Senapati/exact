@@ -1098,3 +1098,54 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn projected_records_are_read_once_on_hits_and_misses() {
+    let raw = contract::compile(
+        r#"type Size = { width: number, height: number, extra: number }
+routes nav:
+  tab home "/"
+  tab other "/other"
+  notfound
+component App:
+  state a = Size(width=8,height=6,extra=0)
+  state b = Size(width=2,height=3,extra=0)
+  derive left = a
+  derive right = b
+  derive dimensions = [left.width, right.height, right.width, left.height]
+  action update:
+    a = b
+    b = Size(width=1,height=2,extra=3)
+  view:
+    button "Update" press=update
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    let call = call(&plan, 2, &Scope::default()).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0=[8,6,0],s1=[2,3,0],reads='';
+const readLeft=d0,readRight=d1;
+d0=(...args)=>{{reads+='a';return readLeft(...args)}};
+d1=(...args)=>{{reads+='b';return readRight(...args)}};
+function check(expected){{
+    reads='';
+    const value={call};
+    if(String(value)!==expected)throw Error("wrong projection");
+    if(reads!=='ab')throw Error("unexpected read order "+reads);
+}}
+check("8,3,2,6");
+const cached=deriveCache.get("2|");
+s0=[8,6,1];
+check("8,3,2,6");
+if(deriveCache.get("2|")!==cached)throw Error("unused field caused a miss");
+s1=[4,5,0];
+check("8,5,4,6");
+"#,
+        runtime(false, false, false),
+        prelude(&plan),
+    ));
+}

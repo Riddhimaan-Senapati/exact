@@ -627,6 +627,40 @@ fn checked_field(plan: &Plan, body: Code) -> bool {
         && !effects(plan, body).instance
 }
 
+// Input checks run before the miss callback. Save a projected record at
+// its first field, after any earlier inputs that could refuse. Each field
+// still has its own key, so an unrelated change can leave the reader cached.
+fn share_projections(plan: &Plan, deps: &mut [String], definition: &mut String) -> Vec<u32> {
+    fn reader(input: &str) -> Option<&str> {
+        input
+            .split_once("?.[")?
+            .0
+            .strip_prefix('d')?
+            .strip_suffix("('')")
+    }
+    let mut records = Vec::new();
+    for group in deps.chunk_by_mut(|a, b| reader(a) == reader(b)) {
+        if group.len() < 2 {
+            continue;
+        }
+        let Some(id) = reader(&group[0]).and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if !settled_root(plan, id as usize) {
+            continue;
+        }
+        let name = format!("$r{}", records.len());
+        let call = format!("d{id}('')");
+        definition.push_str(&format!("let {name};"));
+        group[0].replace_range(..call.len(), &format!("({name}={call})"));
+        for field in &mut group[1..] {
+            field.replace_range(..call.len(), &name);
+        }
+        records.push(id);
+    }
+    records
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -663,7 +697,6 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         i.op == Opcode::LoadDerive && lazy_input(plan, i.args[0] as u32)
                     })
                 }));
-        let mut body = crate::expr::lower(plan, d.body, &declared)?;
         // A literal has no input that could change it. Development still counts its evaluation.
         let literal = !plan.facts.development
             && !d.unsettled
@@ -691,14 +724,17 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             })
             && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
         let scalar = release_scalar && (field || direct || row_scalar(plan, d.body, &mut 64));
+        let mut body;
         if literal || scalar {
+            body = crate::expr::lower(plan, d.body, &declared)?;
             if scalar {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
             definition.push_str(&format!("return {body};"));
         } else {
             let deps = if direct {
-                definition.push_str(&format!("const $input={body};"));
+                let body_js = crate::expr::lower(plan, d.body, &declared)?;
+                definition.push_str(&format!("const $input={body_js};"));
                 body = "$input".into();
                 "[$input]".into()
             } else {
@@ -711,7 +747,19 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let mut deps = inputs(plan, d.body, &declared)?;
+                if deps.len() >= 2
+                    && !plan.facts.development
+                    && !plan.facts.test_hooks
+                    && crate::routes::joined(plan)
+                {
+                    let records = share_projections(plan, &mut deps, &mut definition);
+                    if !records.is_empty() {
+                        declared.projected_records = Some(records.into());
+                    }
+                }
+                body = crate::expr::lower(plan, d.body, &declared)?;
+                crate::shapes::inputs(plan, &declared, deps)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };

@@ -547,10 +547,17 @@ pub(super) fn lower_ops(
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
                     let mut read = crate::derive::call(plan, id, scope)?;
+                    // A projected record was already read in the cache key.
                     // A callback changes its arguments but keeps the enclosing
                     // row. Read lazily so an empty list or skipped branch cannot
                     // refuse. Development charges each read of a row's list steps.
-                    if scope.pending_derives.is_some()
+                    if let Some(i) = scope
+                        .projected_records
+                        .as_ref()
+                        .and_then(|ids| ids.iter().position(|&record| record == id))
+                    {
+                        read = format!("$r{i}");
+                    } else if scope.pending_derives.is_some()
                         && !callbacks.is_empty()
                         && (d.owner.is_none() || !plan.facts.development)
                         && !option

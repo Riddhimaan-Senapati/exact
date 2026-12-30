@@ -138,6 +138,7 @@ fn subject_type(plan: &Plan, scope: &Scope, depth: u64) -> Option<StyleType> {
     let mut outer = scope.clone().probe();
     outer.shift += depth as u32 + 1;
     outer.range_reads = None;
+    outer.projected_records = None;
     let code = plan.region(region).subject;
     let ty = lower_checked(&probe, code, &outer, None, &mut false, None)
         .ok()

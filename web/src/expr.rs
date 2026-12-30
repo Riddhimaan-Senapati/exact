@@ -112,6 +112,7 @@ pub(crate) struct Scope {
     pub(crate) root_text: bool,
     pub(crate) fixed_fields: bool,
     pub(crate) range_reads: Option<RangeReads>,
+    pub(crate) projected_records: Option<std::rc::Rc<[u32]>>,
     pub(crate) instances: bool,
     /// The visit whose own state a request reads, by name.
     pub(crate) visit: Option<&'static str>,
