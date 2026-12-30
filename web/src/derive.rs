@@ -719,10 +719,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let d = &plan.derives[id as usize];
         let joined = d.owner.is_some() && crate::routes::joined(plan);
         let thunk = crate::expr::capture_thunk(plan, d);
-        let release_scalar = joined
-            && !thunk
-            && !plan.facts.development
-            && !plan.facts.test_hooks
+        let release = joined && !thunk && !plan.facts.development && !plan.facts.test_hooks;
+        let release_scalar = release
             && matches!(
                 plan.type_(d.ty).kind,
                 TypeKind::Bool | TypeKind::String | TypeKind::Number
@@ -763,9 +761,10 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         // A row projection and its negation each depend on just one value.
         let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);
+        let source = ops.next();
         let direct = joined
             && !thunk
-            && ops.next().is_some_and(|op| match op.op {
+            && source.is_some_and(|op| match op.op {
                 Opcode::LoadItem | Opcode::LoadIndex => true,
                 Opcode::LoadDerive => {
                     page_derive(plan, op.args[0] as usize).is_none()
@@ -798,7 +797,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 }
             }
         }
-        if literal || scalar {
+        // A row already holds the projected record. Keep the cache when a read
+        // must check its nested numbers.
+        let record = release
+            && direct
+            && source.is_some_and(|op| op.op == Opcode::LoadItem)
+            && plan.type_(d.ty).kind == TypeKind::Record
+            && !finite_writes::needs_derive_check(plan, id);
+        if literal || scalar || record {
             let cap = callee_cap.borrow();
             let mut body = instantiate_callees(&body_template, &cap.callees, &cap.route_slots);
             if scalar {
