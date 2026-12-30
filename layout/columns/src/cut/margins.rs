@@ -377,15 +377,29 @@ impl Cutter<'_, '_> {
         let edge = parent.padding.bottom + parent.border.bottom;
         let whole = monolithic(ctx.tree, previous.node);
         let starts_here = previous_top == self.start;
-        // An oversized whole box can leave room for a sibling that
-        // a negative margin lifts into this column.
-        if whole
-            && starts_here
-            && fit > self.end
-            && (self.start..self.end).contains(&top)
-            && leading::divisible(ctx, &child)
+        let leaf = leading::divisible(ctx, &child);
+        let balancing = parent.node == ctx.node && self.row.kind.balances();
+        let oversized = whole && starts_here && fit > self.end;
+        // A break before a lifted sibling can outrank the later break
+        // after it, even when the sibling takes no extra space. A split
+        // in the preceding block still needs its own origin.
+        if balancing
+            && (fit <= self.end || oversized)
+            && (top >= self.start || previous_top >= self.start)
+            && (end <= fit.min(self.end) || top <= self.start)
+            && (leaf || monolithic(ctx.tree, child.node))
         {
             return SiblingCut::KeepTogether;
+        }
+        // A leaf can start beside the overflow and split. At the
+        // column end it moves instead and loses the negative margin.
+        if oversized && leaf && top >= self.start {
+            if top < self.end {
+                return SiblingCut::KeepTogether;
+            }
+            if balancing {
+                return SiblingCut::Cut { pos: top, fit };
+            }
         }
         // A negative margin can lift the entire sibling above the
         // column. A split leaf or a maximum can still need a break
@@ -436,10 +450,7 @@ impl Cutter<'_, '_> {
             }
             return SiblingCut::Cut { pos: top, fit };
         }
-        if parent.node == ctx.node
-            && self.row.kind.balances()
-            && (top > self.start || leading::divisible(ctx, &previous))
-        {
+        if balancing && (top > self.start || leading::divisible(ctx, &previous)) {
             if let Some(cut) = self.lifted_sibling(&child, top, previous_top, fit) {
                 return cut;
             }

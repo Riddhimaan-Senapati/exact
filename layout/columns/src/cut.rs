@@ -1305,6 +1305,16 @@ impl Cutter<'_, '_> {
                     return None;
                 }
                 let end = self.fit_end(&child, c.offset.y);
+                // A whole box already at the start cannot move. Its
+                // overflow alone must not force a break between siblings
+                // that fit beside it.
+                if self.row.kind.balances()
+                    && c.offset.y <= self.start
+                    && style.float == FloatSide::None
+                    && monolithic(ctx.tree, child.node)
+                {
+                    return Some(end.min(self.end));
+                }
                 if end <= self.end {
                     if let Some(whole) = self.whole_child_end(&child, c.offset.y) {
                         return Some(end.max(whole));

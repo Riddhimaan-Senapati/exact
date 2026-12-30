@@ -1028,3 +1028,49 @@ fn a_whole_child_in_a_lifted_block_can_leave_only_the_end_padding() {
     );
     assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 9 * 64)]);
 }
+
+#[test]
+fn a_lifted_sibling_can_use_the_space_beside_a_whole_box() {
+    for (height, margin, size) in [(12, -5, 1), (10, -5, 1), (10, -14, 14)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(height as f32), ColumnFill::Balance));
+        let first = tree.insert(Some(root), contained(12.));
+        let mut lifted = contained(size as f32);
+        lifted.margin[0] = LengthValue::Px(margin as f32);
+        let second = tree.insert(Some(root), lifted);
+        let last = tree.insert(Some(root), contained(8.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(geometry(&job, id, first), [(0, 0, 0, w, 12 * 64)]);
+        assert_eq!(
+            geometry(&job, id, second),
+            [(0, 0, (12 + margin) * 64, w, size * 64)]
+        );
+        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 8 * 64)]);
+    }
+}
+
+#[test]
+fn an_oversized_box_leaves_each_lifted_leaf_its_remaining_space() {
+    let w = 300 * 64;
+    for (height, first, last) in [
+        (31., (0, 29), (0, 30)),
+        (30., (0, 29), (w, 0)),
+        (29., (w, 0), (w, 1)),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(height), ColumnFill::Balance));
+        let whole = tree.insert(Some(root), contained(34.));
+        let mut lifted = block(Some(1.));
+        lifted.margin[0] = LengthValue::Px(-5.);
+        let a = tree.insert(Some(root), lifted);
+        let b = tree.insert(Some(root), block(Some(1.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(geometry(&job, id, whole), [(0, 0, 0, w, 34 * 64)]);
+        for (node, (x, y)) in [(a, first), (b, last)] {
+            assert_eq!(geometry(&job, id, node), [(0, x, y * 64, w, 64)]);
+        }
+    }
+}
