@@ -75,6 +75,30 @@ fn an_overlapping_whole_child_shares_an_oversized_siblings_column() {
 }
 
 #[test]
+fn a_whole_child_in_a_leafs_negative_margin_keeps_its_padding_when_balancing() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(5.));
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(4.);
+    let parent = tree.insert(Some(root), padded);
+    let mut leaf = block(Some(15.));
+    leaf.margin[2] = LengthValue::Px(-4.);
+    let first = tree.insert(Some(parent), leaf);
+    let last = tree.insert(Some(parent), contained(2.));
+    let next = tree.insert(Some(root), block(Some(14.)));
+    tree.insert(Some(root), contained(4.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, 22 * 64)]);
+    assert_eq!(geometry(&job, id, parent), [(0, 0, 5 * 64, w, 17 * 64)]);
+    assert_eq!(geometry(&job, id, first), [(0, 0, 5 * 64, w, 15 * 64)]);
+    assert_eq!(geometry(&job, id, last), [(0, 0, 16 * 64, w, 2 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, w, 0, w, 14 * 64)]);
+}
+
+#[test]
 fn a_lifted_last_child_still_needs_room_for_the_end_padding() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, None, ColumnFill::Balance));

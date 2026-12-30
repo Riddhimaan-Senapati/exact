@@ -102,25 +102,57 @@ impl Cutter<'_, '_> {
         Ok(())
     }
 
-    /// A soft break discards the overlap when the next box moves
-    /// whole or the preceding block has deferred its padding. Return
-    /// no break when the last sibling fits at the shared start.
-    pub(super) fn sibling_origin(
+    /// The two offsets are the next column's origin and the extent
+    /// that must fit here. A cut that saves no space can displace a
+    /// better one before the enclosing block.
+    pub(super) fn sibling_cut(
         &mut self,
         parent: &Fragment,
         previous: FragmentId,
         next: &Sibling,
         fit: U,
         at: Break,
-    ) -> Option<U> {
+    ) -> Option<(U, U)> {
         let top = next.top;
         if at.forced || top >= fit {
-            return Some(top);
+            return Some((top, fit));
         }
         let ctx = self.ctx;
         let child = ctx.arena.borrow(next.fragment);
         let end = bottom(&child, top);
         let previous = ctx.arena.borrow(previous);
+        let edge = parent.padding.bottom + parent.border.bottom;
+        let whole = monolithic(ctx.tree, previous.node);
+        let starts_here = fit - previous.size.height == self.start;
+        // An oversized whole box can leave room for a sibling that
+        // a negative margin lifts into this column.
+        if whole
+            && starts_here
+            && fit > self.end
+            && (self.start..self.end).contains(&top)
+            && leading::divisible(ctx, &child)
+        {
+            return None;
+        }
+        if parent.node != ctx.node
+            && top >= self.start
+            && end <= fit.min(self.end)
+            && monolithic(ctx.tree, child.node)
+        {
+            // A divisible leaf can keep its full height while the
+            // enclosing piece ends at the adjoining negative margin.
+            if fit <= self.end && leading::divisible(ctx, &previous) {
+                return (end + edge > self.end).then_some((top, top));
+            }
+            // A spent maximum can separate two whole siblings.
+            if whole
+                && fit <= next.limit - edge
+                && (fit <= self.end || starts_here)
+                && (fit > self.end || end + edge <= self.end)
+            {
+                return None;
+            }
+        }
         if parent.node != ctx.node
             && next.index + 1 == parent.children.len()
             && leading::divisible(ctx, &child)
@@ -131,7 +163,7 @@ impl Cutter<'_, '_> {
             // If both siblings start here, a break between them would
             // discard usable space. The outer padding can still move.
             if top == self.start
-                && end + parent.padding.bottom + parent.border.bottom <= self.end
+                && end + edge <= self.end
                 && self
                     .row
                     .last
@@ -140,7 +172,7 @@ impl Cutter<'_, '_> {
                 self.row.shared_start = true;
                 return None;
             }
-            return Some(top);
+            return Some((top, fit));
         }
         let moves_whole = ctx.tree.style(child.node).size_containment().is_some()
             && top > self.start
@@ -149,7 +181,7 @@ impl Cutter<'_, '_> {
             .open
             .iter()
             .any(|b| b.node == previous.node && b.end == BlockEnd::Deferred);
-        Some(if moves_whole || deferred { top } else { fit })
+        Some((if moves_whole || deferred { top } else { fit }, fit))
     }
 
     /// An oversized child ends the scan before the next sibling. Its

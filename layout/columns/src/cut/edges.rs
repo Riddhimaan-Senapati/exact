@@ -1295,17 +1295,6 @@ impl Cutter<'_, '_> {
         edge_break_until(self.ctx, id, 1, through)
     }
 
-    fn keeps_overlap(&self, id: FragmentId, fit: U, content_limit: U) -> bool {
-        let previous = self.ctx.arena.borrow(id);
-        if monolithic(self.ctx.tree, previous.node) {
-            // A whole box at the column start may overflow the column,
-            // but an exhausted maximum can separate the two siblings.
-            fit <= content_limit && (fit <= self.end || fit - previous.size.height == self.start)
-        } else {
-            fit <= self.end && leading::divisible(self.ctx, &previous)
-        }
-    }
-
     /// Resolve adjoining break properties once, even when the preceding
     /// block leaves a static position in the new column (CSS Break 3 §3.1).
     /// Return the start margin that stays with the next child.
@@ -1445,37 +1434,11 @@ impl Cutter<'_, '_> {
             return Ok(leading);
         }
         if !float && (!forced || leading > Z) {
-            // A whole box may overflow from the column start. A negative
-            // margin can still leave room for part of its next sibling.
-            if !forced && fit > self.end && (self.start..self.end).contains(&next.top) {
-                let previous = ctx.arena.borrow(id);
-                if fit - previous.size.height == self.start
-                    && monolithic(ctx.tree, previous.node)
-                    && leading::divisible(ctx, &child)
-                {
-                    return Ok(leading);
-                }
-            }
-            // A break inside a negative margin can still save space
-            // when it moves the enclosing end decoration with the child.
-            let child_end = bottom(&child, next.top);
-            let edge = parent.padding.bottom + parent.border.bottom;
-            if !forced
-                && parent.node != ctx.node
-                && next.top >= self.start
-                && next.top < fit
-                && child_end <= fit.min(self.end)
-                && (fit > self.end || child_end + edge <= self.end)
-                && monolithic(ctx.tree, child.node)
-                && self.keeps_overlap(id, fit, next.limit - edge)
-            {
-                return Ok(leading);
-            }
-            let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
-            let Some(pos) = self.sibling_origin(parent, id, &next, fit, Break { forced, ..at })
+            let Some((pos, fit)) = self.sibling_cut(parent, id, &next, fit, Break { forced, ..at })
             else {
                 return Ok(leading);
             };
+            let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
             self.push(
                 Candidate {
                     pos,
