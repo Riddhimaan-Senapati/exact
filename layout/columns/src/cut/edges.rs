@@ -391,6 +391,22 @@ pub(super) struct Sibling {
 }
 
 impl Cutter<'_, '_> {
+    /// A cut in the last child's trailing space leaves its descendants
+    /// in earlier pieces. Once the parent fits, only the child's own
+    /// break can leave a continuation for the static position.
+    pub(super) fn break_before_position(&self, id: FragmentId, end: U) -> ColumnBreak {
+        if let Some(at) = self.after {
+            if end <= self.end
+                && at.ordinal == u32::MAX
+                && !at.forced
+                && at.owner == self.ctx.arena.borrow(id).node
+            {
+                return self.ctx.tree.style(at.owner).column_style().breaks[1];
+            }
+        }
+        edge_break(self.ctx, id, 1)
+    }
+
     /// Resolve adjoining break properties once, even when the preceding
     /// block leaves a static position in the new column (CSS Break 3 §3.1).
     /// Return the start margin that stays with the next child.
