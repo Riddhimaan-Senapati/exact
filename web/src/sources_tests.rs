@@ -239,7 +239,7 @@ component App:
 
 #[test]
 fn app_records_give_inherited_fields_and_json_gives_only_its_own() {
-    let source = r#"type Row = { id: string, constructor: string, toString: string?, pin: bool = true, last: string }
+    let source = r#"type Row = { id: string, constructor: string, toString: string?, pin: bool = true, last: string, count: number, active: bool }
 component App:
   resource item = load() as shape Row
   view:
@@ -249,26 +249,31 @@ component App:
     let plan = crate::plan::Plan::new(&compiled);
     let ty = plan.resources[0].ty;
     let decoder = super::decode_app(&plan, ty, "item", Some("app")).unwrap();
-    // Required scalars share the validator even beside an optional field and a default.
-    assert!(!decoder.contains("v=>$scalar("), "{decoder}");
+    // Scalar fields need neither closures nor repeated type names.
+    assert!(
+        !decoder.contains("v=>$scalar(") && !decoder.contains(r#""string""#),
+        "{decoder}"
+    );
     let json = super::decode(&plan, ty, "v", None).unwrap();
     let script = format!(
         r#"{}{}
         const app=(v,app=1)=>{decoder}, http=v=>app(v,0), plain=v=>{json};
         const trace=[], read=name=>(trace.push(name),name);
         const base={{get id(){{return read('id')}},get pin(){{throw Error('not its own')}}}};
-        const item={{__proto__:base,get last(){{return read('last')}},
+        const item={{__proto__:base,count:7,active:true,get last(){{return read('last')}},
           get toString(){{return read('toString')}},get constructor(){{return read('constructor')}}}};
-        const row=JSON.stringify(app(item));
-        if(row!=='["id","constructor","toString",true,"last"]')throw Error(row);
+        const row=app(item);
+        if(JSON.stringify(row)!=='["id","constructor","toString",true,"last",7,true]')throw Error(row);
         if(trace.join()!=='id,constructor,toString,last')throw Error(trace);
         for(const decode of [http,plain]){{
-          const full=decode({{id:'a',constructor:'b',last:'c'}});
-          if(JSON.stringify(full)!=='["a","b",null,true,"c"]')throw Error(full);
+          const full=decode({{id:'a',constructor:'b',last:'c',count:2,active:false}});
+          if(JSON.stringify(full)!=='["a","b",null,true,"c",2,false]')throw Error(full);
           let error;
           try{{decode({{id:'a',last:'c'}})}}catch(e){{error=e.message}}
           if(error!=='field `constructor` is missing')throw Error(error);
         }}
+        item.count=8;
+        if(app(item)[5]!==8||row[5]!==7)throw Error('records shared a field array');
         // The engine's words for what only a script can answer.
         const refuses=(value,words)=>{{
           let error;
