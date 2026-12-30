@@ -268,13 +268,17 @@ impl State {
         self.derives
             .iter()
             .zip(&plan.derives)
+            // Limit a miss to the work of visiting the record's own fields.
+            .take(fields.len())
             .any(|(derived, row)| {
                 let Some(Derived { slot, alias: None }) = derived else {
                     return false;
                 };
-                row.ty == ty
-                    && matches!(&self.graph.slots[slot.0 as usize].value,
-                Value::Record(held) if exact_plan::Items::ptr_eq(fields, held))
+                if row.ty != ty {
+                    return false;
+                }
+                let held = &self.graph.slots[slot.0 as usize].value;
+                matches!(held, Value::Record(r) if exact_plan::Items::ptr_eq(fields, r))
             })
     }
 }
