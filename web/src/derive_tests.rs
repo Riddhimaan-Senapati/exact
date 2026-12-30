@@ -1106,7 +1106,9 @@ check("A");
 
 #[test]
 fn a_scoped_derive_reuses_the_label_for_each_owner() {
-    let compiled = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let compiled = contract::compile(
+        "component App:\n  state cost = 1\n  derive tax = cost / 2\n  derive total = cost + tax\n  view:\n    text `${total}`\n",
+    ).unwrap();
     let plan = Plan::new(&compiled);
     plan.facts.cache_journal.set(true);
     let check = r#"
@@ -1137,6 +1139,6 @@ for (const key of ['', '[[7,"a|b"]]']) {
         crate::bindings::EQUALITY,
         crate::bindings::field_runtime(&plan, true),
         crate::bindings::scope_runtime(&plan, "", None),
-        runtime(true, true, false),
+        for_page(&plan, true, true, false),
     ));
 }
