@@ -711,20 +711,29 @@ pub(super) fn derive_refs(script: &str) -> impl Iterator<Item = (u32, bool)> + '
     let identifier = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$');
     let bytes = script.as_bytes();
     script.match_indices('d').filter_map(move |(at, _)| {
-        if at > 0 && (identifier(bytes[at - 1]) || bytes[at - 1] == b'.') {
-            return None;
-        }
-        let start = at + 1;
+        // Cache keys can have a quote before the ID and a suffix after it.
+        // They keep a definition live but never introduce a pending call.
+        let prefix = b"deriveCache.get(";
+        let cache = bytes[at..].starts_with(prefix);
+        let start = if cache {
+            let key = at + prefix.len();
+            key + usize::from(matches!(bytes.get(key), Some(b'\'' | b'"')))
+        } else {
+            if at > 0 && (identifier(bytes[at - 1]) || bytes[at - 1] == b'.') {
+                return None;
+            }
+            at + 1
+        };
         let mut end = start;
         while bytes.get(end).is_some_and(u8::is_ascii_digit) {
             end += 1;
         }
-        if start == end || bytes.get(end).is_some_and(|&b| identifier(b)) {
+        if start == end || !cache && bytes.get(end).is_some_and(|&b| identifier(b)) {
             return None;
         }
         Some((
             script[start..end].parse().ok()?,
-            bytes.get(end) == Some(&b'('),
+            !cache && bytes.get(end) == Some(&b'('),
         ))
     })
 }
@@ -735,27 +744,6 @@ fn scan_derive_refs(script: &str, entries: &BTreeMap<u32, DeriveEntry>, out: &mu
             .map(|(id, _)| id)
             .filter(|id| entries.contains_key(id)),
     );
-    let bytes = script.as_bytes();
-    let needle = "deriveCache.get(";
-    let mut pos = 0;
-    while let Some(rel) = script[pos..].find(needle) {
-        let mut k = pos + rel + needle.len();
-        if matches!(bytes.get(k), Some(b'\'' | b'"')) {
-            k += 1;
-        }
-        let start = k;
-        while k < bytes.len() && bytes[k].is_ascii_digit() {
-            k += 1;
-        }
-        if k > start {
-            if let Ok(id) = script[start..k].parse::<u32>() {
-                if entries.contains_key(&id) {
-                    out.insert(id);
-                }
-            }
-        }
-        pos = k;
-    }
 }
 
 fn reachable_derives(entries: &BTreeMap<u32, DeriveEntry>, root_scripts: &[&str]) -> BTreeSet<u32> {

@@ -1165,9 +1165,12 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
         {js}{roots}"#
     );
     assert!(execute(&script));
-    let one = emit_reachable_definitions(&plan, &["d1('',[3]);obj.d2();$d3();"]);
-    assert!(one.contains("function d21("));
-    assert_eq!(one.matches("function d").count(), 2);
+    let roots = "d1('',[3]);obj.d2();$d3();deriveCache.get('4|');deriveCache.get(5);";
+    let subset = emit_reachable_definitions(&plan, &[roots]);
+    for id in [21, 24, 25] {
+        assert!(subset.contains(&format!("function d{id}(")));
+    }
+    assert_eq!(subset.matches("function d").count(), 6);
 }
 
 #[test]
