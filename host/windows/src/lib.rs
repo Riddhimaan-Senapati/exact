@@ -157,6 +157,8 @@ mod preview;
 pub mod tree;
 #[cfg(feature = "fields")]
 pub use preview::Preview;
+#[cfg(feature = "motion")]
+mod motion;
 #[cfg(feature = "own-pictures")]
 mod own_pictures;
 mod reads;
@@ -731,6 +733,8 @@ impl Program {
             ("postMessage", 2) if !plan.surfaces.is_empty() => false,
             #[cfg(feature = "canvas-capture")]
             ("captureScreenshot", 3) if !plan.surfaces.is_empty() => false,
+            #[cfg(feature = "motion")]
+            (name, 1) if name.starts_with(exact_plan::MOTION_THEN) => false,
             // It does nothing in an app without an `iframe`.
             ("reload", 2) => false,
             _ => {
@@ -866,6 +870,9 @@ pub struct Targets {
     #[cfg(feature = "web")]
     reports: frames::Reports,
     version: Arc<AtomicU64>,
+    /// Counts the frames of a page that moves.
+    #[cfg(feature = "motion")]
+    frame: Arc<AtomicU64>,
     #[cfg(all(windows, feature = "shell"))]
     cursor: Arc<std::sync::atomic::AtomicU8>,
     #[cfg(all(windows, feature = "copy-text"))]
@@ -916,6 +923,8 @@ pub struct Message {
     hold: Option<usize>,
     window: Targets,
     version: u64,
+    #[cfg(feature = "motion")]
+    frame: u64,
 }
 
 #[cfg(feature = "picker-result")]
@@ -947,6 +956,8 @@ struct Viewport {
     /// The page has a transform, so each frame asks for the poses of its boxes.
     #[cfg(feature = "scales")]
     scales: bool,
+    #[cfg(feature = "motion")]
+    motion: Option<Box<motion::Player>>,
     pending: Vec<Quad>,
     revision: u64,
     pixels: (u32, u32),
@@ -1061,7 +1072,7 @@ impl<C: Sources> Display<C> {
             targets.look.blur.update(win32::appearance::read_effects());
         }
         #[cfg(feature = "artwork")]
-        let detail = detail::Detail::default();
+        let detail = detail::Detail::told(size, pixels);
         #[cfg(all(windows, feature = "uniform"))]
         let labels = labels.map(|mut labels| {
             let artwork = calls.artwork().cloned().unwrap_or_default();
@@ -1072,12 +1083,17 @@ impl<C: Sources> Display<C> {
         let prepare = uniform::measure;
         #[cfg(not(all(windows, feature = "uniform")))]
         let prepare = |_: &mut _| ();
-        // The first requests of the page can depend on the turn of the display.
+        // The first requests of the page can depend on the turn of the display, and on the
+        // person's wish for less motion.
         #[cfg(all(windows, feature = "appearance"))]
         let prepare = {
             let turn = targets.look.turn();
+            #[cfg(feature = "motion")]
+            let still = targets.look.stands_still();
             move |engine: &mut _| {
                 prepare(engine);
+                #[cfg(feature = "motion")]
+                display::host::reduced_motion(engine, still);
                 if let Some(turn) = turn {
                     display::host::turn(engine, turn);
                 }
@@ -1097,6 +1113,10 @@ impl<C: Sources> Display<C> {
             .bindings
             .iter()
             .any(|b| exact_core_plan::presentation::transform_binding(&b));
+        #[cfg(feature = "motion")]
+        let motion = motion::Player::of(program.app.plan())?;
+        #[cfg(feature = "motion")]
+        let scales = scales || motion.is_some();
         #[cfg(feature = "surfaces")]
         let wake = Arc::new(wake);
         #[cfg(feature = "surfaces")]
@@ -1188,6 +1208,8 @@ impl<C: Sources> Display<C> {
                 sampled: false,
                 #[cfg(feature = "scales")]
                 scales,
+                #[cfg(feature = "motion")]
+                motion,
                 pending: Vec::new(),
                 revision: 0,
                 pixels,
@@ -1254,6 +1276,10 @@ impl<C: Sources> Display<C> {
 
     fn read(&mut self, message: Message) -> Result<Option<Input>, String> {
         let input = self.view.accept_for::<C>(&message);
+        #[cfg(feature = "motion")]
+        if let Some(motion) = &mut self.view.motion {
+            motion.seen = message.frame;
+        }
         #[cfg(feature = "web")]
         let input = {
             let view = &mut self.view;
