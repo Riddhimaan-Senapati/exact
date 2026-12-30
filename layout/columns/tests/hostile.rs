@@ -508,6 +508,64 @@ mod continuations;
 #[path = "hostile/insets.rs"]
 mod insets;
 
+fn nested_break_with_padding(
+    tree: &mut SimpleTree,
+    parent: NodeKey,
+    edges: &[f32],
+    whole: f32,
+) -> (NodeKey, NodeKey) {
+    let mut nested = parent;
+    for &edge in edges {
+        let mut style = block(None);
+        style.padding[2] = LengthValue::Px(edge);
+        nested = tree.insert(Some(nested), style);
+    }
+    tree.insert(Some(nested), block(Some(10.)));
+    let mut child = contained(whole);
+    child.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(nested), child);
+    let position = tree.insert(Some(nested), at_static_position(10., 0.));
+    (tree.children(parent)[0], position)
+}
+
+#[test]
+fn the_last_block_resumes_at_its_innermost_deferred_edge() {
+    let w = 150 * 64;
+    for (edge, height, rest) in [(20., 20, 4), (18., 20, 2), (22., 22, 4), (30., 30, 4)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+        for _ in 0..3 {
+            tree.insert(Some(root), contained(10.));
+        }
+        let parent = tree.insert(Some(root), relative_block(Some(28.), 3.));
+        let (outer, position) = nested_break_with_padding(&mut tree, parent, &[2., 2., edge], 18.);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, outer),
+            [
+                (0, w, 10 * 64, w, 10 * 64),
+                (1, 2 * w, 0, w, 18 * 64),
+                (2, 3 * w, 0, w, height * 64),
+                (3, 4 * w, 0, w, rest * 64),
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, w, 10 * 64, w, 10 * 64),
+                (1, 2 * w, 0, w, 20 * 64),
+                (2, 3 * w, 0, w, 64),
+                (3, 4 * w, 0, w, 0),
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, position),
+            [(0, 3 * w, 0, 20 * 64, 10 * 64)]
+        );
+    }
+}
+
 #[test]
 fn balancing_includes_overflowing_padding_beyond_a_nested_forced_break() {
     for (height, padding, margin, whole, edges, length, rest) in [
@@ -522,19 +580,8 @@ fn balancing_includes_overflowing_padding_beyond_a_nested_forced_break() {
         let mut parent = relative_block(Some(height), padding);
         parent.margin[2] = LengthValue::Px(margin);
         let parent = tree.insert(Some(root), parent);
-        let mut nested = parent;
-        for &edge in edges {
-            let mut style = block(None);
-            style.padding[2] = LengthValue::Px(edge);
-            nested = tree.insert(Some(nested), style);
-        }
-        tree.insert(Some(nested), block(Some(10.)));
-        let mut child = contained(whole);
-        child.column_style_mut().breaks[1] = ColumnBreak::Force;
-        tree.insert(Some(nested), child);
-        let position = tree.insert(Some(nested), at_static_position(10., 0.));
+        let (outer, position) = nested_break_with_padding(&mut tree, parent, edges, whole);
         let next = tree.insert(Some(root), contained(8.));
-        let outer = tree.children(parent)[0];
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
         let w = 150 * 64;

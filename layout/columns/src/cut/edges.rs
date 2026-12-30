@@ -256,7 +256,10 @@ impl Cutter<'_, '_> {
             && (self.end == ceiling && content_end <= self.end
                 || open == Some(BlockEnd::Deferred)
                     && self.start < ceiling
-                    && ceiling < self.end
+                    // In the last block an oversized inner edge can
+                    // overflow alone, leaving the outer edge for later.
+                    && (ceiling < self.end
+                        || self.open.last().is_some_and(|b| Some(b.node) == self.row_last))
                     && self.end < end
                 || top == self.start
                     && content_end > self.end
@@ -932,7 +935,10 @@ impl Cutter<'_, '_> {
                 let cut = &mut self.candidates[i];
                 if rest <= self.end {
                     cut.pos = end;
-                } else if cut.fit <= self.end && edge <= self.end - self.start {
+                } else if self.row_last != Some(frag.node)
+                    && cut.fit <= self.end
+                    && edge <= self.end - self.start
+                {
                     cut.pos = end - (rest - self.end);
                 }
             }
