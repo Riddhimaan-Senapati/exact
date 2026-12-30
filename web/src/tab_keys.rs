@@ -345,8 +345,10 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         let has = |prop| props::binding(plan, id, prop).is_some();
         let indexed = has(PropId::TabIndex);
         let node = plan.node(NodesId(id as u32));
-        let opener = check_openers && opens_menu(plan, id, &automatic);
-        let guarded = opener && keyup_sites.contains(&(id as u32));
+        // An ID lookup can lower all dynamic declarations. Most controls have no
+        // keyboard group or handler on their path that would use the result.
+        let opener = std::cell::LazyCell::new(|| check_openers && opens_menu(plan, id, &automatic));
+        let guarded = keyup_sites.contains(&(id as u32)) && *opener;
         if guarded {
             guarded_openers.insert(id as u32);
         }
@@ -374,16 +376,16 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
                 }
                 child = Some(parent);
                 let keydown = keydown_sites.get(&parent.0);
-                if opener
-                    && (keyup_sites.contains(&parent.0)
-                        || path.owners.is_empty() && keydown == Some(&true))
+                if (keyup_sites.contains(&parent.0)
+                    || path.owners.is_empty() && keydown == Some(&true))
+                    && *opener
                 {
                     path.guarded = true;
                     // A shared button can also appear outside this group.
                     guarded_openers.insert(if arm == node.arm { id as u32 } else { parent.0 });
                 }
                 if keydown.is_some() {
-                    path.wrapped = opener;
+                    path.wrapped = *opener;
                     wrapped.extend(path.owners.iter().map(|&index| owners[index].site.0));
                 }
                 // Only the nearest group owns the keys. Every surrounding menu holds focus.
@@ -391,7 +393,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
                     if member.focusable {
                         held.insert(parent.0);
                     }
-                    if opener {
+                    if *opener {
                         path.enclosing_groups.push(parent.0);
                     }
                     if !path.owned {
