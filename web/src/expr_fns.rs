@@ -599,11 +599,16 @@ fn shared_lists<'a>(plan: &'a Plan) -> &'a [ConstantList] {
         };
         let bodies = bodies(plan);
         for &code in &crate::active::reached(plan).codes {
-            if live(plan, code) {
-                let ops = exact_plan::bytecode::instructions(plan.code(code));
-                let ops: Vec<_> = ops.map(Result::unwrap).collect();
-                let calls = bodies.and_then(|bodies| bodies.calls.get(plan.code(code)));
-                count(&ops, calls.map_or(&[], Vec::as_slice));
+            let bytes = plan.code(code);
+            // Operand bytes can match too. Only decoded instructions can add a list.
+            let has = |op: Opcode| bytes.contains(&(op as u8));
+            if has(Opcode::List) && (has(Opcode::Map) || has(Opcode::Filter)) && live(plan, code) {
+                let calls = bodies.and_then(|bodies| bodies.calls.get(bytes));
+                crate::active::visit(plan, vec![code], |ops, pending| {
+                    // The reached codes already include each dependency.
+                    pending.clear();
+                    count(ops, calls.map_or(&[], Vec::as_slice));
+                });
             }
         }
         let selected = selected(plan).iter().enumerate();
