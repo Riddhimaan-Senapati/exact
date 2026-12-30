@@ -795,10 +795,10 @@ fn check_report(
                 Err(message) => {
                     manifest_file = app_dir.join("app.json");
                     let mut finding = Diagnostic::new(ids::CHECK_FINDING, message);
-                    finding.range =
-                        contract::Manifest::android_minimum_span(bytes).and_then(|span| {
-                            locate(&manifest_file, std::str::from_utf8(bytes).ok()?, span)
-                        });
+                    let at = contract::Manifest::ANDROID_MINIMUM;
+                    finding.range = contract::Manifest::span_of(bytes, at).and_then(|span| {
+                        locate(&manifest_file, std::str::from_utf8(bytes).ok()?, span)
+                    });
                     findings.push(finding);
                 }
             }
@@ -1369,11 +1369,14 @@ fn check_report(
         {
             findings.extend(admit::release_inputs(&ctx, is_origin, android_queries));
         }
-        if let Some(Err(why)) = map.admitted_manifest().map(|(m, _)| {
+        let files = map.admitted_manifest().map(|(m, _)| {
             m.check_files(app_dir, host)
                 .and_then(|()| m.check_assets(app_dir, host, &plan))
-        }) {
+        });
+        if let Some(Err(why)) = files {
             findings.push(Diagnostic::new(ids::CHECK_FINDING, why));
+        } else if matches!(host, "ios" | "macos" | "android") {
+            findings.extend(admit::missing_files(&ctx));
         }
         // Another command that runs this check has no such argument.
         let pack = (request.args.get("host-pack")).and_then(|_| request.string("host-pack"));
@@ -1461,7 +1464,10 @@ fn test_steps(
     target: &str,
     host: Option<&str>,
 ) -> (bool, Vec<(contract_syntax::Span, String)>) {
-    let host_step = host.is_some() && (text.contains("burst") || text.contains("fail"));
+    let host_step = host.is_some()
+        && (text.contains("burst")
+            || text.contains("fail")
+            || (text.contains("drag") && text.contains("release")));
     if !host_step && !text.contains("stored") {
         return (false, vec![]);
     }
