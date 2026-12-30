@@ -176,6 +176,22 @@ pub(crate) struct Site<'a> {
     pub document_root: bool,
 }
 
+// A row can use one root derive to choose several consecutive declarations.
+// Keep the NUL marks around each quoted string so that ViewFunctions can
+// still share it with other rows that make a different choice.
+fn join_choices(left: &str, right: &str) -> Option<String> {
+    fn choice(js: &str) -> Option<(&str, &str, &str)> {
+        let (id, arms) = js.strip_prefix("(d")?.split_once("('')?\0")?;
+        id.parse::<u32>().ok()?;
+        let (yes, no) = arms.strip_suffix("\0)")?.split_once("\0:\0")?;
+        let literals = |arm: &str| arm.split("\0+\0").all(|s| !s.contains('\0'));
+        (literals(yes) && literals(no)).then_some((id, yes, no))
+    }
+    let (id, a, b) = choice(left)?;
+    let (next, c, d) = choice(right)?;
+    (id == next).then(|| format!("(d{id}('')?\0{a}\0+\0{c}\0:\0{b}\0+\0{d}\0)"))
+}
+
 impl Site<'_> {
     pub(crate) fn live(
         &self,
@@ -188,13 +204,16 @@ impl Site<'_> {
         // Keep their order and the first cache key. Development counts each read.
         if !census.development {
             styles.dedup_by(|(_, later), (_, prev)| {
-                let (Some((_, a)), Some((_, b))) = (&later.cache, &prev.cache) else {
-                    return false;
+                prev.js = match (&prev.cache, &later.cache) {
+                    (Some((_, a)), Some((_, b))) if a == b => {
+                        format!("({})+({})", prev.js, later.js)
+                    }
+                    (None, None) => match join_choices(&prev.js, &later.js) {
+                        Some(css) => css,
+                        None => return false,
+                    },
+                    _ => return false,
                 };
-                if a != b {
-                    return false;
-                }
-                prev.js = format!("({})+({})", prev.js, later.js);
                 true
             });
         }
