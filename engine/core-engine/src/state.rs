@@ -762,6 +762,7 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         matches(entry).then_some(entry.route)
     }
 
+    #[cfg(not(exact_core_no_std))]
     pub(super) fn is_active_modal_slot(&self, reader: &ReaderProjection, slot: SlotId) -> bool {
         self.active_modal(slot, || {
             reader
