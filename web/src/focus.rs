@@ -247,6 +247,10 @@ pub(crate) fn runtime(
         crate::routes::select_template(include_str!("focus-target.js"), "covered", covers);
     let keyed = plan.regions.iter().any(|row| row.kind == RegionKind::Each);
     target = crate::routes::select_template(&target, "keyed", keyed);
+    // A reference to one or two row keys can test their encoded prefixes directly.
+    // In a nested key the next tuple's comma replaces the parent's final bracket.
+    target =
+        crate::routes::select_template(&target, "mounted-rows", keyed && plan.facts.mounted_refs);
     if keyed {
         let blocked = if covers || crate::plan::has_prop(plan.bindings.iter(), PropId::Inert) {
             inert.blocks("node")

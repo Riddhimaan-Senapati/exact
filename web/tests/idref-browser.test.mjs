@@ -846,6 +846,36 @@ test('the publisher renames a field for every property that the scripts read on 
   expect(await evaluate(`Array.from(document.querySelectorAll('input'), node => node.id)`)).toEqual([...names].map(name => name + '@field'));
 }, 60000);
 
+test('a nested description uses the nearest mounted row when a label returns', async () => {
+  const source = `component App:
+  state inner = true
+  action flip:
+    inner = !inner
+  view:
+    column:
+      button "Flip" press=flip testId="flip"
+      for book in ["A],[B"] key=book:
+        column:
+          text "Shelf" id="note"
+          for page in ["book"] key=page:
+            column:
+              if inner:
+                text "Page" id="note"
+              for copy in ["ask"] key=copy:
+                button "Check" aria-describedby="note" testId="ask" press=flip
+`;
+  for (const mode of modes) {
+    const out = accepted(await publish(mode, source, undefined, undefined, undefined, undefined,
+      {web_mounted_references:true}));
+    await open(out, {ready:active('flip')});
+    const id = `${query('ask')}.getAttribute('aria-describedby')`;
+    for (const label of ['Page', 'Shelf', 'Page']) {
+      expect(await evaluate(`document.getElementById(${id})?.textContent`)).toBe(label);
+      await click('flip');
+    }
+  }
+});
+
 test('aria-actions names the buttons that are mounted', async () => {
   const source = `component App:
   state step = 0

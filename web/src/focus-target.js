@@ -81,7 +81,15 @@ function focusRowTargets(rows,key,nodes){
     if(match)return new Set([match]);
   }
   /*}else{*//*}keyed*/if(row)return row;
-  const path=JSON.parse(key);
+  /*mounted-rows{*/if(!nodes&&rows.size<=2){
+    let nearest='';
+    for(const parent of rows.keys()){
+      const end=parent.length-1;
+      if(parent.length>nearest.length&&key[end]===','&&key.startsWith(parent.slice(0,end)))nearest=parent;
+    }
+    return rows.get(nearest);
+  }
+  /*}else{*//*}mounted-rows*/const path=JSON.parse(key);
   while(path.length>1){
     path.pop();
     const parent=rows.get(JSON.stringify(path));
