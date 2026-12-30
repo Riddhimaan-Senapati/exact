@@ -2,14 +2,12 @@ use super::*;
 
 #[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
-    let compiled = contract::compile(include_str!(
-        "../../apps/web-fixture/navigation-shell/app.contract"
-    ))
-    .unwrap();
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
     let runtime = scope_runtime(&Plan::new(&compiled), "", None);
     let checks = r#"
 const gone='[[1,2]]',nested='[[1,2],[3,4]]',sibling='[[1,20]]';
-const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling,'d|2|'+nested]),
+const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling,'2|'+nested]),
              children:new Map([['n1|'+gone,{}],['n2|'+sibling,{}]])};
 sets=0;
 const kept=scopePrune(scope,['p|'+gone]);

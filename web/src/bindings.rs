@@ -1349,6 +1349,12 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
                 "fast",
                 locals && !facts.development && crate::tx_opt::fast_scopes(plan),
             ),
+            // Keep the derive cache key itself as the ownership key. Numeric IDs
+            // and row keys beginning with an ID cannot collide with b| or r|.
+            (
+                "derive-keys",
+                !plan.derives.is_empty() && !facts.binding_only.get(),
+            ),
             ("binding-only", facts.binding_only.get()),
             ("viewport", viewport),
             (

@@ -1103,3 +1103,36 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn empty_paths_share_a_numeric_owner_until_the_last_reader_leaves() {
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
+    let plan = Plan::new(&compiled);
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
+    let script = format!(
+        "{}{}{}",
+        crate::bindings::EQUALITY,
+        scopes,
+        runtime(true, false, false)
+    );
+    crate::tests::run_js(
+        &(script
+            + r#"
+const child='[[1,"b|0"]]', bindingCache=new Map(),regionCache=new Map();
+function read(key,n) { return derived(0,key,[n],()=>n+1); }
+const a=scopeCapture('n1|',()=>read('',1)).scope;
+scopeCapture('n2|',()=>read('',1));
+if(read(child,9)!==10||read('',1)!==2)throw Error('ownership collision');
+scopeRetire(null,routeSeen);
+if(cacheRefs.get(0)!==3||deriveCache.get(0)?.value!==2)throw Error('expected a shared numeric key');
+const kept=scopePrune(routeSeen,['p|'+child]);
+scopeRetire(routeSeen,kept);
+if(deriveCache.size!==1||!deriveCache.has(0))throw Error('wrong row retired');
+scopeRetire(kept,a);
+if(deriveCache.size!==1||cacheRefs.get(0)!==1)throw Error('lost shared value');
+scopeRetire(a,null);
+if(deriveCache.size||cacheRefs.size)throw Error('owner leak');
+"#),
+    );
+}
