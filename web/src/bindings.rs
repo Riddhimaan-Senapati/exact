@@ -460,21 +460,36 @@ impl ValueBinding {
             return self.js;
         };
         let id = format!("\"binding:{}\"", runtime_id(plan, id));
-        // The inputs already include any forwarded values. Only a miss can
-        // need the enclosing rows, and only if the callback refers to them.
-        if inputs.separate_frame {
-            let deps = inputs.values.join(",");
-            let (params, frame) = if self.js.contains("items") {
-                ("items,k", ",items")
-            } else {
-                ("_,k", "")
-            };
-            let compute = census
-                .view_functions
-                .declare(params, &format!("return {}", self.js));
-            return format!("kept({id},k,[{deps}],{compute}{frame})");
+        // Count short readers with the view literals. A repeated reader
+        // takes the frame as an argument so every row can use the same one.
+        let share = scope.flat
+            && !plan.facts.development
+            && scope.uses_route_frames(plan)
+            && self.js.len() <= 64
+            && !self.js.contains('\0')
+            && crate::expr::fns::written_len(plan, &self.js) <= 64;
+        if !share && !inputs.separate_frame {
+            return keep(plan, scope, &id, inputs.values, &self.js, census);
         }
-        keep(plan, scope, &id, inputs.values, &self.js, census)
+        let deps = if inputs.separate_frame {
+            format!("[{}]", inputs.values.join(","))
+        } else {
+            crate::shapes::inputs(plan, scope, inputs.values)
+        };
+        let rows = self.js.contains("items");
+        let params = if rows { "items,k" } else { "_,k" };
+        let frame = if rows && inputs.separate_frame {
+            ",items"
+        } else {
+            ""
+        };
+        let functions = &mut census.view_functions;
+        let compute = if share {
+            functions.literal(&format!("({params})=>({})", self.js))
+        } else {
+            functions.declare(params, &format!("return {}", self.js))
+        };
+        format!("kept({id},k,{deps},{compute}{frame})")
     }
 }
 

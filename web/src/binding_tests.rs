@@ -1382,6 +1382,11 @@ component App:
             );
         }
     }
+    let mut reads = reads.join(",");
+    census.view_functions.share_literals(&mut reads);
+    let functions = census.view_functions.take();
+    assert!(reads.contains("(_,k)=>(unit())"), "{reads}");
+    assert_eq!(functions.matches("sample(items)").count(), 1);
     crate::tests::run_js(&format!(
         r#"{EQUALITY}{}{}
 let calls=0, units=0, s1="kg";
@@ -1396,8 +1401,8 @@ for (const [row,want] of [[['Roof',1],'1,2,kg1'],[['Roof',2],'1,3,kg1'],[['Door'
 s1="lb";
 if(read([['Door',2]]).join()!=="4,5,lb2") throw Error("stale unit");"#,
         cache_runtime(&plan, false, false, false, false),
-        census.view_functions.take(),
-        reads.join(",")
+        functions,
+        reads
     ));
 }
 
