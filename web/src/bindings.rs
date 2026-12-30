@@ -1233,6 +1233,11 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            // The paginated and non-flat comparators skip holes in nested arrays.
+            (
+                "indexed",
+                facts.flat_view.get() && plan.resource_pages.is_empty(),
+            ),
             ("shaped", shaped),
             (
                 "frame",

@@ -481,3 +481,23 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn indexed_inputs_compare_siblings_before_following_the_last_child() {
+    let runtime = form(crate::bindings::RUNTIME, &["shaped", "indexed"]);
+    let check = |body: &str| {
+        crate::tests::bun::run(&format!(
+            r#"{}{}
+const row=(first,last)=>[[first],["tag",[last]]];
+const a=row(NaN,-0);
+if(!shapeSameInputs(a,row(NaN,-0))||
+    shapeSameInputs(a,row(1,-0))||shapeSameInputs(a,row(NaN,0)))process.exit(1);"#,
+            crate::bindings::EQUALITY,
+            body
+        ))
+        .status
+        .success()
+    };
+    assert!(check(&runtime));
+    assert!(!check(&runtime.replace("Object.is(x,y)", "x===y")));
+}
