@@ -1242,3 +1242,35 @@ fn development_counts_a_refused_derive_before_its_check() {
         ));
     }
 }
+
+#[test]
+fn a_whole_record_already_tracks_its_fields() {
+    let compiled = contract::compile(
+        r#"type Item = { id: number, name: string }
+component App:
+  state saved = Item(id=1, name="One")
+  resource latest = read() as shape Item else empty()
+  derive shown = saved.id == latest.id ? latest : saved
+  view:
+    text shown.name
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let read = call(&plan, 0, &Scope::default()).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0=[1,"One"],resources=[{{value:[2,"Other"]}}];
+if({read}!==s0)throw Error("wrong item");
+s0=[1,"Saved"];
+if({read}[1]!=="Saved")throw Error("missed local edit");
+resources[0].value=[1,"New"];
+if({read}[1]!=="New")throw Error("missed match");
+resources[0].value=[1,"Edited"];
+if({read}[1]!=="Edited")throw Error("missed edit");
+if(deriveCache.values().next().value.inputs.length!==2)throw Error("duplicate inputs");"#,
+        prelude(&plan),
+        runtime(false, false, false),
+    ));
+}

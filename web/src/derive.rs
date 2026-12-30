@@ -220,6 +220,7 @@ pub(crate) fn binding_inputs(
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
     let mut inputs = BTreeSet::new();
+    let mut projections = Vec::new();
     let root = InputBody::new(plan, code);
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
     // Keep instruction adjacency while traversing conditional derives. Pulling
@@ -295,6 +296,21 @@ pub(crate) fn binding_inputs(
                     None => continue,
                 },
             };
+            // Comparing an immutable record or list already compares its fields.
+            // Keep calls, visit reads and computed indices at their original sites.
+            if !projection.suffix.is_empty()
+                && projection.row_depth.is_none()
+                && match op {
+                    Opcode::LoadResource | Opcode::LoadItem | Opcode::LoadBound => true,
+                    Opcode::LoadSlot => {
+                        !value.is_empty() && plan.slots[id as usize].owner.is_none()
+                    }
+                    _ => false,
+                }
+            {
+                projections.push((value, &projection.suffix));
+                continue;
+            }
             value.push_str(&projection.suffix);
             // Resolve the declaring row here. Two readers can reach it at different depths.
             if let Some(depth) = projection.row_depth.filter(|_| rows) {
@@ -306,6 +322,12 @@ pub(crate) fn binding_inputs(
     // A direct reader outside a cached derive needs the whole frame.
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
+    }
+    for (mut value, suffix) in projections {
+        if !inputs.contains(&value) {
+            value.push_str(suffix);
+            inputs.insert(value);
+        }
     }
     Ok(BindingInputs {
         values: inputs.into_iter().collect(),
