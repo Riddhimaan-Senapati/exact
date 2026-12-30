@@ -361,3 +361,25 @@ component App:
     assert_eq!(shown, engine(source, &ids));
     assert!(!shown["shown"].starts_with('0'), "{shown:?}");
 }
+
+#[test]
+fn searches_share_only_the_constant_list() {
+    let source = r#"type Row = { n: number }
+source load() -> Row[]:
+  url "https://expr.example/rows"
+component App:
+  resource rows = load() as shape Row[] else empty()
+  derive season = rows.length > 0 ? "Summer" : "Winter"
+  derive found = ["Spring", "Summer", "Autumn", "Summer"].includes(season)
+  derive first = ["Spring", "Summer", "Autumn", "Summer"].indexOf(season)
+  derive current = ["January", season, "August", "December"].indexOf(season)
+  view:
+    text `${found} ${first} ${current}` testId="result"
+"#;
+    let html = build(source).unwrap();
+    assert_eq!(html.matches("Autumn").count(), 1, "{html}");
+    let ids = ["result".to_owned()];
+    let [shown] = pages(&[html], &ids).try_into().unwrap();
+    assert_eq!(shown, engine(source, &ids));
+    assert_eq!(shown["result"], "true 1 1");
+}

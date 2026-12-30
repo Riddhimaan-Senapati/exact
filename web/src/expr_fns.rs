@@ -3,15 +3,15 @@
 //! The plan holds every call expanded in place. The lowerer's note beside it says where each body
 //! begins and ends, so equal bodies are found again here, printed once and called.
 //!
-//! A long constant list that several `map`s or `filter`s read is printed once too, and named.
+//! A constant list that several places search, map or filter can also have one name.
 use super::printer::{list_work, ListWork};
 use super::{entry, lower_ops, Checked, Entry, Helpers, Scope};
 use crate::plan::Plan;
 use exact_plan::asm::Expansion;
 use exact_plan::bytecode::Instruction;
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId};
-use std::cell::LazyCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::{LazyCell, OnceCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A body in the place where a call left it.
 #[derive(Clone)]
@@ -568,16 +568,46 @@ pub(crate) type ConstantList = Vec<(Opcode, [u64; 3], u64)>;
 /// A shorter list stays where it is read, because naming it saves too little.
 const SHARED_LIST_BYTES: usize = 128;
 
-/// The list that the operation at `at` completes, if a `map` or `filter` reads it next and
-/// nothing in it depends on the page.
+// A named list needs one declaration and at least two references.
+const SEARCH_LIST_BYTES: usize = 32;
+
+/// Branch and callback destinations in one expression, built on the first candidate list.
+pub(super) type JoinTargets = OnceCell<BTreeSet<usize>>;
+
+/// The next operation reads the search key, possibly through record fields.
+/// The search itself, including its step counter, stays with the caller.
+fn searches(ops: &[Instruction]) -> bool {
+    use Opcode::{LoadBound, LoadDerive, LoadItem, LoadLocal, LoadParam, LoadSlot};
+    let Some((item, rest)) = ops.split_first() else {
+        return false;
+    };
+    matches!(
+        item.op,
+        LoadBound | LoadDerive | LoadItem | LoadLocal | LoadParam | LoadSlot
+    ) && rest
+        .iter()
+        .find(|i| i.op != Opcode::Field)
+        .is_some_and(|i| {
+            i.op == Opcode::Call
+                && matches!(
+                    Stdlib::from_wire(i.args[0] as u8),
+                    Some(Stdlib::Includes | Stdlib::IndexOf)
+                )
+        })
+}
+
+/// The constant list read by a map, filter or search at this site.
 fn constant_list(
     plan: &Plan,
     ops: &[Instruction],
     at: usize,
     checks: bool,
+    targets: &JoinTargets,
 ) -> Option<ConstantList> {
     use Opcode::{Bool, Filter, List, Map, Number, Record, Some as Present, Str};
-    if ops[at].op != List || !matches!(ops.get(at + 1)?.op, Map | Filter) {
+    if ops[at].op != List
+        || !(matches!(ops.get(at + 1)?.op, Map | Filter) || searches(&ops[at + 1..]))
+    {
         return None;
     }
     let mut start = at + 1;
@@ -598,9 +628,13 @@ fn constant_list(
         missing -= 1;
     }
     // A branch or a callback that ends inside supplies one of the items.
-    let inside = ops[start].pc + 1..=ops[at].pc;
-    let joins = |i: &Instruction| target(i.op) && inside.contains(&(i.args[0] as usize));
-    if ops[..start].iter().any(joins) {
+    let ends = targets.get_or_init(|| {
+        ops.iter()
+            .filter(|i| target(i.op))
+            .map(|i| i.args[0] as usize)
+            .collect()
+    });
+    if start != at && ends.range(ops[start].pc + 1..=ops[at].pc).next().is_some() {
         return None;
     }
     let list = ops[start..=at].iter();
@@ -613,6 +647,7 @@ fn shared_lists<'a>(plan: &'a Plan) -> &'a [ConstantList] {
     plan.facts.shared_lists.get_or_init(|| {
         let mut found: Vec<(ConstantList, usize)> = Vec::new();
         let mut count = |ops: &[Instruction], mut calls: &[Call]| {
+            let targets = JoinTargets::new();
             let mut called = 0;
             for (at, i) in ops.iter().enumerate() {
                 if i.pc < called {
@@ -620,7 +655,7 @@ fn shared_lists<'a>(plan: &'a Plan) -> &'a [ConstantList] {
                 }
                 if let Some(call) = Call::at(plan, &mut calls, i.pc) {
                     called = call.end;
-                } else if let Some(list) = constant_list(plan, ops, at, false) {
+                } else if let Some(list) = constant_list(plan, ops, at, false, &targets) {
                     match found.iter_mut().find(|(known, _)| *known == list) {
                         Some((_, uses)) => *uses += 1,
                         None => found.push((list, 1)),
@@ -655,15 +690,19 @@ pub(super) fn shared_list(
     ops: &[Instruction],
     at: usize,
     js: String,
+    targets: &JoinTargets,
 ) -> String {
-    if js.len() < SHARED_LIST_BYTES || !shares(scope) {
+    if js.len() < SEARCH_LIST_BYTES
+        || !shares(scope)
+        || (js.len() < SHARED_LIST_BYTES && !searches(&ops[at + 1..]))
+    {
         return js;
     }
     // Readers of the same table can disagree on whether to check its items.
     // On a page without turns, every reader prints the literal.
     let checks =
         scope.turns || scope.inherits_steps || plan.facts.transactional.get() != Some(&false);
-    let place = constant_list(plan, ops, at, checks)
+    let place = constant_list(plan, ops, at, checks, targets)
         .and_then(|list| shared_lists(plan).iter().position(|known| *known == list));
     let Some(place) = place else {
         return js;

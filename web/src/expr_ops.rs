@@ -43,6 +43,7 @@ pub(super) fn lower_ops(
     // own final check at the split, before the next arm can reuse that space.
     let check = std::cell::Cell::new(0..0);
     let mut joins: Vec<Join> = vec![];
+    let targets = fns::JoinTargets::new();
     let mut found_at = None;
     // Open callbacks remember the caller's stack and the start of their statements.
     let mut callbacks: Vec<(usize, Slots, String, usize, bool)> = vec![];
@@ -619,7 +620,8 @@ pub(super) fn lower_ops(
                     }
                     let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
                     let js = format!("[{}]", items.join(","));
-                    let mut list = entry(fns::shared_list(plan, scope, ops, at, js), false);
+                    let js = fns::shared_list(plan, scope, ops, at, js, &targets);
+                    let mut list = entry(js, false);
                     list.style_type = values.iter().find_map(|v| v.style_type);
                     list.empty = i.op == Opcode::List && n == 0;
                     list.picture = values.iter().find_map(|v| {
