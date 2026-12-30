@@ -66,6 +66,22 @@ impl<'a> Reader<'a> {
         self.remaining() == 0
     }
 
+    /// Take the tag and all operands together. A short instruction still
+    /// consumes its tag and each complete operand in wire order.
+    #[inline]
+    pub(crate) fn instruction<const N: usize>(&mut self, widths: &[usize]) -> Option<&'a [u8; N]> {
+        let tail = self.bytes.get(self.pos..)?;
+        if let Some(bytes) = tail.first_chunk() {
+            self.pos += N;
+            return Some(bytes);
+        }
+        self.u8().ok()?;
+        for &width in widths {
+            self.bytes(width).ok()?;
+        }
+        None
+    }
+
     /// Take `n` bytes.
     #[inline]
     pub fn bytes(&mut self, n: usize) -> Result<&'a [u8], PlanError> {

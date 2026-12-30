@@ -382,6 +382,20 @@ fn loading_is_a_validation_pass() {
 }
 
 #[test]
+fn a_partial_instruction_stops_before_the_short_operand() {
+    let bytes = [Opcode::Send as u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    for (len, end) in [0, 1, 1, 1, 1, 5, 5, 5, 5, 9, 9, 11, 11]
+        .into_iter()
+        .enumerate()
+    {
+        let mut reader = Reader::new(&bytes[..len]);
+        let expected = (len >= 11).then_some((Opcode::Send, [0x04030201, 0x08070605, 0x0a09]));
+        assert_eq!(Opcode::read_raw(&mut reader), expected);
+        assert_eq!(reader.position(), end);
+    }
+}
+
+#[test]
 fn command_checks_its_name_before_reading_the_argument_count() {
     let mut plan = Plan::default();
     plan.replace_code(vec![Opcode::Unit as u8, Opcode::Command as u8, 0, 0, 0, 0]);

@@ -971,21 +971,47 @@ fn main() {
         let _ = writeln!(w, "        &[{layout}],");
     }
     let _ = writeln!(w, "    ]; LAYOUTS[self as usize] }}");
+    let mut layouts = BTreeMap::<Vec<_>, Vec<_>>::new();
+    for op in &schema.opcodes {
+        let widths = op
+            .operands
+            .iter()
+            .map(|o| codec_width(&parse_codec(o)))
+            .collect::<Vec<_>>();
+        assert!(widths.iter().all(|&n| n < 8) || (op.name == "Number" && widths == [8]));
+        layouts
+            .entry(widths)
+            .or_default()
+            .push(format!("Self::{}", op.name));
+    }
     w.push_str(
         "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
+    #[inline]
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
-        let op = Self::from_wire(r.u8().ok()?)?;
+        let Some(op) = Self::from_wire(r.peek()?) else {
+            r.u8().ok()?;
+            return None;
+        };
         let args = match op {
 ",
     );
-    for op in &schema.opcodes {
-        let mut args = vec!["0".to_owned(); 3];
-        for (i, operand) in op.operands.iter().enumerate() {
-            let bits = codec_width(&parse_codec(operand)) * 8;
-            assert!(bits != 64 || (op.name == "Number" && i == 0));
-            args[i] = format!("r.u{bits}().ok()? as u64");
+    for (widths, ops) in layouts {
+        let mut args = ["0".to_owned(), "0".to_owned(), "0".to_owned()];
+        let mut at = 1;
+        for (i, &n) in widths.iter().enumerate() {
+            let end = at + n;
+            args[i] = format!(
+                "u{}::from_le_bytes(_bytes[{at}..{end}].try_into().unwrap()) as u64",
+                n * 8
+            );
+            at = end;
         }
-        let _ = writeln!(w, "            Self::{} => [{}],", op.name, args.join(", "));
+        let _ = writeln!(w, "            {} => {{", ops.join(" | "));
+        let _ = writeln!(
+            w,
+            "                let _bytes = r.instruction::<{at}>(&{widths:?})?;"
+        );
+        let _ = writeln!(w, "                [{}] }}", args.join(", "));
     }
     w.push_str("        };\n        Some((op, args))\n    }\n");
     let _ = writeln!(w, "}}");
