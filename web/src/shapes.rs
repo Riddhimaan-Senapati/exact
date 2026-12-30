@@ -221,7 +221,9 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let mut bodies = std::mem::take(self).bodies;
+        crate::chunk_api::share_action_arms(&mut bodies);
+        bodies.concat()
     }
 }
 

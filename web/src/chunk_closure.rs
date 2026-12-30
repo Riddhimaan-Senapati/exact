@@ -264,3 +264,118 @@ pub(crate) fn action_call(
         (params.join(","), args.join(","), out)
     })
 }
+
+// Lowering isolates large statement branches in their own functions. At this
+// point the view has already interned whole handlers, so only the branches
+// repeated inside distinct handlers can pay for another declaration.
+pub(crate) fn share_action_arms(bodies: &mut Vec<String>) {
+    const HEAD: &str = "const $arm=";
+    const CALL: &str = ";$arm();";
+    let mut uses = Vec::new();
+    for (i, source) in bodies.iter().enumerate() {
+        if !source.starts_with("function j") || !source.contains(HEAD) || source.contains("$z") {
+            continue;
+        }
+        // If we cannot prove the replacement, keep the emitted function.
+        let _ = module(source, |semantic| {
+            let mut nodes = semantic.nodes().iter();
+            while let Some(node) = nodes.next() {
+                let AstKind::Function(f) = node.kind() else {
+                    continue;
+                };
+                let span = f.span;
+                let Some(start) = (span.start as usize).checked_sub(HEAD.len()) else {
+                    continue;
+                };
+                let end = span.end as usize;
+                if !source
+                    .get(start..)
+                    .is_some_and(|s| s.starts_with("const $arm=function(){"))
+                    || !source[end..].starts_with(CALL)
+                {
+                    continue;
+                }
+                let inner = nodes
+                    .by_ref()
+                    .take_while(|n| span.contains_inclusive(n.span()));
+                if let Some((body, args)) = close_arm(source, semantic, span, inner.copied()) {
+                    uses.push((i, start..end + CALL.len(), body, args));
+                }
+            }
+        });
+    }
+    let (decls, names) = crate::shapes::shared_constants(
+        uses.iter().map(|(_, _, body, _)| body.as_str()),
+        "j",
+        bodies.len(),
+    );
+    for (i, range, body, args) in uses.into_iter().rev() {
+        if let Some(name) = names.get(&body) {
+            bodies[i].replace_range(range, &format!("{name}({args});"));
+        }
+    }
+    bodies.extend(decls);
+}
+
+fn close_arm<'a>(
+    source: &str,
+    semantic: &oxc_semantic::Semantic<'a>,
+    span: oxc_span::Span,
+    nodes: impl Iterator<Item = oxc_semantic::AstNode<'a>>,
+) -> Option<(String, String)> {
+    let scope = semantic.scoping();
+    let mut args = BTreeMap::new();
+    let mut locals = BTreeMap::new();
+    let mut from = span.start as usize + "function(){".len();
+    let mut body = String::with_capacity(span.size() as usize);
+    for node in nodes {
+        let symbol = match node.kind() {
+            AstKind::BindingIdentifier(id) => id.symbol_id.get()?,
+            AstKind::IdentifierReference(id) => {
+                let reference = scope.get_reference(id.reference_id.get()?);
+                let Some(symbol) = reference.symbol_id() else {
+                    continue;
+                };
+                symbol
+            }
+            AstKind::ObjectProperty(p) if p.shorthand => return None,
+            _ => continue,
+        };
+        // Number bindings in order of occurrence. Property names and session
+        // reads keep their spelling, including inside queued callbacks.
+        let pos = node.span();
+        let name = pos.source_text(source);
+        let count = locals.len();
+        let alias = locals.entry(symbol).or_insert(count);
+        if !span.contains_inclusive(scope.symbol_span(symbol)) {
+            // The old closure reads through the caller's binding. Only
+            // a stable binding can instead be passed by value.
+            if scope.symbol_span(symbol).start >= span.start
+                || scope.get_resolved_references(symbol).any(|r| r.is_write())
+                || scope
+                    .symbol_redeclarations(symbol)
+                    .iter()
+                    .any(|r| r.span.start >= span.start)
+            {
+                return None;
+            }
+            args.insert(*alias, name);
+        }
+        body.push_str(source.get(from..pos.start as usize)?);
+        body.push_str(&format!("$z{alias}"));
+        from = pos.end as usize;
+    }
+    body.push_str(source.get(from..span.end as usize)?);
+
+    let params = args
+        .keys()
+        .map(|i| format!("$z{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let args = args.into_values().collect::<Vec<_>>().join(",");
+    // Bound both the new call and its signature even for two uses.
+    if args.len() + params.len() > body.len() / 2 {
+        return None;
+    }
+    Some((format!("function({params}){{{body}"), args))
+}

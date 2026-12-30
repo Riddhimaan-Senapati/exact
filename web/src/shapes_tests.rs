@@ -564,3 +564,30 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn repeated_action_arms_keep_their_own_queued_writes() {
+    let mut view = ViewFunctions::default();
+    for (target, temp) in [(1, "l6"), (2, "l19")] {
+        view.declare("k,enabled", &format!(
+            "const $stores=[];if(enabled){{const $arm=function(){{var {temp}=k+1;$stores.push(()=>write({temp},'l6'));}};$arm();}}for(const f of $stores)f();write({target},k);"
+        ));
+    }
+    for target in [3, 4] {
+        view.declare(
+            "k",
+            &format!(
+                "let x=k;const $arm=function(){{defer.push(()=>write(x,k));}};$arm();x+={target};"
+            ),
+        );
+    }
+    let script = view.take();
+    assert_eq!(script.matches("'l6'").count(), 1);
+    assert_eq!(script.matches("defer.push").count(), 2);
+    crate::tests::run_js(&format!(
+        r#"{script}
+const log=[],write=(...xs)=>log.push(xs);
+const defer=[];j0(5,true);j1(7,false);j1(8,true);j2(2);j3(3);defer.forEach(f=>f());
+if(JSON.stringify(log)!=='[[6,"l6"],[1,5],[2,7],[9,"l6"],[2,8],[5,2],[7,3]]')throw Error(log);"#
+    ));
+}
