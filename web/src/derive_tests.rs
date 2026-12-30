@@ -1089,3 +1089,57 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_scope_reads_the_inputs_of_a_shared_record_once() {
+    let compiled = contract::compile(
+        r#"type Product = { name: string, price: number }
+component App:
+  resource product = catalog() as shape Product
+  derive price = product.price
+  derive tag = Product(name=product.name, price=price)
+  view:
+    column:
+      for row in ["One", "Two"] key=row:
+        column:
+          text tag.name
+          text `${tag.price}`
+          text `${tag.name} ${row}`
+          text `${tag.price + 2}`
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.binding_graph.set(true);
+    plan.facts.derive_cache.set(true);
+    define(&plan, 1).unwrap();
+    let script = format!(
+        "{}{}{}",
+        prelude(&plan),
+        runtime(true, false, false),
+        crate::bindings::scope_runtime(&plan, "", None)
+    );
+    crate::tests::run_js(&format!(
+        r#"{script}
+let reads=0, product=["Pear",3];
+const resources=[{{get value(){{reads++;return product}}}}];
+function row(){{
+  const first=d1(''), count=reads;
+  if(d1('')!==first||reads!==count)throw Error('repeated input');
+  if(!routeSeen.entries.has('d|0|'))throw Error('missing price owner');
+  return first;
+}}
+const first=scopeCapture("one",()=>{{row();return scopeCapture("two",row).value}});
+if(first.value[1]!==3)throw Error('first');
+product=["Plum",4];
+if(scopeCapture("three",row).value[1]!==4)throw Error('stale');
+const stop=Error('stop');
+try{{scopeCapture("stop",()=>{{row();throw stop}})}}catch(e){{if(e!==stop)throw e}}
+product=["Lime",5];
+if(d1('')[1]!==5)throw Error('outside a capture');
+product=["Pear",6];
+if(d1('')[1]!==6)throw Error('reused outside a capture');
+"#
+    ));
+}

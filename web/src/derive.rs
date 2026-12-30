@@ -596,6 +596,58 @@ fn checked_field(plan: &Plan, body: Code) -> bool {
         && !effects(plan, body).instance
 }
 
+// Reading the same record twice during one synchronous capture cannot change
+// its resource inputs. Each nested capture still registers its own dependencies.
+fn captured_record(plan: &Plan, id: u32) -> bool {
+    use Opcode::*;
+    let d = &plan.derives[id as usize];
+    let facts = &plan.facts;
+    if !facts.release_single_session
+        || facts.tx_split
+        || facts.development
+        || facts.test_hooks
+        || plan.type_(d.ty).kind != TypeKind::Record
+        || !settled_root(plan, id as usize)
+        // Platform-only ranges can use the numeric cache without binding scopes.
+        || plan.resources.is_empty()
+        || crate::resource::sources::subscription_only(plan)
+        || !crate::bindings::scoped(plan)
+        || !plan.resource_pages.is_empty()
+    {
+        return false;
+    }
+    let mut nested = false;
+    let projection = crate::active::walk(plan, vec![d.body])
+        .iter()
+        .all(|i| match i.op {
+            LoadDerive => {
+                nested = true;
+                settled_root(plan, i.args[0] as usize)
+            }
+            LoadResource | Str | Bool | Field | Record | BindLocal | LoadLocal | DropLocal
+            | JumpIfFalse | Jump | Return => true,
+            _ => false,
+        });
+    if !projection || !nested {
+        return false;
+    }
+    // A lone read pays for the extra lookup. Use four direct reads as a
+    // proxy for sharing, counting all bindings just once for this plan.
+    let reads = facts.binding_reads.get_or_init(|| {
+        let mut counts = vec![0u8; plan.derives.len()];
+        for b in plan.bindings.iter() {
+            for i in instructions(plan.code(b.expr)).map(Result::unwrap) {
+                if i.op == LoadDerive {
+                    let count = &mut counts[i.args[0] as usize];
+                    *count = count.saturating_add(1);
+                }
+            }
+        }
+        counts
+    });
+    reads[id as usize] >= 4
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -666,6 +718,12 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             }
             definition.push_str(&format!("return {body};"));
         } else {
+            if !thunk && captured_record(plan, id) {
+                plan.facts.captured_record.set(true);
+                definition.push_str(&format!(
+                    "if(!k&&routeSeen.reading&&routeSeen.entries?.has('d|{id}|'))return deriveCache.get('{id}|').value;"
+                ));
+            }
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();

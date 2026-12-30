@@ -375,6 +375,8 @@ pub(crate) struct Facts {
     pub(crate) binding_only: Cell<bool>,
     pub(crate) member_collection: Cell<bool>,
     pub(crate) member_version: Cell<bool>,
+    pub(crate) binding_reads: OnceCell<Vec<u8>>,
+    pub(crate) captured_record: Cell<bool>,
     pub(crate) visit_resource_inputs: Cell<bool>,
     pub(crate) binding_instances: OnceCell<bool>,
     /// Whether a view of a split keeps binding scopes of its own accord.
