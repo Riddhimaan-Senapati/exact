@@ -50,15 +50,34 @@ pub(crate) fn is_proven_o1_scalar_leaf(plan: &Plan, code: Code) -> bool {
     scalar_leaf(plan, code, false).is_some()
 }
 
-fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
+fn scalar_leaf(plan: &Plan, code: Code, cached: bool) -> Option<()> {
     let ops = crate::plan::decode(plan, code).ok()?;
     (1..=MAX_LEAF_OPS).contains(&ops.len()).then_some(())?;
-    // A flat row already reads the cached condition. Neither literal adds
-    // another input, so the choice needs no cache entry of its own.
-    if cached_condition && ops[0].op == Opcode::LoadDerive {
+    if cached && ops[0].op == Opcode::LoadDerive {
         use Opcode as Op;
-        let literal = |op| matches!(op, Op::Bool | Op::Number | Op::Str | Op::None);
         let (end, body) = ops[1..].split_last()?;
+        // Comparing the field already reads the cached record. A changed
+        // label can use that read instead of repeating it on a cache miss.
+        if matches!(body.first(), Some(field) if field.op == Op::Field) {
+            let record = plan.derives.get(ops[0].args[0] as usize)?;
+            let ty = plan.field_type(record.ty, body[0].args[0] as usize)?;
+            let text = matches!(&body[1..], [cast]
+                if cast.op == Op::Call && cast.args[0] == Stdlib::ToString as u64);
+            let source = crate::plan::decode(plan, record.body).ok()?;
+            return (end.op == Op::Return
+                && (body.len() == 1 || text)
+                && record.owner.is_some()
+                && matches!(
+                    plan.type_(ty).kind,
+                    TypeKind::String | TypeKind::Bool | TypeKind::Number
+                )
+                && matches!(&source[..], [item, path @ .., ret]
+                    if item.op == Op::LoadItem && ret.op == Op::Return
+                        && path.iter().all(|op| op.op == Op::Field)))
+            .then_some(());
+        }
+        // Neither literal adds another input to the cached condition.
+        let literal = |op| matches!(op, Op::Bool | Op::Number | Op::Str | Op::None);
         let choice = match body {
             // An inlined function can bind its argument to a local.
             [bind, read, inner @ .., drop]
