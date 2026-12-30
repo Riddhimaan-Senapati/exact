@@ -41,24 +41,30 @@ pub(crate) fn elide_value_binding(
     }
     let cached =
         scope.flat && plan.facts.derive_cache.get() && !scope.alternatives && scope.visit.is_none();
-    Ok(scalar_leaf(plan, code, cached).is_some())
+    Ok(scalar_leaf(plan, code, cached.then_some(scope)).is_some())
 }
 
 /// Statically prove that `code` executes in bounded O(1) time with zero derive/resource calls
 /// and zero recursive composite equality (`equal(listA, listB)`).
 pub(crate) fn is_proven_o1_scalar_leaf(plan: &Plan, code: Code) -> bool {
-    scalar_leaf(plan, code, false).is_some()
+    scalar_leaf(plan, code, None).is_some()
 }
 
-fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
+fn scalar_leaf(plan: &Plan, code: Code, cached: Option<&Scope>) -> Option<()> {
     let ops = crate::plan::decode(plan, code).ok()?;
     (1..=MAX_LEAF_OPS).contains(&ops.len()).then_some(())?;
-    // A flat row already reads the cached condition. Neither literal adds
-    // another input, so the choice needs no cache entry of its own.
-    if cached_condition && ops[0].op == Opcode::LoadDerive {
+    if let Some(scope) = cached.filter(|_| ops[0].op == Opcode::LoadDerive) {
         use Opcode as Op;
         let literal = |op| matches!(op, Op::Bool | Op::Number | Op::Str | Op::None);
         let (end, body) = ops[1..].split_last()?;
+        if matches!(body, [field] if field.op == Op::Field)
+            && end.op == Op::Return
+            && crate::derive::row_alias(plan, ops[0].args[0] as u32, scope).is_some()
+        {
+            return Some(());
+        }
+        // A flat row already reads the cached condition. Neither literal adds
+        // another input, so the choice needs no cache entry of its own.
         let choice = match body {
             // An inlined function can bind its argument to a local.
             [bind, read, inner @ .., drop]

@@ -167,6 +167,12 @@ pub(crate) fn pair(plan: &RawPlan, code: Code) -> Option<[Instruction; 2]> {
     (ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none()).then_some(pair)
 }
 
+pub(crate) fn item_field(plan: &RawPlan, code: Code) -> Option<(u64, u64)> {
+    let [row, field] = pair(plan, code)?;
+    (row.op == Opcode::LoadItem && field.op == Opcode::Field)
+        .then_some((row.args[0], field.args[0]))
+}
+
 pub(crate) fn literal_string(plan: &RawPlan, code: Code) -> Option<&str> {
     let op = direct(plan, code)?;
     (op.op == Opcode::Str).then(|| plan.str(StrId(op.args[0] as u32)))

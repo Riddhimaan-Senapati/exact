@@ -289,7 +289,7 @@ pub(crate) fn binding_inputs(
                         pending.push((body, offset, reads));
                         continue;
                     }
-                    call(plan, id, scope)?
+                    read(plan, id, scope, !projection.suffix.is_empty())?
                 }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,
@@ -492,7 +492,29 @@ fn needs_frames(plan: &Plan, body: Code) -> bool {
         || effects(plan, body).frames
 }
 
-pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
+// A field of a row alias needs neither a frame slice nor a cache lookup.
+// Keep the call for whole records and checks that can refuse another field.
+pub(crate) fn row_alias(plan: &Plan, id: u32, scope: &Scope) -> Option<(u64, u64)> {
+    let d = &plan.derives[id as usize];
+    if !scope.flat
+        || d.owner.is_none()
+        || scope.fixed_fields
+        || plan.facts.development
+        || plan.facts.test_hooks
+        || !scope.uses_route_frames(plan)
+        || plan.type_(d.ty).kind != TypeKind::Record
+    {
+        return None;
+    }
+    let alias = crate::plan::item_field(plan, d.body)?;
+    (!finite_writes::needs_derive_check(plan, id)).then_some(alias)
+}
+
+pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String> {
+    read(plan, id, scope, false)
+}
+
+pub(crate) fn read(plan: &Plan, mut id: u32, scope: &Scope, field: bool) -> Result<String, String> {
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
     if !plan.facts.development && !plan.facts.test_hooks && plan.router.is_none() {
@@ -536,6 +558,13 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
         return Ok(format!("{}.value", field_view(flat)));
     }
     let owner = scope.owner(plan, d.owner)?;
+    if field {
+        if let Some((depth, field)) = row_alias(plan, id, scope) {
+            owner.record_outer_item_read(plan, depth, Some(field));
+            let item = owner.item(plan, depth).ok_or("derive item")?;
+            return Ok(format!("{item}[{field}]"));
+        }
+    }
     let functions = &plan.facts.derive_functions;
     if d.owner.is_none() {
         if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {

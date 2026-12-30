@@ -1076,6 +1076,42 @@ fn a_published_constant_needs_no_cache_entry() {
 }
 
 #[test]
+fn a_field_of_a_row_alias_reads_the_declaring_frame() {
+    let compiled = contract::compile(
+        r#"type Product = { title: string }
+type Offer = { product: Product }
+component App:
+  state offers = [Offer(product=Product(title="Mug"))]
+  view:
+    column:
+      for offer in offers key=offer.product.title:
+        let product = offer.product
+        for size in ["S", "L"] key=size:
+          let caption = product.title
+          text caption
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    plan.facts.flat_view.set(true);
+    let label = &plan.derives[1];
+    let mut scope = Scope::at_arm(&plan, label.owner);
+    scope.flat = true;
+    let body = crate::expr::lower(&plan, label.body, &scope).unwrap();
+    let deps = inputs(&plan, label.body, &scope).unwrap();
+    assert_eq!(deps, ["items[1][0]?.[0]"]);
+    let outer = scope.frame_region(1).unwrap();
+    let inner = scope.frame_region(0).unwrap();
+    assert!(plan.facts.outer_item_reads.borrow()[&(outer, inner)].contains(&Some(0)));
+    assert_eq!(body, "items[1][0][0]");
+    assert!(crate::binding_elide::elide_value_binding(&plan, label.body, &scope, false).unwrap());
+    assert!(!crate::binding_elide::elide_value_binding(&plan, label.body, &scope, true).unwrap());
+    assert!(call(&plan, 0, &scope).unwrap().starts_with("d0("));
+}
+
+#[test]
 fn joined_rows_check_the_selected_number_and_cache_only_the_record() {
     let compiled = contract::compile(
         r#"type Details = { code: string, score: number }
