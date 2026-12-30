@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn reordered_owners_do_not_need_two_set_walks() {
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    let runtime = scope_runtime(&plan, "", Some(1));
+    let checks = r#"
+let scans=0;
+class Keys extends Set {
+  [Symbol.iterator](){scans++;return super[Symbol.iterator]();}
+}
+const scope=(...ids)=>({entries:new Keys(ids.map(id=>'b|'+id))});
+const bindingCache=new Map([['a',1],['b',2],['c',3]]);
+const a=scope('a','b'), b=scope('b','a'), c=scope('b','c');
+scopeRetire(null,a);
+scans=0;
+scopeRetire(a,b);
+if(scans)throw Error('reordered keys scanned twice');
+scopeRetire(b,c);
+if(bindingCache.has('a')||cacheRefs.get('b|b')!==1||cacheRefs.get('b|c')!==1)
+  throw Error('replacement lost');
+"#;
+    crate::tests::run_js(&format!("{runtime}{checks}"));
+}
+
+#[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     let compiled = contract::compile(include_str!(
         "../../apps/web-fixture/navigation-shell/app.contract"
