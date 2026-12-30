@@ -171,24 +171,15 @@ impl Resume {
         })
     }
 
-    /// This continuation moved by `delta` in block offset, with top-level
-    /// children renumbered by `shift` (`root` is the content's node).
-    pub fn moved(&self, delta: U, root: NodeKey, shift: i64) -> Resume {
-        let after = self.after.map(|at| Break {
-            ordinal: if at.owner == root {
-                (i64::from(at.ordinal) + shift) as u32
-            } else {
-                at.ordinal
-            },
-            ..at
-        });
-        Resume {
-            column: self.column,
-            used: self.used,
-            start: self.start + delta,
-            after,
-            open: self.open.clone(),
+    /// Only top-level child ordinals shift when siblings before the
+    /// reused tail are inserted or removed.
+    pub fn moved(mut self, column: u32, delta: U, root: NodeKey, shift: i64) -> Resume {
+        self.column = column;
+        self.start = self.start + delta;
+        if let Some(at) = self.after.as_mut().filter(|at| at.owner == root) {
+            at.ordinal = (i64::from(at.ordinal) + shift) as u32;
         }
+        self
     }
 
     /// Whether this continuation is `old` moved by `delta` in block offset,

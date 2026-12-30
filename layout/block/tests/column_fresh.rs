@@ -527,7 +527,7 @@ fn a_rolled_back_column_style_keeps_the_positioned_child() {
     while job.rollback_txn(&mut Budget::new(u32::MAX)).is_none() {}
     assert!(job.accepted_fragment(child).is_some());
 
-    // A later edit can reuse the first column from the abandoned layout.
+    // Reusing the abandoned first column would drop the positioned child.
     job.begin_txn();
     job.txn_set_style(last, common::sized(100., 25.));
     layout(&mut job, root);
@@ -771,6 +771,44 @@ fn a_retained_column_keeps_the_static_position_before_a_lifted_sibling() {
     );
     if cfg!(debug_assertions) {
         assert!(work[1] >= 2);
+    }
+}
+
+#[test]
+fn a_reused_tail_has_the_same_column_breaks_as_a_fresh_layout() {
+    fn columns(first_height: f32) -> (SimpleTree, NodeKey, NodeKey) {
+        let (mut tree, root) = sequential(20.);
+        let first = tree.insert(Some(root), common::sized(100., first_height));
+        for _ in 0..4 {
+            tree.insert(Some(root), contained(20.));
+        }
+        (tree, root, first)
+    }
+    let breaks = |job: &LayoutJob, root| {
+        job.arena()
+            .column_record(root)
+            .unwrap()
+            .columns
+            .iter()
+            .map(|c| c.next.clone())
+            .collect::<Vec<_>>()
+    };
+    for (before, after) in [(20., 40.), (40., 20.)] {
+        let (tree, root, first) = columns(before);
+        let mut edited = LayoutReleases::default().into_job(1, 1, tree, registry());
+        read(&mut edited, root).0.unwrap();
+        assert_eq!(
+            edited.write(move |t| restyle(t, first, |s| s.size[1] = LengthValue::Px(after))),
+            WriteDisposition::Applied
+        );
+        let (result, work) = read(&mut edited, root);
+        let (tree, fresh_root, _) = columns(after);
+        let mut fresh = LayoutReleases::default().into_job(1, 1, tree, registry());
+        assert_eq!(result.unwrap(), read(&mut fresh, fresh_root).0.unwrap());
+        if cfg!(debug_assertions) {
+            assert!(work[1] > 0);
+        }
+        assert_eq!(breaks(&edited, root), breaks(&fresh, fresh_root));
     }
 }
 

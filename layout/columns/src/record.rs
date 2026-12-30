@@ -188,13 +188,21 @@ impl Retained {
         clear.then_some(m)
     }
 
-    /// The recorded column `m` of the unchanged tail, moved into the new
-    /// content: its pieces and band, and where the next resumes.
-    pub fn column(&self, m: usize, root: NodeKey) -> Option<(RecordedColumn, Option<Resume>)> {
+    /// An earlier edit can change the number of columns before the
+    /// unchanged tail even when its child ordinals stay the same.
+    pub fn column(
+        &self,
+        m: usize,
+        current: u32,
+        root: NodeKey,
+    ) -> Option<(RecordedColumn, Option<Resume>)> {
         let (first_new, first_old, delta) = self.suffix?;
         let column = self.record.columns.get(m)?;
         let shift = first_new as i64 - first_old as i64;
-        let next = resume(&column.next)?.map(|next| next.moved(delta, root, shift));
+        let next = match resume(&column.next)? {
+            Some(next) => Some(next.moved(current.checked_add(1)?, delta, root, shift)),
+            None => None,
+        };
         let moved = RecordedColumn {
             pieces: column.pieces.clone(),
             next: next.as_ref().map(Resume::to_bytes),

@@ -1015,7 +1015,7 @@ impl Columns {
         let (column, next) = match retained.tail {
             Some(m) => {
                 retained.tail = Some(m + 1);
-                retained.column(m, ctx.node)?
+                retained.column(m, self.column, ctx.node)?
             }
             None if !retained.prefix_done => {
                 retained.prefix_column(ctx, content, self.column as usize, &self.resume)?
