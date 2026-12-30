@@ -1134,6 +1134,9 @@ pub(crate) fn script(
             &[&head, &view, &view_code, &js, &boot_validation]
         };
         definitions.push_str(&crate::derive::emit_reachable_definitions(plan, roots));
+        if scoped && flat && !census.split_regions && !plan.facts.tx_split {
+            crate::derive::share_reads(plan, &view_code, &mut definitions, &mut view);
+        }
     }
     let mut insert_head = |at: usize, code: &str| {
         head.insert_str(at, code);

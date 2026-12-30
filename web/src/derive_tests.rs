@@ -1266,3 +1266,50 @@ fn development_counts_a_refused_derive_before_its_check() {
         ));
     }
 }
+
+#[test]
+fn view_reads_repeat_only_in_the_same_scope() {
+    let compiled = contract::compile(
+        "component App:\n  state n = 0\n  derive above = n > 2\n  derive label = above ? \"up\" : \"down\"\n  view:\n    text label\n",
+    ).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    define(&plan, 1).unwrap();
+    let mut js = emit_definitions(&plan);
+    let mut view = "{return render()}".to_owned();
+    let mut reads = "d1('');".repeat(511);
+    let before = js.len();
+    share_reads(&plan, &reads, &mut js, &mut view);
+    assert_eq!(js.len(), before);
+    reads.push_str("d1('');");
+    share_reads(&plan, &reads, &mut js, &mut view);
+    let script = format!(
+        r#"
+        let routeSeen, s0=0, count=0;
+        function derived(id,key,inputs,compute){{
+            if(id===1)count++;
+            routeSeen.add(id);
+            return compute();
+        }}
+        {js}
+        const view=()=>{view};
+        let refuse=true;
+        function render(){{
+            routeSeen=new Set();
+            {reads}
+            if(refuse)throw Error("refused");
+            if(!routeSeen.has(1))throw Error("missing owner");
+            routeSeen=new Set();
+            return d1('');
+        }}
+        try{{view()}}catch(e){{if(e.message!=='refused')throw e}}
+        if(count!==1)throw Error("repeated read");
+        s0=3;
+        refuse=false;
+        if(view()!=="up"||count!==3||!routeSeen.has(1))throw Error("stale view");
+        s0=0;
+        if(d1('')!=="down"||count!==4)throw Error("stale action");
+    "#
+    );
+    crate::tests::run_js(&script);
+}

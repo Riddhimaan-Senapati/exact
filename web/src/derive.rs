@@ -18,6 +18,46 @@ mod emit;
 pub(crate) use emit::{emit_definitions, emit_reachable_definitions, DeriveEntry};
 use emit::{instantiate_callees, CalleeCapture, StructuredDerive, CALLEE_MARK};
 
+// A settled page read registers its inputs with the scope that asked for it.
+// During one synchronous view that scope can use the answer again, including
+// when the reader itself pulls other derives. A different scope needs its own
+// registrations. Publish the owner only after the read succeeds.
+pub(crate) fn share_reads(plan: &Plan, code: &str, definitions: &mut String, view: &mut String) {
+    use std::fmt::Write;
+    if plan.facts.development
+        || plan.facts.test_hooks
+        || crate::expr::Helper::ListSteps.needed(plan)
+    {
+        return;
+    }
+    // Keep the extra code off small pages and infrequent readers.
+    let mut calls = vec![0u16; plan.derives.len()];
+    for (id, call) in emit::derive_refs(code) {
+        if let Some(count) = calls.get_mut(id as usize) {
+            *count = count.saturating_add(u16::from(call));
+        }
+    }
+    let entries = plan.facts.derive_functions.borrow();
+    let mut slot = 0;
+    for (id, count) in calls.into_iter().enumerate() {
+        if count < 512 || !settled_root(plan, id) {
+            continue;
+        }
+        let Some(DeriveEntry::Structured(t)) = entries.get(&(id as u32)) else {
+            continue;
+        };
+        if !t.params.is_empty() || t.list_steps || effects(plan, plan.derives[id].body).instance {
+            continue;
+        }
+        if slot == 0 {
+            definitions.push_str(include_str!("view-reads.js"));
+            *view = format!("$readView(()=>{view})");
+        }
+        let _ = write!(definitions, "d{id}=$viewReader({slot},d{id});");
+        slot += 2;
+    }
+}
+
 pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
