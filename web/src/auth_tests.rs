@@ -86,30 +86,14 @@ fn lower_leaves_other_plans_and_manifests_unchanged() {
 fn page_fence_drops_the_previous_login_even_when_the_query_stays_the_same() {
     let auth = include_str!("auth.js");
     assert_eq!(super::account_script(false).unwrap(), auth);
-    let auth = [
-        "public",
-        "library",
-        "esm",
-        "settings",
-        "source-host",
-        "module-login",
-        "partition",
-        "observers",
-        "instances",
-        "handlers",
-        "answers",
-        "views",
-    ]
-    .into_iter()
-    .fold(super::account_script(true).unwrap(), |script, feature| {
-        crate::routes::select_template(&script, feature, false)
-    })
-    .replace("/*account.rows*/[]", "[0]")
-    .replace("/*account.scoped*/[]", "[1,2]");
+    let auth = crate::tests::form(&super::account_script(true).unwrap(), &["latest"])
+        .replace("/*account.rows*/[]", "[0]")
+        .replace("/*account.scoped*/[]", "[1,2]");
     let transaction = crate::mutation::full_transaction();
     let release = &transaction[transaction.find("function release(").unwrap()
         ..transaction.find("function schedule(").unwrap()];
     let setup = r#"
+let $stamp=7,$bv=[2,7];
 const r={},BroadcastChannel=class{},addEventListener=()=>{},read=()=>[],restore=()=>{};
 const location=new URL("https://app.example.org/");
 const navigator={locks:{request:()=>new Promise(()=>{})}};
@@ -128,6 +112,7 @@ const stale=feed.active,capability={ticket:4},controller=new AbortController();
 book.set(capability,Object.assign(stale,{capability,controller,status:'Pending'}));
 resources[2].value='old';
 accountSeen({state:'signed-in',subject:'second'},'two');
+if($bv.some(v=>v<=7||v>$stamp))throw Error('reused a previous login version');
 if(feed.count||feed.current||feed.cursor!==null||feed.pendingMore||feed.views.size||feed.committed||resources[2].value!=='blank'||resources[3].value!=='blank')throw Error('retained login');
 release();
 if(!controller.signal.aborted||stale.status!=='Cancelled'||!equal(cancelled,[4]))throw Error('retained request');

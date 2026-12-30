@@ -164,7 +164,7 @@ function accountFence(error=''){
       // Keep the mutation indices until the view retires the arms that closed.
       for(const [key,local] of routeLocals)if(local.mutation===undefined)routeLocals.delete(key);
     }/*}else{*/routeLocals.clear();/*}observers*/
-    if(typeof $bv!=='undefined')$bv=$bv.map(v=>v+1);
+    if(typeof $bv!=='undefined')/*latest{*/$bv=$bv.map(()=>++$stamp);/*}else{*/$bv=$bv.map(v=>v+1);/*}latest*/
   }
   accountGen++;/*views{*/
   accountViews();/*}else{*//*}views*//*esm{*/

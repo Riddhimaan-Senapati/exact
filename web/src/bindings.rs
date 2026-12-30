@@ -1114,6 +1114,7 @@ pub(crate) fn row_plan(plan: &Plan, id: usize, scope: &Scope) -> Result<RowInput
         deps.extend(split_revision(plan));
         deps.extend(presented(plan));
     }
+    crate::shapes::group_versions(plan, &mut deps);
     Ok(RowInputs { deps, fast })
 }
 
@@ -1352,6 +1353,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     let scopes = select(
         &source.concat(),
         &[
+            ("latest", facts.latest_write.get()),
             ("prior", facts.range_prior.get()),
             ("shaped", crate::shapes::shared(plan)),
             ("narrow", facts.member_version.get()),

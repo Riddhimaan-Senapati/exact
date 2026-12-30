@@ -455,6 +455,19 @@ pub(crate) fn script(
     ] {
         flag.set(false);
     }
+    // Split route templates use the opening page's session and write order.
+    f.latest_write.set(
+        !development
+            && instances
+            && f.binding_graph.get()
+            && (f.tx_split || census.split_regions || census.region_template)
+            && cap_plan
+                .slots
+                .iter()
+                .filter(|s| s.owner.is_some())
+                .nth(crate::shapes::WIDE_VERSIONS - 1)
+                .is_some(),
+    );
     f.fixed_buttons.set(None);
     f.compared_rows.borrow_mut().clear();
     f.display_rows.borrow_mut().clear();

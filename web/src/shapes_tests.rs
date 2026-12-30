@@ -564,3 +564,51 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn a_retained_row_tracks_the_latest_write_in_each_run_after_rollback() {
+    let compiled = exact_plan::Plan::default();
+    let plan = Plan::new(&compiled);
+    let mut deps = (0..65)
+        .filter(|i| *i != 32)
+        .map(|i| format!("$bv[{i}]"))
+        .collect::<Vec<_>>();
+    deps.sort();
+    deps.push("key".into());
+    group_versions(&plan, &mut deps);
+    assert_eq!(deps, ["$latest(0,32)", "$latest(33,65)", "key"]);
+    let read = inputs(&plan, &crate::expr::Scope::default(), deps);
+    let instance = form(
+        include_str!("route-instances.js"),
+        &["latest", "graph", "route-locals", "ordinary-local"],
+    );
+    let runtime = crate::bindings::scope_runtime(&plan, &instance, Some(65));
+    let script = format!(
+        r#"
+const read=()=>[],routeDepth=Array(65).fill(0),key='[]',cacheEqual=Object.is;
+{runtime}
+const version=()=>{read},check=(a,b)=>{{
+    const [left,right,frame]=version();
+    if(left!==a||right!==b||frame!==key)throw Error('wrong version');
+}};
+routeWrite(31,key,1);
+routeWrite(31,key,1);
+check(1,0);
+routeWrite(32,key,1);
+check(1,0);
+const saved=$bv.slice();
+routeWrite(0,key,1);
+check(3,0);
+$bv=saved;
+check(1,0);
+routeWrite(1,key,1);
+routeWrite(64,key,1);
+check(4,5);
+"#
+    );
+    crate::tests::run_js(&script);
+    let seed = script.replace("=++$stamp", "++");
+    let failure = crate::tests::bun::run(&seed);
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("wrong version"));
+}

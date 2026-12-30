@@ -276,6 +276,44 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
     }
 }
 
+pub(crate) const WIDE_VERSIONS: usize = 64;
+
+// A row or list compares all its inputs together. The largest stamp identifies
+// the last write in a run and therefore every version in it. Keep the lexical
+// frame at the end and do not combine runs across an unwatched slot.
+pub(crate) fn group_versions(plan: &Plan, deps: &mut Vec<String>) {
+    if plan.facts.development || deps.len() < WIDE_VERSIONS {
+        return;
+    }
+    let mut slots = deps
+        .iter()
+        .filter_map(|s| version_index(s))
+        .collect::<Vec<_>>();
+    if slots.len() < WIDE_VERSIONS {
+        return;
+    }
+    slots.sort_unstable();
+    let mut grouped = Vec::new();
+    for run in slots.chunk_by(|a, b| *b == a + 1) {
+        let start = run[0];
+        if run.len() >= 16 {
+            grouped.push(format!("$latest({start},{})", start + run.len()));
+        } else {
+            grouped.extend(run.iter().map(|i| format!("$bv[{i}]")));
+        }
+    }
+    if grouped.len() < slots.len() {
+        plan.facts.latest_write.set(true);
+        deps.retain(|s| version_index(s).is_none());
+        grouped.append(deps);
+        *deps = grouped;
+    }
+}
+
+fn version_index(dep: &str) -> Option<usize> {
+    dep.strip_prefix("$bv[")?.strip_suffix(']')?.parse().ok()
+}
+
 pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<String>) -> String {
     if scope.flat {
         deps.extend(environment(plan, scope));
@@ -285,21 +323,18 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
     }
     // Membership reads can move versions to a suffix. Preserve that order and
     // the lexical frame while replacing consecutive indices with a snapshot.
-    fn index(dep: &str) -> Option<usize> {
-        dep.strip_prefix("$bv[")?.strip_suffix(']')?.parse().ok()
-    }
     use std::fmt::Write;
     let mut inputs = String::from("[");
-    for run in
-        deps.chunk_by(|a, b| matches!((index(a), index(b)), (Some(i), Some(j)) if j == i + 1))
-    {
+    for run in deps.chunk_by(
+        |a, b| matches!((version_index(a), version_index(b)), (Some(i), Some(j)) if j == i + 1),
+    ) {
         if run.len() < 4 {
             for dep in run {
                 inputs.push_if(inputs.len() > 1, ",");
                 inputs.push_str(dep);
             }
         } else {
-            let start = index(&run[0]).unwrap();
+            let start = version_index(&run[0]).unwrap();
             let end = start + run.len();
             if run.len() == deps.len() {
                 return format!("$bv.slice({start},{end})");

@@ -206,6 +206,7 @@ pub(crate) fn runtime(
     let host = plan.facts.modules.app_sources;
     let handlers = !plan.mutation_failures.is_empty();
     for (feature, enabled) in [
+        ("latest", plan.facts.latest_write.get()),
         ("public", web.pkce.is_some()),
         ("library", plan.facts.app_module.links_wasm()),
         ("esm", crate::app_data::esm::enabled(plan)),

@@ -251,6 +251,7 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
         deps.extend(crate::bindings::split_revision(plan));
         deps.extend(crate::bindings::presented(plan));
     }
+    crate::shapes::group_versions(plan, &mut deps);
     Ok(Some(crate::shapes::inputs(plan, scope, deps).into()))
 }
 

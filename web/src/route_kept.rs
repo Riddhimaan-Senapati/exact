@@ -161,10 +161,7 @@ fn eligible<'p>(plan: &'p Plan, check_sensitive: bool) -> Result<Vec<OwnSlot<'p>
     }
     Ok(keys
         .into_iter()
-        .filter_map(|(key, entry)| {
-            let (index, depth) = entry?;
-            Some(OwnSlot { index, depth, key })
-        })
+        .filter_map(|(key, entry)| entry.map(|(index, depth)| OwnSlot { index, depth, key }))
         .collect())
 }
 
@@ -310,7 +307,9 @@ pub(super) fn instances(
         .map(|(position, slot)| (slot.index, position))
         .collect::<BTreeMap<_, _>>();
     let graph = plan.facts.binding_graph.get();
-    let source = select_template(include_str!("route-instances.js"), "graph", graph);
+    let latest = plan.facts.latest_write.get();
+    let source = select_template(include_str!("route-instances.js"), "latest", latest);
+    let source = select_template(&source, "graph", graph);
     let source = select_template(&source, "mixed-kept", slots.ordinary);
     let source = select_template(&source, "owner-kept", slots.keeps());
     if !slots.keeps() {
@@ -319,6 +318,7 @@ pub(super) fn instances(
     let runtime = select_template(include_str!("route-kept.js"), "kept-work", dev);
     let runtime = select_template(&runtime, "startup", startup);
     let runtime = select_template(&runtime, "kept-initializer", delayed);
+    let runtime = select_template(&runtime, "latest", latest);
     let runtime = select_template(&runtime, "kept-bindings", graph);
     let bounds = restore_bounds(plan, &slots.kept);
     let runtime = select_template(&runtime, "kept-bounds", !bounds.is_empty());
