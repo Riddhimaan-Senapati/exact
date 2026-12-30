@@ -1375,7 +1375,7 @@ component App:
 let calls=0, units=0, s1="kg";
 const unit=()=>s1+(++units);
 const sample=items=>{{ if(!items) throw Error("missing frame"); return ++calls; }};
-const d0=()=>s1, d1=(_,items)=>items[0][0], k='sensor';
+const d0=()=>s1, d1=items=>items[0][0], k='sensor';
 const read=items=>[{}];
 for (const [row,want] of [[['Roof',1],'1,2,kg1'],[['Roof',2],'1,3,kg1'],[['Door',2],'4,5,kg1']]) {{
   const got=read([row]).join();
