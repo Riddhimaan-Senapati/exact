@@ -355,3 +355,19 @@ fn chunk_api_fits_its_source_ceiling() {
         "LLP 1191 S3 limits the chunk API to 180 lines, found {lines}"
     );
 }
+
+#[test]
+fn action_inputs_distinguish_local_bindings_from_free_calls() {
+    let required = ["k", "items", "e", "unused"];
+    let body = "const v={e,unused:0};routeWrite(2,k,items[0]);";
+    let (params, args, handler) = action_call(body, &required, true).unwrap();
+    assert_eq!(params, "e,items,k,$0");
+    assert_eq!(args, "e,items,k,2");
+    assert_eq!(handler, body.replace("(2,", "($0,"));
+
+    let body = "((routeWrite,items)=>routeWrite(1,k,items))(f,e);routeWrite(2,k,e);";
+    let (params, args, handler) = action_call(body, &required, true).unwrap();
+    assert_eq!(params, "e,k,$0");
+    assert_eq!(args, "e,k,2");
+    assert_eq!(handler, body.replace("(2,", "($0,"));
+}

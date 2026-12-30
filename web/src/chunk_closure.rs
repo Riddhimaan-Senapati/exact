@@ -1,20 +1,30 @@
 //! Semantic analysis and closure of route templates over the chunk context.
 use super::CONTEXT;
-use oxc_ast::AstKind;
+use oxc_ast::{
+    ast::{Argument, Expression, IdentifierReference, Program},
+    AstKind,
+};
+use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Parses a chunk as a module, as the browser will, and reads its semantics.
 fn module<T>(source: &str, read: impl FnOnce(&oxc_semantic::Semantic) -> T) -> Result<T, String> {
+    parse(source, |program| {
+        let built = oxc_semantic::SemanticBuilder::new()
+            .with_build_nodes(true)
+            .build(program);
+        read(&built.semantic)
+    })
+}
+
+fn parse<T>(source: &str, read: impl for<'a> FnOnce(&'a Program<'a>) -> T) -> Result<T, String> {
     let allocator = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::mjs()).parse();
     if let Some(error) = parsed.diagnostics.first() {
         return Err(format!("A chunk does not parse as a module: {error:?}"));
     }
-    let built = oxc_semantic::SemanticBuilder::new()
-        .with_build_nodes(true)
-        .build(&parsed.program);
-    Ok(read(&built.semantic))
+    Ok(read(&parsed.program))
 }
 
 /// The names the first function of a session module binds in its own scope, and
@@ -184,6 +194,58 @@ fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> 
     missing
 }
 
+// Without a binding anywhere in the handler, a reference is necessarily free.
+// Record literal call sites on the same walk so a large handler does not need
+// a parent index for every node.
+#[derive(Default)]
+struct Action<'a, 'r> {
+    required: &'r [&'r str],
+    large: bool,
+    shadowed: bool,
+    params: BTreeSet<&'a str>,
+    dollars: BTreeSet<&'a str>,
+    sites: Vec<(&'a IdentifierReference<'a>, oxc_span::Span)>,
+}
+
+impl<'a> Visit<'a> for Action<'a, '_> {
+    fn enter_node(&mut self, node: AstKind<'a>) {
+        let name = match node {
+            AstKind::BindingIdentifier(id) => {
+                let name = id.name.as_str();
+                self.shadowed |= self.required.contains(&name)
+                    || self.large && matches!(name, "routeWrite" | "routeLocal" | "finite");
+                name
+            }
+            AstKind::IdentifierReference(id) => {
+                let name = id.name.as_str();
+                if self.required.contains(&name) {
+                    self.params.insert(name);
+                }
+                name
+            }
+            AstKind::CallExpression(call) if self.large => {
+                let Expression::Identifier(id) = &call.callee else {
+                    return;
+                };
+                let span = match (id.name.as_str(), call.arguments.as_slice()) {
+                    ("routeLocal" | "routeWrite", [Argument::NumericLiteral(n), ..]) => n.span,
+                    ("finite", [_, Argument::StringLiteral(s), ..]) if s.value.contains('#') => {
+                        s.span
+                    }
+                    _ => return,
+                };
+                self.sites.push((id, span));
+                return;
+            }
+            _ => return,
+        };
+        // Address parameters must not hide deferred values or be hidden by local bindings.
+        if self.large && name.starts_with('$') {
+            self.dollars.insert(name);
+        }
+    }
+}
+
 /// Share large routed actions across state slots. Move only literal addresses
 /// and diagnostic labels to the caller. The values and writes stay in order.
 pub(crate) fn action_call(
@@ -191,58 +253,36 @@ pub(crate) fn action_call(
     required: &[&str],
     large: bool,
 ) -> Result<(String, String, String), String> {
-    use oxc_ast::ast::Argument;
-    module(body, |semantic| {
-        let mut params = missing(semantic, required);
-        let unchanged = || {
+    parse(body, |program| {
+        let mut action = Action {
+            required,
+            large,
+            ..Default::default()
+        };
+        action.visit_program(program);
+        let mut params = if action.shadowed {
+            let built = oxc_semantic::SemanticBuilder::new().build(program);
+            let scope = built.semantic.scoping();
+            action
+                .sites
+                .retain(|(id, _)| scope.get_reference(id.reference_id()).symbol_id().is_none());
+            missing(&built.semantic, required)
+        } else {
+            action.params.into_iter().map(str::to_owned).collect()
+        };
+        if action.sites.is_empty() {
             let params = params.join(",");
-            (params.clone(), params, body.to_owned())
-        };
-        if !large {
-            return unchanged();
+            return (params.clone(), params, body.to_owned());
         }
-        let scope = semantic.scoping();
-        let nodes = semantic.nodes();
-        let mut sites = Vec::new();
-        for (name, refs) in scope.root_unresolved_references() {
-            let position = match name.as_str() {
-                "routeLocal" | "routeWrite" => 0,
-                "finite" => 1,
-                _ => continue,
-            };
-            for &id in refs {
-                let node = scope.get_reference(id).node_id();
-                let AstKind::CallExpression(call) = nodes.parent_kind(node) else {
-                    continue;
-                };
-                if call.callee.span() != nodes.kind(node).span() {
-                    continue;
-                }
-                let span = match (position, call.arguments.get(position)) {
-                    (0, Some(Argument::NumericLiteral(n))) => n.span,
-                    // Shared state has one label. Lifted locals have names such as count#2.
-                    (1, Some(Argument::StringLiteral(s))) if s.value.contains('#') => s.span,
-                    _ => continue,
-                };
-                sites.push((span.start as usize, span.end as usize));
-            }
-        }
-
-        // Values saved for deferred writes are also named $0, $1 and so on. A parameter
-        // takes a name that no scope of the action declares and that the action does not
-        // read from outside, so nothing can replace or hide an address.
-        let taken = |name: &str| {
-            scope.symbol_names().any(|declared| declared == name)
-                || scope.root_unresolved_references().contains_key(name)
-        };
         // Use first occurrence order so the same pattern shares one body. A name this
         // short rarely costs a handler without a twin any bytes.
-        sites.sort_unstable();
+        action.sites.sort_unstable_by_key(|(_, span)| span.start);
         let mut args = params.clone();
         let mut slots = BTreeMap::new();
         let mut out = String::with_capacity(body.len());
         let mut from = 0;
-        for (start, end) in sites {
+        for (_, span) in action.sites {
+            let (start, end) = (span.start as usize, span.end as usize);
             let value = &body[start..end];
             if slots.len() >= 8 && !slots.contains_key(value) {
                 continue;
@@ -250,7 +290,7 @@ pub(crate) fn action_call(
             let at = slots.len();
             let name = slots.entry(value).or_insert_with(|| {
                 let mut name = format!("${at}");
-                while taken(&name) {
+                while action.dollars.contains(name.as_str()) {
                     name.insert(0, '$');
                 }
                 params.push(name.clone());
