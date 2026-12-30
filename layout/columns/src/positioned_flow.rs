@@ -74,7 +74,8 @@ pub(super) struct FlowContainer {
     last_end: (u32, U),
     /// Column and signed shift of the inset origin across its forced break.
     shift_after: Option<(u32, U)>,
-    /// Bottom insets need the final piece even when no child overflows.
+    /// Automatic blocks track positioned overflow and bottom insets.
+    /// A bottom inset needs the final piece even when the child fits.
     pub insets: Option<Insets>,
 }
 

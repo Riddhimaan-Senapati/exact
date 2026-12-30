@@ -589,8 +589,6 @@ impl Cutter<'_, '_> {
                 && can_defer_end(self.ctx, frag)
     }
 
-    // Siblings meet at the resume position, even when only part of
-    // the preceding block's height had to fit in this column.
     fn adjoining_tail(&self, edge: U) -> Option<usize> {
         self.adjoining.filter(|&i| self.candidates[i].pos == edge)
     }
@@ -634,9 +632,8 @@ impl Cutter<'_, '_> {
             fit
         };
         let enclosed = fit <= end || direct && fit <= self.end;
-        // If an earlier break can move the block whole, its last child
-        // carries the decoration with it. Otherwise a forced break can
-        // leave the decoration alone in the next column.
+        // Prefer an earlier break, even between children of this block.
+        // Without one the last child can leave the end decoration alone.
         let edge = frag.padding.bottom + frag.border.bottom;
         let defer = frag.node != ctx.node
             && self.candidates.is_empty()

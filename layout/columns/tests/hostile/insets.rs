@@ -158,6 +158,28 @@ fn moving_an_intact_wrapper_takes_precedence_over_splitting_its_padding() {
 }
 
 #[test]
+fn a_break_between_children_keeps_the_last_child_with_the_padding() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(45.), ColumnFill::Auto));
+    let mut wrapper = block(None);
+    wrapper.padding[2] = LengthValue::Px(20.);
+    let inner = tree.insert(Some(root), wrapper);
+    tree.insert(Some(inner), block(Some(10.)));
+    let mut last = contained(20.);
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let last = tree.insert(Some(inner), last);
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(
+        geometry(&job, id, inner),
+        [(0, 0, 0, w, 45 * 64), (1, w, 0, w, 40 * 64)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 20 * 64)]);
+}
+
+#[test]
 fn oversized_padding_consumes_the_nested_break_once() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(2, Some(30.), ColumnFill::Auto));
