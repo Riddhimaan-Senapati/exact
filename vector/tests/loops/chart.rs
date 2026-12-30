@@ -245,7 +245,9 @@ fn play(dir: &Path, name: &str, uikit: bool, ticks: bool, steps: &[Vec<Series>])
         let rows = engine.image_and_vector_rows().unwrap().1;
         let mut text = String::new();
         for id in nodes().map(|n| n.node) {
-            let Some(row) = rows.iter().find(|row| row.node == id) else { continue };
+            let Some(row) = rows.iter().find(|row| row.node == id) else {
+                continue;
+            };
             let parent = snapshot.parent(id).map_or(-1, i64::from);
             write!(text, "{id} {parent} {}", row.site).unwrap();
             for (set, light, dark) in [row.current, row.fill, row.stroke] {
