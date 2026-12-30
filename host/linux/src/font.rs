@@ -93,7 +93,20 @@ pub(crate) fn each_line(
     let limit = limit.filter(|_| !matches!(white_space, WhiteSpace::Nowrap | WhiteSpace::Pre));
     let break_words = BREAKS_WORDS && break_words && limit.is_some();
     let cap = limit.unwrap_or(u32::MAX);
+    // The narrowest visible glyphs advance three pixels. Use that estimate only
+    // to bound a speculative scan. Without a width limit the whole line must fit.
+    let probe = limit.map_or(usize::MAX, |w| (w as usize / 3).min(256));
     let mut wrap = |mut part: &str| 'lines: loop {
+        // The breaker trims trailing spaces and soft hyphens when it measures ink.
+        if part.len() <= probe
+            && !part.ends_with([' ', SOFT_HYPHEN])
+            && !part.as_bytes().contains(&b'\n')
+        {
+            let ink = width(part);
+            if ink <= cap {
+                return emit(part, ink);
+            }
+        }
         #[cfg(feature = "bitmap-wrap")]
         let mut clusters = exact_text::grapheme::GraphemeState::default();
         let (mut start, mut origin) = (0, 0);
