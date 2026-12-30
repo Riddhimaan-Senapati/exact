@@ -303,6 +303,47 @@ fn lifted_child(tree: &mut SimpleTree, root: NodeKey, limit: f32, height: f32) -
     [outer, parent, inner, first, lifted]
 }
 
+fn following_a_nested_maximum(with_float: bool) -> Result<FragmentId, LayoutRefusal> {
+    let mut tree = SimpleTree::default();
+    let mut columns = container(4, Some(15.), ColumnFill::Auto);
+    columns.position = Position::Relative;
+    let root = tree.insert(None, columns);
+    lifted_child(&mut tree, root, 10., 2.);
+    if with_float {
+        let mut float = block(Some(1.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(20.);
+        tree.insert(Some(root), float);
+        let mut sibling = contained(15.);
+        sibling.margin[0] = LengthValue::Px(-2.);
+        tree.insert(Some(root), sibling);
+    } else {
+        tree.insert(Some(root), block(Some(15.)));
+    }
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    run(&mut job, root).0
+}
+
+#[test]
+fn a_nested_maximum_cannot_move_a_float_out_of_the_preceding_column() {
+    assert_eq!(
+        following_a_nested_maximum(true),
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "overflow across a following column sibling"
+        ))
+    );
+}
+
+#[test]
+fn a_nested_maximum_cannot_drop_the_first_piece_of_a_divisible_sibling() {
+    assert_eq!(
+        following_a_nested_maximum(false),
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "overflow across a following column sibling"
+        ))
+    );
+}
+
 #[test]
 fn an_empty_continuation_cannot_lift_its_following_sibling() {
     for (limit, gap, y) in [(10., 0., 0), (15., 0., 0), (15., 2., 0), (16., 2., 2)] {
@@ -359,7 +400,13 @@ fn a_divisible_sibling_cannot_overflow_an_empty_continuation_uncut() {
 
 #[test]
 fn a_float_and_the_next_block_follow_an_empty_continuation() {
-    for (limit, gap, y, margin) in [(15., 0., 0, 0), (15., 2., 0, 2), (16., 2., 2, 0)] {
+    for (limit, gap, y, margin) in [
+        (13., 0., 0, 3),
+        (15., 0., 0, 0),
+        (15., 2., 0, 2),
+        (16., 2., 2, 0),
+        (16., 2., 2, -2),
+    ] {
         let mut tree = SimpleTree::default();
         let mut columns = container(4, Some(15.), ColumnFill::Auto);
         columns.position = Position::Relative;

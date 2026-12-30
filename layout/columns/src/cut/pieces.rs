@@ -1,6 +1,14 @@
 //! Build the fragments on the chosen side of each column break.
 use super::*;
 
+#[derive(Clone, Copy)]
+struct EmptyPiece {
+    shift: U,
+    /// A spent maximum can leave part of a sibling in the preceding
+    /// column. This bound tests for overlap before margins are discarded.
+    overlap_shift: Option<U>,
+}
+
 impl Pieces<'_, '_> {
     /// A float or positioned box, whose place is not in flow order.
     fn beside(&self, c: &PlacedChild) -> bool {
@@ -157,7 +165,7 @@ impl Pieces<'_, '_> {
         top: U,
         start: Option<Boundary>,
         placed: Option<&PlacedChild>,
-    ) -> Result<Option<U>, LayoutRefusal> {
+    ) -> Result<Option<EmptyPiece>, LayoutRefusal> {
         if frag.node != self.ctx.node
             || !self
                 .after
@@ -172,7 +180,7 @@ impl Pieces<'_, '_> {
             return Ok(None);
         };
         let piece = self.ctx.arena.borrow(placed.fragment);
-        let before = self.ctx.arena.borrow(prev.fragment);
+        let mut before = self.ctx.arena.borrow(prev.fragment);
         if piece.node != before.node
             || piece.index == 0
             || piece.size.height != Z
@@ -180,10 +188,37 @@ impl Pieces<'_, '_> {
         {
             return Ok(None);
         }
-        let origin = top + prev.offset.y;
-        let end =
+        let mut origin = top + prev.offset.y;
+        let unbroken = bottom(&before, origin);
+        let mut end =
             automatic_max(self.ctx, &before)?.map_or(self.start, |m| self.start.min(origin + m));
-        Ok(Some((end - bottom(&before, origin)).max(Z)))
+        let shift = (end - unbroken).max(Z);
+        let spent = self.open.iter().any(|b| b.remaining_max == Some(Z));
+        // Only the final column height fixes which siblings belong to
+        // the preceding column. A nested maximum can end there even
+        // when the outer block has no limit of its own.
+        if self.purpose.placing() && spent {
+            for open in self.open.iter().rev().skip(1) {
+                let Some(child) = before
+                    .children
+                    .iter()
+                    .find(|c| self.ctx.arena.borrow(c.fragment).node == open.node)
+                else {
+                    break;
+                };
+                origin = origin + child.offset.y;
+                before = self.ctx.arena.borrow(child.fragment);
+                if open.remaining_max == Some(Z) {
+                    if let Some(limit) = automatic_max(self.ctx, &before)? {
+                        end = end.min(origin + limit);
+                    }
+                }
+            }
+        }
+        Ok(Some(EmptyPiece {
+            shift,
+            overlap_shift: spent.then_some((end - unbroken).max(Z)),
+        }))
     }
 
     pub(super) fn children(
@@ -212,7 +247,7 @@ impl Pieces<'_, '_> {
         };
         let mut children = Vec::new();
         let mut float_origin = None;
-        let mut empty_shift = None;
+        let mut empty = None;
         let mut shift = Z;
         for (i, c) in frag
             .children
@@ -223,9 +258,9 @@ impl Pieces<'_, '_> {
         {
             if start.is_some_and(|b| i == b.end()) {
                 float_origin = self.float_origin(frag, piece_top, i, children.last())?;
-                empty_shift = self.after_empty_piece(frag, top, start, children.last())?;
-                if let Some(offset) = empty_shift {
-                    float_origin = Some(top + offset);
+                empty = self.after_empty_piece(frag, top, start, children.last())?;
+                if let Some(piece) = empty {
+                    float_origin = Some(top + piece.shift);
                 }
             }
             let mut y = top + c.offset.y;
@@ -234,8 +269,8 @@ impl Pieces<'_, '_> {
             }
             // Only the first in-flow sibling can lose its margin when
             // the preceding block has spent its maximum.
-            if let Some(offset) = empty_shift.take_if(|_| !self.beside(c)) {
-                shift = if self.open.iter().any(|b| b.remaining_max == Some(Z)) {
+            if let Some(piece) = empty.take_if(|_| !self.beside(c)) {
+                shift = if let Some(offset) = piece.overlap_shift {
                     let next = self.ctx.arena.borrow(c.fragment);
                     // An overlapping divisible sibling can have a piece
                     // in the preceding column alongside this one.
@@ -249,7 +284,7 @@ impl Pieces<'_, '_> {
                     }
                     self.start - y
                 } else {
-                    offset
+                    piece.shift
                 };
             }
             // Discarding the margin can make a later sibling fit
@@ -288,6 +323,13 @@ impl Pieces<'_, '_> {
             if let Some(origin) = float_origin {
                 let style = self.ctx.tree.style(self.ctx.arena.borrow(c.fragment).node);
                 if style.float != FloatSide::None && !positioned(style) {
+                    if self.purpose.placing()
+                        && empty
+                            .and_then(|piece| piece.overlap_shift)
+                            .is_some_and(|offset| y + offset < self.start)
+                    {
+                        return Err(refuse("overflow across a following column sibling"));
+                    }
                     y = origin + c.offset.y;
                 }
             }
