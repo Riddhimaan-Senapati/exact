@@ -1210,7 +1210,7 @@ component App:
 "#
         );
         let compiled = contract::compile(&source).unwrap();
-        let helper = super::apply_write(&crate::plan::Plan::new(&compiled), false);
+        let helper = super::invalidate_write(&crate::plan::Plan::new(&compiled), false);
         assert_eq!(
             helper.contains("ended.add"),
             refreshes,
@@ -1252,7 +1252,7 @@ component Editor:
         let compiled = contract::compile(&source).unwrap();
         let plan = crate::plan::Plan::new(&compiled);
         assert!(!plan.conditional_mutations().is_empty());
-        let helper = super::apply_write(&plan, false);
+        let helper = super::invalidate_write(&plan, false);
         assert_eq!(helper.contains("ended.add"), refreshes, "{sent}");
     }
 }

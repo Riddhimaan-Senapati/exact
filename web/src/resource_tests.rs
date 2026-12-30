@@ -76,17 +76,17 @@ fn empty_conditional_arms_leave_no_rows() {
     }
 }
 
-fn publish_with_fields(count: usize, source: &str) -> String {
+fn publish_with_fields(count: usize, component: &str, source: &str) -> String {
     let mut fields = String::new();
     let mut labels = String::new();
     for i in 0..count {
         fields.push_str(&format!("  state value{i} = {i}\n"));
         labels.push_str(&format!("      text value{i}.toString()\n"));
     }
-    let source = source
-        .replace("component App:\n", &format!("component App:\n{fields}"))
-        .replacen("    column:\n", &format!("    column:\n{labels}"), 1);
-    crate::expr_tests::build(&source).unwrap()
+    let head = format!("component {component}:\n");
+    let (before, body) = source.split_once(&head).unwrap();
+    let body = body.replacen("    column:\n", &format!("    column:\n{labels}"), 1);
+    crate::expr_tests::build(&format!("{before}{head}{fields}{body}")).unwrap()
 }
 
 #[test]
@@ -104,10 +104,10 @@ component Counter:
     button count.toString() press=increment
 "#;
     // The row's own field counts towards the 512 reached slots.
-    let wide = publish_with_fields(511, source);
+    let wide = publish_with_fields(511, "App", source);
     assert!(wide.contains("routeLocal(511,k,()=>s511)"));
     assert!(wide.contains("init?init():read()[slot]"));
-    let narrow = publish_with_fields(510, source);
+    let narrow = publish_with_fields(510, "App", source);
     assert!(narrow.contains("function routeLocal(slot,key){"));
 }
 
@@ -115,6 +115,7 @@ component Counter:
 fn a_wide_view_with_only_root_fields_needs_no_local_runtime() {
     let html = publish_with_fields(
         512,
+        "App",
         r#"component App:
   action increment:
     value0 = value0 + 1
@@ -128,11 +129,7 @@ fn a_wide_view_with_only_root_fields_needs_no_local_runtime() {
     assert!(!html.contains("function routeLocal("));
 }
 
-#[test]
-fn a_wide_view_with_only_a_conditional_mutation_needs_no_initializer() {
-    let html = publish_with_fields(
-        512,
-        r#"source keep(id: number) -> number:
+const EDITOR: &str = r#"source keep(id: number) -> number:
   method "POST"
   url "https://example.test/keep/{id}"
 component App:
@@ -152,7 +149,30 @@ component Editor:
     column:
       button "Send" press=save
       text `${pending(saved)}`
-"#,
-    );
+"#;
+
+#[test]
+fn a_wide_view_with_only_a_conditional_mutation_needs_no_initializer() {
+    let html = publish_with_fields(512, "App", EDITOR);
     assert!(html.contains("function routeLocal(slot,key){"));
+}
+
+#[test]
+fn a_wide_view_restores_session_values_across_local_defaults() {
+    let html = publish_with_fields(510, "Editor", EDITOR);
+    let start = html.find("let s0=").unwrap();
+    let end = html.find("const sources=").unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}
+const saved=read(), mutations=[{{failure:1,mode:"newest"}}];
+const withdraw=m=>m.cancelled=true;
+if(saved.length!==512||Object.keys($setSlot).join()!=="0,511")throw Error("scope");
+applyWrite(0,true);
+applyWrite(511,7);
+if(!mutations[0].cancelled||mutations[0].failure!==null)throw Error("cancel");
+if(s0!==true||s511!==7||s510!==509)throw Error("write");
+restore(saved);
+if(read().some((x,i)=>x!==saved[i]))throw Error("rollback");"#,
+        &html[start..end],
+    ));
 }

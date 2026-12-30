@@ -117,21 +117,21 @@ pub(crate) fn cancellation_refreshes(plan: &Plan) -> bool {
 }
 
 /// Slot writes invalidate pending work only when the plan declares mutations.
-pub(crate) fn apply_write(plan: &Plan, development: bool) -> &'static str {
+pub(crate) fn invalidate_write(plan: &Plan, development: bool) -> &'static str {
     if plan.mutations.is_empty() {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);}"
+        ""
     } else if !plan.conditional_mutations().is_empty() && cancellation_refreshes(plan) {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'&&withdraw(m))ended.add(writes[i]);}}"
+        "if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'&&withdraw(m))ended.add(writes[i]);}"
     } else if !plan.conditional_mutations().is_empty() {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')withdraw(m);}}"
+        "if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')withdraw(m);}"
     } else if newest_only_no_resources(plan, development) {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;m.active=[];}}"
+        "if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;m.active=[];}"
     } else if no_resources(plan, development)
         || !plan.mutation_failures.is_empty() && !cancellation_refreshes(plan)
     {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')m.active=[];}}"
+        "if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')m.active=[];}"
     } else {
-        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}"
+        "if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}"
     }
 }
 
