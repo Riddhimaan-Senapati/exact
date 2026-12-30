@@ -19,7 +19,7 @@ type Matches = BTreeSet<(String, usize)>;
 
 #[derive(Default)]
 pub(super) struct Approvals {
-    allowed: BTreeMap<String, BundleContribution>,
+    pub(super) allowed: BTreeMap<String, BundleContribution>,
     removals: BTreeMap<(String, Option<String>), Matches>,
     packages: BTreeSet<String>,
     removed_startup: bool,
@@ -593,12 +593,14 @@ fn own_permission(node: Node) -> Option<BundleContribution> {
 fn identifier(name: &str) -> bool {
     !matches!(name, "EXACT_PACKAGE" | "EXACT_APP_NAME")
         && name.len() >= 2
-        && name.split('.').all(|part| {
-            part.as_bytes()
-                .first()
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        })
+        && name.split('.').all(identifier_part)
+}
+
+fn identifier_part(part: &str) -> bool {
+    part.as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn is_component((parent, tag): (&str, &str)) -> bool {
@@ -686,7 +688,7 @@ fn parse(node: Node, kind: (&str, &str)) -> Option<BundleContribution> {
                 (Some(value), None) => Metadata::Value(value),
                 (None, Some(resource))
                     if NAMES_FILES.contains(&owner)
-                        && resource.strip_prefix("@xml/").is_some_and(identifier) =>
+                        && resource.strip_prefix("@xml/").is_some_and(identifier_part) =>
                 {
                     Metadata::File { resource }
                 }

@@ -790,6 +790,10 @@ fn seeded_the_app_approves_an_xml_file_that_a_library_names() {
             "Its child meta-data sdk.settings is not supported.",
         ),
     ] {
+        let short = within(tag, &file.replace("sdk_settings", "a"));
+        assert!(approved(&short, &[("sdk", &short)])
+            .unwrap()
+            .contains(&short));
         let library = within(tag, file);
         let merged = approved(&library, &[("sdk", &library)]).unwrap();
         assert_eq!(merged.matches(&library).count(), 1, "{merged}");
@@ -803,6 +807,9 @@ fn seeded_the_app_approves_an_xml_file_that_a_library_names() {
             assert!(error.contains("Approve application/"), "{error}");
         }
         for refused in [
+            file.replace("sdk_settings", ""),
+            file.replace("sdk_settings", "1invalid"),
+            file.replace("sdk_settings", "settings.xml"),
             file.replace("@xml/", "@raw/"),
             file.replace("@xml/", "@string/"),
             file.replace("@xml/", "@android:xml/"),

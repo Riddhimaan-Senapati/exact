@@ -273,15 +273,48 @@ fn seeded_a_service_and_the_app_name_the_files_of_a_library() {
     let application = format!(
         r#"<application xmlns:android="http://schemas.android.com/apk/res/android">{car}</application>"#
     );
+    let xml = r#"<automotiveApp><uses name="notification"/></automotiveApp>"#;
     let library = |files: &str| {
-        let xml = r#"<automotiveApp><uses name="notification"/></automotiveApp>"#;
         aar(&root, "one", "example.files", files, xml, &application);
     };
     let out = tmp.path().join("stage");
     library(FILE);
+    let error = crate::check_manifests(&plan, &root, 29).unwrap_err();
+    assert!(error.contains("android/metadata.sha256"), "{error}");
+    use sha2::{Digest, Sha256};
+    let hash = format!("{:x}", Sha256::digest(xml));
+    let pins = root.join("android/metadata.sha256");
+    fs::write(
+        &pins,
+        format!("{hash}  {FILE}\n{hash}  res/xml/assist.xml\n"),
+    )
+    .unwrap();
     let error = stage_android_native_views(&plan, &root, &out).unwrap_err();
     assert!(error.contains("xml/assist"), "{error}");
 
+    aar(
+        &root,
+        "one",
+        "example.files",
+        "res/xml/assist.xml",
+        "<changed/>",
+        &application,
+    );
+    let error = crate::check_manifests(&plan, &root, 29).unwrap_err();
+    assert!(error.contains("res/xml/assist.xml"), "{error}");
+    aar(
+        &root,
+        "one",
+        "example.files",
+        "res/values/files.xml",
+        r#"<resources><item type="xml" name="assist">@xml/other</item></resources>"#,
+        &application,
+    );
+    let error = crate::check_manifests(&plan, &root, 29).unwrap_err();
+    assert!(error.contains("XML alias"), "{error}");
+    library(&format!("{FILE} res/xml/assist.xml res/xml-v31/assist.xml"));
+    let error = crate::check_manifests(&plan, &root, 29).unwrap_err();
+    assert!(error.contains("res/xml-v31/assist.xml"), "{error}");
     library(&format!("{FILE} res/xml/assist.xml"));
     stage_android_native_views(&plan, &root, &out).unwrap();
     let ids = fs::read_to_string(out.join("resource-ids.txt")).unwrap();
