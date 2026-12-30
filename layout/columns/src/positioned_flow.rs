@@ -124,8 +124,11 @@ pub(super) struct InsetChild {
 pub(super) enum InsetAnchor {
     Start(U),
     End(U),
-    /// Use the original offset until the break reaches the last child.
-    AfterBreak(U),
+    /// Use the original offset until the forced break starts this run.
+    AfterBreak {
+        offset: U,
+        run: u32,
+    },
 }
 
 fn offset_from_end(parent: &Fragment, child: &PlacedChild) -> U {
@@ -299,7 +302,10 @@ impl PositionedRuns {
                 let anchor = if insets.track_end && from_bottom(style) {
                     Some(InsetAnchor::End(offset_from_end(&parent, child)))
                 } else if automatic(style) && matches!(start, StaticStart::After(_)) {
-                    Some(InsetAnchor::AfterBreak(child.offset.y))
+                    Some(InsetAnchor::AfterBreak {
+                        offset: child.offset.y,
+                        run,
+                    })
                 } else if overflow > ZERO {
                     Some(InsetAnchor::Start(child.offset.y))
                 } else {

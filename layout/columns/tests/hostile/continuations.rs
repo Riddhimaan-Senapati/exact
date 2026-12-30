@@ -45,6 +45,38 @@ fn a_resumed_break_still_needs_room_for_the_static_position() {
 }
 
 #[test]
+fn each_forced_break_starts_its_own_positioned_children() {
+    for (count, height, first) in [(4, 80, 2), (5, 60, 3)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(40.));
+        tree.insert(Some(root), contained(40.));
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        let child = position_after(&mut tree, parent, contained(40.), 110.);
+        let later = if count == 5 {
+            Some(position_after(&mut tree, parent, contained(10.), 30.))
+        } else {
+            tree.insert(Some(parent), block(Some(10.)));
+            None
+        };
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, child),
+            [
+                (0, first * w, 0, 20 * 64, height * 64),
+                (1, (first + 1) * w, 0, 20 * 64, (110 - height) * 64)
+            ]
+        );
+        if let Some(later) = later {
+            assert_eq!(geometry(&job, id, later), [(0, 4 * w, 0, 20 * 64, 30 * 64)]);
+        }
+    }
+}
+
+#[test]
 fn an_automatic_block_keeps_its_inset_origin_when_its_children_split() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, None, ColumnFill::Balance));

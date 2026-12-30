@@ -68,6 +68,9 @@ enum Stage {
 
 #[derive(Default)]
 struct Fit {
+    /// Forced breaks separate the same runs at every trial height.
+    /// Soft breaks can change which column starts a run.
+    run: u32,
     least: Option<U>,
     violated: bool,
     empty_at_end: bool,
@@ -92,6 +95,10 @@ impl Fit {
         remaining: U,
     ) {
         use positioned_flow::InsetAnchor;
+        let next = column.next.as_ref();
+        if next.is_some_and(Resume::forced) {
+            self.run += 1;
+        }
         for c in &column.children {
             let piece = ctx.arena.borrow(c.fragment);
             let Some(container) = containers.get(&piece.node) else {
@@ -103,19 +110,19 @@ impl Fit {
             }
             let whole = c.fragment == container.source.fragment;
             let first = piece.index == 0;
-            let next = column.next.as_ref();
             let auto = ctx.tree.style(piece.node).size[1].is_auto();
             let soft_split = first && !whole && next.is_some_and(|b| !b.forced());
             let at_end = next.is_some_and(|b| b.divides_end(piece.node));
             // A nested break can leave only free space in a definite
             // block. The static position still starts in the next column.
-            let tail = match next.and_then(|b| b.forced_end(piece.node)) {
+            let starts_run = match next.and_then(|b| b.forced_end(piece.node)) {
+                Some(cut::BlockEnd::InFlow) => true,
                 Some(cut::BlockEnd::Placed) => at_end || auto || column.tail_only,
                 Some(cut::BlockEnd::Following) => !auto && column.tail_only,
                 _ => false,
             };
             let holds_end = column.holds_end(from, piece.node);
-            if !first && !tail && !holds_end {
+            if !first && !starts_run && !holds_end {
                 continue;
             }
             for child in &insets.children {
@@ -124,8 +131,14 @@ impl Fit {
                     InsetAnchor::End(offset) if holds_end => {
                         c.offset.y + piece.size.height + offset
                     }
-                    InsetAnchor::AfterBreak(_) if tail || soft_split && at_end => height,
-                    InsetAnchor::AfterBreak(offset) if whole || soft_split => c.offset.y + offset,
+                    InsetAnchor::AfterBreak { run, .. }
+                        if starts_run && run == self.run || soft_split && at_end =>
+                    {
+                        height
+                    }
+                    InsetAnchor::AfterBreak { offset, .. } if whole || soft_split => {
+                        c.offset.y + offset
+                    }
                     _ => continue,
                 };
                 let end = top + child.height;
