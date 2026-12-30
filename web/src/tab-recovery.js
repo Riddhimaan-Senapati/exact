@@ -5,7 +5,7 @@ const mount=root.nodeType===1?root:null;
 /*menus{*/const automatic=p=>p?.role==='menu'&&p.popover==='auto';
 const opens=n=>n?.commandForElement?/^(show|toggle)-popover$/i.test(n.command)&&n.commandForElement:
     n?.popoverTargetAction!=='hide'&&n?.popoverTargetElement;
-let pending,opened,last;
+let pending,opened,last,left;
 root.addEventListener('beforetoggle',({target:p,newState})=>{
     if(newState==='open'&&automatic(p))pending=p;
 },true);/*}else{*//*}menus*/
@@ -105,12 +105,16 @@ function update(p){
     }/*}else{*//*}menus*/
 }
 root.addEventListener('focusin',e=>{
-    /*menus{*/if(last===opened)last=null;
-    pending=opened=null;
-    /*}else{*//*}menus*/const p=group(focused=e.target);
+    /*menus{*/
+    if(e.target!==left){
+        if(last===opened)last=null;
+        pending=opened=null;
+    }/*}else{*//*}menus*/
+    const p=group(focused=e.target);
     /*grid{*/moved(p,focused)||/*}else{*//*}grid*/update(p);
 });
 root.addEventListener('focusout',({target,relatedTarget})=>{
+    /*menus{*/left=target;/*}else{*//*}menus*/
     if(relatedTarget)focused=null;
     queueMicrotask(()=>{
         if(focused===target&&eligible(target))focused=null;

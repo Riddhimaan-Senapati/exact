@@ -281,6 +281,9 @@ const recovery = {
     await p.evaluate(`${node('after')}.focus();${items(false)}`);
     assert.equal(await active(p),'after','the focus went on before the items came');
     await opens('ArrowUp',items(true));
+    await p.evaluate(`${node('before')}.blur();${node('before')}.focus();${items(false)}`);
+    assert.equal(await active(p),'save','a return to the window keeps the menu waiting');
+    await opens('ArrowUp',items(true));
     await p.evaluate(`${node('Bold')}.popoverTargetElement=${menu}`);
     await key(p,'Tab','Bold');
     await p.evaluate(items(false));
