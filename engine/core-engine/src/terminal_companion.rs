@@ -311,8 +311,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let paint = reader.paint(site.declaration, row, [frame[2], frame[3]]);
             let declaration = (&*self.plan, site.declaration);
             if self.view.moves {
-                let (motion, own_ink) =
-                    crate::terminal_motion::read(session, row.id, declaration, paint.as_ref());
+                let (motion, own_ink, _) = crate::terminal_motion::read(
+                    session,
+                    row.id,
+                    declaration,
+                    paint.as_ref(),
+                    None,
+                );
                 if own_ink != prev.own_ink || motion != prev.motion {
                     return true;
                 }
@@ -1021,6 +1026,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let mut sheets = Vec::new();
         let mut named = Vec::new();
         let mut last = BTreeMap::<u32, Arc<TerminalNodeMeta>>::new();
+        let mut bindings = crate::terminal_motion::Repeated::new();
         let plain = TerminalNodeMeta::plain();
         use exact_scene::Kind;
         // Items come in preorder, so a paragraph names its runs before they are read.
@@ -1202,8 +1208,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             if let Some((_, site)) = site_info.filter(|_| self.view.moves) {
                 let declaration = (&*self.plan, site.declaration);
-                (meta.motion, meta.own_ink) =
-                    crate::terminal_motion::read(session, slot_id, declaration, paint.as_ref());
+                let (motion, ink, varies) = crate::terminal_motion::read(
+                    session,
+                    slot_id,
+                    declaration,
+                    paint.as_ref(),
+                    repeated.then_some(&mut bindings),
+                );
+                meta.motion = motion;
+                meta.own_ink = ink;
+                meta.opacity_varies = self.view.fades && varies;
+            } else if self.view.fades && !item.children.is_empty() {
+                meta.opacity_varies = site_info.is_some_and(|(_, site)| {
+                    crate::terminal_motion::opacity_varies(&self.plan, site.declaration)
+                });
             }
             meta.object_fit = paint.as_ref().map_or(0, |p| p.object_fit);
             meta.glass_tint = paint.as_ref().and_then(|p| p.glass_tint);
@@ -1222,10 +1240,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let looks = |(_, site)| sites.held_looks(core, row, site, paint, meta.opacity);
                 meta.held = site_info.and_then(looks).map(Box::new);
             }
-            let holds = self.view.fades && (self.view.moves || !item.children.is_empty());
-            meta.opacity_varies = site_info.filter(|_| holds).is_some_and(|(_, site)| {
-                crate::terminal_motion::opacity_varies(&self.plan, site.declaration)
-            });
             if let Some(ext) = reader.reader_extended(slot_id) {
                 if let Some(scroll) = ext.scroll() {
                     meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);

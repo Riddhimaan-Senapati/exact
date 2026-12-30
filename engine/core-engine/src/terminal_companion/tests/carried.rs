@@ -620,6 +620,7 @@ fn repeated_rows_read_motion_and_color_from_their_own_slot() {
     column keydown=select:
       for name in ["a", "b"] key=name:
         button name testId=name appearance="none" press=select(name)
+          opacity=(active == name ? 1 : 0.25)
           color=(active == name ? "#223344" : "inherit")
           transition=(active == name ? "opacity 1s" : "opacity 2s")
 "##,
@@ -641,6 +642,8 @@ fn repeated_rows_read_motion_and_color_from_their_own_slot() {
                 .values()
                 .find(|m| m.test_id.as_deref() == Some(name))
                 .unwrap();
+            assert!(row.opacity_varies);
+            assert_eq!(row.opacity, if name == active { 1. } else { 0.25 });
             assert_eq!(row.own_ink, name == active);
             let transition = if name == active {
                 "opacity 1s"

@@ -103,38 +103,62 @@ pub(super) fn opacity_varies(plan: &Plan, declaration: u32) -> bool {
         })
 }
 
-/// A box takes the last declaration of each style. Read them together before
-/// evaluating any dynamic values in the mounted slot.
+/// Only the last binding of each style is shared by a declaration's mounted rows.
+/// The values still belong to the individual slots.
+#[derive(Default)]
+pub(super) struct Bindings {
+    color: Option<exact_plan::BindingsId>,
+    transition: Option<exact_plan::BindingsId>,
+    animation: Option<exact_plan::BindingsId>,
+    exit: Option<exact_plan::BindingsId>,
+    visibility: Option<exact_plan::BindingsId>,
+    varies: bool,
+    #[cfg(not(exact_core_product))]
+    transform: bool,
+}
+
+pub(super) type Repeated = alloc::collections::BTreeMap<u32, Bindings>;
+
 pub(super) fn read<const DATA: bool, const SELECT: u32>(
     session: &Session<DATA, SELECT>,
     slot: exact_core::SlotId,
     (plan, declaration): (&Plan, u32),
     paint: Option<&PaintInputs<'_>>,
-) -> (Option<Box<MotionStyle>>, bool) {
+    repeated: Option<&mut Repeated>,
+) -> (Option<Box<MotionStyle>>, bool, bool) {
     if declaration == lists::VIEW {
-        return (None, false);
+        return (None, false, false);
     }
-    let (mut color, mut transition, mut animation, mut exit) = (None, None, None, None);
-    let mut visibility = None;
-    #[cfg(not(exact_core_product))]
-    let mut transform = false;
-    for binding in node_bindings(plan, &plan.node(NodesId(declaration))) {
-        match binding.style_id() {
-            Some(StyleId::TextColor) => color = Some(binding),
-            Some(StyleId::Transition) => transition = Some(binding),
-            Some(StyleId::Animation) => animation = Some(binding),
-            Some(StyleId::ExitAnimation) => exit = Some(binding),
-            Some(StyleId::Visibility) => visibility = Some(binding),
-            #[cfg(not(exact_core_product))]
-            Some(StyleId::Transform) => transform = true,
-            _ => {}
+    let collect = || {
+        let mut b = Bindings::default();
+        for id in plan.node(NodesId(declaration)).bindings.iter() {
+            let binding = plan.binding(id);
+            match binding.style_id() {
+                Some(StyleId::TextColor) => b.color = Some(id),
+                Some(StyleId::Transition) => b.transition = Some(id),
+                Some(StyleId::Animation) => b.animation = Some(id),
+                Some(StyleId::ExitAnimation) => b.exit = Some(id),
+                Some(StyleId::Visibility) => b.visibility = Some(id),
+                Some(StyleId::Opacity) if !b.varies => {
+                    b.varies = exact_core_plan::literal_value(plan, &binding).is_none()
+                }
+                #[cfg(not(exact_core_product))]
+                Some(StyleId::Transform) => b.transform = true,
+                _ => {}
+            }
         }
-    }
-    let value = |binding: exact_plan::BindingsRow| {
+        b
+    };
+    let b = match repeated {
+        Some(rows) => &*rows.entry(declaration).or_insert_with(collect),
+        None => &collect(),
+    };
+    let value = |id| {
+        let binding = plan.binding(id);
         exact_core_plan::literal_value(plan, &binding)
             .or_else(|| session.mounted_style(slot, binding.style_id()?))
     };
-    let own_ink = color.and_then(value).is_some_and(|value| {
+    let own_ink = b.color.and_then(value).is_some_and(|value| {
         let text = presentation::transition_text(&value).unwrap_or_default();
         !["", "none", "unset", "inherit", "currentcolor"]
             .iter()
@@ -167,25 +191,25 @@ pub(super) fn read<const DATA: bool, const SELECT: u32>(
     #[cfg(not(exact_core_product))]
     let list = paint
         .and_then(|p| p.transform_list)
-        .or_else(|| transform.then_some("none"))
+        .or_else(|| b.transform.then_some("none"))
         .map(Into::into);
     let style = MotionStyle {
         scale: paint.and_then(|p| p.scale).unwrap_or([1.; 2]),
         translate: [x, y, across, down],
         calculation: paint.map_or_else(Default::default, PaintInputs::calculation),
-        visible: text(visibility)
+        visible: text(b.visibility)
             .as_deref()
             .and_then(exact_core_plan::visibility::word),
         degrees: turn.and_then(presentation::planar_degrees).unwrap_or(0.),
         list,
         origin: [ox, oy, ow, oh],
-        transition: text(transition),
-        animation: text(animation),
-        exit: text(exit),
+        transition: text(b.transition),
+        animation: text(b.animation),
+        exit: text(b.exit),
         timeline,
     };
     let motion = (style.plays() || style.timeline.is_some()).then(|| Box::new(style));
-    (motion, own_ink)
+    (motion, own_ink, b.varies)
 }
 
 /// The transform that the styles of a box give it, as an affine in the axes of its parent.
