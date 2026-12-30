@@ -207,3 +207,71 @@ fn record_lists_keep_optional_numbers_and_bounded_enums_strict() {
         assert!(!bad.conforms(&plan, rows));
     }
 }
+
+#[test]
+fn every_field_of_a_wide_row_uses_its_declared_type() {
+    let mut b = PlanBuilder::new(0, 1);
+    let text = b.primitive(TypeKind::String);
+    let number = b.primitive(TypeKind::Number);
+    let flag = b.primitive(TypeKind::Bool);
+    let names: Vec<_> = (0..32).map(|i| format!("f{i}")).collect();
+    let mut fields: Vec<_> = names.iter().map(|s| (s.as_str(), text)).collect();
+    fields[0].1 = number;
+    fields[1].1 = flag;
+    fields[2].1 = b.string_enum(&["open".into()]);
+    fields[31].1 = b.record("Child", &[("n", number)]);
+    let row = b.record("Row", &fields);
+    let rows = b.list(row);
+    let plan = b.finish().unwrap();
+    let mut data = vec![Value::str("open"); 32];
+    data[0] = Value::Number(1.);
+    data[1] = Value::Bool(true);
+    data[31] = Value::record(vec![Value::Number(2.)]);
+    let first = Value::record(data.clone());
+    for i in 0..32 {
+        let mut last = data.clone();
+        last[i] = match i {
+            2 => Value::str("closed"),
+            31 => Value::record(vec![Value::Bool(false)]),
+            _ => Value::Unit,
+        };
+        let mut page = vec![first.clone(); 8];
+        page.push(Value::record(last));
+        assert!(!Value::list(page).typed(&plan, rows), "field {i}");
+    }
+    assert!(Value::list(vec![first; 8]).conforms(&plan, rows));
+    data[0] = Value::Number(f64::NAN);
+    let bad = Value::list(vec![Value::record(data); 8]);
+    assert!(bad.typed(&plan, rows));
+    assert!(!bad.conforms(&plan, rows));
+}
+
+#[test]
+fn nested_records_check_every_tag_and_length() {
+    let mut b = PlanBuilder::new(0, 1);
+    let text = b.primitive(TypeKind::String);
+    let flag = b.primitive(TypeKind::Bool);
+    let child = b.record("Child", &[("title", text), ("active", flag)]);
+    let named = b.string_enum(&["open".into(), "closed".into()]);
+    let pair = b.record("Pair", &[("left", child), ("right", named)]);
+    let pairs = b.list(pair);
+    let plan = b.finish().unwrap();
+    let page = |v: Value| {
+        let first = Value::record(vec![Value::str("a"), Value::Bool(true)]);
+        let mut values = vec![Value::record(vec![first, Value::str("closed")]); 8];
+        values.push(Value::record(vec![v, Value::str("open")]));
+        Value::list(values)
+    };
+    assert!(
+        page(Value::record(vec![Value::str("last"), Value::Bool(false)])).conforms(&plan, pairs)
+    );
+    for bad in [
+        Value::record(vec![Value::str("last")]),
+        Value::record(vec![Value::str("last"), Value::str("wrong")]),
+        Value::record(vec![Value::Bool(true), Value::str("wrong")]),
+        Value::list(vec![Value::str("last"), Value::Bool(false)]),
+        Value::Unit,
+    ] {
+        assert!(!page(bad).conforms(&plan, pairs));
+    }
+}
