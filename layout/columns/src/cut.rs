@@ -394,6 +394,8 @@ struct Cutter<'a, 'b> {
     band: Option<Band>,
     done: bool,
     tallest: U,
+    /// The equal share and the available height while finding the balancing floor.
+    balance_limits: Option<(U, U)>,
     capped_ends: Vec<CappedEnd>,
     required_growth: Option<U>,
     /// A break below a float can free space for this block's end edge.
@@ -563,6 +565,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             end,
             done: false,
             tallest: Z,
+            balance_limits: None,
             capped_ends: Vec::new(),
             required_growth: None,
             cleared_block: None,
@@ -991,6 +994,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 return Ok(());
             }
             if !float && style.size_containment().is_some() && ends_block(ctx, frag, index) {
+                self.check_overlapping_end(frag, top, previous, child_top..child_bottom)?;
                 self.before_whole_child(frag, top, previous, index, child_top..child_bottom, limit);
             }
             content_end = content_end.max(child_bottom);
@@ -1148,9 +1152,11 @@ pub fn balance_floor(
     segment: std::ops::Range<usize>,
     row_start: U,
     share: U,
+    maximum: U,
 ) -> Result<U, LayoutRefusal> {
     let mut cutter = Cutter::new(ctx, content, segment, (row_start, U::MAX), None);
     cutter.tallest = share;
+    cutter.balance_limits = Some((share, maximum));
     cutter.scan(
         content,
         Z,

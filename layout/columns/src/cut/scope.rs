@@ -819,6 +819,43 @@ impl Pieces<'_, '_> {
 }
 
 impl Cutter<'_, '_> {
+    /// When the end decoration fills the initial share, a leaf can
+    /// continue beside the whole child that overlaps it. If both fit
+    /// under a maximum no taller than the decoration, neither needs
+    /// to divide at that height.
+    pub(super) fn check_overlapping_end(
+        &self,
+        parent: &Fragment,
+        top: U,
+        previous: Option<(FragmentId, U, bool)>,
+        child: std::ops::Range<U>,
+    ) -> Result<(), LayoutRefusal> {
+        let (Some((share, available)), Some((id, fit, _))) = (self.balance_limits, previous) else {
+            return Ok(());
+        };
+        let edge = parent.padding.bottom + parent.border.bottom;
+        if self.segment.len() != 1
+            || self.row.last != Some(parent.node)
+            || share <= Z
+            || edge < share
+            || fit <= child.start.max(self.start + share)
+            || !leading::divisible(self.ctx, &self.ctx.arena.borrow(id))
+        {
+            return Ok(());
+        }
+        if let Some(maximum) = automatic_max(self.ctx, parent)? {
+            let limit = maximum - edge;
+            if top != self.start
+                || edge > available
+                || limit > edge
+                || fit.max(child.end) > top + limit
+            {
+                return Err(refuse("overlap across the first share of a padded block"));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn check_fragmentation(
         &mut self,
         frag: &Fragment,

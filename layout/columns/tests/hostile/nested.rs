@@ -525,3 +525,41 @@ fn the_first_whole_child_keeps_its_negative_end_margin_at_a_balanced_break() {
         assert_eq!(geometry(&job, id, later), [(0, w, 0, w, last as i32 * 64)]);
     }
 }
+
+#[test]
+fn a_padded_block_must_resolve_the_overlap_before_raising_the_balancing_floor() {
+    for (count, height, maximum, pad, first, margin, last, fits) in [
+        (3, None, 15., 7., 10., -4., 7., false),
+        (4, Some(15.), 35., 38., 34., -2., 1., false),
+        (3, Some(10.), 10., 10., 10., -6., 6., true),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, height, ColumnFill::Balance));
+        let mut parent = relative_block(None, pad);
+        parent.max_size[1] = LengthValue::Px(maximum);
+        let parent = tree.insert(Some(root), parent);
+        let mut leaf = block(Some(first));
+        leaf.margin[2] = LengthValue::Px(margin);
+        let earlier = tree.insert(Some(parent), leaf);
+        let later = tree.insert(Some(parent), contained(last));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if fits {
+            let id = result.unwrap();
+            let w = 200 * 64;
+            assert_eq!(
+                geometry(&job, id, parent),
+                [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 10 * 64)]
+            );
+            assert_eq!(geometry(&job, id, earlier), [(0, 0, 0, w, 10 * 64)]);
+            assert_eq!(geometry(&job, id, later), [(0, w, 0, w, 6 * 64)]);
+        } else {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overlap across the first share of a padded block"
+                ))
+            );
+        }
+    }
+}

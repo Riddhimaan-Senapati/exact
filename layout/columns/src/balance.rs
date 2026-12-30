@@ -454,6 +454,7 @@ impl Balancer {
                     self.segment.clone(),
                     self.start.start(),
                     share,
+                    self.maximum,
                 )?);
             }
             return Ok(Some(edges.min(self.maximum)));
@@ -464,6 +465,7 @@ impl Balancer {
             self.segment.clone(),
             self.start.start(),
             share,
+            self.maximum,
         )?;
         let floor = row_block.map_or(natural, |block| block.floor(natural));
         let mut low = share.max(floor);
