@@ -346,7 +346,8 @@ impl Pieces<'_, '_> {
                     return false;
                 }
                 if monolithic(self.ctx.tree, child.node) {
-                    return y > self.start.max(piece.start);
+                    return y > self.start.max(piece.start)
+                        || end < piece.end && content_end < piece.end;
                 }
                 // A leaf's content can divide even at the column start.
                 // An end decoration alone can overflow whole.

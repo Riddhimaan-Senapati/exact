@@ -433,3 +433,24 @@ fn a_margin_can_fill_the_first_column_before_a_spanner_in_either_fill_mode() {
         assert_eq!(geometry(&job, id, span), [(0, 0, 12 * 64, 2 * w, 3 * 64)]);
     }
 }
+
+#[test]
+fn an_oversized_resumed_child_cannot_take_its_parents_padding_into_overflow() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(16.), ColumnFill::Balance));
+    let mut parent = relative_block(None, 4.);
+    parent.max_size[1] = LengthValue::Px(35.);
+    let parent = tree.insert(Some(root), parent);
+    let mut leaf = block(Some(7.));
+    leaf.margin[2] = LengthValue::Px(-5.);
+    tree.insert(Some(parent), leaf);
+    tree.insert(Some(parent), contained(20.));
+    tree.insert(Some(root), block(Some(14.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "uncut overflow inside a resumed column block"
+        ))
+    );
+}
