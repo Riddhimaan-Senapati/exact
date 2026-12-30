@@ -706,6 +706,22 @@ fn row_field(plan: &Plan, body: Code) -> bool {
     direct && ops.next().is_none() && !effects(plan, body).instance
 }
 
+// A cached record gives its consumers the same reference across equal updates.
+// Keep that sharing when another derive might compare the record as an input.
+fn feeds_derive(plan: &Plan, id: u32) -> bool {
+    plan.facts.derive_inputs.get_or_init(|| {
+        let mut inputs = vec![false; plan.derives.len()];
+        for row in &plan.derives {
+            for op in instructions(plan.code(row.body)).map(Result::unwrap) {
+                if op.op == Opcode::LoadDerive {
+                    inputs[op.args[0] as usize] = true;
+                }
+            }
+        }
+        inputs
+    })[id as usize]
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -803,7 +819,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             && direct
             && source.is_some_and(|op| op.op == Opcode::LoadItem)
             && plan.type_(d.ty).kind == TypeKind::Record
-            && !finite_writes::needs_derive_check(plan, id);
+            && !finite_writes::needs_derive_check(plan, id)
+            && !feeds_derive(plan, id);
         if literal || scalar || record {
             let cap = callee_cap.borrow();
             let mut body = instantiate_callees(&body_template, &cap.callees, &cap.route_slots);

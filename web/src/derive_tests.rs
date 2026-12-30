@@ -1271,30 +1271,35 @@ fn development_counts_a_refused_derive_before_its_check() {
 fn joined_rows_pass_through_their_records() {
     let compiled = contract::compile(
         r#"type Card = { id: number, tags: string[] }
-type Entry = { id: number, card: Card }
+type Entry = { id: number, card: Card, backup: Card }
 component App:
   view:
     column:
-      for entry in [Entry(id=1, card=Card(id=2, tags=["A"]))] key=entry.id:
+      for entry in [Entry(id=1, card=Card(id=2, tags=["A"]), backup=Card(id=3, tags=[]))] key=entry.id:
         let row = entry
         let card = entry.card
-        text (row.id + card.id).toString()
+        let shared = entry.backup
+        let copy = shared
+        text (row.id + card.id + copy.id).toString()
 "#,
     )
     .unwrap();
     let plan = Plan::new(&compiled);
     plan.facts.joined.set(true).unwrap();
     plan.facts.derive_cache.set(true);
-    define(&plan, 0).unwrap();
-    define(&plan, 1).unwrap();
+    for id in 0..=3 {
+        define(&plan, id).unwrap();
+    }
     crate::tests::run_js(&format!(
         r#"{}{}
 for (const id of [2, 3, 2, 2]) {{
-    const row = [1, [id, ["A"]]];
+    const row = [1, [id, ["A"]], [3, []]];
     if (d0("entry", [row]) !== row || d1("entry", [row]) !== row[1])
         throw Error("returned an earlier record");
 }}
-if (deriveCache.size) throw Error("cached a row projection");"#,
+if (deriveCache.size) throw Error("cached a row projection");
+const shared = () => d2("entry", [[1, [2, ["A"]], [3, []]]]);
+if (shared() !== shared()) throw Error("lost shared input");"#,
         prelude(&plan),
         runtime(false, false, false)
     ));
