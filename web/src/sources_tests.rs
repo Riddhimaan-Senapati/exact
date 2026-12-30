@@ -252,6 +252,7 @@ component App:
     // Required scalars share the validator even beside an optional field and a default.
     assert!(!decoder.contains("v=>$scalar("), "{decoder}");
     let json = super::decode(&plan, ty, "v", None).unwrap();
+    assert!(!json.contains("v=>$scalar("), "{json}");
     let script = format!(
         r#"{}{}
         const app=(v,app=1)=>{decoder}, http=v=>app(v,0), plain=v=>{json};

@@ -247,7 +247,7 @@ fn decode_reply(
                     app.is_none() && row.fields.iter().any(|id| plan.default_for(id).is_some());
                 let value = if has_defaults { "v" } else { input };
                 let mut defaults = String::new();
-                // Keep app record metadata in columns. A scalar needs just its type name,
+                // Keep record metadata in columns. A scalar needs just its type name,
                 // so a list can read each row without making a closure per scalar field.
                 let mut names = Vec::new();
                 let mut kinds = Vec::new();
@@ -268,7 +268,7 @@ fn decode_reply(
                         } else {
                             "v".into()
                         };
-                        Ok(if app.is_some() {
+                        Ok(if app.is_some() || strict {
                             let ty = plan.type_(f.ty);
                             let optional = ty.kind == TypeKind::Option;
                             let kind = if default.is_some() { 2 } else { optional as u8 };
@@ -282,9 +282,6 @@ fn decode_reply(
                                 }
                                 _ => format!("{param}=>{decode}"),
                             }
-                        } else if strict {
-                            let optional = plan.type_(f.ty).kind == TypeKind::Option;
-                            format!("[{name},{param}=>{decode},{optional}]")
                         } else if structured {
                             format!("field({value},{name},{param}=>{decode})")
                         } else {
@@ -293,20 +290,19 @@ fn decode_reply(
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
-                let record = if let Some(app) = app {
+                let record = if app.is_some() || strict {
                     let names = names.join(",");
                     let kinds = kinds.join(",");
-                    let record =
-                        format!("$fields({value},[{names}],{app},[{fields}],[{kinds}]{scalar})");
+                    let record = if let Some(app) = app {
+                        format!("$fields({value},[{names}],{app},[{fields}],[{kinds}]{scalar})")
+                    } else {
+                        format!("$record({value},[{names}],[{fields}],[{kinds}])")
+                    };
                     if page {
                         format!("(charge({}),{record})", row.fields.len)
                     } else {
                         record
                     }
-                } else if page {
-                    format!("(charge({}),$record({value},[{fields}]))", row.fields.len)
-                } else if strict {
-                    format!("$record({value},[{fields}])")
                 } else if structured {
                     format!("[{fields}]")
                 } else {
@@ -352,7 +348,7 @@ pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> 
         format!("$pointer({value},{})", quote(pointer))
     }
 }
-const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',object:'an object',undefined:'undefined'})[typeof v]||'a '+typeof v}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}";
+const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',object:'an object',undefined:'undefined'})[typeof v]||'a '+typeof v}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,names,reads,kinds){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return names.map((n,i)=>{if(!Object.hasOwn(v,n)){if(kinds[i]===1)return null;throw Error('field `'+n+'` is missing')}try{const f=reads[i];return typeof f==='string'?$scalar(v[n],f):f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}";
 const POINTER: &str = "function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
 
 pub(crate) fn helpers(plan: &Plan) -> String {
