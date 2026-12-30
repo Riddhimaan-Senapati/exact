@@ -926,3 +926,39 @@ component App:
     assert_eq!(printed(&html, "PathParameter:"), 2);
     assert!(html.len() < in_place(&twice).unwrap().len());
 }
+
+#[test]
+fn pushes_with_a_nested_builder_check_the_supplied_field() {
+    let source = format!(
+        r#"{ITEM_ROUTES}
+type Choice = {{ active: bool, id: number }}
+fn address(id: string) -> string = path("item", id)
+fn advance(history: Router, item: Choice, enabled: bool) -> Router =
+  enabled ? push(history, address(`${{item.id}}`)) : history
+
+component App:
+  state choice = Choice(active=true, id=7)
+  action open:
+    nav = advance(nav, choice, choice.active)
+  action next:
+    nav = advance(nav, choice, !choice.active)
+  action toggle:
+    choice = Choice(active=!choice.active, id=choice.id + 1)
+  view:
+    column:
+      button "Open" press=open
+      button "Next" press=next
+      button "Toggle" press=toggle
+      text top(nav).url
+"#
+    );
+    let html = build(&source).unwrap();
+    assert_eq!(printed(&html, "PathParameter:"), 1);
+    assert_eq!(printed(&html, "(\"push\","), 1);
+    assert!(html.len() < in_place(&source).unwrap().len());
+
+    let flags = source
+        .replace("item.id", "enabled")
+        .replace("choice, choice.active", "choice, choice.id == 7");
+    assert!(!build(&flags).unwrap().contains("PathParameter:"));
+}

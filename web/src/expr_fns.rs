@@ -32,6 +32,8 @@ struct Body {
     params: Vec<TypeKind>,
     result: TypeKind,
     push_work: ListWork,
+    /// A push around another call can take records, lists and unchecked flags.
+    nested_push: bool,
     /// The calls inside it, in order of their starts, an outer one before those inside it.
     calls: Vec<Call>,
 }
@@ -90,6 +92,22 @@ fn calls_stdlib(ops: &[Instruction], f: Stdlib) -> bool {
 impl Body {
     /// `ops` as a body of its own. `None` if it reads anything but its parameters.
     fn new(ops: &[Instruction], note: &Expansion, inner: &[Call], push: bool) -> Option<Self> {
+        let nested_push = push && !inner.is_empty();
+        // An inlined wrapper can hide uses of its address builder. Leave
+        // string and number arguments with the caller, along with flags
+        // converted directly to text, so they keep their short encodings.
+        if nested_push
+            && (!note
+                .params
+                .iter()
+                .all(|p| matches!(p.2, TypeKind::Record | TypeKind::List | TypeKind::Bool))
+                || ops.windows(2).any(|pair| {
+                    matches!(pair[0].op, Opcode::LoadLocal | Opcode::LoadParam)
+                        && calls_stdlib(&pair[1..], Stdlib::ToString)
+                }))
+        {
+            return None;
+        }
         let arity = note.params.len() as u64;
         let param = |op, id| (note.params.iter()).position(|p| (p.0, u64::from(p.1)) == (op, id));
         let base = u64::from(note.locals);
@@ -135,6 +153,7 @@ impl Body {
             params: note.params.iter().map(|p| p.2).collect(),
             result: note.result,
             push_work: ListWork::None,
+            nested_push,
             calls: outer_first(calls),
         })
     }
@@ -142,6 +161,7 @@ impl Body {
     fn equals(&self, other: &Self) -> bool {
         (&self.params, self.result) == (&other.params, other.result)
             && self.push_work == other.push_work
+            && self.nested_push == other.nested_push
             && self.ops.len() == other.ops.len()
             && self.ops.iter().zip(&other.ops).all(|(a, b)| same(a, b))
     }
@@ -150,7 +170,8 @@ impl Body {
     /// a string may already be the bounded spelling of a checked number or bool.
     fn needs_caller_for_segment(&self, index: usize, arg: Option<&Entry>) -> bool {
         arg.is_some_and(|a| a.number_text || a.bool_text)
-            || matches!(self.params[index], TypeKind::Number | TypeKind::Bool)
+            || !self.nested_push
+                && matches!(self.params[index], TypeKind::Number | TypeKind::Bool)
                 && !arg.is_some_and(|a| a.scalar_text)
                 && calls_stdlib(&self.ops, Stdlib::ToString)
     }
@@ -189,11 +210,8 @@ impl Bodies {
                 let encodes_segment = calls_stdlib(slice, Stdlib::EncodeRouteSegment);
                 // Only count pushes in actions. A view can preview the same
                 // move but must print it inline outside the action's checks.
-                // Leave a wrapper around another call inline. If its arguments
-                // require the caller, it must not hide uses of the inner builder.
                 let push = encodes_segment
                     && note.result == TypeKind::Record
-                    && inner == calls.len()
                     && calls_stdlib(slice, Stdlib::Push)
                     && *action;
                 // A function can compare a path and return an unchecked field.
@@ -400,7 +418,15 @@ fn function(
     }
     let locals = params.iter().zip(&body.params);
     let locals = locals
-        .map(|(name, kind)| typed(name.to_string(), *kind))
+        .map(|(name, kind)| {
+            // A flag may come from an unchecked field. Keep the full
+            // conversion and path checks if the body uses it in a URL.
+            if body.nested_push {
+                entry(name.to_string(), false)
+            } else {
+                typed(name.to_string(), *kind)
+            }
+        })
         .collect();
     let scope = Scope {
         turns: ordered,
