@@ -223,6 +223,7 @@ fn record_converter(
 pub(crate) fn action_call(
     body: &str,
     required: &[&str],
+    large: bool,
     mut converters: Option<&mut crate::shapes::ViewFunctions>,
 ) -> Result<(String, String, String), String> {
     use oxc_ast::ast::Argument;
@@ -232,7 +233,7 @@ pub(crate) fn action_call(
             let params = params.join(",");
             (params.clone(), params, body.to_owned())
         };
-        if body.len() < super::HOIST_THRESHOLD_BYTES {
+        if !large {
             return unchanged();
         }
         let scope = semantic.scoping();

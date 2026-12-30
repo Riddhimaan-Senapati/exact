@@ -397,7 +397,8 @@ fn a_shared_action_keeps_its_addresses_beside_deferred_values() {
            /*{}*/"#,
         "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES)
     );
-    let (params, args, run) = crate::chunk_api::action_call(&body, &["k", "$$0"], None).unwrap();
+    let (params, args, run) =
+        crate::chunk_api::action_call(&body, &["k", "$$0"], true, None).unwrap();
     crate::tests::run_js(&format!(
         r#"const k='item',$$0=3,writes=[];
 const routeLocal=slot=>({{value:slot}}),finite=(v,label)=>label==='count#1'?v:0;
@@ -578,7 +579,7 @@ fn repeated_converters_keep_each_argument_and_its_own_result() {
     );
     let mut functions = ViewFunctions::default();
     let (params, args, run) =
-        crate::chunk_api::action_call(&body, &["label"], Some(&mut functions)).unwrap();
+        crate::chunk_api::action_call(&body, &["label"], true, Some(&mut functions)).unwrap();
     let action = functions.declare(&params, &run);
     functions.share_literals(&mut String::new());
     let script = functions.take();
