@@ -23,23 +23,27 @@ fn nested_break_with_padding(
 #[test]
 fn the_last_block_resumes_at_its_innermost_deferred_edge() {
     let w = 150 * 64;
-    for (padding, used, left) in [(0., 18, 0), (3., 20, 1)] {
+    for (block_height, padding, whole, used, left) in [
+        (15., 0., 12, 5, 0),
+        (28., 0., 18, 18, 0),
+        (28., 3., 18, 20, 1),
+    ] {
         for (edge, height, rest) in [(20., 20, 4), (18., 20, 2), (22., 22, 4), (30., 30, 4)] {
             let mut tree = SimpleTree::default();
             let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
             for _ in 0..3 {
                 tree.insert(Some(root), contained(10.));
             }
-            let parent = tree.insert(Some(root), relative_block(Some(28.), padding));
+            let parent = tree.insert(Some(root), relative_block(Some(block_height), padding));
             let (outer, position) =
-                nested_break_with_padding(&mut tree, parent, &[2., 2., edge], 18.);
+                nested_break_with_padding(&mut tree, parent, &[2., 2., edge], whole as f32);
             let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
             let id = run(&mut job, root).0.unwrap();
             assert_eq!(
                 geometry(&job, id, outer),
                 [
                     (0, w, 10 * 64, w, 10 * 64),
-                    (1, 2 * w, 0, w, 18 * 64),
+                    (1, 2 * w, 0, w, whole * 64),
                     (2, 3 * w, 0, w, height * 64),
                     (3, 4 * w, 0, w, rest * 64),
                 ]

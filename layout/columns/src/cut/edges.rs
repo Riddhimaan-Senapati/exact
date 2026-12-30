@@ -983,7 +983,11 @@ impl Cutter<'_, '_> {
             if let (Some((_, rest)), Some(i)) = (self.remaining_end(frag), self.pending_tail) {
                 let cut = &mut self.candidates[i];
                 if rest <= self.end {
-                    cut.pos = end;
+                    // With no following sibling, the inner break is the
+                    // origin for another cut between the deferred edges.
+                    if self.row.last != Some(frag.node) || fit - cut.pos <= self.end - self.start {
+                        cut.pos = end;
+                    }
                 } else if self.row.last != Some(frag.node)
                     && cut.fit <= self.end
                     && edge <= self.end - self.start
