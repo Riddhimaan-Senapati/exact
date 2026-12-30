@@ -635,6 +635,7 @@ fn version_inputs(
     let mut slots = BTreeMap::new();
     let mut choices = Vec::new();
     let mut pending = codes;
+    let mut replies = BTreeMap::new();
     let mut derives = BTreeSet::new();
     let mut seen = BTreeSet::new();
     while let Some(code) = pending.pop() {
@@ -684,6 +685,21 @@ fn version_inputs(
                 }
                 continue;
             }
+            // The request arguments apply to all reads. A second field or a
+            // whole-record read widens the dependency to the entire reply.
+            if i.op == Opcode::LoadResource {
+                let field = ops
+                    .peek()
+                    .filter(|op| op.op == Opcode::Field && !callback)
+                    .map(|op| op.args[0]);
+                if let Some(prior) = replies.get_mut(&id) {
+                    if *prior != field {
+                        *prior = None;
+                    }
+                    continue;
+                }
+                replies.insert(id, field);
+            }
             if crate::active::uses_resource(i.op) {
                 if !matches!(kind, Version::Membership(_)) {
                     pending.extend(crate::active::resource_inputs(
@@ -695,6 +711,7 @@ fn version_inputs(
                 continue;
             }
             let value = match i.op {
+                Opcode::LoadResource => continue,
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => {
                     router = true;
                     continue;
@@ -744,6 +761,21 @@ fn version_inputs(
             };
             values.insert(value);
         }
+    }
+    for (id, field) in replies {
+        let mut value = crate::derive::resource_input(plan, id);
+        if let Some(field) = field.filter(|_| {
+            plan.resources[id as usize].each.is_empty()
+                && plan.pagination(exact_plan::ResourcesId(id)).is_none()
+                && match kind {
+                    Version::Resource => false,
+                    Version::Membership(view) => !view.contains(&value),
+                    Version::Full | Version::Text => true,
+                }
+        }) {
+            value.push_str(&format!("?.[{field}]"));
+        }
+        values.insert(value);
     }
     for (index, fields) in slots {
         let slot = format!("s{index}");
@@ -848,11 +880,12 @@ fn visit_inputs(
         }
     }
     for dep in &mut deps.values {
-        // A count or an empty test follows the reply of its list.
-        let list = [true, false]
+        // A projection follows the same visit guard as its source.
+        let source = [true, false]
             .into_iter()
-            .find_map(|presence| dep.strip_suffix(crate::derive::count_field(presence)));
-        if let Some(names) = excluded.get(list.unwrap_or(dep)) {
+            .find_map(|presence| dep.strip_suffix(crate::derive::count_field(presence)))
+            .or_else(|| dep.split_once("?.[").map(|(source, _)| source));
+        if let Some(names) = excluded.get(source.unwrap_or(dep)) {
             // Replace can change the name while keeping the visit's key.
             let guard = names
                 .iter()

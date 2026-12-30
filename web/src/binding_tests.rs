@@ -1370,3 +1370,50 @@ fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
         );
     }
 }
+
+#[test]
+fn a_view_tracks_the_one_field_it_reads_and_the_request_that_loaded_it() {
+    let compiled = contract::compile(
+        r#"type Product = { title: string, price: number }
+source lookup(category: string) -> Product:
+  url "https://example.org/items/{category}"
+component App:
+  state category = "fruit"
+  resource product = lookup(category) as shape Product
+  derive label = product.title
+  derive price = product.price
+  derive waiting = pending(product)
+  derive complete = product
+  action select:
+    category = "books"
+  view:
+    column:
+      button "Next" press=select
+      text label
+      text `${price} ${waiting} ${complete.title}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let view = |ids: &[usize]| {
+        let codes = ids.iter().map(|&i| plan.derives[i].body).collect();
+        inputs(&plan, codes, &Scope::default()).unwrap()
+    };
+    assert_eq!(
+        view(&[0, 2]),
+        ["resources[0].pending", "resources[0].value?.[0]", "s0"]
+    );
+    let both = view(&[0, 1]);
+    assert_eq!(both, ["resources[0].value", "s0"]);
+    let guard = vec![plan.derives[0].body];
+    let members = version_inputs(
+        &plan,
+        guard,
+        &Scope::default(),
+        Version::Membership(&both),
+        false,
+    )
+    .unwrap();
+    assert_eq!(members.values, ["resources[0].value"]);
+    assert_eq!(view(&[3, 0]), ["resources[0].value", "s0"]);
+}

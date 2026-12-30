@@ -134,7 +134,7 @@ pub(crate) fn length_input(
     Some(loaded_view(plan, ops[0].op, ops[0].args[0] as u32)?.0)
 }
 
-fn resource_input(plan: &Plan, id: u32) -> String {
+pub(crate) fn resource_input(plan: &Plan, id: u32) -> String {
     if plan.pagination(exact_plan::ResourcesId(id)).is_some() {
         format!("resources[{id}].version")
     } else {
