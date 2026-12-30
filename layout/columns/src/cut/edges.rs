@@ -486,14 +486,11 @@ pub(super) struct Sibling {
     pub top: U,
 }
 
-/// The candidate at the end of the last in-flow child is shared only
-/// until another break or an intervening end edge separates the boxes.
-fn adjoining_static(cuts: &mut [Candidate], fit: U) -> Option<&mut Candidate> {
-    cuts.last_mut()
-        .filter(|c| c.at.leaves_static_position() && c.fit == fit)
-}
-
 impl Cutter<'_, '_> {
+    fn adjoining_static(&self, fit: U) -> Option<usize> {
+        self.adjoining.filter(|&i| self.candidates[i].fit == fit)
+    }
+
     pub(super) fn trailing_break(
         &mut self,
         frag: &Fragment,
@@ -539,9 +536,10 @@ impl Cutter<'_, '_> {
         if frag.node == ctx.node || fit > self.end {
             return;
         }
-        let Some(cut) = adjoining_static(&mut self.candidates, fit) else {
+        let Some(index) = self.adjoining_static(fit) else {
             return;
         };
+        let cut = &mut self.candidates[index];
         let edge = frag.padding.bottom + frag.border.bottom;
         self.tallest = self.tallest.max(edge);
         if end <= self.end {
@@ -641,7 +639,9 @@ impl Cutter<'_, '_> {
         let shared = if float {
             None
         } else {
-            adjoining_static(&mut self.candidates, fit)
+            let index = self.adjoining_static(fit);
+            self.adjoining = None;
+            index
         };
         let forced =
             shared.is_some() || before == ColumnBreak::Force || after == ColumnBreak::Force;
@@ -661,8 +661,8 @@ impl Cutter<'_, '_> {
             {
                 self.tallest = self.tallest.max(kept + child.size.height);
             }
-            if let Some(cut) = shared {
-                cut.pos = self.run_start;
+            if let Some(index) = shared {
+                self.candidates[index].pos = self.run_start;
             } else {
                 self.push(
                     Candidate {

@@ -178,6 +178,9 @@ struct Cutter<'a, 'b> {
     start: U,
     end: U,
     candidates: Vec<Candidate>,
+    /// Only the first in-flow sibling may share a trailing static break.
+    /// An empty sibling can leave the next boundary at the same offset.
+    adjoining: Option<usize>,
     band: Option<Band>,
     done: bool,
     tallest: U,
@@ -274,6 +277,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         Self {
             depth: 0,
             candidates: Vec::with_capacity(cap),
+            adjoining: None,
             band: None,
             segment,
             ctx,
@@ -335,6 +339,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
         {
             self.done = true;
         }
+        self.adjoining = candidate
+            .at
+            .leaves_static_position()
+            .then_some(self.candidates.len());
         self.candidates.push(candidate);
     }
 
