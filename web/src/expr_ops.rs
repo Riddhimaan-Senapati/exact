@@ -43,7 +43,7 @@ pub(super) fn lower_ops(
     // own final check at the split, before the next arm can reuse that space.
     let check = std::cell::Cell::new(0..0);
     let mut joins: Vec<Join> = vec![];
-    let mut found_at = None;
+    let mut filter_query = None;
     // Open callbacks remember the caller's stack and the start of their statements.
     let mut callbacks: Vec<(usize, Slots, String, usize, bool)> = vec![];
     // Deciding whether a page needs transactions can itself lower a derive
@@ -466,16 +466,22 @@ pub(super) fn lower_ops(
                         each = true;
                         format!("$each({list},{},", i.op == Opcode::Filter)
                     } else if i.op == Opcode::Filter {
-                        // A join can supply a different list to the same first().
                         let end = id as usize;
-                        if !joins.last().is_some_and(|j| j.end == end)
-                            && !callbacks.last().is_some_and(|c| c.0 == end)
-                            && printer::find_first(plan, &ops[at + 1..], end)
-                        {
-                            found_at = Some(end);
-                            format!("{list}.find(")
-                        } else {
-                            format!("{list}.filter(")
+                        let limit = joins
+                            .last()
+                            .map_or(usize::MAX, |j| j.end)
+                            .min(callbacks.last().map_or(usize::MAX, |c| c.0));
+                        match printer::filter_query(plan, &ops[at + 1..], end, limit) {
+                            Some(query) => {
+                                filter_query = Some((end, query));
+                                let method = if query == printer::FilterQuery::First {
+                                    "find"
+                                } else {
+                                    "some"
+                                };
+                                format!("{list}.{method}(")
+                            }
+                            None => format!("{list}.filter("),
                         }
                     } else if let Some(count) = ops[..at]
                         .last()
@@ -895,13 +901,26 @@ pub(super) fn lower_ops(
                     }
                     Some(value)
                 }
-                Opcode::Call if found_at == Some(i.pc) => {
+                Opcode::Call if filter_query.is_some_and(|(pc, _)| pc == i.pc) => {
                     let value = pop(&mut stack)?;
-                    Some(Entry {
-                        option: true,
-                        style_type: value.selected_type(),
-                        ..entry(format!("({}??null)", value.js), false)
-                    })
+                    let query = filter_query.take().unwrap().1;
+                    if query == printer::FilterQuery::First {
+                        Some(Entry {
+                            option: true,
+                            style_type: value.selected_type(),
+                            ..entry(format!("({}??null)", value.js), false)
+                        })
+                    } else {
+                        if id == Stdlib::Length as u32 {
+                            remaining.nth(1); // zero and the comparison
+                        }
+                        let js = if query == printer::FilterQuery::Empty {
+                            format!("(!{})", value.js)
+                        } else {
+                            value.js
+                        };
+                        Some(entry(js, true))
+                    }
                 }
                 Opcode::Call if id == Stdlib::RangeFrame as u32 => {
                     let end = pop(&mut stack)?.js;

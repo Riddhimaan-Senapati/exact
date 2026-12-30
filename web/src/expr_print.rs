@@ -377,21 +377,57 @@ pub(super) fn load_slot(
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum FilterQuery {
+    First,
+    Empty,
+    Present,
+}
+
 // Only skip later rows for comparisons that cannot refuse or run another callback.
-pub(super) fn find_first(plan: &Plan, ops: &[Instruction], end: usize) -> bool {
-    use Opcode::*;
-    for op in ops {
+// Stop before the next join or enclosing callback. Another arm could supply
+// either the list or its length to the same test.
+pub(super) fn filter_query(
+    plan: &Plan,
+    ops: &[Instruction],
+    end: usize,
+    limit: usize,
+) -> Option<FilterQuery> {
+    use Opcode::{
+        Bool, Call, Eq, Field, Ge, Gt, Le, LoadBound, LoadDerive, LoadIndex, LoadItem, LoadLocal,
+        LoadParam, LoadSlot, Lt, Ne, Not, Number, Str,
+    };
+    for (at, op) in ops.iter().enumerate() {
         if op.pc >= end {
-            return op.pc == end && op.op == Call && op.args[0] == Stdlib::First as u64;
+            if op.pc != end || op.pc >= limit || op.op != Call {
+                return None;
+            }
+            return match Stdlib::from_wire(op.args[0] as u8)? {
+                Stdlib::First => Some(FilterQuery::First),
+                Stdlib::IsEmpty => Some(FilterQuery::Empty),
+                Stdlib::Length => {
+                    let zero = ops.get(at + 1)?;
+                    let test = ops.get(at + 2)?;
+                    if test.pc >= limit || zero.op != Number || zero.number != 0.0 {
+                        return None;
+                    }
+                    match test.op {
+                        Eq => Some(FilterQuery::Empty),
+                        Ne | Gt => Some(FilterQuery::Present),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
         }
         match op.op {
             LoadLocal | LoadParam | LoadSlot | LoadItem | LoadIndex | LoadBound | Field
             | Number | Bool | Str | Eq | Ne | Lt | Le | Gt | Ge | Not => (),
             LoadDerive if !crate::derive::read_may_refuse(plan, op.args[0] as u32) => (),
-            _ => return false,
+            _ => return None,
         }
     }
-    false
+    None
 }
 
 pub(super) fn selection_slot(
