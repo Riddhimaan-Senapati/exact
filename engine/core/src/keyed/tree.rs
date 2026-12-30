@@ -1097,7 +1097,21 @@ impl CoreSession {
         self.collection(parent)?.row(id)
     }
     pub fn declaration(&self, id: SlotId) -> Option<u32> {
-        self.repeated_row(id)?.declaration()
+        self.layout
+            .unnamed_site(id)
+            .or_else(|| self.repeated_row(id)?.declaration())
+    }
+
+    /// The declaration and optional name before mounted overrides.
+    pub fn display_site(&self, id: SlotId) -> (Option<u32>, Option<&str>) {
+        if let Some(site) = self.layout.unnamed_site(id) {
+            return (Some(site), None);
+        }
+        let row = self.repeated_row(id);
+        (
+            row.and_then(KeyedRow::declaration),
+            row.and_then(KeyedRow::text_role).and_then(|(_, name)| name),
+        )
     }
 }
 

@@ -401,6 +401,7 @@ pub(crate) struct LayoutRow {
     markdown: bool,
     #[cfg(exact_inline_atoms)]
     atoms: Option<alloc::rc::Rc<AtomSource>>,
+    unnamed_site: u32,
     formatted_time: bool,
     reads_body: bool,
     /// Flips when button captions change direction or scroll spacing changes.
@@ -621,6 +622,10 @@ impl LayoutSeam {
         };
         #[cfg(not(debug_assertions))]
         Default::default()
+    }
+    pub(crate) fn unnamed_site(&self, id: SlotId) -> Option<u32> {
+        let row = self.rows.get(id)?;
+        (row.parent.is_some() && row.unnamed_site != u32::MAX).then_some(row.unnamed_site)
     }
     pub(crate) fn parent(&self, id: SlotId) -> Result<Option<SlotId>, CoreFault> {
         Ok(self.row(id)?.parent)
@@ -883,6 +888,7 @@ impl LayoutSeam {
             markdown: false,
             #[cfg(exact_inline_atoms)]
             atoms: None,
+            unnamed_site: u32::MAX,
             formatted_time: false,
             reads_body: false,
             #[cfg(exact_native)]

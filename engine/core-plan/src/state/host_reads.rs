@@ -123,10 +123,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
     /// Read a repeated declaration and the test name from the same keyed row.
     pub fn display_site(&self, id: SlotId) -> (Option<u32>, Option<&str>) {
-        let row = self.core.repeated_row(id);
-        let role = self.mounted.names.role(id).or_else(|| row?.text_role());
-        let name = role.and_then(|(_, name)| name);
-        (row.and_then(|r| r.declaration()), name)
+        let (site, name) = self.core.display_site(id);
+        (
+            site,
+            self.mounted.names.role(id).map_or(name, |(_, name)| name),
+        )
     }
     pub fn role(&self, id: SlotId) -> Option<(bool, Option<&str>)> {
         let role = self

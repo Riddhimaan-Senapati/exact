@@ -1166,6 +1166,16 @@ impl Turn<'_> {
             Ok(id)
         })
     }
+    pub(crate) fn set_unnamed_site(&mut self, id: SlotId, site: u32) -> Result<(), CoreFault> {
+        let layout = &mut self.session.layout;
+        if layout.row(id)?.unnamed_site != site {
+            layout
+                .edit(id, &mut self.session.scratch.journal)?
+                .unnamed_site = site;
+        }
+        Ok(())
+    }
+
     pub(crate) fn body_paint(
         &mut self,
         id: SlotId,

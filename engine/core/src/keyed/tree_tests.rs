@@ -91,13 +91,33 @@ fn an_unnamed_row_only_needs_a_clear_after_a_name() {
             .owned(TestId)
             .unwrap()
     };
+    let reads = session.collection(parent).unwrap().row_reads();
+    assert_eq!(session.display_site(ids[0]), (Some(1), None));
+    assert_eq!(session.collection(parent).unwrap().row_reads(), reads);
+    assert_eq!(session.display_site(ids[1]), (Some(1), Some("named")));
     assert_eq!(name(&session, 0), None);
     assert_eq!(name(&session, 1).as_deref(), Some("named"));
-    session
-        .turn(|turn| turn.replace_keyed(parent, rows(Some(""), None)))
-        .unwrap();
+    let swap = |turn: &mut Turn<'_>| {
+        let mut next = rows(Some(""), None);
+        next[0][5] = Scalar::U32(0);
+        turn.replace_keyed(parent, next)?;
+        assert_eq!(turn.session.display_site(ids[0]), (Some(0), Some("")));
+        assert_eq!(turn.session.display_site(ids[1]), (Some(1), None));
+        Ok(())
+    };
+    assert!(session
+        .turn(|turn| {
+            swap(turn)?;
+            Err::<(), _>(CoreFault::InvalidPlan)
+        })
+        .is_err());
+    assert_eq!(session.display_site(ids[1]), (Some(1), Some("named")));
+    session.turn(swap).unwrap();
     assert_eq!(name(&session, 0).as_deref(), Some(""));
     assert_eq!(name(&session, 1), None);
+    session.turn(|turn| turn.remove(parent)).unwrap();
+    assert_eq!(session.display_site(ids[0]), (None, None));
+    assert_eq!(session.display_site(ids[1]), (None, None));
 }
 
 #[test]

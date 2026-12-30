@@ -195,6 +195,15 @@ enum RowFields {
 }
 
 impl RowFields {
+    // For a named row the display still needs the receipt, even when the name
+    // is empty. The sentinel also sends the list wrapper through that path.
+    fn unnamed_site(&self) -> u32 {
+        match self {
+            Self::Declared(d) if !d.has_test_id() => d.declaration,
+            _ => u32::MAX,
+        }
+    }
+
     fn new(mut fields: Vec<Scalar>, declared: bool, session: &CoreSession, id: SlotId) -> Self {
         if !declared {
             return Self::Generic(fields.into());
@@ -978,6 +987,7 @@ impl Turn<'_> {
         row_fields: RowFields,
         inserted: Option<&mut Vec<SlotId>>,
     ) -> Result<(), CoreFault> {
+        self.set_unnamed_site(id, row_fields.unnamed_site())?;
         let c = self.session.keyed.edit(p);
         if let RowFields::Generic(ref slice) = row_fields {
             c.add_key(&slice[c.schema.key_field])?;
@@ -1074,6 +1084,7 @@ impl Turn<'_> {
                         self.stage_row_name::<false>(id, &fields)?;
                     }
                     let row_fields = RowFields::new(fields, is_declared, self.session, id);
+                    self.set_unnamed_site(id, row_fields.unnamed_site())?;
                     let c = self.session.keyed.edit(p);
                     c.rows.get_mut(id.bits()).unwrap().fields = row_fields;
                     c.count_visit();
