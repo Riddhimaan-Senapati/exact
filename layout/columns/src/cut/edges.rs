@@ -672,12 +672,10 @@ impl Cutter<'_, '_> {
             && end <= self.end
             && fit > self.end
             && monolithic(ctx.tree, ctx.arena.borrow(id).node);
-        // A resumed block can fit before its last whole child does.
+        // A block can fit before its last whole child does.
         // Keep the forced break pending if an earlier cut can move that child.
         let enclosed = whole_overflows || fit <= end || direct && fit <= self.end;
-        let fit = if whole_overflows
-            && (self.candidates.is_empty() || self.remaining_end(frag).is_none())
-        {
+        let fit = if whole_overflows && self.candidates.is_empty() {
             end
         } else {
             fit

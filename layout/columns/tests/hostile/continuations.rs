@@ -117,6 +117,67 @@ fn an_exhausted_block_leaves_no_piece_for_a_soft_break_gap() {
 }
 
 #[test]
+fn a_fitting_block_can_break_before_its_last_whole_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(20.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(20.), 0.));
+    let earlier = tree.insert(Some(parent), at_static_position(10., 0.));
+    tree.insert(Some(parent), block(Some(10.)));
+    let mut last = contained(15.);
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let whole = tree.insert(Some(parent), last);
+    let later = tree.insert(Some(parent), at_static_position(1., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 40 * 64);
+    assert_eq!(
+        geometry(&job, id, earlier),
+        [(0, w, 20 * 64, 20 * 64, 10 * 64)]
+    );
+    assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 15 * 64)]);
+    assert_eq!(geometry(&job, id, later), [(0, 3 * w, 0, 20 * 64, 64)]);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [
+            (0, w, 20 * 64, w, 20 * 64),
+            (1, 2 * w, 0, w, 0),
+            (2, 3 * w, 0, w, 0)
+        ]
+    );
+}
+
+#[test]
+fn a_taller_column_can_keep_the_whole_child_above_the_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(15.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(20.), 0.));
+    tree.insert(Some(parent), block(Some(10.)));
+    let child = position_after(&mut tree, parent, contained(15.), 50.);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 40 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, w, 15 * 64, w, 20 * 64), (1, 2 * w, 0, w, 0)]
+    );
+    assert_eq!(
+        geometry(&job, id, child),
+        [
+            (0, 2 * w, 0, 20 * 64, 40 * 64),
+            (1, 3 * w, 0, 20 * 64, 10 * 64)
+        ]
+    );
+}
+
+#[test]
 fn a_definite_block_can_keep_empty_space_before_deferred_padding() {
     for (height, margin, limit) in [(15., -15., 20), (25., -19., 30)] {
         let mut tree = SimpleTree::default();
