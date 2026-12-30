@@ -899,6 +899,26 @@ fn active_on_route(plan: &Plan, id: u32) -> bool {
     crate::active::depends_on_route(plan, plan.derives[id as usize].body)
 }
 
+// Keep the helper off small pages where the table can cost more than the reads.
+pub(crate) fn view_roots(plan: &Plan) -> Option<String> {
+    use std::fmt::Write;
+    let functions = plan.facts.derive_functions.borrow();
+    let roots = functions.keys().filter(|&&id| {
+        settled_root(plan, id as usize) && !plan.facts.tx_constant_derives.contains_key(&id)
+    });
+    if roots.clone().take(8).count() < 8 {
+        return None;
+    }
+    let mut js: String = include_str!("view-roots.js")
+        .lines()
+        .map(str::trim)
+        .collect();
+    for id in roots {
+        write!(js, "d{id}=viewRoot(d{id});").unwrap();
+    }
+    Some(js)
+}
+
 // The page transaction validates a projected list before exposing its new version.
 fn settled_root(plan: &Plan, id: usize) -> bool {
     let d = &plan.derives[id];

@@ -1089,3 +1089,41 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_shared_root_belongs_to_one_view_even_after_a_refusal() {
+    let compiled = contract::compile("component App\n  view\n    text \"Ready\"\n").unwrap();
+    let scopes = crate::bindings::scope_runtime(&Plan::new(&compiled), "", None);
+    let cache = runtime(true, false, false);
+    let roots = include_str!("view-roots.js");
+    let checks = r#"
+let count=0,answer=null;
+const root=viewRoot(key=>{
+  if(++count===1)throw Error('refused');
+  return derived(1,key,[answer],()=>answer);
+});
+function draw(){
+  routeSeen=scopeNew();
+  return readView(()=>scopeCapture(0,()=>{
+    const child=routeSeen;
+    try{return [root(''),root('')]}
+    finally{if(routeSeen!==child)throw Error('lost child')}
+  }).value);
+}
+try{draw();throw Error('accepted')}catch(e){if(e.message!=='refused')throw e}
+if(draw().some(v=>v!==null)||count!==2)throw Error('repeated null');
+const accepted=routeSeen;
+if(!accepted.entries?.has('d|1|'))throw Error('wrong owner');
+scopeRetire(null,accepted);
+routeSeen=scopeNew();
+scopeKeep(0,accepted.children.get(0));
+scopeRetire(accepted,routeSeen);
+if(deriveCache.size)throw Error('unread root held by kept child');
+answer=4;
+if(root('')!==4)throw Error('stale action');
+answer=9;
+if(draw().some(v=>v!==9)||count!==4)throw Error('stale view');
+"#;
+    let equal = crate::bindings::EQUALITY;
+    crate::tests::run_js(&format!("{equal}{scopes}{cache}{roots}{checks}"));
+}

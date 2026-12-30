@@ -1056,6 +1056,24 @@ pub(crate) fn script(
     ));
     stages::development(plan, &mut js, development, local, read_only, routed);
     if let Some(paths) = paths.filter(|_| census.refusals.is_empty()) {
+        // A settled root has no row inputs. Its first caller in this view
+        // registers it with the view itself, so later rows can share the read.
+        if scoped
+            && flat
+            && !development
+            && !f.test_hooks
+            && f.view_each.get()
+            && !f.filtered_rows.get()
+            && !f.tx_split
+            && !census.split_regions
+            && !census.region_template
+            && crate::routes::joined(plan)
+        {
+            if let Some(roots) = crate::derive::view_roots(plan) {
+                definitions.push_str(&roots);
+                view = format!("readView(()=>{view})");
+            }
+        }
         view = crate::routes::instances(
             plan,
             (&mut head, &mut js),
