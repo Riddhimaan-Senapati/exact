@@ -278,11 +278,20 @@ impl Pieces<'_, '_> {
             }
             let y = top + p.offset.y;
             let whole = monolithic(self.ctx.tree, child.node);
-            if style.float != FloatSide::None
-                && bottom(&child, y) > self.end
-                && (!whole || top > self.start)
-            {
-                return Err(refuse("nested float across a column end"));
+            if style.float != FloatSide::None && bottom(&child, y) > self.end {
+                let margin = sides(
+                    style.margin,
+                    Some(edges::content_width(frag)),
+                    self.ctx.tree.calc_table(),
+                )
+                .map_err(|_| refuse("margin across a break"))?;
+                // A whole float can overflow if its margin box starts the
+                // column. Farther down, Chromium reserves a positive top
+                // margin beyond the bottom margin edge when testing fit.
+                let end = bottom(&child, y) + margin.bottom + margin.top.max(Z);
+                if !whole || y - margin.top > self.start && end > self.end {
+                    return Err(refuse("nested float across a column end"));
+                }
             }
             if !whole {
                 self.check_nested_floats(&child, y, depth + 1)?;
