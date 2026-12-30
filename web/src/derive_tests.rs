@@ -360,6 +360,24 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
 }
 
 #[test]
+fn a_list_input_covers_its_count_and_first_item() {
+    let compiled = contract::compile(
+        r#"type Order = { prices: number[], fee: number }
+component App:
+  state order = Order(prices=[2, 3], fee=1)
+  state index = 1
+  derive total = (order.prices.at(index) ?? 0) + (first(order.prices) ?? 0) + order.prices.length + order.fee
+  view:
+    text total.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let deps = inputs(&plan, plan.derives[0].body, &Scope::default()).unwrap();
+    assert_eq!(deps, ["s0?.[0]", "s0?.[1]", "s1"]);
+}
+
+#[test]
 fn literal_membership_only_depends_on_the_selection() {
     let compiled = contract::compile(
         r#"component App:

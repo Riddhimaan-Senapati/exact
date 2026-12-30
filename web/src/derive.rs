@@ -258,8 +258,16 @@ pub(crate) fn binding_inputs(
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
     }
+    // A whole value already compares its fields and elements. Keep calls
+    // even when the result is covered, since a read can charge list steps.
+    let mut values: Vec<_> = inputs.into_iter().collect();
+    values.dedup_by(|next, whole| {
+        next.strip_prefix(whole.as_str())
+            .is_some_and(|tail| tail.starts_with("?."))
+            && !whole.contains('(')
+    });
     Ok(BindingInputs {
-        values: inputs.into_iter().collect(),
+        values,
         separate_frame: !lexical
             && scope.flat
             && !scope.root_text
