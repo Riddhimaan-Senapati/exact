@@ -569,8 +569,12 @@ pub(super) fn list_budget(plan: &Plan, ops: &[Instruction], page: bool, each: bo
     let work = list_work(ops);
     if work != ListWork::None {
         out.push_str(
-            "let $left=pageSteps;const $step=n=>{if(($left-=n)<0)throw Error('IterationLimit');};",
+            "let $left=pageSteps;const $step=n=>{if(($left-=n)<0)throw Error('IterationLimit');",
         );
+        if Helper::CountedSearch.needed(plan) {
+            out.push_str("return $left");
+        }
+        out.push_str("};");
     }
     if work == ListWork::Callbacks && each {
         if page {
@@ -627,21 +631,18 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
             "const index=n=>{n=Math.trunc(n)||0;return n<0?Math.max(a.length+n,0):Math.min(n,a.length)};",
             "$step(Math.max(0,index(c)-index(b)));return a.slice(b,c)"
         ),
-        Includes => concat!(
-            "if(typeof a==='string')return a.includes(b);",
-            "for(const x of a){$step(1);if(x===b||x!==x&&b!==b)return true}return false"
-        ),
-        IndexOf => concat!(
-            "if(typeof a==='string')return a.indexOf(b);",
-            "for(let i=0;i<a.length;i++){$step(1);if(a[i]===b)return i}return -1"
-        ),
+        Includes | IndexOf => {
+            Helper::CountedSearch.require(plan);
+            let includes = u8::from(f == Includes);
+            return Ok(entry(
+                format!("$search($step,{includes},{},{})", args[0].js, args[1].js),
+                true,
+            ));
+        }
         _ => return Err(format!("unhandled stepped list function {f:?}")),
     };
     let args = comma(args.iter().map(|v| v.js.as_str()));
-    let mut value = entry(
-        format!("((a,b,c)=>{{{body}}})({args})"),
-        matches!(f, Sum | Includes | IndexOf),
-    );
+    let mut value = entry(format!("((a,b,c)=>{{{body}}})({args})"), f == Sum);
     if page && matches!(f, Concat | Flat | Split | Graphemes) {
         value.js = format!("pageValue({})", value.js);
     }

@@ -799,22 +799,28 @@ fn counted_actions_share_one_list_loop_and_keep_their_own_budgets() {
       kept = over.length
   action double:
     items = items.concat(items).map(x => x + 1)
+  action search:
+    let entries = items.concat([0])
+    total = entries.includes(2) ? entries.indexOf(2) : -1
   view:
     column:
       button "Run" press=run(2)
       button "Double" press=double
+      button "Search" press=search
       text `${total}:${kept}:${items.length}`
 "#;
     let page = crate::expr_tests::build(source).unwrap();
     assert_eq!(page.matches("function $ae(").count(), 1);
     assert_eq!(page.matches("$ae($step,").count(), 2);
+    assert_eq!(page.matches("function $search(").count(), 1);
+    assert_eq!(page.matches("$search($step,").count(), 2);
 
     let compiled = contract::compile(source).unwrap();
     let plan = Plan::new(&compiled);
     let mut scope = Scope::default();
     scope.turns = true;
-    let [run, double] =
-        [0, 1].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
+    let [run, double, search] =
+        [0, 1, 2].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers.definitions(&plan, false, true).unwrap();
     crate::tests::run_js(&format!(
@@ -839,6 +845,16 @@ expect(double, '', [[0, [2, 3, 4, 5, 2, 3, 4, 5]]]);
 s0 = Array(16384).fill(1);
 expect(double, '', [[0, Array(32768).fill(2)]]);
 s0.push(1);
-expect(double, 'IterationLimit', []);"#
+expect(double, 'IterationLimit', []);
+const search = () => {{ {search} }};
+expect(search, '', [[2, -1]]);
+// The concatenation leaves four steps for the two searches.
+s0 = Array(65531).fill(1);
+s0[1] = 2;
+expect(search, '', [[2, 1]]);
+s0.push(1);
+expect(search, 'IterationLimit', []);
+s0[0] = 2;
+expect(search, '', [[2, 0]]);"#
     ));
 }

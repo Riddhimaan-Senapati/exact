@@ -132,6 +132,13 @@ helpers! {
     ListSteps => include_str!("list-steps.js"),
     // Maps or filters a list in an action that counts its steps. `s` is the action's `$step`.
     ActionEach => "function $ae(s,a,f,g){const r=[];for(let i=0;i<a.length;i++){s(1);const v=g(a[i],i);if(f&&!v)continue;r.push(f?a[i]:v)}return r}",
+    // A full scan must fit before using indexOf. A shorter budget can still reach an
+    // early match. Includes also finds NaN, which indexOf never matches.
+    CountedSearch => concat!(
+        "function $search(s,m,a,b){if(typeof a==='string')return m?a.includes(b):a.indexOf(b);",
+        "let i;if(b===b&&a.length<=s(0)){i=a.indexOf(b);s(i<0?a.length:i+1)}",
+        "else i=a.findIndex(x=>(s(1),x===b||m&&x!==x&&b!==b));return m?i>=0:i}",
+    ),
     // A component call appends its step to the parent's key, a JSON array. The first step has no comma.
     UseKey => "function $uk(k,u){return(k?.length>2?k.slice(0,-1)+',':'[')+'[\"u\",'+u+']]'}",
     // Adding a day to a positive remainder can round a fractional offset up to the next minute.
