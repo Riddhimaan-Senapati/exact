@@ -93,13 +93,23 @@ impl Graph {
         if crate::derive::arithmetic(op) && !stays_finite(op.op, right) {
             return numbers.origin;
         }
-        // Only a join needs a new vertex. A single source already carries this value.
-        match sources(op, args) {
-            [one] => *one,
-            [a, b] if *a == self.clean => *b,
-            [a, b] if *b == self.clean => *a,
-            inputs => self.value(inputs.iter().copied()),
+        self.join(sources(op, args))
+    }
+
+    /// A numeric result needs a vertex only for distinct possible sources.
+    /// The origin alone already reaches every use of the result.
+    pub(super) fn join(&mut self, inputs: &[usize]) -> usize {
+        if let Some(numbers) = &self.numbers {
+            if inputs.contains(&numbers.origin) {
+                return numbers.origin;
+            }
+            let mut live = inputs.iter().copied().filter(|&v| v != self.clean);
+            let first = live.next().unwrap_or(self.clean);
+            if live.all(|v| v == first) {
+                return first;
+            }
         }
+        self.value(inputs.iter().copied())
     }
 
     /// End a value's way at the check of its site, which refuses what is not finite.

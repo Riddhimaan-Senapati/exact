@@ -56,6 +56,7 @@ fn only_a_value_that_arithmetic_can_make_infinite_is_checked() {
         ),
         ("marks = marks.concat([total / count])", checked("marks")),
         ("marks = [sum(marks)]", checked("marks")),
+        ("marks = [total / (count > 0 ? 0 : 1)]", checked("marks")),
         ("marks = [sqrt(-total)]", checked("marks")),
         ("marks = [exp(total)]", checked("marks")),
         ("marks = [log(total)]", checked("marks")),

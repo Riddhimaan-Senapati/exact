@@ -409,10 +409,12 @@ impl Graph {
                 {
                     if let Some(yes) = branch.yes {
                         let no = pop(&mut stack)?;
+                        // The last literal belongs to one arm, not the whole conditional.
+                        literal = None;
                         stack.push(if branch.short_circuit || decides(&branch, false) {
                             self.clean
                         } else {
-                            self.value([yes, no])
+                            self.join(&[yes, no])
                         });
                     }
                 } else if let Some((_, list, kind)) = callbacks.pop_if(|(end, _, _)| *end == op.pc)
