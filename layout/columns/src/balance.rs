@@ -368,6 +368,7 @@ impl Balancer {
                     row_block,
                     cut::CutPurpose::Balance {
                         last: *column + 1 == *count,
+                        pair: self.count == 2,
                     },
                 )?;
                 let next = cut.next.clone();

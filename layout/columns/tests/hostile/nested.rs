@@ -379,3 +379,36 @@ fn a_negative_end_margin_lifts_the_start_of_deferred_padding() {
         assert_eq!(geometry(&job, id, next), [(0, x, y, w, following * 64)]);
     }
 }
+
+#[test]
+fn a_padded_block_keeps_only_its_remaining_height_beside_a_whole_child() {
+    for by_width in [false, true] {
+        let mut tree = SimpleTree::default();
+        let mut columns = container(2, None, ColumnFill::Balance);
+        if by_width {
+            columns.column_style_mut().count = None;
+            columns.column_style_mut().width = Some(LayoutUnit::from_raw(300 * 64));
+        }
+        let root = tree.insert(None, columns);
+        tree.insert(Some(root), contained(6.));
+        let mut capped = block(None);
+        capped.max_size[1] = LengthValue::Px(31.);
+        capped.padding[2] = LengthValue::Px(2.);
+        let parent = tree.insert(Some(root), capped);
+        tree.insert(Some(parent), block(Some(6.)));
+        let whole = tree.insert(Some(parent), contained(25.));
+        let next = tree.insert(Some(root), contained(13.));
+        let last = tree.insert(Some(root), contained(8.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, 30 * 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 6 * 64, w, 24 * 64), (1, w, 0, w, 9 * 64)]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 25 * 64)]);
+        assert_eq!(geometry(&job, id, next), [(0, w, 9 * 64, w, 13 * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, w, 22 * 64, w, 8 * 64)]);
+    }
+}

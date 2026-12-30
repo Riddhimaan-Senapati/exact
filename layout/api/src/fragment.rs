@@ -432,7 +432,7 @@ impl ColumnTable for HashMap<NodeKey, Rc<ColumnRecord>> {
 pub enum ColumnPlacement {
     NaturalSequential,
     DefiniteSequential,
-    BalancedTracks,
+    BalancedTracks { pair: bool },
     Standard,
 }
 

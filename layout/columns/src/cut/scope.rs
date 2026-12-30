@@ -782,7 +782,10 @@ impl Pieces<'_, '_> {
             && continues
             && self.first
             && style.display == Display::Flex
-            && self.purpose == CutPurpose::Place(ColumnPlacement::BalancedTracks)
+            && matches!(
+                self.purpose,
+                CutPurpose::Place(ColumnPlacement::BalancedTracks { .. })
+            )
             && frag.size.height > self.end - self.start
             && self
                 .stop_at

@@ -269,7 +269,7 @@ struct WholeEnd {
 
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
-    /// The last whole child can fit before the enclosing decoration.
+    /// The final whole child's end limits the shortage before the end decoration.
     whole_end: Option<WholeEnd>,
     /// Where the next column starts.
     pos: U,
@@ -1167,6 +1167,7 @@ pub(super) enum CutPurpose {
     Measure,
     Balance {
         last: bool,
+        pair: bool,
     },
     Place(ColumnPlacement),
 }
@@ -1195,7 +1196,7 @@ struct Pieces<'a, 'b> {
     stop_at: Option<Break>,
     next_start: U,
     required_growth: Option<U>,
-    holds_margin: bool,
+    whole_end: Option<WholeEnd>,
     /// Negative end margin kept on this side of a sibling break.
     /// Enclosing pieces use the same shortened column extent.
     break_margin: U,
@@ -1217,6 +1218,31 @@ struct Pieces<'a, 'b> {
     /// Inside a box starting in this column. A negative margin can lift
     /// any of its children above the column's start.
     lifted: bool,
+}
+
+impl Pieces<'_, '_> {
+    // In an unconstrained pair the next column must finish the row.
+    // The whole child sets a floor for every trial. If the earlier
+    // boxes and the padding fit at that floor, the gap before the
+    // child can spend part of the maximum in the first column.
+    fn finishes_with_padding(&self, bottom: U, edge: U) -> bool {
+        let Some(whole) = self.whole_end else {
+            return false;
+        };
+        let pair = matches!(
+            self.purpose,
+            CutPurpose::Balance { pair: true, .. }
+                | CutPurpose::Place(ColumnPlacement::BalancedTracks { pair: true })
+        );
+        let style = self.ctx.tree.style(self.ctx.node);
+        let height = whole.bottom - self.next_start;
+        pair && self.single_row
+            && style.size[1].is_auto()
+            && style.max_size[1].is_auto()
+            && whole.bottom > self.end
+            && whole.bottom + edge == bottom
+            && self.next_start - self.start + edge <= height
+    }
 }
 
 impl Drop for Pieces<'_, '_> {
@@ -1409,9 +1435,7 @@ pub fn column_in(
         stop_at: chosen.map(|c| c.at),
         next_start: chosen.map_or(Z, |c| c.pos),
         required_growth: cutter.required_growth,
-        holds_margin: chosen
-            .and_then(|c| c.whole_end)
-            .is_some_and(|w| w.holds_margin),
+        whole_end: chosen.and_then(|c| c.whole_end),
         break_margin: Z,
         tail_only: chosen.is_some_and(|c| c.at.leaves_tail()),
         stop_forced: chosen.is_some_and(|c| c.forced),

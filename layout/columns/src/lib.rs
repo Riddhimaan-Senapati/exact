@@ -509,7 +509,9 @@ impl Columns {
                 ColumnPlacement::DefiniteSequential
             }
             ColumnFill::Balance if self.tracks.as_ref().unwrap().count > 1 => {
-                ColumnPlacement::BalancedTracks
+                ColumnPlacement::BalancedTracks {
+                    pair: self.tracks.as_ref().unwrap().count == 2,
+                }
             }
             _ => ColumnPlacement::Standard,
         }

@@ -78,9 +78,10 @@ impl Pieces<'_, '_> {
                 continues
             } else {
                 edge <= remaining
-                    && self.after.is_some_and(|b| {
-                        b.owner == parent.node && b.ordinal as usize == i && !b.forced
-                    })
+                    && match self.after {
+                        None => at_edge && self.finishes_with_padding(end, edge),
+                        Some(b) => b.owner == parent.node && b.ordinal as usize == i && !b.forced,
+                    }
             };
             balancing && at_cut && origin <= self.end && fits
         } else {
@@ -386,7 +387,7 @@ impl Pieces<'_, '_> {
                 }
                 // Growing an earlier column can skip a better break.
                 // Placement refuses a shift that needs a different cut.
-                if matches!(self.purpose, CutPurpose::Balance { last: true })
+                if matches!(self.purpose, CutPurpose::Balance { last: true, .. })
                     && overflow
                     && stop.is_none()
                 {
@@ -1274,7 +1275,9 @@ impl Pieces<'_, '_> {
             && !leaves_tail
             && self.stop_at.is_some_and(|at| {
                 at.owner == frag.node
-                    && (at.forced || self.holds_margin && at.moved_child(self.ctx, &frag).is_some())
+                    && (at.forced
+                        || self.whole_end.is_some_and(|w| w.holds_margin)
+                            && at.moved_child(self.ctx, &frag).is_some())
             })
             && style.display == Display::Block
             && style.size[1].is_auto()
