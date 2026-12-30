@@ -217,3 +217,36 @@ fn a_computed_dash_list_reads_as_the_compiler_reads_a_literal_one() {
     }
     assert_eq!(solid, 12);
 }
+
+#[test]
+fn conditional_styles_keep_the_generated_choice_order() {
+    let source = r#"component App:
+  state large = false
+  state small = true
+  view:
+    column:
+      view width=(large ? "auto" : 44)
+      view width=(small ? -0 : 0)
+      view width=(large ? "80px" : (small ? "16px" : "40px"))
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut rows = plan
+        .bindings
+        .iter()
+        .filter(|b| b.is_style(exact_schema::StyleId::Width));
+    let mut values = || {
+        forms(&plan, &rows.next().unwrap(), |_, _, _| {
+            Some(Declaration::Clear)
+        })
+        .unwrap()
+        .into_iter()
+        .map(|(v, _)| v)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(values(), [Value::Number(44.), Value::str("auto")]);
+    let zeros = values();
+    assert!(
+        matches!(zeros.as_slice(), [Value::Number(a), Value::Number(b)] if a.to_bits() == 0 && b.to_bits() == (-0f64).to_bits())
+    );
+    assert_eq!(values(), ["16px", "40px", "80px"].map(Value::str));
+}

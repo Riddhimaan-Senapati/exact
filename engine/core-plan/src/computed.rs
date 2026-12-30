@@ -219,7 +219,7 @@ impl StyleUnit {
     ) -> Option<Binding> {
         let parse = self.reader(column);
         let (known, closed) = LineHeights::choices::<WRITERS>(p, b)?;
-        let mut forms = Alternatives::default();
+        let mut forms = Alternatives::EMPTY;
         for (v, initial) in known {
             let Some(d) = parse(p, b, &v).or_else(|| (self.line_height?.open?)(p, b, &v)) else {
                 // Settings may replace a direct default. For later writes the
@@ -330,11 +330,34 @@ pub fn guard_calls(p: &Plan) -> u32 {
     }
 }
 
+// Most choices are a conditional with two literal arms. Retain their values
+// in the binding itself. A third distinct key pays for ordered maps.
+enum Alternatives {
+    Pair([Option<(Value, Declaration)>; 2]),
+    Many(ChoiceMaps),
+}
+
 #[derive(Default)]
-pub(crate) struct Alternatives {
+struct ChoiceMaps {
     none: Option<Declaration>,
     numbers: BTreeMap<u64, Declaration>,
     strings: BTreeMap<String, Declaration>,
+}
+
+// Match the generated link's order. Signed zero and NaN payloads are distinct.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ChoiceKey<'a> {
+    Number(u64),
+    Text(&'a str),
+    Absent,
+}
+
+fn choice_key(v: &Value) -> Option<ChoiceKey<'_>> {
+    Some(match v {
+        Value::Number(n) => ChoiceKey::Number(n.to_bits()),
+        Value::Option(None) => ChoiceKey::Absent,
+        s => ChoiceKey::Text(s.as_str()?),
+    })
 }
 
 /// Whether an open (unbounded) runtime style expression can be parsed dynamically by
@@ -1121,11 +1144,22 @@ pub fn bind_guarded_border(
 struct BorderBinding(u16, bool, Alternatives);
 
 impl Alternatives {
+    const EMPTY: Self = Self::Pair([None, None]);
+
     fn get(&self, value: &Value) -> Result<&Declaration, CoreFault> {
-        match value {
-            Value::Option(None) => self.none.as_ref(),
-            Value::Number(n) => self.numbers.get(&n.to_bits()),
-            v => v.as_str().and_then(|s| self.strings.get(s)),
+        match self {
+            Self::Pair(pair) => pair.iter().flatten().find_map(|(v, d)| {
+                let same = match (value, v) {
+                    (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+                    _ => v == value,
+                };
+                same.then_some(d)
+            }),
+            Self::Many(maps) => match value {
+                Value::Option(None) => maps.none.as_ref(),
+                Value::Number(n) => maps.numbers.get(&n.to_bits()),
+                s => s.as_str().and_then(|s| maps.strings.get(s)),
+            },
         }
         .ok_or(CoreFault::MalformedStyle)
     }
@@ -1224,23 +1258,49 @@ impl Declaration {
     }
 }
 
+impl ChoiceMaps {
+    fn insert(&mut self, key: ChoiceKey<'_>, d: Declaration) {
+        match key {
+            ChoiceKey::Absent => self.none.replace(d),
+            ChoiceKey::Number(n) => self.numbers.insert(n, d),
+            ChoiceKey::Text(s) => self.strings.insert(s.to_owned(), d),
+        };
+    }
+}
+
 impl Alternatives {
     fn insert(&mut self, v: Value, d: Declaration) -> Option<()> {
-        match v {
-            Value::Option(None) => self.none.replace(d),
-            Value::Number(n) => self.numbers.insert(n.to_bits(), d),
-            s => self.strings.insert(s.as_str()?.to_owned(), d),
-        };
+        let key = choice_key(&v)?;
+        match self {
+            Self::Many(maps) => maps.insert(key, d),
+            Self::Pair(entries) => {
+                for entry in entries.iter_mut() {
+                    if entry
+                        .as_ref()
+                        .is_none_or(|(held, _)| choice_key(held).as_ref() == Some(&key))
+                    {
+                        *entry = Some((v, d));
+                        return Some(());
+                    }
+                }
+                let mut maps = ChoiceMaps::default();
+                for (v, d) in core::mem::take(entries).into_iter().flatten() {
+                    maps.insert(choice_key(&v)?, d);
+                }
+                maps.insert(key, d);
+                *self = Self::Many(maps);
+            }
+        }
         Some(())
     }
 }
 
-pub(crate) fn alternatives<const SELECT: u32>(
+fn alternatives<const SELECT: u32>(
     p: &Plan,
     b: &BindingsRow,
     parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
 ) -> Option<Alternatives> {
-    let mut out = Alternatives::default();
+    let mut out = Alternatives::EMPTY;
     guarded_values::<SELECT>(p, b, |v: Value| {
         let d = parse(p, b, &v)?;
         // Direct line heights retain their view number. The region check
@@ -1260,8 +1320,18 @@ pub(crate) fn alternatives<const SELECT: u32>(
 /// the generated links ask of each binding, and no product does.
 pub(crate) fn names_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> bool {
     alternatives::<GUARD_CALLS>(p, b, parse).is_some_and(|a| {
-        let mut all = a.numbers.values().chain(a.strings.values());
-        all.any(|d| matches!(d, Declaration::Set(v) if v.named_font().is_some()))
+        let named = |d: &Declaration| matches!(d, Declaration::Set(v) if v.named_font().is_some());
+        match a {
+            Alternatives::Pair(entries) => entries
+                .iter()
+                .flatten()
+                .any(|(v, d)| !matches!(v, Value::Option(None)) && named(d)),
+            Alternatives::Many(maps) => maps
+                .numbers
+                .values()
+                .chain(maps.strings.values())
+                .any(named),
+        }
     })
 }
 
@@ -1277,17 +1347,25 @@ pub fn guarded_forms<const SELECT: u32>(
     b: &BindingsRow,
     parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
 ) -> Option<Vec<(Value, Declaration)>> {
-    let a = alternatives::<SELECT>(p, b, parse)?;
-    let numbers = a
-        .numbers
-        .into_iter()
-        .map(|(n, d)| (Value::Number(f64::from_bits(n)), d));
-    Some(
-        numbers
-            .chain(a.strings.into_iter().map(|(s, d)| (Value::str(&s), d)))
-            .chain(a.none.map(|d| (Value::Option(None), d)))
+    Some(match alternatives::<SELECT>(p, b, parse)? {
+        Alternatives::Pair(mut entries) => {
+            if let [Some((a, _)), Some((b, _))] = &entries {
+                if choice_key(a) > choice_key(b) {
+                    entries.swap(0, 1);
+                }
+            }
+            let mut forms = Vec::with_capacity(2);
+            forms.extend(entries.into_iter().flatten());
+            forms
+        }
+        Alternatives::Many(maps) => maps
+            .numbers
+            .into_iter()
+            .map(|(n, d)| (Value::Number(f64::from_bits(n)), d))
+            .chain(maps.strings.into_iter().map(|(s, d)| (Value::str(&s), d)))
+            .chain(maps.none.map(|d| (Value::Option(None), d)))
             .collect(),
-    )
+    })
 }
 
 /// The display keywords the plan's display bindings name: a literal's, and each closed
