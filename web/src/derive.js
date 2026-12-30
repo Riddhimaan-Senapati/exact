@@ -13,7 +13,7 @@ const deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal
 }
 /*}else{*//*}groups*//*names{*/const rootNames=[];
 function deriveName(id,key){
-  const names=key===''?rootNames:cacheUndo&&(cacheUndo.names??=[]),i=id&255;
+  const names=key===''?rootNames:cacheUndo&&(cacheUndo.names??=[]),i=id&(key===''?1023:63);
   const previous=names?.[i];
   if(previous?.id===id&&previous.key===key)return previous;
   const identity=id+'|'+key,name={id,key,identity,tag:'d|'+identity};

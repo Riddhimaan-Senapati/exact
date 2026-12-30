@@ -70,8 +70,8 @@ fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> 
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
-            // Root names contain only declaration IDs. Row names live no longer
-            // than the journal, which can hold paths for an abandoned turn.
+            // Root names span the page's declarations. The smaller row table
+            // belongs to the journal so abandoned paths cannot outlive the turn.
             ("names", scoped && journal && !root_only),
             ("scoped", scoped && !root_only),
         ],

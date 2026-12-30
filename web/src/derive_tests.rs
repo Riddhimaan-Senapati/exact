@@ -113,7 +113,7 @@ const read=(id,key)=>derived(id,key,[0],()=>{reads++;return id+'|'+key});
 for(let turn=0;turn<3;turn++){
   routeSeen=scopeNew();
   cacheUndo=[];
-  for(const key of ['', '[[1,0]]', '[[1,1]]', ''])for(const id of [1,257,1]){
+  for(const key of ['', '[[1,0]]', '[[1,1]]', ''])for(const id of [1,1025,1]){
     const name=id+'|'+key;
     if(read(id,key)!==name||!routeSeen.entries.has('d|'+name))throw Error(name);
   }
