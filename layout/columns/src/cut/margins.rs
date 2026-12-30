@@ -149,6 +149,7 @@ impl Cutter<'_, '_> {
         parent: &Fragment,
         top: U,
         previous: Option<(FragmentId, U, bool)>,
+        index: usize,
         child: std::ops::Range<U>,
         limit: U,
     ) {
@@ -173,9 +174,7 @@ impl Cutter<'_, '_> {
             return;
         }
         let Some(cut) = self.candidates.last_mut().filter(|c| {
-            c.at.owner == parent.node
-                && !c.at.forced
-                && Some(c.at.ordinal as usize) == parent.children.len().checked_sub(1)
+            c.at.owner == parent.node && !c.at.forced && c.at.ordinal as usize == index
         }) else {
             return;
         };
@@ -248,7 +247,7 @@ impl Cutter<'_, '_> {
             }
         }
         if parent.node != ctx.node
-            && next.index + 1 == parent.children.len()
+            && ends_block(ctx, parent, next.index)
             && leading::divisible(ctx, &child)
             && self
                 .after

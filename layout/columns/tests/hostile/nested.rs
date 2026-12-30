@@ -454,3 +454,41 @@ fn an_oversized_resumed_child_cannot_take_its_parents_padding_into_overflow() {
         ))
     );
 }
+
+#[test]
+fn an_absolute_child_before_a_whole_leaf_keeps_the_break_in_flow_order() {
+    for fill in [ColumnFill::Auto, ColumnFill::Balance] {
+        let mut tree = SimpleTree::default();
+        let height = (fill == ColumnFill::Auto).then_some(16.);
+        let root = tree.insert(None, container(2, height, fill));
+        let mut parent = relative_block(None, 4.);
+        parent.max_size[1] = LengthValue::Px(24.);
+        let parent = tree.insert(Some(root), parent);
+        let mut absolute = from_top(2., 0., 0.);
+        absolute.size[0] = LengthValue::Px(10.);
+        let absolute = tree.insert(Some(parent), absolute);
+        let mut leaf = block(Some(10.));
+        leaf.margin[2] = LengthValue::Px(-4.);
+        tree.insert(Some(parent), leaf);
+        let whole = tree.insert(Some(parent), contained(12.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if fill == ColumnFill::Auto {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "a negative margin before a moved child in a padded column block"
+                ))
+            );
+        } else {
+            let id = result.unwrap();
+            let w = 300 * 64;
+            assert_eq!(
+                geometry(&job, id, parent),
+                [(0, 0, 0, w, 12 * 64), (1, w, 0, w, 16 * 64)]
+            );
+            assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 12 * 64)]);
+            assert_eq!(geometry(&job, id, absolute), [(0, 0, 0, 10 * 64, 2 * 64)]);
+        }
+    }
+}

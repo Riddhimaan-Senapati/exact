@@ -169,6 +169,17 @@ impl Boundary {
     }
 }
 
+// Block layout appends positioned fragments after normal flow. A
+// trailing static position in source order still needs its own break.
+fn ends_block(ctx: &StepContext<'_>, frag: &Fragment, i: usize) -> bool {
+    i + 1 == frag.children.len()
+        || frag.children.get(i + 1).is_some_and(|c| {
+            positioned(ctx.tree.style(ctx.arena.borrow(c.fragment).node))
+                && edges::last_in_flow_index(ctx, frag) == Some(i)
+                && !edges::absolute_tail(ctx, frag.node)
+        })
+}
+
 impl Break {
     fn leaves_tail(self) -> bool {
         self.forced && self.ordinal == u32::MAX
@@ -213,7 +224,7 @@ impl Break {
         if self.forced
             || self.owner != frag.node
             || self.ordinal == u32::MAX
-            || i + 1 != frag.children.len()
+            || !ends_block(ctx, frag, i)
             || !ctx.tree.style(frag.node).size[1].is_auto()
             || ctx.tree.style(frag.node).max_size[1].is_auto()
         {
@@ -979,8 +990,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
             if self.done {
                 return Ok(());
             }
-            if index + 1 == frag.children.len() && !float && style.size_containment().is_some() {
-                self.before_whole_child(frag, top, previous, child_top..child_bottom, limit);
+            if !float && style.size_containment().is_some() && ends_block(ctx, frag, index) {
+                self.before_whole_child(frag, top, previous, index, child_top..child_bottom, limit);
             }
             content_end = content_end.max(child_bottom);
             let parallel = style.display != Display::Block && !stacked(&ctx.arena, &child);

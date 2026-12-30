@@ -100,11 +100,12 @@ impl Pieces<'_, '_> {
             // second piece. A whole sibling lifted into the first piece
             // by a negative margin still needs its own break.
             let shortened = balancing
+                && !positioned(ctx.tree.style(next.node))
                 && open.index == 1
                 && remaining > Z
                 && (origin < self.end || at_edge)
                 && (divisible || sibling.offset.y >= bottom(&child, block.offset.y));
-            divisible && i + 2 == parent.children.len()
+            divisible && ends_block(ctx, parent, i + 1)
                 || shortened
                 || at_edge
                     && parent.padding.bottom + parent.border.bottom == Z
