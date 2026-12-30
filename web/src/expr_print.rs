@@ -403,6 +403,8 @@ pub(super) fn filtered_lookup(
     use Opcode::{Call, Field, LoadLocal, Map, Neg, Number};
     let tail = &ops[ops.partition_point(|i| i.pc < end)..];
     let (call, field) = match tail {
+        // Publication can fold the negation into the literal.
+        [last, call, ..] if last.op == Number && last.number == -1. => (call, -1),
         [one, neg, call, ..] if one.op == Number && one.number == 1. && neg.op == Neg => (call, -1),
         [map, read, field, zero, call, ..]
             if map.op == Map

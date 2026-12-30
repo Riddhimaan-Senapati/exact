@@ -145,8 +145,7 @@ fn find_stops_at_the_first_match_only_for_an_unmetered_comparison() {
 #[test]
 fn counted_filtered_lookups_keep_the_last_predicate_and_the_projection_budget() {
     use crate::{expr, plan::Plan};
-    let raw = contract::compile(
-        r#"type Row = { id: number, price: number }
+    let source = r#"type Row = { id: number, price: number }
 component App:
   state rows: Row[] = []
   state result = 0
@@ -158,9 +157,10 @@ component App:
   view:
     button press=select:
       text result.toString()
-"#,
-    )
-    .unwrap();
+"#;
+    let page = build(source).unwrap();
+    assert_eq!(page.matches("$pick($step,").count(), 2);
+    let raw = contract::compile(source).unwrap();
     let plan = Plan::new(&raw);
     let mut scope = expr::Scope::default();
     scope.turns = true;
