@@ -629,6 +629,69 @@ fn a_float_after_a_forced_break_does_not_repeat_padding_that_fit() {
 }
 
 #[test]
+fn a_percentage_maximum_uses_the_containing_height_across_a_forced_break() {
+    for nested in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+        let parent = if nested {
+            tree.insert(Some(root), relative_block(Some(30.), 0.))
+        } else {
+            root
+        };
+        let mut capped = block(None);
+        capped.max_size[1] = LengthValue::Percent(0.25);
+        let capped = tree.insert(Some(parent), capped);
+        if nested {
+            tree.insert(Some(capped), block(Some(10.)));
+        }
+        let mut first = contained(10.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(capped), first);
+        let last = tree.insert(Some(capped), block(Some(17.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        let limit = if nested { 30 * 16 } else { 20 * 16 };
+        assert_eq!(
+            geometry(&job, id, capped),
+            [(0, 0, 0, w, limit), (1, w, 0, w, 0)]
+        );
+        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 17 * 64)]);
+    }
+}
+
+#[test]
+fn a_spent_maximum_keeps_the_same_break_before_a_float() {
+    for maximum in [LengthValue::Px(7.5), LengthValue::Percent(0.25)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+        let parent = tree.insert(Some(root), relative_block(Some(30.), 0.));
+        let mut capped = block(None);
+        capped.max_size[1] = maximum;
+        let capped = tree.insert(Some(parent), capped);
+        let mut first = contained(10.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(capped), first);
+        let mut float = block(Some(17.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(22.);
+        let float = tree.insert(Some(capped), float);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, 20 * 64), (1, w, 0, w, 10 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, capped),
+            [(0, 0, 0, w, 30 * 16), (1, w, 0, w, 0)]
+        );
+        assert_eq!(geometry(&job, id, float), [(0, w, 0, 22 * 64, 17 * 64)]);
+    }
+}
+
+#[test]
 fn an_unused_maximum_keeps_the_break_before_a_static_position() {
     for (level, limit) in [(0, None), (0, Some(1000.)), (1, Some(1000.))] {
         let mut tree = SimpleTree::default();

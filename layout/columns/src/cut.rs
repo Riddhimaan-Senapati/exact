@@ -98,7 +98,8 @@ fn automatic_max(ctx: &StepContext<'_>, frag: &Fragment) -> Result<Option<U>, La
         return Ok(None);
     }
     let edges = frag.padding.top + frag.padding.bottom + frag.border.top + frag.border.bottom;
-    let maximum = resolve_length(style.max_size[1], None, ctx.tree.calc_table())?;
+    let basis = ctx.arena.space(frag.key.0).percent_basis[1];
+    let maximum = resolve_length(style.max_size[1], basis, ctx.tree.calc_table())?;
     Ok(maximum.map(|v| {
         style
             .specified_border_size(v, 1, edges)
@@ -379,6 +380,14 @@ impl<'a, 'b> Cutter<'a, 'b> {
         fit: U,
     ) -> Result<bool, LayoutRefusal> {
         let style = self.ctx.tree.style(parent.node);
+        // The previous column already consumed this forced break.
+        // Exhausting the maximum must not create another sibling break.
+        if self
+            .after
+            .is_some_and(|at| at.owner == parent.node && at.leaves_tail())
+        {
+            return Ok(true);
+        }
         if style.max_size[1].is_auto() || !style.size[1].is_auto() || fit > self.end {
             return Ok(false);
         }
@@ -390,7 +399,15 @@ impl<'a, 'b> Cutter<'a, 'b> {
         }
         let maximum = automatic_max(self.ctx, parent)?;
         let open = self.open.iter().find(|b| b.node == parent.node);
-        Ok(maximum.is_none_or(|m| m > parent.size.height)
+        // A definite containing block can continue beside the float
+        // after its capped child has finished.
+        let enclosed = open.is_none()
+            && self
+                .ctx
+                .tree
+                .parent(parent.node)
+                .is_some_and(|n| definite_container(self.ctx.tree.style(n)));
+        Ok((enclosed || maximum.is_none_or(|m| m > parent.size.height))
             && open.is_none_or(|b| b.remaining_max.is_none_or(|m| m >= fit - self.start)))
     }
 
