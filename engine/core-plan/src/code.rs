@@ -802,13 +802,33 @@ mod domain {
         strict_slots: bool,
         mut add: impl FnMut(Value) -> Option<()>,
     ) -> Option<()> {
+        let choices = scan::<SELECT>(
+            p,
+            b,
+            nested_slot,
+            allow_identical_arms,
+            strict_slots,
+            &mut add,
+        )?;
+        choices.into_iter().try_for_each(add)
+    }
+
+    pub(super) fn scan<const SELECT: u32>(
+        p: &Plan,
+        b: &BindingsRow,
+        nested_slot: Option<SlotsId>,
+        allow_identical_arms: bool,
+        strict_slots: bool,
+        mut add: impl FnMut(Value) -> Option<()>,
+    ) -> Option<Vec<Value>> {
         let expr = value_expr(p, b)?;
         let slot = nested_slot.or_else(|| direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId));
         let Some(slot) = slot else {
             let (steps, ret) = decode(&p.code_at(expr))?;
             if const { SELECT & crate::OPTIONAL_DISPLAY != 0 } && expr == b.expr && display(b) {
                 if let Some(pair) = optional_display(p, b, &steps, ret) {
-                    return pair.into_iter().try_for_each(add);
+                    pair.into_iter().try_for_each(add)?;
+                    return Some(Vec::new());
                 }
             }
             let mut values = Vec::new();
@@ -825,7 +845,7 @@ mod domain {
             if values.len() < 2 && !single && !repeated_policy {
                 return None;
             }
-            return values.into_iter().try_for_each(add);
+            return Some(values);
         };
         // A persisted angle need not be one of the values written by an action.
         if crate::paint::rotates(b) {
@@ -896,7 +916,7 @@ mod domain {
                 last = Some((op, args[0]));
             }
         }
-        Some(())
+        Some(Vec::new())
     }
 
     /// Select the conditional store proof only where a display slot needs it.
@@ -1219,15 +1239,27 @@ impl crate::LineHeights {
 pub(crate) fn guarded_values<const SELECT: u32>(
     p: &exact_plan::Plan,
     b: &exact_plan::BindingsRow,
-    add: impl FnMut(exact_plan::Value) -> Option<()>,
+    mut add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
+    guarded_choices::<SELECT>(p, b, &mut add)?
+        .into_iter()
+        .try_for_each(add)
+}
+
+/// Return the choices the branch proof already collected. Slot writes and
+/// display option matches go straight to the visitor and return an empty vector.
+pub(crate) fn guarded_choices<const SELECT: u32>(
+    p: &exact_plan::Plan,
+    b: &exact_plan::BindingsRow,
+    add: impl FnMut(exact_plan::Value) -> Option<()>,
+) -> Option<Vec<exact_plan::Value>> {
     let position = const { crate::links::positions(SELECT) }
         && b.is_style(crate::vocab::StyleId::PositionType)
         && crate::literal_value(p, b).is_none();
     let strict_slots = position
         || b.is_style(crate::vocab::StyleId::Filter)
         || b.is_style(crate::vocab::StyleId::LineHeight);
-    domain::values::<SELECT>(p, b, None, position, strict_slots, add)
+    domain::scan::<SELECT>(p, b, None, position, strict_slots, add)
 }
 
 /// Local to rotation checks, independent of the product's property mask.

@@ -436,41 +436,28 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
             } else if forest && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none() {
                 let unit = links.styles?;
                 // A slot can yield an initial value before a writer opens its domain.
-                // Keep a conditional’s two arms until the proof finishes. Revisit
-                // larger sets so storage stays bounded even with many writers.
-                let mut pair = [None, None];
-                let mut remaining = pair.iter_mut();
-                let mut fits = true;
+                // Wait for the whole proof before calling the linked parser.
+                let number = |v: &Value| {
+                    matches!(v, Value::Number(_)) && scalar(prop, v, unit.named).is_some()
+                };
                 let mut scalar_numbers = true;
-                let closed = crate::code::guarded_values::<SELECT>(p, &b, |v| {
-                    scalar_numbers = scalar_numbers
-                        && matches!(v, Value::Number(_))
-                        && scalar(prop, &v, unit.named).is_some();
-                    if let Some(slot) = remaining.next() {
-                        *slot = Some(v);
-                    } else {
-                        fits = false;
-                    }
+                let choices = crate::code::guarded_choices::<SELECT>(p, &b, |v| {
+                    scalar_numbers = scalar_numbers && number(&v);
                     Some(())
-                })
-                .is_some();
-                if !closed {
-                    if links.product.is_some() {
-                        unit.prepare(p, &b, false, None, links.style_column)?;
+                });
+                if let Some(values) = choices {
+                    if scalar_numbers && values.iter().all(number) {
+                        continue;
                     }
-                    if !crate::computed::open_style_supported(prop) {
-                        return None;
-                    }
-                } else if !scalar_numbers {
                     let parse = unit.reader(links.style_column);
-                    let alternatives = if fits {
+                    let alternatives = if values.is_empty() {
+                        crate::computed::alternatives::<SELECT>(p, &b, parse)?
+                    } else {
                         let mut out = crate::computed::Alternatives::default();
-                        for v in pair.into_iter().flatten() {
+                        for v in values {
                             out.parse(p, &b, v, &parse)?;
                         }
                         out
-                    } else {
-                        crate::computed::alternatives::<SELECT>(p, &b, parse)?
                     };
                     for (v, d) in alternatives.forms() {
                         let value = match d {
@@ -481,6 +468,13 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                             },
                         };
                         table.store((prop, b.written), &v, value)?;
+                    }
+                } else {
+                    if links.product.is_some() {
+                        unit.prepare(p, &b, false, None, links.style_column)?;
+                    }
+                    if !crate::computed::open_style_supported(prop) {
+                        return None;
                     }
                 }
             }
