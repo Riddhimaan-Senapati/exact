@@ -197,7 +197,9 @@ const CONTROLS: &[&str] = &[
 
 /// The single-line fields. Each edits plain text and differs in its keyboard.
 const FIELDS: &[&str] = &[
-    "text", "search", "email", "tel", "url", "number", "password", "color",
+    "text", "search", "email", "tel", "url", "number", "password",
+    // A button over the system's dialog, which the plan counts as a field.
+    "color",
 ];
 
 const EVENTS: &[EventKind] = {
@@ -373,7 +375,7 @@ impl Report<'_> {
 
     /// Why the pointer events of an element would not reach it.
     fn unheard(&self, kind: NodeType, node: &NodesRow) -> Option<&'static str> {
-        if kind == NodeType::TextInput {
+        if kind == NodeType::TextInput && !exact_core_plan::color_input(self.plan, node) {
             return Some(FIELD_POINTER);
         }
         let around = exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm);
@@ -436,7 +438,7 @@ impl Report<'_> {
             b.is_style(StyleId::PositionType) && !values.is_some_and(|all| all.iter().all(flows))
         };
         let element = match kind {
-            NodeType::TextInput => "a text field",
+            NodeType::TextInput if !exact_core_plan::color_input(self.plan, node) => "a text field",
             NodeType::WebView => "an `iframe`",
             NodeType::Canvas => "a `canvas`",
             NodeType::ScrollView => "a `scroll`",
@@ -928,10 +930,9 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         let all = |values: Vec<Value>| values.iter().all(inside);
         href && !exact_core_plan::literal_values(plan, &b).is_some_and(all)
     });
-    let fields = plan
-        .nodes
-        .iter()
-        .any(|n| n.node_type == NodeType::TextInput as u8);
+    let fields = plan.nodes.iter().any(|n| {
+        n.node_type == NodeType::TextInput as u8 && !exact_core_plan::color_input(plan, &n)
+    });
     exact_core_plan::any_command(plan, |name, arity| {
         if matches!(name, "setSelectionRange" | "setRangeText") && !fields {
             report.refuse(format!("Windows needs an `input` or `textarea` for `{name}`. Add the field or remove the command."), None);

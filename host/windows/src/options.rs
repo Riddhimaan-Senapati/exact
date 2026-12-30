@@ -1,8 +1,9 @@
-//! The window runs a nested message loop while a menu or file dialog is open.
+//! The window runs a nested message loop while a menu or a dialog is open.
 use crate::tree::Id;
 
 pub(crate) enum Request<F, M> {
     Files(F),
+    Colour(Id, String),
     Select(u64, Id, M),
 }
 
@@ -11,13 +12,13 @@ pub(crate) enum Pending<F, M> {
     #[default]
     Idle,
     Queued(Request<F, M>),
-    Files,
+    Dialog,
     Menu(Id),
 }
 
 impl<F, M> Pending<F, M> {
     pub fn post(&mut self, request: Request<F, M>) -> bool {
-        // A newer press can replace a queued menu, but cannot displace a file choice.
+        // A newer press can replace a queued menu, but cannot displace a dialog.
         if !matches!(self, Self::Idle | Self::Queued(Request::Select(..))) {
             return false;
         }
@@ -35,7 +36,7 @@ impl<F, M> Pending<F, M> {
         };
         // Only the menu has to line up with a box in the frame.
         *self = match &request {
-            Request::Files(_) => Self::Files,
+            Request::Files(_) | Request::Colour(..) => Self::Dialog,
             Request::Select(at, id, _) if *at == version => Self::Menu(*id),
             _ => return None,
         };

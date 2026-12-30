@@ -102,3 +102,19 @@ fn the_file_button_takes_filters_several_files_and_folders() {
         );
     }
 }
+
+#[test]
+fn a_colour_input_is_a_button_of_the_standard_program() {
+    let app = App::default();
+    let page = |attributes: &str| {
+        plan(&format!(
+            "component App:\n  action down:\n    preventDefault()\n  view:\n    column scale=0.5:\n      input type=\"color\" value=\"#123456\" {attributes} aria-label=\"Accent\"\n"
+        ))
+    };
+    assert_eq!(
+        admit(&page("pointerdown=down"), &app).unwrap(),
+        Runner::Standard
+    );
+    let message = refused(&page("alpha=true"));
+    assert!(message.contains("Alpha"), "{message}");
+}
