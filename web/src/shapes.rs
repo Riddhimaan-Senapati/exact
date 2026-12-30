@@ -75,26 +75,28 @@ impl ViewFunctions {
         if !std::mem::take(&mut self.literals) {
             return;
         }
-        let literals = self
+        let offset = self.bodies.len();
+        // An action can be much larger than the rows that use it. Scan it
+        // only once when it has no marked literals.
+        let marked: Vec<_> = self
             .bodies
+            .iter_mut()
+            .chain([view])
+            .filter_map(|body| body.find('\0').map(|start| (body, start)))
+            .collect();
+        let literals = marked
             .iter()
-            .chain([&*view])
-            .flat_map(|body| body.split('\0').skip(1).step_by(2));
-        let (declarations, names) = shared_constants(literals, "j", self.bodies.len());
-        for body in self.bodies.iter_mut().chain([view]) {
-            if body.contains('\0') {
-                *body = body
-                    .split('\0')
-                    .enumerate()
-                    .map(|(i, part)| {
-                        if i % 2 == 0 {
-                            part
-                        } else {
-                            names.get(part).map_or(part, String::as_str)
-                        }
-                    })
-                    .collect();
+            .flat_map(|(body, start)| body[start + 1..].split('\0').step_by(2));
+        let (declarations, names) = shared_constants(literals, "j", offset);
+        let mut rewritten = String::new();
+        for (body, start) in marked {
+            rewritten.clear();
+            let mut parts = body[start + 1..].split('\0');
+            while let Some(value) = parts.next() {
+                rewritten.push_str(names.get(value).map_or(value, String::as_str));
+                rewritten.push_str(parts.next().unwrap_or_default());
             }
+            body.replace_range(start.., &rewritten);
         }
         self.bodies.extend(declarations);
     }
