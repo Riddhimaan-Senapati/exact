@@ -524,7 +524,7 @@ pub trait Scope {
     fn command(&mut self, _name: StrId, _args: Vec<Value>, pc: usize) -> Result<(), Trap> {
         Err(Trap::Malformed { pc })
     }
-    /// Only an action scope can call a component binding (LLP 1243.002 D1).
+    /// Only an action scope can run another action in the same turn (LLP 1243.002).
     fn call_action_prop(
         &mut self,
         _prop: ActionsId,

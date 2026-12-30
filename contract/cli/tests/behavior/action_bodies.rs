@@ -701,3 +701,65 @@ component App:
         assert_eq!(error.id, "type-restart-session", "{error}");
     }
 }
+
+#[test]
+fn shared_action_calls_survive_compaction_and_deep_forwarding() {
+    let mut source = String::from("component App:\n  view:\n    Counter()\ncomponent Counter:\n  state count = 0\n  action unused:\n    count = 99\n  action add(v0: number):\n");
+    for i in 1..=15 {
+        source += &format!("    let v{i} = v{} + 1\n", i - 1);
+    }
+    source += "    count = count + v15\n  action step0(n: number):\n    add(n)\n";
+    for i in 1..=20 {
+        source += &format!("  action step{i}(n: number):\n    step{}(n + 1)\n", i - 1);
+    }
+    source += "  view:\n    button \"Go\" press=step20(2) testId=\"go\"\n";
+    let plan = Plan::decode(&contract::compile_inline(&source).unwrap().encode()).unwrap();
+    assert!(plan.component_use_actions.is_empty());
+    let mut runner = boot(plan.clone());
+    press(&mut runner, "go");
+    assert_eq!(runner.slot("count#1"), Some(&Value::Number(37.)));
+    let tap = plan.action(plan.handlers[0].action);
+    assert!(instructions(plan.code(tap.body)).any(|op| op.unwrap().op == Opcode::CallActionProp));
+    assert!(!plan
+        .actions
+        .iter()
+        .any(|a| plan.str(a.name).starts_with("unused")));
+}
+
+#[test]
+fn shared_action_calls_forward_event_reads_to_the_handler() {
+    let source = format!(
+        r#"component App:
+  state count = 0
+  action add(e: MouseEvent):
+{}    count = e.detail
+  action click(e: MouseEvent):
+    add(e)
+  view:
+    column:
+      button "Click" press=click
+      Stepper(go=click)
+      Stepper(go=click)
+component Stepper(go: action(MouseEvent)):
+  view:
+    button "Go" press=go
+"#,
+        (0..14)
+            .map(|i| format!("    let n{i} = {i}\n"))
+            .collect::<String>()
+    );
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/form.contract");
+    let (plan, map) = contract::SourceMap::compile_path_source_capturing(
+        &path,
+        &source,
+        contract_lower::CaptureSites::Admission,
+    )
+    .unwrap();
+    assert!(!plan.component_use_actions.is_empty());
+    let map = map.unwrap();
+    let read = &map.event_fields()["MouseEvent.detail"];
+    for handler in &plan.handlers {
+        assert!(read.actions.contains(&handler.action));
+    }
+    assert!(!read.forwarded.contains_key(&plan.handlers[0].action));
+}

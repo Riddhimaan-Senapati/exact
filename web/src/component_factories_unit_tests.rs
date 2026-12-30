@@ -1046,3 +1046,56 @@ component Sample(points: number):
     let invalid = "Invalid z-index";
     assert_eq!(actual, ["z-index:-2147483648;", invalid, invalid, invalid]);
 }
+
+#[test]
+fn shared_action_calls_read_the_same_snapshot_and_commit_in_order() {
+    let app = r#"{"app":{"name":"Calls","id":"dev.example.calls"}}"#;
+    let steps = (1..=15)
+        .map(|i| format!("    let v{i} = v{} + 1\n", i - 1))
+        .collect::<String>();
+    let source = format!(
+        r#"component App:
+  state count = 1
+  state before = 0
+  state after = 0
+  derive twice = count * 2
+  action add(v0: number):
+{steps}    count = twice + v15
+  action first:
+    let was = count
+    before = was
+    add(2)
+    after = was
+  action second:
+    add(3)
+  view:
+    column:
+      button "First" press=first
+      button "Second" press=second
+      text `${{before}} ${{count}} ${{after}}`
+"#
+    );
+    let scalar = component_page(app, &source);
+    let folded = source
+        .replace(&steps, "")
+        .replace("twice + v15", "twice + (v0 + 15)");
+    let small = component_page(app, &folded);
+    let source = source.replace(
+        "count = twice + v15",
+        "if v15 > 0:\n      count = twice + v15",
+    );
+    assert_eq!(scalar, small);
+    assert_eq!(component_page(app, &source), small);
+    let dynamic = source.replace("v15 > 0", "count > 0");
+    let js = extract_scripts(&component_page(app, &dynamic));
+    assert_eq!(js.matches("function _a0(").count(), 1);
+    super::component_dom::run(
+        &js,
+        r#"
+buttons(root)[0].onclick(ev());
+if (!walk(root).includes('1 19 1')) throw Error(walk(root));
+buttons(root)[1].onclick(ev());
+if (!walk(root).includes('1 56 1')) throw Error(walk(root));
+"#,
+    );
+}

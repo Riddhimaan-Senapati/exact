@@ -156,3 +156,42 @@ pub(super) fn command(
     }
     Ok(())
 }
+
+// A shared body can itself call another action. Reserve its name while
+// lowering and discard the reservation if a probe refuses the body.
+pub(super) fn shared_action(
+    plan: &Plan,
+    target: exact_plan::ActionsId,
+    turns: bool,
+    scope: &Scope,
+    traps: &mut bool,
+) -> Checked<()> {
+    use std::fmt::Write;
+    let functions = &plan.facts.action_functions;
+    let id = target.0;
+    if let Some(body) = functions.borrow().get(&id) {
+        return crate::diagnostic::reject_if(body.is_empty(), "recursive action call");
+    }
+    let callee = plan.action(target);
+    let inner = Scope {
+        action: Some(target),
+        shared_stores: true,
+        ordered: true,
+        turns,
+        instances: scope.instances,
+        guarded_resource: scope.guarded_resource,
+        qualified_keys: scope.qualified_keys,
+        ..Scope::default()
+    };
+    functions.borrow_mut().insert(id, String::new());
+    let body = lower_checked(plan, callee.body, &inner, None, traps, None).inspect_err(|_| {
+        functions.borrow_mut().remove(&id);
+    })?;
+    let mut decl = format!("function _a{id}(k,$stores");
+    for i in 0..callee.params.len {
+        write!(decl, ",p{i}").unwrap();
+    }
+    write!(decl, "){{{}}}", body.js).unwrap();
+    functions.borrow_mut().insert(id, decl);
+    Ok(())
+}

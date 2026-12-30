@@ -23,11 +23,16 @@ impl Reach {
     /// decoder refuses that table.
     pub fn instructions(plan: &Plan) -> Vec<String> {
         let paged = !plan.resource_pages.is_empty();
-        let components = plan.uses_components_format();
+        let calls = plan.uses_components_format()
+            || plan.actions.iter().any(|row| {
+                exact_plan::bytecode::instructions_of(plan.code_at(row.body))
+                    .flatten()
+                    .any(|step| step.op == Opcode::CallActionProp)
+            });
         let linked = |&op: &Opcode| {
             exact_core_eval::supported_opcode(op)
                 && (paged || !op.requires_pages())
-                && (components || op != Opcode::CallActionProp)
+                && (calls || op != Opcode::CallActionProp)
         };
         let mut names: Vec<_> = Opcode::ALL
             .iter()

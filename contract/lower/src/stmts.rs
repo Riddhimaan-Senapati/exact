@@ -608,10 +608,6 @@ impl Lowerer<'_> {
                     asm.op(op, &[exact_plan::asm::Arg::Idx(r.0)]);
                 }
             }
-            // A statically bound call expands to a block whose locals drop
-            // before the next statement (LLP 1089 D8). When the callee is a large
-            // root/lifted action already in `self.actions`, emit a direct
-            // `CallActionProp` instead of duplicating its bytecode into every caller.
             Stmt::Call {
                 action: callee,
                 args,
@@ -619,58 +615,33 @@ impl Lowerer<'_> {
                 span,
                 ..
             } => {
-                let can_share = self.components.active_def.is_none()
-                    && self.origin.is_none()
-                    && contract_syntax::inline::calls::size(body) >= 16
-                    && !body_needs_caller_context(body)
-                    && self
-                        .action_names
-                        .get(callee.as_str())
-                        .copied()
-                        .filter(|&idx| {
-                            !self.components.active_action_prop_types.contains_key(&idx)
-                                && self.actions.get(idx).is_some_and(|&cid| {
-                                    cid != action
-                                        && self.b.plan().action(cid).params.len as usize
-                                            == args.len()
-                                })
-                        })
-                        .is_some();
-                if can_share {
-                    let idx = self.action_names[callee.as_str()];
-                    let cid = self.actions[idx];
-                    let param_kinds: Vec<exact_plan::TypeKind> = self
-                        .b
-                        .plan()
-                        .action(cid)
-                        .params
-                        .iter()
-                        .map(|pid| self.b.plan().type_(self.b.plan().param(pid).ty).kind)
-                        .collect();
-                    for (arg, want_kind) in args.iter().zip(param_kinds) {
+                let index = self.action_names.get(callee.as_str()).copied();
+                if let Some(i) = index.filter(|&i| {
+                    self.components.active_def.is_none()
+                        && self.origin.is_none()
+                        && self.actions[i] != action
+                        && self.b.plan().action(self.actions[i]).params.len as usize == args.len()
+                        && calls::size(body) >= 16
+                        && shareable(body, 8)
+                }) {
+                    let params =
+                        &self.types.components[self.components.active_component].actions[i];
+                    for (arg, want) in args.iter().zip(params) {
                         let have = expr::compile(self, asm, arg, scope, locals)?;
-                        if want_kind == exact_plan::TypeKind::String
-                            && matches!(
-                                have,
-                                contract_types::Ty::Id(_, contract_syntax::IdCarrier::Number)
-                            )
-                        {
-                            asm.call(exact_plan::Stdlib::ToString);
-                        }
+                        crate::tagged_enums::coerce_id(asm, &have, want);
                     }
-                    asm.call_action_prop(cid, arguments(args.len(), *span)?);
-                } else {
-                    let index = self.action_names.get(callee.as_str()).copied();
-                    let outer = self.sites.as_mut().map(|sites| {
-                        let own = index.and_then(|i| sites.actions.get(i)).map(|a| a.instance);
-                        std::mem::replace(&mut sites.callee, own)
-                    });
-                    let result = self.block(action, asm, body, scope, locals, Some(args.len()));
-                    if let Some(sites) = &mut self.sites {
-                        sites.callee = outer.flatten();
-                    }
-                    result?
+                    asm.call_action_prop(self.actions[i], arguments(args.len(), *span)?);
+                    return Ok(());
                 }
+                let outer = self.sites.as_mut().map(|sites| {
+                    let own = index.and_then(|i| sites.actions.get(i)).map(|a| a.instance);
+                    std::mem::replace(&mut sites.callee, own)
+                });
+                let result = self.block(action, asm, body, scope, locals, Some(args.len()));
+                if let Some(sites) = &mut self.sites {
+                    sites.callee = outer.flatten();
+                }
+                result?
             }
             // Hosts receive records positionally, so the field names are sent
             // as arguments: `observe(name, Shape(a=x), sev)` becomes
@@ -1138,27 +1109,19 @@ fn arguments(count: usize, span: Span) -> Result<u16, LowerError> {
     })
 }
 
-fn body_needs_caller_context(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|s| match s {
-        Stmt::Command { name, .. } => matches!(
-            name.as_str(),
-            "setMode"
-                | "preventDefault"
-                | "stopPropagation"
-                | "showModal"
-                | "close"
-                | "focus"
-                | "selectText"
-                | "scrollIntoView"
-        ),
+// Keep commands at their handler site for event, element and result binding.
+// Inline the outer links of long chains so direct calls fit the engine's
+// frame limit even when reached through a component callback.
+fn shareable(body: &[Stmt], depth: usize) -> bool {
+    let branch = |body: &[Stmt]| shareable(body, depth);
+    body.iter().all(|stmt| match stmt {
+        Stmt::Command { .. } => false,
+        Stmt::Call { body, .. } => depth > 1 && shareable(body, depth - 1),
         Stmt::If {
             then, otherwise, ..
-        } => body_needs_caller_context(then) || body_needs_caller_context(otherwise),
-        Stmt::Call { body, .. } => body_needs_caller_context(body),
-        Stmt::Match { some, none, .. } => {
-            body_needs_caller_context(&some.1) || body_needs_caller_context(none)
-        }
-        Stmt::MatchArms { arms, .. } => arms.iter().any(|a| body_needs_caller_context(&a.body)),
-        _ => false,
+        } => branch(then) && branch(otherwise),
+        Stmt::Match { some, none, .. } => branch(&some.1) && branch(none),
+        Stmt::MatchArms { arms, .. } => arms.iter().all(|a| branch(&a.body)),
+        _ => true,
     })
 }

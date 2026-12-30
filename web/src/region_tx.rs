@@ -512,9 +512,7 @@ fn split_tx(
                 false,
             )?);
             let mut derives = crate::derive::emit_definitions(&selected_plan);
-            for body in facts.action_functions.borrow().values() {
-                derives.push_str(body);
-            }
+            facts.append_actions(&mut derives);
             let view_code =
                 shapes.runtime(&selected_plan, reached_len, true) + &local.view_functions.take();
             let fns = crate::expr::fns::definitions(

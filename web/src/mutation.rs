@@ -1125,16 +1125,21 @@ pub(crate) fn script(
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     let view_code = shapes.runtime(plan, reached.len(), detached || module_url) + &view_functions;
     let mut definitions = String::new();
-    for body in plan.facts.action_functions.borrow().values() {
-        definitions.push_str(body);
-    }
+    plan.facts.append_actions(&mut definitions);
     if has_derives {
         definitions.push_str(equality);
         definitions.push_str(&crate::derive::for_page(plan, scoped, journal, root_only));
         let roots: &[&str] = if census.split_regions {
             &[]
         } else {
-            &[&head, &view, &view_code, &js, &boot_validation, &definitions]
+            &[
+                &head,
+                &view,
+                &view_code,
+                &js,
+                &boot_validation,
+                &definitions,
+            ]
         };
         let derives = crate::derive::emit_reachable_definitions(plan, roots);
         definitions.push_str(&derives);

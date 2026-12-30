@@ -1058,6 +1058,14 @@ mod tests {
         assert_eq!(js_number_literal(-3.5).as_deref(), Some("(-3.5)"));
         assert_eq!(js_number_literal(42.0).as_deref(), Some("42"));
         assert_eq!(js_number_literal(-1e300).as_deref(), Some("(-1e+300)"));
+        assert_eq!(
+            js_number_literal(f64::MAX).as_deref(),
+            Some("Number.MAX_VALUE")
+        );
+        assert_eq!(
+            js_number_literal(-f64::MAX).as_deref(),
+            Some("(-Number.MAX_VALUE)")
+        );
         assert_eq!(js_number_literal(f64::NAN), None);
         assert_eq!(js_number(-f64::NAN), "NaN");
         assert_eq!(js_number_expr(f64::NAN), "NaN");

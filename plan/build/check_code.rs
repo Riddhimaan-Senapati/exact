@@ -116,6 +116,11 @@ fn write_operand(w: &mut String, op: &Opcode, codec: Codec) {
     let name = op.name.as_str();
     match codec {
         Codec::U8 => w.push_str("                    let _ = read!(u8);\n"),
+        Codec::U16 if name == "CallActionProp" => w.push_str(r#"                    let count = read!(u16);
+                    if self.actions[index as usize].params.len != u32::from(count) {
+                        return Err(CodeError::BadIndex { pc, table: "action arguments", index: u32::from(count) });
+                    }
+"#),
         Codec::U16 => w.push_str("                    let _ = read!(u16);\n"),
         Codec::U32 if matches!(name, "Jump" | "JumpIfFalse" | "JumpIfNone" | "Map" | "Filter") => {
             w.push_str(r#"                    let target = read!(u32);

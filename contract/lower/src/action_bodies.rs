@@ -1,9 +1,8 @@
-//! An expanded call contains its callee's statements (LLP 1089 D8). Only a
-//! dispatch from a plan row needs a separate entry for a lifted action.
+//! Keep actions reached from the plan or a call in another retained body.
 
 use crate::Sites;
 use exact_plan::{bytecode::instructions, ActionsId, Opcode, Plan};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 fn targets(plan: &mut Plan) -> impl Iterator<Item = &mut ActionsId> {
     plan.handlers
@@ -25,10 +24,10 @@ fn targets(plan: &mut Plan) -> impl Iterator<Item = &mut ActionsId> {
 
 // A framed action can pass the event to a prop whose caller supplies the reader.
 pub(super) fn event_readers(plan: &mut Plan, sites: &mut Sites) {
-    if sites.event_fields.is_empty() || plan.component_use_actions.is_empty() {
+    if sites.event_fields.is_empty() {
         return;
     }
-    let mut callers = BTreeMap::<ActionsId, Vec<(ActionsId, u32)>>::new();
+    let mut callers = BTreeMap::<ActionsId, Vec<(ActionsId, Option<u32>)>>::new();
     for frame in &plan.component_use_frames {
         let Some(def) = plan.def_frame(plan.component_use(frame.use_id).def) else {
             continue;
@@ -42,15 +41,16 @@ pub(super) fn event_readers(plan: &mut Plan, sites: &mut Sites) {
             callers
                 .entry(plan.component_use_action(arg).target)
                 .or_default()
-                .push((prop, slot as u32));
+                .push((prop, Some(slot as u32)));
         }
     }
-    for action in targets(plan).map(|id| *id).collect::<BTreeSet<_>>() {
-        for op in instructions(plan.code(plan.action(action).body)) {
+    for (index, row) in plan.actions.iter().enumerate() {
+        let action = ActionsId(index as u32);
+        for op in instructions(plan.code(row.body)) {
             let op = op.expect("lowered action");
             if op.op == Opcode::CallActionProp && op.args[1] != 0 {
                 let prop = ActionsId(op.args[0] as u32);
-                let (_, slot) = plan.component_action_prop(prop).expect("action prop");
+                let slot = plan.component_action_prop(prop).map(|(_, slot)| slot);
                 callers.entry(prop).or_default().push((action, slot));
             }
         }
@@ -61,10 +61,16 @@ pub(super) fn event_readers(plan: &mut Plan, sites: &mut Sites) {
             for &(action, slot) in callers.get(&id).into_iter().flatten() {
                 if read.actions.insert(action) {
                     pending.push(action);
-                    read.forwarded.entry(action).or_default();
+                    if slot.is_some() {
+                        read.forwarded.entry(action).or_default();
+                    }
                 }
-                if let Some(slots) = read.forwarded.get_mut(&action) {
-                    slots.insert(slot);
+                if let Some(slot) = slot {
+                    if let Some(slots) = read.forwarded.get_mut(&action) {
+                        slots.insert(slot);
+                    }
+                } else {
+                    read.forwarded.remove(&action);
                 }
             }
         }
@@ -92,18 +98,14 @@ pub(super) fn prune(plan: &mut Plan, sites: Option<&mut Sites>, instances: &[u32
         .filter_map(|(i, &live)| live.then_some(i))
         .collect();
     while let Some(i) = stack.pop() {
-        let code = plan.actions[i].body;
-        if code.len == 0 {
-            continue;
-        }
-        let body = plan.code(code);
+        let body = plan.code(plan.actions[i].body);
         if !body.contains(&(Opcode::CallActionProp as u8)) {
             continue;
         }
-        for op in instructions(body).flatten() {
+        for op in instructions(body).map(|step| step.expect("lowered action")) {
             if op.op == Opcode::CallActionProp {
                 let target = op.args[0] as usize;
-                if target < keep.len() && !keep[target] {
+                if !keep[target] {
                     keep[target] = true;
                     stack.push(target);
                 }
@@ -216,7 +218,7 @@ fn remap_calls(body: &[u8], copy: &mut [u8], ids: &[Option<ActionsId>]) {
     for op in instructions(body) {
         let op = op.expect("assembled bytecode");
         if op.op == Opcode::CallActionProp {
-            let id = ids[op.args[0] as usize].expect("retained action prop");
+            let id = ids[op.args[0] as usize].expect("retained action");
             copy[op.pc + 1..op.pc + 5].copy_from_slice(&id.0.to_le_bytes());
         }
     }
