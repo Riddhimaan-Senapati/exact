@@ -754,56 +754,81 @@ fn scan_derive_refs(script: &str, entries: &BTreeMap<u32, DeriveEntry>, out: &mu
     }
 }
 
-fn reachable_derives(entries: &BTreeMap<u32, DeriveEntry>, root_scripts: &[&str]) -> BTreeSet<u32> {
+fn reachable_derives(
+    entries: &BTreeMap<u32, DeriveEntry>,
+    root_scripts: &[&str],
+) -> (BTreeSet<u32>, BTreeSet<u32>) {
     let mut live = BTreeSet::new();
     for &s in root_scripts {
         scan_derive_refs(s, entries, &mut live);
     }
+    // A reader reached only through a captured callee might never be
+    // named. An explicit reference, even a later one, rules that out.
+    let mut indirect = BTreeSet::new();
     let mut queue: VecDeque<u32> = live.iter().copied().collect();
     while let Some(id) = queue.pop_front() {
         let Some(entry) = entries.get(&id) else {
             continue;
         };
+        let mut found = BTreeSet::new();
         match entry {
             DeriveEntry::Structured(t) => {
                 for &c in t.callees.iter() {
                     if entries.contains_key(&c) && live.insert(c) {
+                        indirect.insert(c);
                         queue.push_back(c);
                     }
                 }
-                let mut found = BTreeSet::new();
                 scan_derive_refs(&t.body_template, entries, &mut found);
                 scan_derive_refs(&t.deps_template, entries, &mut found);
-                for c in found {
-                    if c != id && live.insert(c) {
-                        queue.push_back(c);
-                    }
-                }
             }
             DeriveEntry::Raw(s) => {
-                let mut found = BTreeSet::new();
                 scan_derive_refs(s, entries, &mut found);
-                for c in found {
-                    if c != id && live.insert(c) {
-                        queue.push_back(c);
-                    }
-                }
+            }
+        }
+        for c in found {
+            indirect.remove(&c);
+            if live.insert(c) {
+                queue.push_back(c);
             }
         }
     }
-    live
+    (live, indirect)
 }
 
 pub(crate) fn emit_definitions(plan: &Plan) -> String {
-    emit_definitions_filtered(plan, None)
+    emit_definitions_filtered(plan, None, BTreeSet::new())
 }
 
 pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> String {
     if root_scripts.is_empty() || plan.facts.tx_split {
-        return emit_definitions_filtered(plan, None);
+        return emit_definitions(plan);
     }
-    let live = reachable_derives(&plan.facts.derive_functions.borrow(), root_scripts);
-    emit_definitions_filtered(plan, Some(&live))
+    let (live, indirect) = reachable_derives(&plan.facts.derive_functions.borrow(), root_scripts);
+    emit_definitions_filtered(plan, Some(&live), indirect)
+}
+
+// A table already installs each reader in $D. When few need names, bind
+// those by id instead of unpacking the entire result in order.
+fn sparse_aliases(ids: &[u32], indirect: &BTreeSet<u32>) -> Option<(String, usize)> {
+    use std::fmt::Write;
+    if indirect.is_empty() || !ids.iter().any(|id| indirect.contains(id)) {
+        return None;
+    }
+    let mut aliases = String::new();
+    let mut full = "var []=".len() + ids.len() - 1;
+    for &id in ids {
+        full += 1 + digits_len(id as usize);
+        if !indirect.contains(&id) {
+            aliases.push_str(if aliases.is_empty() { "var {" } else { "," });
+            write!(aliases, "{id}:d{id}").unwrap();
+        }
+    }
+    if !aliases.is_empty() {
+        aliases.push_str("}=$D;");
+    }
+    let saved = full.checked_sub(aliases.len())?;
+    Some((aliases, saved))
 }
 
 fn dt_table_len(
@@ -870,7 +895,11 @@ fn compute_callee_modes(
         .collect()
 }
 
-fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> String {
+fn emit_definitions_filtered(
+    plan: &Plan,
+    live: Option<&BTreeSet<u32>>,
+    mut indirect: BTreeSet<u32>,
+) -> String {
     use std::fmt::Write;
     let entries = plan.facts.derive_functions.borrow();
     let mut groups: HashMap<_, Vec<u32>> = HashMap::with_capacity(entries.len() / 4);
@@ -1135,6 +1164,13 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                 predicted_len += t.wrapper_len(id, g.tpl_idx, g.label_prefix, &tabled_ids);
             }
         } else {
+            // Only factored callers use $D for table entries. An unfactored
+            // caller needs its callees by name.
+            if let DeriveEntry::Structured(t) = entry {
+                for c in &t.callees {
+                    indirect.remove(c);
+                }
+            }
             predicted_len += entry.raw_len(id);
         }
     }
@@ -1158,16 +1194,20 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             if is_first {
                 t.write_template(g.tpl_idx, g.label_prefix, &g.callee_modes, &mut out);
                 if g.use_table {
-                    out.push_str("var [");
-                    for (idx, &mid) in g.ids.iter().enumerate() {
-                        if idx > 0 {
-                            out.push(',');
+                    let aliases = sparse_aliases(&g.ids, &indirect);
+                    if aliases.is_none() {
+                        out.push_str("var [");
+                        for (idx, &mid) in g.ids.iter().enumerate() {
+                            if idx > 0 {
+                                out.push(',');
+                            }
+                            let _ = write!(out, "d{mid}");
                         }
-                        let _ = write!(out, "d{mid}");
+                        out.push_str("]=");
                     }
                     let _ = write!(
                         out,
-                        "]=$dt{}_{}($df{},[",
+                        "$dt{}_{}($df{},[",
                         g.param_arity, g.extra_arity, g.tpl_idx
                     );
                     for (idx, &mid) in g.ids.iter().enumerate() {
@@ -1190,6 +1230,10 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                         }
                     }
                     out.push_str("]);");
+                    if let Some((bindings, saved)) = aliases {
+                        out.push_str(&bindings);
+                        predicted_len -= saved;
+                    }
                 } else {
                     t.write_wrapper(id, g.tpl_idx, g.label_prefix, &tabled_ids, &mut out);
                 }
