@@ -144,9 +144,12 @@ pub(super) fn lower_ops(
                         ("l", &mut locals.values[..], prior_locals, local_start),
                         ("b", &mut stack.values[..base], prior_stack, stack_start),
                     ] {
-                        let name = || format!("{prefix}{}_", i.pc);
-                        let arms =
-                            staged.then(|| (&mut yes_statements, &mut no_statements, name()));
+                        let arms = staged.then_some((
+                            &mut yes_statements,
+                            &mut no_statements,
+                            prefix,
+                            i.pc,
+                        ));
                         merge_entries(values, saved, start, &condition, arms, scope)?;
                     }
                     let mut emit_branch = staged || join.value.is_none();
@@ -202,7 +205,10 @@ pub(super) fn lower_ops(
                             } else {
                                 let yes = format!("{yes_statements}return {};", yes.js);
                                 let no = format!("{no_statements}return {};", no.js);
-                                format!("(()=>{{{}}})()", condition.branch(&yes, &no))
+                                let mut js = String::from("(()=>{");
+                                condition.branch(&mut js, &yes, &no);
+                                js.push_str("})()");
+                                js
                             };
                             let mut result = entry(js, yes.scalar && no.scalar);
                             result.style_type = yes.join_type(&no);
@@ -238,7 +244,7 @@ pub(super) fn lower_ops(
                         None => return Err("resource statement branch leaves a value".into()),
                     }
                     if emit_branch {
-                        statements.push_str(&condition.branch(&yes_statements, &no_statements));
+                        condition.branch(&mut statements, &yes_statements, &no_statements);
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                     check.take(); // A callback owns its own checks.

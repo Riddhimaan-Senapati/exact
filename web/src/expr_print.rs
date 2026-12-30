@@ -90,12 +90,15 @@ impl Condition {
         }
     }
 
-    pub(super) fn branch(&self, yes: &str, no: &str) -> String {
+    pub(super) fn branch(&self, out: &mut String, yes: &str, no: &str) {
+        use std::fmt::Write;
+        if let Some(s) = &self.subject {
+            write!(out, "{{const {}={};", s.name, s.argument).unwrap();
+        }
         let between = if no.is_empty() { "" } else { "}else{" };
-        let body = ["if(", &self.js, "){", yes, between, no, "}"].concat();
-        match &self.subject {
-            Some(s) => ["{const ", &s.name, "=", &s.argument, ";", &body, "}"].concat(),
-            None => body,
+        write!(out, "if({}){{{yes}{between}{no}}}", self.js).unwrap();
+        if self.subject.is_some() {
+            out.push('}');
         }
     }
 }
@@ -151,7 +154,7 @@ pub(super) fn merge_entries(
     yes: Vec<Entry>,
     start: usize,
     test: &Condition,
-    mut arms: Option<(&mut String, &mut String, String)>,
+    mut arms: Option<(&mut String, &mut String, &str, usize)>,
     scope: &super::Scope,
 ) -> Checked<()> {
     if no.len() != start + yes.len() {
@@ -165,10 +168,11 @@ pub(super) fn merge_entries(
         let (yes_js, no_js) = (source(&yes), source(no));
         if yes_js != no_js {
             scope.spend(test.printed_len() + yes_js.len() + no_js.len())?;
-            let js = if let Some((yes, no, prefix)) = arms.as_mut() {
-                let name = format!("{prefix}{}", index + start);
-                yes.push_str(&format!("var {name}={yes_js};"));
-                no.push_str(&format!("var {name}={no_js};"));
+            let js = if let Some((yes, no, prefix, pc)) = arms.as_mut() {
+                use std::fmt::Write;
+                let name = format!("{prefix}{pc}_{}", index + start);
+                write!(yes, "var {name}={yes_js};").unwrap();
+                write!(no, "var {name}={no_js};").unwrap();
                 name
             } else {
                 test.select(yes_js, no_js)
