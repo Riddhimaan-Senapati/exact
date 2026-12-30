@@ -68,6 +68,10 @@ struct Page<V> {
     live: usize,
 }
 
+/// Slots of an empty page. Only the table that removed its last value
+/// can supply this buffer, so every slot is already vacant.
+pub(crate) struct VacantSlots<V>(Vec<Option<V>>);
+
 impl<V> Page<V> {
     /// Room for slot `at`: past the first few slots `next` of them, then the whole page, so that
     /// a view that outgrows a small page does not move its slots at every doubling.
@@ -421,6 +425,16 @@ impl<V> Pages<V> {
     /// the destination slot to avoid intermediate stack copies of large fragments.
     #[inline]
     pub(crate) fn insert_fresh_with<K: PageKey>(&mut self, key: K, make: impl FnOnce() -> V) {
+        self.insert_reusing(key, make, None)
+    }
+
+    #[inline]
+    pub(crate) fn insert_reusing<K: PageKey>(
+        &mut self,
+        key: K,
+        make: impl FnOnce() -> V,
+        spare: Option<&mut Option<VacantSlots<V>>>,
+    ) {
         let slot = key.slot();
         if K::U32_KEY {
             let s = slot as u32;
@@ -446,6 +460,13 @@ impl<V> Pages<V> {
                 .primary_index(pnum)
                 .unwrap_or_else(|| self.push_page(pnum));
             let page = &mut *self.pages[i];
+            // Starting high needs the whole page. Leave the short, consecutive
+            // prefix on the append path.
+            if at >= 64 && page.slots.capacity() == 0 {
+                if let Some(VacantSlots(slots)) = spare.and_then(Option::take) {
+                    page.slots = slots;
+                }
+            }
             if at == page.slots.len() {
                 page.make_room(at, 64);
                 page.slots.push(Some(make()));
@@ -475,16 +496,7 @@ impl<V> Pages<V> {
     }
 
     pub fn remove(&mut self, key: &impl PageKey) -> Option<V> {
-        self.remove_if(key, |_| true)
-    }
-
-    #[inline]
-    pub(crate) fn remove_if(
-        &mut self,
-        key: &impl PageKey,
-        predicate: impl FnOnce(&V) -> bool,
-    ) -> Option<V> {
-        self.vacate(key, |slot| slot.take_if(|value| predicate(value)))
+        self.vacate(key, Option::take)
     }
 
     /// Empties the slot of `key` unless `take` returns nothing. `take` leaves the slot
@@ -494,6 +506,16 @@ impl<V> Pages<V> {
         &mut self,
         key: &impl PageKey,
         take: impl FnOnce(&mut Option<V>) -> Option<R>,
+    ) -> Option<R> {
+        self.vacate_reusing(key, take, None)
+    }
+
+    #[inline]
+    pub(crate) fn vacate_reusing<R>(
+        &mut self,
+        key: &impl PageKey,
+        take: impl FnOnce(&mut Option<V>) -> Option<R>,
+        spare: Option<&mut Option<VacantSlots<V>>>,
     ) -> Option<R> {
         let (i, at) = self.locate(key.slot())?;
         let page = &mut *self.pages[i];
@@ -505,6 +527,9 @@ impl<V> Pages<V> {
             self.overflow -= 1;
         }
         if page.live == 0 {
+            if let Some(spare) = spare {
+                *spare = Some(VacantSlots(core::mem::take(&mut page.slots)));
+            }
             self.remove_page(i, number);
         }
         Some(value)

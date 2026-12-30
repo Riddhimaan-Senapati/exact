@@ -243,7 +243,12 @@ struct Unmatched {
 
 enum EdgeTable {
     Small(Vec<(SceneKey, Edge)>),
-    Paged { pages: Pages<Edge>, changes: usize },
+    Paged {
+        pages: Pages<Edge>,
+        changes: usize,
+        // A moving edit can empty a page and immediately need another.
+        spare: Option<crate::pages::VacantSlots<Edge>>,
+    },
 }
 impl Default for Unmatched {
     fn default() -> Self {
@@ -295,12 +300,17 @@ impl Unmatched {
                 pages.insert_fresh(key, edge);
                 self.table = EdgeTable::Paged {
                     changes: pages.page_count(),
+                    spare: None,
                     pages,
                 };
             }
-            EdgeTable::Paged { pages, changes } => {
+            EdgeTable::Paged {
+                pages,
+                changes,
+                spare,
+            } => {
                 let before = pages.page_count();
-                pages.insert_fresh(key, edge);
+                pages.insert_reusing(key, || edge, Some(spare));
                 *changes += pages.page_count() - before;
             }
         }
@@ -325,9 +335,17 @@ impl Unmatched {
                 let i = entries.iter().position(|(k, e)| *k == key && matches(e))?;
                 entries.swap_remove(i).1
             }
-            EdgeTable::Paged { pages, changes } => {
+            EdgeTable::Paged {
+                pages,
+                changes,
+                spare,
+            } => {
                 let before = pages.page_count();
-                let edge = pages.remove_if(&key, matches)?;
+                let edge = pages.vacate_reusing(
+                    &key,
+                    |slot| slot.take_if(|edge| matches(edge)),
+                    Some(spare),
+                )?;
                 *changes += before - pages.page_count();
                 edge
             }

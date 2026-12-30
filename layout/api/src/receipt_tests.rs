@@ -116,6 +116,17 @@ fn matching_requires_the_full_key_and_ignores_stale_heap_entries() {
         assert_eq!(pair[0].unwrap().id, id);
         assert!(pair[1].is_none());
     }
+    // Carry the vacant slots to a different page and generation.
+    let changed = NodeKey {
+        index: node.index + 320,
+        ..other
+    };
+    table.insert((changed, 0), Edge { visit, side: 1 });
+    assert!(table.take((node, 0), None).is_none());
+    assert!(table.take((changed, 0), Some(stale)).is_none());
+    let pair = table.take((changed, 0), Some(id)).unwrap();
+    assert_eq!(pair[1].unwrap().id, id);
+    assert!(table.is_empty());
     table.retire(&arena);
 }
 
