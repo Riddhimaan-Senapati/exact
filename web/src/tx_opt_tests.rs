@@ -1030,11 +1030,16 @@ component App:
       text "Set"
       for n in [1, 1, 2] key=n:
         text `${{n}} ${{device.width}}`
+        for a in [1, 1] key=a:
+          text `${{n}} ${{a}}`
+        for b in [2, 3] key=b:
+          text `${{n}} ${{b}}`
 "#,
         paragraphs("Row").replace("        text", "      text")
     );
     let html = crate::expr_tests::build(&src).unwrap();
     assert!(!html.contains("JSON.parse(parentKey"));
+    assert_eq!(html.matches("parentKey.slice(0,-1)").count(), 1);
     assert!(!html.contains("mutations["));
     assert!(!html.contains("JSON.stringify(key("));
 }

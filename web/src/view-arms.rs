@@ -304,9 +304,11 @@ pub(super) fn emit(
                 {
                     format!("'[[{id},'+JSON.stringify(key)+']]'")
                 } else if plan.facts.tx_split || plan.facts.release_single_session {
-                    format!(
-                        "(parentKey?parentKey.slice(0,-1)+',':'[')+'[{id},'+JSON.stringify(key)+']]'"
-                    )
+                    let append = census.view_functions.declare(
+                        "parentKey,region,key",
+                        "return (parentKey?parentKey.slice(0,-1)+',':'[')+region+JSON.stringify(key)+']]'",
+                    );
+                    format!("{append}(parentKey,'[{id},',key)")
                 } else {
                     format!("JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]])")
                 }
