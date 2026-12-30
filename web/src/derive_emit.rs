@@ -215,6 +215,19 @@ pub(super) fn instantiate_callees(
 }
 
 impl StructuredDerive {
+    // A projection provides both the cache input and the value checked on a miss.
+    // A list budget must still start after reading the projection.
+    fn arguments(&self) -> (&str, &'static str, &str) {
+        match (self.direct, self.list_steps) {
+            (false, _) => (&self.deps_template, ",()=>", &self.body_template),
+            (true, true) => (&self.deps_template, ",()=>", "$input"),
+            (true, false) if !self.development && self.check_fn.is_none() => {
+                (&self.body_template, "", "")
+            }
+            (true, false) => (&self.body_template, ",x=>", "x"),
+        }
+    }
+
     fn raw_len(&self, id: u32) -> usize {
         let id_len = digits_len(id as usize);
         let mut len = "function d".len() + id_len + "(k".len();
@@ -225,7 +238,7 @@ impl StructuredDerive {
         if self.joined_frames {
             len += "const v=items[0];".len();
         }
-        if self.direct {
+        if self.direct && self.list_steps {
             len += "const $input=".len()
                 + instantiated_len(&self.body_template, &self.callees, &self.route_slots, None)
                 + 1;
@@ -243,11 +256,12 @@ impl StructuredDerive {
         } else {
             len += "return ".len();
         }
+        let (deps, arrow, body) = self.arguments();
         len += "derived(".len()
             + id_len
             + ",k,".len()
-            + instantiated_len(&self.deps_template, &self.callees, &self.route_slots, None)
-            + ",()=>".len();
+            + instantiated_len(deps, &self.callees, &self.route_slots, None)
+            + arrow.len();
         if self.list_steps {
             len += "$run(()=>".len();
         }
@@ -257,11 +271,7 @@ impl StructuredDerive {
         if let Some(check) = self.check_fn {
             len += check.len() + 1;
         }
-        len += if self.direct {
-            "$input".len()
-        } else {
-            instantiated_len(&self.body_template, &self.callees, &self.route_slots, None)
-        };
+        len += instantiated_len(body, &self.callees, &self.route_slots, None);
         if self.check_fn.is_some() {
             len += 1 + self.label.len() + 1;
         }
@@ -289,7 +299,7 @@ impl StructuredDerive {
         if self.joined_frames {
             out.push_str("const v=items[0];");
         }
-        if self.direct {
+        if self.direct && self.list_steps {
             out.push_str("const $input=");
             write_instantiated(
                 out,
@@ -309,15 +319,10 @@ impl StructuredDerive {
         } else {
             out.push_str("return ");
         }
+        let (deps, arrow, body) = self.arguments();
         let _ = write!(out, "derived({id},k,");
-        write_instantiated(
-            out,
-            &self.deps_template,
-            &self.callees,
-            &self.route_slots,
-            None,
-        );
-        out.push_str(",()=>");
+        write_instantiated(out, deps, &self.callees, &self.route_slots, None);
+        out.push_str(arrow);
         if self.list_steps {
             out.push_str("$run(()=>");
         }
@@ -328,17 +333,7 @@ impl StructuredDerive {
             out.push_str(check);
             out.push('(');
         }
-        if self.direct {
-            out.push_str("$input");
-        } else {
-            write_instantiated(
-                out,
-                &self.body_template,
-                &self.callees,
-                &self.route_slots,
-                None,
-            );
-        }
+        write_instantiated(out, body, &self.callees, &self.route_slots, None);
         if self.check_fn.is_some() {
             out.push(',');
             out.push_str(&self.label);
@@ -384,7 +379,7 @@ impl StructuredDerive {
         if self.joined_frames {
             len += "const v=items[0];".len();
         }
-        if self.direct {
+        if self.direct && self.list_steps {
             len += "const $input=".len()
                 + instantiated_len(
                     &self.body_template,
@@ -405,14 +400,10 @@ impl StructuredDerive {
         } else {
             len += "return ".len();
         }
+        let (deps, arrow, body) = self.arguments();
         len += "derived($id,k,".len()
-            + instantiated_len(
-                &self.deps_template,
-                &self.callees,
-                &self.route_slots,
-                Some(callee_modes),
-            )
-            + ",()=>".len();
+            + instantiated_len(deps, &self.callees, &self.route_slots, Some(callee_modes))
+            + arrow.len();
         if self.list_steps {
             len += "$run(()=>".len();
         }
@@ -422,16 +413,7 @@ impl StructuredDerive {
         if let Some(check) = self.check_fn {
             len += check.len() + 1;
         }
-        len += if self.direct {
-            "$input".len()
-        } else {
-            instantiated_len(
-                &self.body_template,
-                &self.callees,
-                &self.route_slots,
-                Some(callee_modes),
-            )
-        };
+        len += instantiated_len(body, &self.callees, &self.route_slots, Some(callee_modes));
         if self.check_fn.is_some() {
             len += match label_prefix {
                 Some(pfx) => 1 + 1 + pfx.len() + 1 + "+$lbl)".len(),
@@ -481,7 +463,7 @@ impl StructuredDerive {
         if self.joined_frames {
             out.push_str("const v=items[0];");
         }
-        if self.direct {
+        if self.direct && self.list_steps {
             out.push_str("const $input=");
             write_instantiated(
                 out,
@@ -500,15 +482,16 @@ impl StructuredDerive {
         } else {
             out.push_str("return ");
         }
+        let (deps, arrow, body) = self.arguments();
         out.push_str("derived($id,k,");
         write_instantiated(
             out,
-            &self.deps_template,
+            deps,
             &self.callees,
             &self.route_slots,
             Some(callee_modes),
         );
-        out.push_str(",()=>");
+        out.push_str(arrow);
         if self.list_steps {
             out.push_str("$run(()=>");
         }
@@ -519,17 +502,13 @@ impl StructuredDerive {
             out.push_str(check);
             out.push('(');
         }
-        if self.direct {
-            out.push_str("$input");
-        } else {
-            write_instantiated(
-                out,
-                &self.body_template,
-                &self.callees,
-                &self.route_slots,
-                Some(callee_modes),
-            );
-        }
+        write_instantiated(
+            out,
+            body,
+            &self.callees,
+            &self.route_slots,
+            Some(callee_modes),
+        );
         if self.check_fn.is_some() {
             match label_prefix {
                 Some(pfx) => {

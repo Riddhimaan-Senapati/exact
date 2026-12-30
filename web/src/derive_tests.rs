@@ -1116,6 +1116,40 @@ check("A");
 }
 
 #[test]
+fn a_projected_list_is_read_once_and_keeps_equal_values() {
+    let compiled = contract::compile(
+        r#"type Row = { id: number, prices: number[] }
+component App:
+  state rows = [Row(id=1, prices=[2, 3])]
+  view:
+    column:
+      for row in rows key=row.id:
+        let prices = row.prices
+        text prices.length.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    define(&plan, 0).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let reads=0;
+const read=prices=>d0("k",[{{get 1(){{reads++;return prices}}}}]);
+const prices=[2,3],equalPrices=[2,3],first=read(prices);
+if(first!==prices||read(equalPrices)!==first)throw Error("lost equal list");
+const entry=deriveCache.get("0|k");
+if(reads!==2)throw Error("repeated projection");
+if(entry.inputs!==equalPrices)throw Error("wrapped projection");
+if(read([2,4])[1]!==4)throw Error("stale price");
+"#,
+        prelude(&plan),
+        for_page(&plan, false, false, false)
+    ));
+}
+
+#[test]
 fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
     let compiled = exact_plan::Plan::default();
     let plan = Plan::new(&compiled);
