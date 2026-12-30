@@ -2,7 +2,6 @@
 use crate::plan::Plan;
 use exact_core_engine::DevStyleSnapshot;
 use exact_core_eval::{lower as lower_eval, run as eval_run, Scope, Step, Trap};
-use exact_diag::Diagnostic;
 use exact_kernel_style::PropId;
 use exact_plan::{EventKind, Opcode, RenderPolicy, SlotsId, StrId, Value};
 use serde::Serialize;
@@ -20,23 +19,6 @@ impl Proof {
     pub(crate) fn is_static(&self) -> bool {
         matches!(self, Self::Static)
     }
-
-    /// The link that the app's `navigate` action can send elsewhere, if that is why the page has
-    /// a script.
-    pub(crate) fn redirected(&self) -> Option<String> {
-        match self {
-            Self::Refused(Reason::LinkRedirect { target }) => Some(target.clone()),
-            _ => None,
-        }
-    }
-}
-
-/// Adds to a refusal of a page why it has a script at all.
-pub(crate) fn explain_redirect(d: &mut Diagnostic, target: &str) {
-    d.message.push_str(&format!(
-        ". The page needs a script because the `navigate` action can open another address than its link to `{target}`"
-    ));
-    d.fixes[0].title = "Choose the address in the link's `href`, and let the `navigate` action open the address it receives".into();
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -733,6 +715,7 @@ pub(crate) fn prove(
         .is_some()
         .then(|| extend_written(plan, persisted, boot.clone(), handlers).slots);
     let written = extended.as_ref().unwrap_or(&boot.slots);
+    let routes = plan.evaluation_router().ok().flatten();
     for id in visible_nodes {
         let site = runner.view_site(id).unwrap();
         let row = plan.node(site);
@@ -770,7 +753,19 @@ pub(crate) fn prove(
             }
         }
         if let Some(target) = crate::routes::local_target(plan, node.props.str(PropId::Href)) {
-            targets.insert(target.to_string());
+            // Match routes::NATIVE_LINK. The browser owns links to another window.
+            if node
+                .props
+                .str(PropId::Target)
+                .is_some_and(|t| !t.is_empty() && !t.eq_ignore_ascii_case("_self"))
+            {
+                continue;
+            }
+            // The handler receives the published href, after declared redirects.
+            targets.insert(match &routes {
+                Some(routes) => routes.resolve_redirect(target),
+                None => target.to_owned(),
+            });
         }
     }
     for region in &plan.regions {
@@ -811,7 +806,6 @@ pub(crate) fn prove(
                 .unwrap_or(Value::Unit)
         })
         .collect();
-    let routes = plan.evaluation_router().ok().flatten();
     for id in owners.into_values() {
         let action = plan.action(id);
         let redirecting = !targets.is_empty() && redirecting.contains(&id.0);

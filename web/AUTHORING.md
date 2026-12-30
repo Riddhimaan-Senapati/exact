@@ -113,7 +113,7 @@ component App:
 ## When a page ships script
 
 - **Static pages.** Links and browser controls can work without app script. A tab list can still need script for keyboard focus, and a page that another page of the app opens without loading a document has about 100 bytes of script for Back after a reload. Measure a release build because `--dev` can add inspection code.
-- **Links that the app redirects.** A page keeps its script when the root's `navigate` action can open another address than one of the page's links, as in the example below. An action that only passes the address to `go` or `push` adds no script.
+- **Links that the app redirects.** A built page keeps its script when the root's `navigate` action sends a `link` to a different address in the current tab. The action receives the address after any declared `redirect`. Passing that address straight to `go` or `push` adds no script.
 - **Interactive regions.** Exact puts the initial text or field value in the HTML and updates the existing DOM after activation. In the [counter example](../apps/web-fixture/counter), a press updates `/counter` while `/` stays static. From the checkout, run `exact --static-web build apps/web-fixture/counter --out dist-counter --json`. Compare the `raw` and `brotli` byte counts for `index.html` and `counter/index.html` in `result.files`.
 - **Live data and browser sessions.** When every route has `render=build` and nothing in the app needs a session, each page is a document of its own. Its HTML shows what the view draws before the data arrives. Its script reads only the resources, sends only the mutations and follows only the event streams that this page uses, so a page without any has no script for them. For example, a blog can show a live list on its home page while its articles stay static. A `task` of `App` runs on every page. A link between two such pages loads the next document, so `state` starts again there unless you declare it `persist`. A resource that holds one record, or one answer for each item of a list, gives the app a session, and then all its pages carry the script. Parameterized routes, live URL bindings and navigation actions use a session to track the route. Supported visit state, live resources and controls can share it. Bindings and actions determine which code ships. Build errors point to the source when available. See [browser interactions](INTERACTIONS.md) for early input, editor shortcuts and dialog dismissal. The same guide shows how to [read selected words](INTERACTIONS.md#show-selected-words), [show a tooltip](INTERACTIONS.md#show-a-tooltip) and [check when an embedded preview is ready](INTERACTIONS.md#preview-another-app).
 - **Translated text.** In the [texts example](../apps/web-fixture/texts), the HTML carries the base table's text. The page tries `navigator.languages` in order, matching each tag before moving on to the next. For example, it tries `de-AT` and then `de` before considering a second language. When a different `strings/<locale>.json` table matches, the page fetches `/exact-texts/<locale>.json` from the site root and updates the labels. By default the page follows `languagechange`. To [add a language picker](../docs/site/pages/contract.md#translated-text) to a live standalone page, call `setLocale("de")` in an action. This choice overrides the browser language until `setLocale("")` clears it. When browser storage is available, the page saves the choice for new tabs and each tab keeps its own language on reload. A page that uses only `exactTime().resolvedLocale` to choose its text follows the same selection without fetching messages. The document's `lang` changes with the labels. If any table reads right to left, `dir` follows the selected table. An embedded page or fragment that switches tables sets both attributes on its own root. With one table, set them on the mount element. A key the selected table lacks shows the base text, so a `de-AT` browser shows `Add`. Deploy the `exact-texts/` files with the pages.
@@ -121,7 +121,7 @@ component App:
 
 ### Send links to a sign-in
 
-Until someone signs in, each link of this app opens `/login`:
+In this app, clicking About opens `/login` until the person signs in.
 
 ```contract
 routes nav:
@@ -146,7 +146,7 @@ component App:
 
 The action runs for a plain click. Someone who types `/about` or opens the link in a new tab still sees that page. To refuse the page itself, give its route a [guard](../docs/site/pages/sign-in.md#show-screens-only-to-signed-in-people).
 
-A script cannot draw some Markdown, such as the text of a page from `pages=`. If a link of such a site can be redirected, the build refuses the site and names the link. Choose the address in the link's `href` instead.
+Some Markdown, such as text that varies by slug in a `pages=` route, can only be rendered at build time. If handling a redirect would require the script to draw that Markdown, the build stops and names the link. Choose the destination in the link's `href` instead.
 
 ## Read the browser clock and color scheme
 

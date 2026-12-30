@@ -221,6 +221,27 @@ fn sizing_titles_css(plan: &plan::Plan<'_>, css: &mut String) {
     }
 }
 
+/// Only a deferred Markdown refusal depends on the page needing a script.
+fn explain_markdown_redirect(
+    rows: Option<&markup::row::Bake>,
+    site: &str,
+    diagnostic: &mut Diagnostic,
+    target: &str,
+) {
+    let deferred = site
+        .strip_prefix("node:")
+        .and_then(|id| id.parse().ok())
+        .and_then(|id| rows?.deferred_refusal(id));
+    if deferred.is_some_and(|why| why.message == diagnostic.message) {
+        diagnostic.message.push_str(&format!(
+            ". The page needs a script because the `navigate` action can open another address than its link to `{target}`"
+        ));
+        if let Some(fix) = diagnostic.fixes.first_mut() {
+            fix.title = "Choose the address in the link's `href` and let `navigate` open the address it receives".into();
+        }
+    }
+}
+
 pub(crate) fn project(
     shared: &Shared<'_>,
     plan: &plan::Plan<'_>,
@@ -307,7 +328,6 @@ pub(crate) fn project(
         let projecting = timed();
         let mut share_url_reader = false;
         let mut undrawn = BTreeSet::new();
-        let mut redirected = None;
         let (mut page, route_proof, route_draws, own_selection, tx_doc) = runner
             .and_then(|mut runner| {
                 if !readers.is_empty() {
@@ -341,7 +361,6 @@ pub(crate) fn project(
                     && !route_draws)
                     .then(|| native_route::prove(plan, map, app, url, Some(&runner)));
                 census.native = proof.as_ref().is_some_and(native_route::Proof::is_static);
-                redirected = proof.as_ref().and_then(native_route::Proof::redirected);
                 census.mixed |= census.native;
                 let independent = census.native || !shared.routed && !options.development;
                 let drawless_page = own.map(|own| plan::Plan::new(&own.plan));
@@ -561,9 +580,6 @@ pub(crate) fn project(
                 Ok((page, proof, route_draws, own_selection, tx_doc))
             })
             .map_err(|mut d| {
-                if let Some(target) = &redirected {
-                    native_route::explain_redirect(&mut d, target);
-                }
                 if file == "404.html" {
                     d.message = format!("Authored notfound route: {}", d.message);
                 }
@@ -580,8 +596,11 @@ pub(crate) fn project(
             if previous.contains(key) {
                 continue;
             }
-            if let Some(target) = &redirected {
-                native_route::explain_redirect(d, target);
+            if let Some(native_route::Proof::Refused(native_route::Reason::LinkRedirect {
+                target,
+            })) = &route_proof
+            {
+                explain_markdown_redirect(census.row_markup.as_deref(), &key.0, d, target);
             }
             if file == "404.html" {
                 d.message = format!("Authored notfound route: {}", d.message);

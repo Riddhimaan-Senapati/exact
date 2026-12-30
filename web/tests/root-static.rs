@@ -744,3 +744,74 @@ fn a_redirect_beside_documents_with_markdown_names_the_link() {
     let why = "the `navigate` action can open another address than its link to `/articles/";
     assert!(found.contains(why), "{found}");
 }
+
+#[test]
+fn a_declared_redirect_gives_the_action_the_published_address() {
+    let source = r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+  login "/login" render=build
+  redirect "/old" -> about
+  notfound render=build
+component App:
+  action follow(url: string):
+    nav = open(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      h1 top(nav).name
+      link "About" href="/old"
+"#;
+    let (_dir, out, built) = build_source(source);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let home = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(home.contains(r#"href="/about""#));
+    assert!(zero_script(&home));
+
+    let guarded = source.replace(
+        "open(nav, url)",
+        r#"open(nav, url == "/about" ? "/login" : url)"#,
+    );
+    let (_dir, out, built) = build_source(&guarded);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    assert!(!zero_script(
+        &std::fs::read_to_string(out.join("index.html")).unwrap()
+    ));
+}
+
+#[test]
+fn redirecting_a_link_preserves_the_refusal_of_an_invalid_href() {
+    let source = template(
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "      link \"Bad\" href=\"ftp://example.org\"\n",
+    );
+    let check = |source| {
+        let (_, _, built) = build_source(source);
+        assert_ne!(built.exit_code, 0);
+        built
+            .findings
+            .into_iter()
+            .find(|d| d.message.contains("ftp://example.org"))
+            .unwrap()
+    };
+    let plain = check(&source);
+    let redirect = check(&source.replace("go(nav, url)", r#"go(nav, "/b")"#));
+    assert_eq!(redirect.message, plain.message);
+    assert_eq!(redirect.fixes, plain.fixes);
+}
+
+#[test]
+fn only_links_in_the_current_tab_need_the_redirect_action() {
+    let source = template("", "", "", "", "", "", "").replace("go(nav, url)", r#"go(nav, "/b")"#);
+    for (target, native) in [("_blank", true), ("_SELF", false)] {
+        let source = source.replace("link href", &format!(r#"link target="{target}" href"#));
+        let (_dir, out, built) = build_source(&source);
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let home = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert_eq!(zero_script(&home), native, "{target}");
+    }
+}
