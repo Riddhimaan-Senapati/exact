@@ -49,18 +49,33 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, false)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(
+        scoped,
+        journal,
+        root_only,
+        group_lists(plan),
+        plan.facts.root_readers.get(),
+    )
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn cache_runtime(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    groups: bool,
+    readers: bool,
+) -> String {
     select(
         include_str!("derive.js"),
         &[
             ("groups", groups),
+            // A direct range can discard its owner scopes after lowering the view.
+            ("readers", readers && scoped && !root_only),
+            ("direct", readers && (!scoped || root_only)),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
@@ -685,7 +700,26 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             finite_writes::finish_derive(plan, id, &mut body, true);
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };
             // Without the counter, neither this derive nor one it reads takes a list step.
-            let close = if crate::expr::Helper::ListSteps.needed(plan) {
+            let steps = crate::expr::Helper::ListSteps.needed(plan);
+            // A settled root has no row arguments. Bind its two names once, but
+            // read the inputs on every call, including the calls that hit.
+            if !steps
+                && nested.is_empty()
+                && plan.facts.release_single_session
+                && !plan.facts.tx_split
+                && !plan.facts.test_hooks
+                && plan.router.is_some()
+                && settled_root(plan, id as usize)
+                && !effects(plan, d.body).instance
+                && crate::bindings::scoped(plan)
+            {
+                plan.facts.root_readers.set(true);
+                entry.insert(format!(
+                    "const d{id}=$rootRead({id},()=>{deps},()=>{body});"
+                ));
+                continue;
+            }
+            let close = if steps {
                 definition.push_str(&format!("return $derive('{id}|'+k,{},$run=>", d.unsettled));
                 body = format!("$run(()=>{body})");
                 ")"

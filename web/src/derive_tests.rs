@@ -1089,3 +1089,59 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn shared_roots_register_each_caller_and_read_the_current_inputs() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  tab home "/"
+  tab away "/away"
+  notfound
+component App:
+  state n = 1
+  derive due = 12 / n
+  action grow:
+    n = n + 1
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for visit in stack(nav) key=visit.id:
+        button `${due}` press=grow
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.derive_cache.set(true);
+    plan.facts.binding_graph.set(true);
+    plan.facts.covered_regions.set(true);
+    let read = call(&plan, 0, &Scope::default()).unwrap();
+    let runtime = for_page(&plan, true, false, false);
+    let functions = prelude(&plan);
+    assert!(functions.contains("$rootRead("));
+    let direct = for_page(&plan, false, false, true);
+    crate::tests::run_js(&format!(
+        "{direct}{functions}let s0=1,s1=1;if({read}!==12||!deriveCache.has(0))throw Error('range');"
+    ));
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
+    crate::tests::run_js(&format!(
+        r#"{scopes}{runtime}{functions}
+let s0=1,s1=1;
+function check(n) {{
+  routeSeen=scopeNew();
+  if({read}!==n||!routeSeen.entries.has('d|0|'))throw Error("root");
+  scopeRetire(acceptedScope,routeSeen);
+  acceptedScope=routeSeen;
+}}
+check(12);
+check(12);
+s0=s1=2;
+check(6);
+s0=s1=0;
+try{{{read};throw Error("unguarded")}}catch(e){{if(!String(e).includes('due'))throw e}}
+s0=s1=2;
+check(6);
+scopeRetire(acceptedScope,null);
+if(deriveCache.size)throw Error("retired");
+"#
+    ));
+}

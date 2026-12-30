@@ -52,8 +52,8 @@ const empty=scopeCapture('empty',()=>0).scope;
 scopeKeep('again',empty);
 check(0,1);
 for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
-  scopeUse('b','row');
-  scopeUse('b','row');
+  scopeUse('b|row');
+  scopeUse('b|row');
   routeLocal(0,'[[0,1]]');
   routeLocal(0,'[[0,1]]');
 });
