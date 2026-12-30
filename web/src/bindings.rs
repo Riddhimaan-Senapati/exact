@@ -1304,6 +1304,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     let scopes = select(
         &source.concat(),
         &[
+            ("roots", facts.shared_root_reads.get() == Some(&true)),
             ("prior", facts.range_prior.get()),
             ("shaped", crate::shapes::shared(plan)),
             ("narrow", facts.member_version.get()),

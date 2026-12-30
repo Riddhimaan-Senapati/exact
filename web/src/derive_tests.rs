@@ -1089,3 +1089,65 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn sibling_rows_share_a_root_read_and_retire_it_independently() {
+    let labels = (0..32)
+        .map(|i| format!("  derive label{i} = n > {i}\n"))
+        .collect::<String>();
+    let compiled = contract::compile(&format!(
+        r#"component App:
+  state n = 1
+{labels}  derive inactive = !label0
+  action change:
+    n = n + 1
+  view:
+    column:
+      button "Change" press=change
+      for item in [1, 2] key=item:
+        let chosen = item == n
+        text (chosen && !inactive ? "Selected" : "Other")
+"#
+    ))
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.binding_graph.set(true);
+    plan.facts.derive_cache.set(true);
+    define(&plan, 32).unwrap();
+    let checks = r#"
+let s0=1,reads=0;
+const lookup=deriveCache.get.bind(deriveCache);
+deriveCache.get=k=>{reads++;return lookup(k)};
+function check(expected) {
+    if(d0('')!==expected)throw Error('stale selection');
+}
+const first=scopeCapture('list',()=>{
+    for(const id of ['a','b'])scopeCapture(id,()=>{check(true);check(true)});
+}).scope;
+if(reads!==1)throw Error('root lookups: '+reads);
+scopeRetire(null,first);
+const last={children:new Map([['b',first.children.get('b')]])};
+scopeRetire(first,last);
+if(deriveCache.size!==1||cacheRefs.get('d|0|')!==1)throw Error('missing owner');
+scopeRetire(last,null);
+if(deriveCache.size||cacheRefs.size)throw Error('leaked owner');
+const nested=scopeCapture('list',()=>{
+    for(const id of ['a','b'])scopeCapture(id,()=>d32(''));
+}).scope;
+scopeRetire(null,nested);
+if(cacheRefs.get('d|0|')!==2)throw Error('lost input reference');
+scopeRetire(nested,null);
+try{scopeCapture('bad',()=>{check(true);throw 1})}catch(e){if(e!==1)throw e}
+s0=0;
+scopeCapture('list',()=>check(false));
+s0=1;
+check(true);
+"#;
+    crate::tests::run_js(&format!(
+        "{}{}{}{checks}",
+        prelude(&plan),
+        runtime(true, false, false),
+        crate::bindings::scope_runtime(&plan, "", None)
+    ));
+}

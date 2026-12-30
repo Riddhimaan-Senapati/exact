@@ -163,6 +163,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
 pub(crate) struct BindingInputs {
     pub values: Vec<String>,
     pub separate_frame: bool,
+    reads_derive: bool,
 }
 
 pub(crate) fn binding_inputs(
@@ -177,6 +178,7 @@ pub(crate) fn binding_inputs(
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut lexical = false;
+    let mut reads_derive = false;
     let mut pending = vec![(code, 0)];
     let mut seen = BTreeSet::new();
     while let Some((code, offset)) = pending.pop() {
@@ -239,6 +241,7 @@ pub(crate) fn binding_inputs(
                         pending.push((body, offset));
                         continue;
                     }
+                    reads_derive = true;
                     call(plan, id, scope)?
                 }
                 op => match request_input(plan, op, id) {
@@ -259,6 +262,7 @@ pub(crate) fn binding_inputs(
         inputs.extend(scope.values(plan));
     }
     Ok(BindingInputs {
+        reads_derive,
         values: inputs.into_iter().collect(),
         separate_frame: !lexical
             && scope.flat
@@ -596,6 +600,30 @@ fn checked_field(plan: &Plan, body: Code) -> bool {
         && !effects(plan, body).instance
 }
 
+// A synchronous group of rows shares one state snapshot. A cached
+// reader with other derives in its inputs must still register their owners.
+fn share_read(plan: &Plan, id: u32, deps: &BindingInputs) -> bool {
+    let facts = &plan.facts;
+    facts.release_single_session
+        && !facts.development
+        && !facts.test_hooks
+        && !facts.tx_split
+        && plan.derives.len() >= 32
+        && !deps.reads_derive
+        && settled_root(plan, id as usize)
+        && !crate::expr::Helper::ListSteps.needed(plan)
+        && crate::bindings::scoped(plan)
+        && !plan.any_instruction(vec![plan.derives[id as usize].body], |op| match op.op {
+            Opcode::LoadSlot => plan.slots[op.args[0] as usize].owner.is_some(),
+            Opcode::CurrentResource | Opcode::NativeProps | Opcode::LoadParam => true,
+            Opcode::Call => Stdlib::from_wire(op.args[0] as u8)
+                .is_some_and(crate::active::reads_host_or_url),
+            _ => false,
+        })
+        // A row derive rules out the unscoped root-only cache.
+        && *facts.shared_root_reads.get_or_init(|| plan.derives.iter().any(|d| d.owner.is_some()))
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -680,7 +708,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let deps = binding_inputs(plan, d.body, &declared)?;
+                if share_read(plan, id, &deps) {
+                    definition = format!(
+                        "function d{id}(){{return rootRead({id},root{id})}}function root{id}(k){{"
+                    );
+                }
+                crate::shapes::inputs(plan, &declared, deps.values)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };
