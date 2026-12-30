@@ -506,13 +506,13 @@ fn tab_entries(plan: &Plan) -> String {
 }
 
 /// Small tab tables cost less to print than to reconstruct at startup.
-pub(crate) fn tab_index(plan: &Plan, mut source: String) -> String {
+pub(crate) fn tab_index(plan: &Plan, mut source: String, cold: bool) -> String {
     if let Some(index) = source
         .lines()
         .find(|line| line.starts_with("const routeTabIndex="))
     {
         let table = format!("const routeTabIndex={{{}}};", tab_entries(plan));
-        if table.len() < index.len() {
+        if cold || table.len() < index.len() {
             source = source.replacen(index, &table, 1);
         }
     }
@@ -532,20 +532,14 @@ pub(crate) fn cold_nav_core(plan: &Plan, full_session: &str) -> Result<String, S
     let revision = pick(full_session.contains(revision), revision);
     let paint = pick(plan.facts.route_blur.get(), "routePaint();");
     let expanded = crate::routes::expanded(plan);
-    let tabs_helpers = if expanded {
-        let lookup = include_str!("route-session.js")
-            .lines()
-            .find(|line| line.starts_with("const routeTab=") && line.ends_with(';'))
-            .ok_or("defer_nav: expected a complete routeTab declaration")?;
-        format!(
-            "const routeTabIndex={{{}}};\
-{lookup}\
-function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return routeTab(this.tabs,this.tab)?.[1]||[];}},set(x){{routeTab(this.tabs,this.tab)[1]=x;}},enumerable:true}},0:{{get(){{return this.tab;}}}},1:{{get(){{return this.tabs;}}}},2:{{get(){{return this.next;}}}}}});}}",
-            tab_entries(plan)
-        )
-    } else {
-        String::new()
-    };
+    // The cold document has no routeRows until the navigation module loads.
+    let session = include_str!("route-session.js");
+    let end = session
+        .find("/*}tabs*/")
+        .ok_or("defer_nav: missing tabs block")?;
+    let helpers =
+        crate::routes::select_template(&session[..end + "/*}tabs*/".len()], "tabs", expanded);
+    let tabs_helpers = tab_index(plan, helpers, true);
     // The markup shows this router. An entry of the page's history can replace it.
     let opened = pick(
         crate::active::reached(plan).shows_stack(),
@@ -571,7 +565,6 @@ const start=current(),routeScope=start.scope||scopeKey+Math.random();\
 let nav={TX_COLD_NAV_MARK};{opened}\
 if(start.router?.stack?.at(-1)?.[2]===routeAddress())nav={restore_router};\
 if(start.scope){{const at=historyEntry().index;for(const e of navigation.entries()){{const s=e.index===at?start:e.getState();const next=s?.router?.next;if(s?.scope===routeScope&&next>nav.next)nav.next=next;}}}}\
-const routeTop=()=>nav.stack.at(-1);\
 function routeCommit(){{if(routeCommitFn)return routeCommitFn();publishing++;try{{if(publishing>1)return;{paint}if(!published{settled}){{const old=current(),state={{...old,scope:routeScope,router:nav}};delete state.kept;delete state.visitState;writing=true;try{{navigation.updateCurrentEntry({{state}});if(record===old)record=state;}}finally{{writing=false;}}}}published=nav;}}finally{{publishing--;}}}}"
     ))
 }

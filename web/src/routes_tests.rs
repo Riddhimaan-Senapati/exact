@@ -576,12 +576,20 @@ function testSize(n) {{
   for (let iter = 0; iter < 50; iter++) {{
     const target = 'tab' + ((iter * 17) % n);
     nav.tab = target;
-    const top = nav.stack.at(-1);
+    const top = routeTop();
+    if (top !== nav.stack.at(-1)) throw Error('wrong visit');
     if (top[1] !== target) throw Error('mismatch ' + top[1] + ' vs ' + target);
     const chosen = routeTab(nav.tabs, target);
     if (chosen[0] !== target) throw Error('select mismatch');
   }}
-  return findCalls;
+  const ordered = findCalls;
+  nav.tabs.reverse();
+  const visit = [n, nav.tab];
+  nav.stack = [visit];
+  if (routeTop() !== visit) throw Error('reordered tabs');
+  nav.tab = 'missing';
+  if (routeTop() !== undefined) throw Error('missing tab');
+  return ordered;
 }}
 const counts = [8, 64, 512].map(testSize);
 if (counts.some(c => c !== 0)) throw Error('linear tab lookup: ' + counts);
