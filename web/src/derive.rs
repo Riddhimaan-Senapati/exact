@@ -596,6 +596,32 @@ fn checked_field(plan: &Plan, body: Code) -> bool {
         && !effects(plan, body).instance
 }
 
+// Choosing an existing record needs one comparison, even if a different
+// branch now supplies it. Neither arm builds a value or reads local state.
+fn selects_record(plan: &Plan, body: Code) -> bool {
+    use Opcode::*;
+    let mut branch = false;
+    let simple = instructions(plan.code(body))
+        .map(Result::unwrap)
+        .all(|i| match i.op {
+            JumpIfNone => {
+                branch = true;
+                true
+            }
+            LoadItem | Field | Unwrap | BindLocal | LoadLocal | DropLocal | Jump | Pop | Return
+            | LoadSlot | LoadResource => true,
+            LoadDerive => {
+                let source = &plan.derives[i.args[0] as usize];
+                source.owner.is_none()
+                    && plan.facts.derive_cache.get()
+                    && crate::plan::direct(plan, source.body)
+                        .is_some_and(|read| matches!(read.op, LoadSlot | LoadResource))
+            }
+            _ => false,
+        });
+    simple && branch && !effects(plan, body).instance
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -609,10 +635,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let d = &plan.derives[id as usize];
         let joined = d.owner.is_some() && crate::routes::joined(plan);
         let thunk = crate::expr::capture_thunk(plan, d);
-        let release_scalar = joined
-            && !thunk
-            && !plan.facts.development
-            && !plan.facts.test_hooks
+        let release = joined && !thunk && !plan.facts.development && !plan.facts.test_hooks;
+        let release_scalar = release
             && matches!(
                 plan.type_(d.ty).kind,
                 TypeKind::Bool | TypeKind::String | TypeKind::Number
@@ -666,7 +690,11 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             }
             definition.push_str(&format!("return {body};"));
         } else {
-            let deps = if direct {
+            let selected = release
+                && frames
+                && plan.type_(d.ty).kind == TypeKind::Record
+                && selects_record(plan, d.body);
+            let deps = if direct || selected {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
                 "[$input]".into()

@@ -1089,3 +1089,50 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn joined_rows_compare_only_the_selected_record() {
+    let compiled = contract::compile(
+        r#"type Label = { title: string }
+type Row = { id: number, label: Label?, other: Label }
+component App:
+  state fallback = Label(title="New")
+  state rows = [Row(id=1, label=none, other=Label(title="Row"))]
+  derive shared = fallback
+  view:
+    column:
+      for row in rows key=row.id:
+        let label = row.label ?? shared
+        let alternate = row.label ?? row.other
+        text label.title
+        text alternate.title
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    for id in [1, 2] {
+        define(&plan, id).unwrap();
+    }
+    crate::tests::run_js(&format!(
+        r#"{}{}
+function check(label, other, first, second) {{
+    const items = [[1, label, [other]]];
+    if (d1("k", items)[0] !== first || d2("k", items)[0] !== second)
+        throw Error("stale selection");
+}}
+check(["Local"], "Row", "Local", "Local");
+const first = deriveCache.get("1|k"), second = deriveCache.get("2|k");
+let s0 = ["Local"];
+check(null, "Local", "Local", "Local");
+if (!first || !second || first !== deriveCache.get("1|k") || second !== deriveCache.get("2|k"))
+    throw Error("recomputed equal selections");
+s0 = ["Updated"];
+check(null, "Other", "Updated", "Other");
+check(["Back"], "Row", "Back", "Back");
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
