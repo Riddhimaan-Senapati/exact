@@ -75,6 +75,32 @@ fn an_overlapping_whole_child_shares_an_oversized_siblings_column() {
 }
 
 #[test]
+fn a_lifted_last_child_still_needs_room_for_the_end_padding() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(6.));
+    let outer = tree.insert(Some(root), block(None));
+    let mut padded = block(None);
+    padded.max_size[1] = LengthValue::Px(19.);
+    padded.padding[2] = LengthValue::Px(2.);
+    let parent = tree.insert(Some(outer), padded);
+    let mut first = contained(18.);
+    first.margin[2] = LengthValue::Px(-3.);
+    tree.insert(Some(parent), first);
+    let lifted = tree.insert(Some(parent), contained(2.));
+    let mut next = contained(18.);
+    next.margin[0] = LengthValue::Px(3.);
+    tree.insert(Some(outer), next);
+    tree.insert(Some(outer), contained(2.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, 19 * 64)]);
+    assert_eq!(geometry(&job, id, parent), [(0, w, 0, w, 19 * 64)]);
+    assert_eq!(geometry(&job, id, lifted), [(0, w, 15 * 64, w, 2 * 64)]);
+}
+
+#[test]
 fn a_nested_sibling_starts_after_the_remaining_border_box() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));

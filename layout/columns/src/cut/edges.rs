@@ -1450,26 +1450,24 @@ impl Cutter<'_, '_> {
                     return Ok(leading);
                 }
             }
-            // Breaking before a whole child inside the preceding box’s
-            // negative margin saves no space and can displace the outer break.
+            // A break inside a negative margin can still save space
+            // when it moves the enclosing end decoration with the child.
+            let child_end = bottom(&child, next.top);
+            let edge = parent.padding.bottom + parent.border.bottom;
             if !forced
                 && parent.node != ctx.node
                 && next.top >= self.start
                 && next.top < fit
-                && bottom(&child, next.top) <= fit.min(self.end)
+                && child_end <= fit.min(self.end)
+                && (fit > self.end || child_end + edge <= self.end)
                 && monolithic(ctx.tree, child.node)
-                && self.keeps_overlap(
-                    id,
-                    fit,
-                    next.limit - parent.padding.bottom - parent.border.bottom,
-                )
+                && self.keeps_overlap(id, fit, next.limit - edge)
             {
                 return Ok(leading);
             }
             let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
-            let moves_whole = style.size_containment().is_some()
-                && next.top > self.start
-                && bottom(&child, next.top) > self.end;
+            let moves_whole =
+                style.size_containment().is_some() && next.top > self.start && child_end > self.end;
             self.push(
                 Candidate {
                     pos: self.sibling_origin(id, next.top, fit, forced || moves_whole),
