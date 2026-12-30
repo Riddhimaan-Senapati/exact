@@ -180,6 +180,28 @@ fn keyed_template(plan: &Plan, site: usize, id: PropId) -> Option<(String, Strin
     }
     None
 }
+enum RowIds {
+    Keyed(String, String),
+    Choices(BTreeSet<String>),
+}
+
+fn row_ids(plan: &Plan, site: usize) -> RowIds {
+    if let Some((prefix, suffix)) = keyed_template(plan, site, PropId::Id) {
+        return RowIds::Keyed(prefix, suffix);
+    }
+    let mut names = BTreeSet::new();
+    if let Some(binding) = binding(plan, site, PropId::Id) {
+        let result = crate::expr::finite(plan, binding.expr, &id_scope(plan, site), &mut |v| {
+            names.insert(v.text().to_owned());
+            Ok(crate::resource::quote(v.text()))
+        });
+        if result.is_err() {
+            names.clear();
+        }
+    }
+    RowIds::Choices(names)
+}
+
 // An earlier branch can jump past the test and supply a different result.
 fn choice_arms(ops: &[Instruction], end: usize) -> Option<[&[Instruction]; 2]> {
     use Opcode::{Jump, JumpIfFalse, JumpIfNone};
@@ -254,65 +276,31 @@ fn excludes_choice(plan: &Plan, site: usize, code: Code, name: &str) -> bool {
     choice
 }
 
-fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
+fn possible_id(plan: &Plan, site: usize, name: &str) -> bool {
     if literal(plan, site, PropId::Id).as_deref() == Some(name) {
         return true;
     }
-    let Some(binding) = binding(plan, site, PropId::Id) else {
-        return false;
-    };
-    if excludes_choice(plan, site, binding.expr, name) {
-        return false;
+    // Other references can ask about the same computed ID under different names.
+    let mut rows = declarations(plan).rows.borrow_mut();
+    // A cached derive prints a read where an inline derive printed its body.
+    let key = (site, plan.facts.derive_cache.get());
+    let entry = rows.entry(key);
+    // A miss for this name says nothing about a later lookup for another name.
+    if matches!(&entry, std::collections::btree_map::Entry::Vacant(_)) {
+        let Some(binding) = binding(plan, site, PropId::Id) else {
+            return false;
+        };
+        if excludes_choice(plan, site, binding.expr, name) {
+            return false;
+        }
     }
-    if let Some((prefix, suffix)) = keyed_template(plan, site, PropId::Id) {
-        return name
-            .strip_prefix(&prefix)
-            .and_then(|s| s.strip_suffix(&suffix))
-            .is_some();
+    match entry.or_insert_with(|| row_ids(plan, site)) {
+        RowIds::Keyed(prefix, suffix) => name
+            .strip_prefix(prefix.as_str())
+            .and_then(|s| s.strip_suffix(suffix.as_str()))
+            .is_some(),
+        RowIds::Choices(names) => names.contains(name),
     }
-    let mut found = false;
-    crate::expr::finite(plan, binding.expr, &id_scope(plan, site), &mut |v| {
-        found |= v.text() == name;
-        Ok(crate::resource::quote(v.text()))
-    })
-    .is_ok()
-        && found
-}
-
-#[test]
-fn a_row_id_can_rule_out_a_name_without_printing_its_condition() {
-    let plan = contract::compile(
-        r#"component App:
-  state active = true
-  action flip:
-    active = !active
-  view:
-    column:
-      button "Toggle" press=flip
-      for item in ["a"] key=item:
-        let fallback = item == "b" ? "badge" : "mark"
-        text "Choice" id=((active && item != "b") ? "row-" + item : fallback)
-        text "Nested" id=(active ? "sort" : (item == "b" ? "badge" : "mark"))
-      for item in ["a"] key=(active ? "badge" : "mark"):
-        text "Key" id=(active ? "badge" : "mark")
-"#,
-    )
-    .unwrap();
-    let plan = Plan::new(&plan);
-    let ids: Vec<_> = (0..plan.nodes.len())
-        .filter_map(|site| Some((site, binding(&plan, site, PropId::Id)?.expr)))
-        .collect();
-    let [(choice, code), (nested, _), (key, _)] = ids[..] else {
-        panic!("three rows")
-    };
-    assert!(excludes_choice(&plan, choice, code, "sort"));
-    for name in ["row-a", "badge", "mark"] {
-        assert!(!excludes_choice(&plan, choice, code, name));
-    }
-    assert!(possible_id(&plan, nested, "sort"));
-    assert!(possible_id(&plan, key, "sort"));
-    plan.facts.derive_cache.set(true);
-    assert!(!excludes_choice(&plan, choice, code, "sort"));
 }
 
 fn existing_target(
@@ -437,6 +425,7 @@ fn fixed_row(plan: &Plan, site: usize) -> Option<BTreeSet<String>> {
 
 #[derive(Default)]
 pub(crate) struct Declarations {
+    rows: std::cell::RefCell<BTreeMap<(usize, bool), RowIds>>,
     candidates: std::cell::RefCell<BTreeMap<String, Vec<usize>>>,
     fixed_rows: std::cell::RefCell<BTreeMap<usize, Option<BTreeSet<String>>>>,
     dynamic: Vec<usize>,
@@ -1208,4 +1197,73 @@ pub(super) fn expression(
         }
     };
     Ok(super::script_attribute(name, &lowered))
+}
+
+#[test]
+fn a_row_id_can_rule_out_a_name_without_printing_its_condition() {
+    let plan = contract::compile(
+        r#"component App:
+  state active = true
+  action flip:
+    active = !active
+  view:
+    column:
+      button "Toggle" press=flip
+      for item in ["a"] key=item:
+        let fallback = item == "b" ? "badge" : "mark"
+        text "Choice" id=((active && item != "b") ? "row-" + item : fallback)
+        text "Nested" id=(active ? "sort" : (item == "b" ? "badge" : "mark"))
+      for item in ["a"] key=(active ? "badge" : "mark"):
+        text "Key" id=(active ? "badge" : "mark")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&plan);
+    let ids: Vec<_> = (0..plan.nodes.len())
+        .filter_map(|site| Some((site, binding(&plan, site, PropId::Id)?.expr)))
+        .collect();
+    let [(choice, code), (nested, _), (key, _)] = ids[..] else {
+        panic!("three rows")
+    };
+    assert!(!possible_id(&plan, choice, "sort"));
+    assert!(declarations(&plan).rows.borrow().is_empty());
+    for name in ["row-a", "badge", "mark"] {
+        assert!(!excludes_choice(&plan, choice, code, name));
+    }
+    assert!(possible_id(&plan, nested, "sort"));
+    assert!(possible_id(&plan, key, "sort"));
+    plan.facts.derive_cache.set(true);
+    assert!(!excludes_choice(&plan, choice, code, "sort"));
+}
+
+#[test]
+fn computed_ids_keep_all_choices_or_none_for_each_derive_mode() {
+    let compiled = contract::compile(
+        r#"component App:
+  state left = false
+  state custom = "other"
+  derive label = left ? "west" : "east"
+  view:
+    column:
+      text "Choice" id=label
+      text "Open" id=(left ? "partial" : custom)
+      for i in range(2) key=i:
+        text "Row" id=`row-${i}-label`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let ids = declarations(&plan);
+    let &[choice, open, row] = ids.dynamic.as_slice() else {
+        panic!("expected three computed IDs")
+    };
+    for cached in [false, true] {
+        plan.facts.derive_cache.set(cached);
+        assert!(possible_id(&plan, choice, "west"));
+        assert!(possible_id(&plan, choice, "east"));
+        assert!(!possible_id(&plan, open, "partial"));
+        assert!(possible_id(&plan, row, "row-0-label"));
+        assert!(!possible_id(&plan, row, "row-0"));
+        assert_eq!(ids.rows.borrow().len(), if cached { 6 } else { 3 });
+    }
 }
