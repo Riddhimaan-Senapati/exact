@@ -62,6 +62,7 @@ pub(super) fn option_test(top: &mut Entry, depth: usize, scope: &Scope, traps: b
         // and its arm share a name until the two paths meet.
         let name = format!("m{depth}");
         let argument = std::mem::replace(&mut top.js, name.clone());
+        top.const_literal = false;
         test.condition_key = scope.alternatives.then(|| format!("{name}={argument}"));
         test.subject = Some(std::rc::Rc::new(Subject { name, argument }));
     }
@@ -420,6 +421,52 @@ pub(super) fn membership_count(visible: &str, selected: &str, budget: Option<boo
     }
 }
 
+/// Whether a closed JS literal string is guaranteed within the runtime value limits
+/// (`MAX_VALUE_BYTES`, `MAX_VALUE_NODES`, `MAX_VALUE_DEPTH`), so `$checkedList` can be elided.
+pub(super) fn bounded_const_literal(js: &str) -> bool {
+    if js.len() as u64 >= MAX_VALUE_BYTES
+        || js.len() as u64 >= MAX_VALUE_NODES
+        || js.contains("$ct_")
+        || js.contains("$list")
+    {
+        return false;
+    }
+    let bytes = js.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0u32;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                    } else if bytes[i] == q {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'[' => {
+                depth += 1;
+                if depth > MAX_VALUE_DEPTH {
+                    return false;
+                }
+                i += 1;
+            }
+            b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    true
+}
+
 // A flat list has one root and one node per item. Only text consumes bytes.
 pub(super) fn bounded_list(values: &[Entry]) -> bool {
     MAX_VALUE_DEPTH > 0
@@ -442,6 +489,7 @@ pub(super) fn check_list(plan: &Plan, value: &mut Entry) {
         "$checkedList({},{MAX_VALUE_BYTES},{MAX_VALUE_NODES},{MAX_VALUE_DEPTH})",
         value.js
     );
+    value.const_literal = false;
 }
 
 pub(super) fn inline_derive(
@@ -466,6 +514,7 @@ pub(super) fn inline_derive(
     // A settled derive is an evaluation of its own.
     if Helper::ListSteps.needed(plan) && !d.unsettled {
         value.js = format!("$derive('',false,()=>{})", value.js);
+        value.const_literal = false;
     }
     Ok(value)
 }
@@ -793,6 +842,7 @@ pub(super) fn call(
                 let mut e = args.into_iter().next().unwrap();
                 if e.number_text {
                     e.js = format!("{}.replace('+','%2B')", e.js);
+                    e.const_literal = false;
                     // Only `+` in scientific notation (`1e+21`) escapes to `%2B` (+2 bytes).
                     e.text_bound = e.text_bound.map(|b| b + 2);
                 }
@@ -806,7 +856,10 @@ pub(super) fn call(
         }
         _ => Err(format!("resource standard function:{f:?}")),
     }?;
-    value.js = steps.unwrap_or(value.js);
+    if let Some(steps) = steps {
+        value.js = steps;
+        value.const_literal = false;
+    }
     value.style_type = style_type;
     value.empty = empty;
     // The escape helper checks expansion before allocating its output on every path.
@@ -825,6 +878,7 @@ pub(super) fn call(
             value.js,
             exact_plan::strings::MAX_STRING
         );
+        value.const_literal = false;
     }
     Ok(value)
 }

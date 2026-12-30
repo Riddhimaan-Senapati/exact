@@ -88,6 +88,7 @@ pub(super) fn lower_ops(
         let name = temporary();
         assign(&name, value, out);
         value.js = name;
+        value.const_literal = false;
     };
     let store_input = |stack: &mut Slots, out: &mut String| -> Checked<Entry> {
         let mut value = pop(stack)?;
@@ -308,6 +309,13 @@ pub(super) fn lower_ops(
                         if let Some(test) = scope.credential_alternatives {
                             value.credential.literal = test(text);
                         }
+                        if value.js.len() >= 28
+                            && scope.shares_fns
+                            && !fns::is_analysis(scope)
+                            && !scope.timer_gate
+                        {
+                            value.js = fns::intern_const_table(plan, &value.js);
+                        }
                         value
                     })
                 }
@@ -322,6 +330,7 @@ pub(super) fn lower_ops(
                         && value.value.is_none()
                     {
                         value.js = format!("l{at}");
+                        value.const_literal = false;
                     } else if !scope.alternatives
                         && value.value.is_none()
                         && !value.simple_read()
@@ -333,6 +342,7 @@ pub(super) fn lower_ops(
                             let name = format!("l{}", locals.len());
                             value.binding = Some((value.js, statements.len()));
                             value.js = name;
+                            value.const_literal = false;
                         }
                     }
                     locals.push(value);
@@ -343,6 +353,7 @@ pub(super) fn lower_ops(
                     if let Some((argument, start)) = local.binding {
                         if let Some(body) = stack.last_mut() {
                             body.js = format!("(({})=>{})({argument})", local.js, body.js);
+                            body.const_literal = false;
                         } else {
                             let body = statements.split_off(start);
                             statements
@@ -572,6 +583,7 @@ pub(super) fn lower_ops(
                 Opcode::None => Some(Entry {
                     option: true,
                     option_tag: Some(false),
+                    const_literal: true,
                     value: (scope.finite_items
                         || scope.optional_style
                         || scope.authored_data.enabled())
@@ -614,8 +626,83 @@ pub(super) fn lower_ops(
                         return Ok(Some(field));
                     }
                     let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
-                    let js = format!("[{}]", items.join(","));
-                    let mut list = entry(fns::shared_list(plan, scope, ops, at, js), false);
+                    let raw_js = format!("[{}]", items.join(","));
+                    let is_const = !scope.page
+                        && values.iter().all(|v| v.const_literal)
+                        && fns::is_closed_const_literal(&raw_js);
+                    let const_bounded = is_const && printer::bounded_const_literal(&raw_js);
+                    let js = if is_const
+                        && raw_js.len() >= 48
+                        && scope.shares_fns
+                        && !fns::is_analysis(scope)
+                    {
+                        let shared = fns::shared_list(plan, scope, ops, at, raw_js.clone());
+                        if shared.starts_with("$list") {
+                            shared
+                        } else {
+                            fns::intern_const_table(plan, &raw_js)
+                        }
+                    } else if i.op == Opcode::Record
+                        && n >= 6
+                        && !is_const
+                        && !fns::is_analysis(scope)
+                    {
+                        let candidate_base = values.iter().enumerate().find_map(|(idx, v)| {
+                            let suffix = format!("[{idx}]");
+                            let prefix = v.js.strip_suffix(&suffix)?;
+                            (!prefix.is_empty()
+                                && prefix
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')))
+                            .then_some(prefix)
+                        });
+                        if let Some(base) = candidate_base {
+                            let mut kept = 0usize;
+                            let mut overrides: Vec<(usize, &str)> = Vec::new();
+                            for (idx, v) in values.iter().enumerate() {
+                                if v.js.len() > base.len() + 2
+                                    && v.js.starts_with(base)
+                                    && v.js.as_bytes()[base.len()] == b'['
+                                    && v.js.ends_with(']')
+                                    && v.js[base.len() + 1..v.js.len() - 1].parse::<usize>().ok()
+                                        == Some(idx)
+                                {
+                                    kept += 1;
+                                } else {
+                                    overrides.push((idx, v.js.as_str()));
+                                }
+                            }
+                            if kept >= 5 {
+                                let ru_js = if overrides.is_empty() {
+                                    format!("{base}.slice()")
+                                } else {
+                                    use std::fmt::Write;
+                                    let mut buf = format!("$ru({base}");
+                                    for (idx, val) in &overrides {
+                                        write!(buf, ",{idx},{val}").unwrap();
+                                    }
+                                    buf.push(')');
+                                    buf
+                                };
+                                if ru_js.len() < raw_js.len() {
+                                    if !overrides.is_empty() {
+                                        Helper::RecordUpdate.require(plan);
+                                    }
+                                    ru_js
+                                } else {
+                                    raw_js
+                                }
+                            } else {
+                                raw_js
+                            }
+                        } else {
+                            raw_js
+                        }
+                    } else {
+                        fns::shared_list(plan, scope, ops, at, raw_js)
+                    };
+                    let mut list = entry(js, false);
+                    list.const_literal = is_const && !list.js.starts_with("$list");
                     list.style_type = values.iter().find_map(|v| v.style_type);
                     list.empty = i.op == Opcode::List && n == 0;
                     list.picture = values.iter().find_map(|v| {
@@ -628,6 +715,7 @@ pub(super) fn lower_ops(
                     } else if ordered
                         && i.op == Opcode::List
                         && values.len() > 1
+                        && !const_bounded
                         && !printer::bounded_list(&values)
                     {
                         printer::check_list(plan, &mut list);
@@ -841,6 +929,7 @@ pub(super) fn lower_ops(
                             *traps = true;
                             value.value = None;
                             value.js = checked_concat(&args[0].js, &args[1].js);
+                            value.const_literal = false;
                             // An immediate store evaluates its input once, at this point in the turn.
                             if !ops
                                 .get(at + 1)
@@ -1250,6 +1339,7 @@ pub(super) fn lower_ops(
             (false, 1) if ordered || !callback_reads.is_empty() => {
                 let mut result = stack.pop().unwrap();
                 result.js = format!("(()=>{{{statements}return {};}})()", result.js);
+                result.const_literal = false;
                 Ok(result)
             }
             _ if action => Err(
