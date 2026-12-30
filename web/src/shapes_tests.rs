@@ -34,6 +34,30 @@ fn document(app: &tempfile::TempDir, development: bool) -> String {
 }
 
 #[test]
+fn view_functions_keep_their_identity_after_sharing_literals() {
+    let mut functions = ViewFunctions::default();
+    let value = functions.literal(r#""A repeated text value with a snowman ☃""#);
+    let body = format!("return {value}");
+    assert_eq!(functions.declare("x", &body), "j0");
+    functions.declare_named("other", "x", &body);
+    assert_eq!(functions.declare("x", "return x"), "j2");
+    functions.share_literals(&mut String::new());
+    assert_eq!(functions.declare("x", &body), "j0");
+    assert_eq!(functions.declare("x", "return x"), "j2");
+    assert_eq!(functions.declare("y", "return x"), "j4");
+    assert_eq!(
+        functions.take(),
+        concat!(
+            "function j0(x){return j3}function other(x){return j3}",
+            "function j2(x){return x}",
+            r#"const j3="A repeated text value with a snowman ☃";"#,
+            "function j4(y){return x}",
+        )
+    );
+    assert_eq!(functions.declare("x", "return x"), "j0");
+}
+
+#[test]
 fn live_choices_share_their_colours_across_different_conditions() {
     let mut source = String::from(
         r#"component App:

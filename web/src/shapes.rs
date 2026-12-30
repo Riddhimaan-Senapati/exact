@@ -32,10 +32,19 @@ pub(crate) struct Shapes {
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
-    interned: HashMap<(String, String), String>,
+    // Look up functions by their slices of the emitted declarations.
+    interned: HashMap<u64, InternedFunction>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
+}
+
+struct InternedFunction {
+    index: usize,
+    params: std::ops::Range<usize>,
+    body: std::ops::Range<usize>,
+    // Literal sharing can rewrite a marked declaration before its next lookup.
+    original: Option<Box<str>>,
 }
 
 impl ViewFunctions {
@@ -95,19 +104,36 @@ impl ViewFunctions {
     }
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
-        let key = (params.to_owned(), body.to_owned());
-        if let Some(existing) = self.interned.get(&key) {
-            return existing.clone();
+        use std::hash::BuildHasher;
+        let mut hash = self.interned.hasher().hash_one((params, body));
+        // Entries live until take, so the first unused key ends the search.
+        while let Some(f) = self.interned.get(&hash) {
+            let source = f.original.as_deref().unwrap_or(&self.bodies[f.index]);
+            if &source[f.params.clone()] == params && &source[f.body.clone()] == body {
+                return format!("j{}", f.index);
+            }
+            hash = hash.wrapping_add(1);
         }
-        let name = format!("j{}", self.bodies.len());
+
+        let index = self.bodies.len();
+        let name = format!("j{index}");
         self.declare_named(&name, params, body);
-        self.interned.insert(key, name.clone());
+        let source = &self.bodies[index];
+        let start = "function (".len() + name.len();
+        let end = source.len() - 1;
+        let function = InternedFunction {
+            index,
+            params: start..start + params.len(),
+            body: end - body.len()..end,
+            original: source.contains('\0').then(|| source.as_str().into()),
+        };
+        self.interned.insert(hash, function);
         name
     }
 
     pub fn declare_named(&mut self, name: &str, params: &str, body: &str) {
         self.bodies
-            .push(format!("function {name}({params}){{{body}}}"));
+            .push(["function ", name, "(", params, "){", body, "}"].concat());
     }
 
     /// Keep site arguments in the event handler or component callback. Only the
@@ -224,7 +250,8 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let bodies = std::mem::take(self).bodies;
+        bodies.concat()
     }
 }
 
