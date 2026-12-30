@@ -164,8 +164,8 @@ impl Pieces<'_, '_> {
         let style = self.ctx.tree.style(frag.node);
         let direct = parent == self.ctx.node
             && crate::positioned_flow::can_place(style, self.ctx.tree.style(self.ctx.node));
+        let static_tail = direct && self.static_continuation(frag, &bounds, cut)?;
         if !(direct && self.single_row) {
-            let static_tail = direct && self.static_continuation(frag, &bounds, cut)?;
             if frag.children.iter().any(|p| {
                 let child = self.ctx.arena.borrow(p.fragment);
                 positioned(self.ctx.tree.style(child.node))
@@ -192,9 +192,8 @@ impl Pieces<'_, '_> {
         Ok(())
     }
 
-    // A forced break can leave only static positions in the next
-    // column. The first piece must hold all the in-flow content. A nested
-    // float can overflow intact, but a direct float can resume separately.
+    // A forced break can leave only static positions in the next column.
+    // Even in a single row, a nested float can need a piece of its own.
     fn static_continuation(
         &self,
         frag: &Fragment,
@@ -202,26 +201,22 @@ impl Pieces<'_, '_> {
         cut: ChildCut,
     ) -> Result<bool, LayoutRefusal> {
         let style = self.ctx.tree.style(frag.node);
-        if self.purpose != CutPurpose::Place(ColumnPlacement::DefiniteSequential)
-            || style.display != Display::Block
-            || !style.size[1].is_auto()
+        let eligible = !self.single_row
+            && self.purpose == CutPurpose::Place(ColumnPlacement::DefiniteSequential)
+            && style.display == Display::Block
+            && style.size[1].is_auto();
+        if cut.open.is_some_and(|b| b.end == BlockEnd::Placed) {
+            return Ok(eligible);
+        }
+        if !self
+            .stop_at
+            .is_some_and(|at| at.owner == frag.node && at.leaves_tail())
         {
             return Ok(false);
         }
-        // Rows separated by a spanner never reuse recorded cuts. The
-        // first piece already checked this fragment for direct floats.
-        if let Some(b) = cut.open {
-            return Ok(b.end == BlockEnd::Placed);
-        }
-        if bounds.start < self.start
-            || bounds.end > self.end
-            || !self
-                .stop_at
-                .is_some_and(|at| at.owner == frag.node && at.leaves_tail())
-        {
-            return Ok(false);
-        }
-        let mut fits = true;
+        let first =
+            eligible && cut.open.is_none() && bounds.start >= self.start && bounds.end <= self.end;
+        let mut fits = first;
         for p in frag.children.iter() {
             let child = self.ctx.arena.borrow(p.fragment);
             let style = self.ctx.tree.style(child.node);
@@ -235,7 +230,13 @@ impl Pieces<'_, '_> {
             let visible = child.overflow_for_parent(style);
             let origin = bounds.start + p.offset.y;
             let top = origin + visible.y;
-            if top + visible.height > self.end && !self.whole_overflow(&child, origin, 0) {
+            // A child whose border box fits here can bypass recursive
+            // placement even when its parent resumed in this column.
+            let here = origin >= self.start && bottom(&child, origin) <= self.end;
+            if top + visible.height > self.end
+                && (first || here)
+                && !self.whole_overflow(&child, origin, 0)
+            {
                 return Err(refuse(
                     "nested overflow before a static position in another column",
                 ));

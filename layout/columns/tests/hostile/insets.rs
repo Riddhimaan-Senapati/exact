@@ -682,11 +682,17 @@ fn a_forced_break_after_a_spanner_can_leave_only_a_static_position() {
 
 #[test]
 fn a_nested_float_can_outlast_the_block_before_a_static_position() {
-    let layout = |mut float: BoxStyle, inset| {
+    let layout = |mut float: BoxStyle, inset, span: bool, lead: f32| {
         let mut tree = SimpleTree::default();
-        let root = tree.insert(None, container(2, Some(50.), ColumnFill::Auto));
-        tree.insert(Some(root), spanner());
+        let height = if span { 50. } else { 45. };
+        let root = tree.insert(None, container(2, Some(height), ColumnFill::Auto));
+        if span {
+            tree.insert(Some(root), spanner());
+        }
         let parent = tree.insert(Some(root), relative_block(None, 0.));
+        if lead > 0. {
+            tree.insert(Some(parent), block(Some(lead)));
+        }
         let inner = tree.insert(Some(parent), block(None));
         float.float = FloatSide::Left;
         float.size[0] = LengthValue::Px(10.);
@@ -701,16 +707,27 @@ fn a_nested_float_can_outlast_the_block_before_a_static_position() {
         result.map(|id| (geometry(&job, id, float), geometry(&job, id, child)))
     };
     for (style, height) in [(block(Some(45.)), 45), (contained(50.), 50)] {
-        let (float, child) = layout(style.clone(), at_static_position(5., 0.)).unwrap();
+        let (float, child) = layout(style.clone(), at_static_position(5., 0.), true, 0.).unwrap();
         assert_eq!(float, [(0, 0, 5 * 64, 10 * 64, height * 64)]);
         assert_eq!(child, [(0, 300 * 64, 5 * 64, 20 * 64, 5 * 64)]);
-        let (float, child) = layout(style, from_top(5., 0., 0.)).unwrap();
+        let (float, child) = layout(style, from_top(5., 0., 0.), true, 0.).unwrap();
         assert_eq!(float, [(0, 0, 5 * 64, 10 * 64, height * 64)]);
         assert_eq!(child, [(0, 0, 5 * 64, 20 * 64, 5 * 64)]);
     }
-    for inset in [from_top(5., 0., 0.), at_static_position(5., 0.)] {
+    let top = || from_top(5., 0., 0.);
+    let (float, _) = layout(contained(50.), top(), false, 0.).unwrap();
+    assert_eq!(float, [(0, 0, 0, 10 * 64, 50 * 64)]);
+    let (float, _) = layout(block(Some(40.)), top(), true, 50.).unwrap();
+    assert_eq!(float, [(0, 300 * 64, 10 * 64, 10 * 64, 40 * 64)]);
+    for (inset, span, lead) in [
+        (top(), true, 0.),
+        (at_static_position(5., 0.), true, 0.),
+        (top(), false, 0.),
+        (at_static_position(5., 0.), false, 0.),
+        (top(), true, 50.),
+    ] {
         assert!(matches!(
-            layout(block(Some(50.)), inset),
+            layout(block(Some(50.)), inset, span, lead),
             Err(LayoutRefusal::UnsupportedFragmentation(
                 "nested overflow before a static position in another column"
             ))
