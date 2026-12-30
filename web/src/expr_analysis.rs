@@ -1,7 +1,7 @@
 use super::{lower_checked, Entry, Scope};
 use crate::plan::Plan;
 use crate::visit_writes::finite_writes;
-use exact_plan::{ArmsId, Code, Opcode, RegionKind, RegionsId, TypeKind, Value};
+use exact_plan::{ArmsId, Code, Opcode, RegionKind, RegionsId, Value};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -385,10 +385,10 @@ impl Scope {
 
     // Reading a scalar through a row alias needs neither a new frame nor
     // the cached record. Keep the reader when it must check the whole record.
-    pub(crate) fn row_record(&self, plan: &Plan, id: u32, field: Option<u32>) -> Option<String> {
-        let field = field?;
+    pub(crate) fn row_record(&self, plan: &Plan, id: u32, scalar: bool) -> Option<String> {
         let d = &plan.derives[id as usize];
-        if plan.facts.development
+        if !scalar
+            || plan.facts.development
             || plan.facts.test_hooks
             || self.fixed_fields
             || !self.uses_route_frames(plan)
@@ -397,13 +397,8 @@ impl Scope {
             return None;
         }
         let [item, source] = crate::plan::pair(plan, d.body)?;
-        let ty = plan.field_type(d.ty, field as usize)?;
         if item.op != Opcode::LoadItem
             || source.op != Opcode::Field
-            || !matches!(
-                plan.type_(ty).kind,
-                TypeKind::String | TypeKind::Bool | TypeKind::Number
-            )
             || finite_writes::checks_parts(plan, id)
         {
             return None;
