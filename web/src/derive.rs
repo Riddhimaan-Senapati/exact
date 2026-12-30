@@ -53,13 +53,20 @@ pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan), cached(plan))
+    cache_runtime(
+        scoped,
+        journal,
+        root_only,
+        group_lists(plan),
+        cached_rows(plan),
+    )
 }
 
 // A scalar projection may print a function without ever calling the cache.
 // A split session also serves functions printed in sibling modules.
-pub(crate) fn cached(plan: &Plan) -> bool {
-    plan.facts.cached_derive.get() || plan.facts.tx_split && !plan.derives.is_empty()
+pub(crate) fn cached_rows(plan: &Plan) -> bool {
+    plan.facts.cached_row_derive.get()
+        || plan.facts.tx_split && plan.derives.iter().any(|d| d.owner.is_some())
 }
 
 fn cache_runtime(
@@ -679,7 +686,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             }
             definition.push_str(&format!("return {body};"));
         } else {
-            plan.facts.cached_derive.set(true);
+            if d.owner.is_some() {
+                plan.facts.cached_row_derive.set(true);
+            }
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
