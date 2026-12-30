@@ -70,6 +70,10 @@ pub(super) fn choice(
     printed
 }
 
+fn text(part: &Entry) -> Option<&str> {
+    part.value.as_ref()?.as_str()
+}
+
 pub(crate) fn matches(plan: &Plan, code: Code, scope: &Scope, test: fn(&str) -> bool) -> bool {
     fn visit(value: &Entry, test: &impl Fn(&str) -> bool) -> bool {
         match value.choice.as_deref() {
@@ -79,15 +83,8 @@ pub(crate) fn matches(plan: &Plan, code: Code, scope: &Scope, test: fn(&str) -> 
                 None => visit(yes, test) || visit(no, test),
             },
             None => {
-                value
-                    .value
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .is_some_and(test)
-                    || value
-                        .fragments
-                        .as_ref()
-                        .is_some_and(|parts| parts.iter().any(|part| test(part)))
+                let parts = value.fragments.as_deref();
+                text(value).is_some_and(test) || parts.is_some_and(|v| v.iter().any(|s| test(s)))
             }
         }
     }
@@ -181,18 +178,12 @@ fn lift(args: &[&Entry], literal: bool, leaf: impl Fn(&[&Entry]) -> Option<Entry
 pub(super) fn concat(left: &Entry, right: &Entry) -> Entry {
     let literal = left.credential.literal || right.credential.literal;
     lift(&[left, right], literal, |parts| {
-        let text = |part: &Entry| {
-            part.value
-                .as_ref()
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
         if let (Some(left), Some(right)) = (text(parts[0]), text(parts[1])) {
-            return known(Value::str(&(left + &right)));
+            return known(Value::str(&format!("{left}{right}")));
         }
         let mut fragments = Vec::new();
         for part in parts {
-            fragments.extend(text(part));
+            fragments.extend(text(part).map(str::to_owned));
             if let Some(parts) = &part.fragments {
                 fragments.extend(parts.iter().cloned());
             }
@@ -252,33 +243,26 @@ pub(super) fn item_alternatives(
     let Some(mut result) = values.next().flatten() else {
         return Ok(item);
     };
+    // Count every prefix, then join the outermost condition first.
     let mut len = result.js.len();
+    let mut parts = vec![result.js.clone()];
     for value in values {
         let Some(yes) = value else { return Ok(item) };
-        let condition = format!("({}==={})", item.js, yes.js);
-        len += condition.len() + yes.js.len();
+        let js = format!("({}==={})", item.js, yes.js);
+        len += js.len() + yes.js.len();
         scope.spend(len)?;
         len += "(?:)".len();
+        parts.push(format!("({js}?{}:", yes.js));
         let condition = Condition {
-            js: condition,
+            js,
             ..Condition::default()
         };
         let printed = entry(String::new(), true);
         result = choice(printed, (condition, yes, result), bounded);
     }
-    // Charge each prefix as before. Only the outer expression needs the script.
-    if result.choice.is_some() {
-        use std::fmt::Write;
-        let mut js = String::with_capacity(len);
-        let mut rest = &result;
-        while let Some((condition, yes, no)) = rest.choice.as_deref() {
-            write!(js, "({}?{}:", condition.js, yes.js).unwrap();
-            rest = no;
-        }
-        js.push_str(&rest.js);
-        js.extend(std::iter::repeat_n(')', items.len() - 1));
-        result.js = js;
-    }
+    parts.reverse();
+    parts.push(")".repeat(items.len() - 1));
+    result.js = parts.concat();
     Ok(result)
 }
 
