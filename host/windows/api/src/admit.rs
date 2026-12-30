@@ -632,6 +632,9 @@ impl Report<'_> {
             {
                 continue;
             }
+            if exact_core_plan::presentation::optional_sidebar(self.plan, node, &binding) {
+                continue;
+            }
             match STATUS.iter().find(|p| binding.is_prop(**p)) {
                 Some(prop) => self.status(node, *prop, site),
                 None if binding.is_prop(PropId::TabIndex) => {
@@ -693,7 +696,6 @@ impl Report<'_> {
                         Some(site),
                     )
                 }
-                Some(_) if exact_core_plan::presentation::optional_sidebar(self.plan, b) => (),
                 Some(PropId::AccessibilityKeyShortcuts) => {
                     // Windows takes its own key and F10, and Alt with a letter opens a menu.
                     let sent = |chord: &str| {

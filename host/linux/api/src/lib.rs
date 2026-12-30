@@ -823,7 +823,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
         }
         let ignored = |id: &exact_plan::BindingsId| {
             let b = p.binding(*id);
-            surfaces::ignores(app, kind, &b) || videos::takes(p, &n, &b)
+            surfaces::ignores(app, kind, &b)
+                || videos::takes(p, &n, &b)
+                || exact_core_plan::presentation::optional_sidebar(p, &n, &b)
         };
         checked_bindings.extend(n.bindings.iter().filter(ignored).map(|id| id.0));
         if kind == NodeType::Control
@@ -1108,9 +1110,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 #[cfg(feature = "transfers")]
                 if presenter.transfers() && exact_core_plan::native_tables::transfer_property(prop)
                 {
-                    return Ok(());
-                }
-                if exact_core_plan::presentation::optional_sidebar(p, &b) {
                     return Ok(());
                 }
                 if prop == BackgroundMaterial {

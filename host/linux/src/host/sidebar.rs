@@ -19,6 +19,7 @@ impl<
 {
     /// GTK gives the pane a separate surface. On Windows it shares the window with the page.
     pub fn set_custom_sidebar(&mut self, sidebar: Option<SidebarHost>) -> Result<(), String> {
+        let sidebar = sidebar.filter(|pane| pane.width > 0);
         if self.sidebar_host() == sidebar {
             return Ok(());
         }
@@ -80,7 +81,7 @@ impl<
                 pane.height
             };
             let sample = OwnerSample {
-                width: pane.width.max(1) as f32,
+                width: pane.width as f32,
                 height: height.max(1) as f32,
                 ..Default::default()
             };

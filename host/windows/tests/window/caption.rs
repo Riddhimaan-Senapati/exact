@@ -75,7 +75,21 @@ fn seeded_activation_restores_both_margins_after_full_screen() {
     assert!(!caption.extend(Some((1, 2)), Some(32), |_| false));
     extend(None, Some(32));
     extend(None, Some(64));
-    assert_eq!(applied, [(120, 50), (0, 0), (120, 50), (120, 64)]);
+    extend(Some((330, 0)), Some(48));
+    extend(None, Some(48));
+    extend(Some((0, 0)), Some(48));
+    assert_eq!(
+        applied,
+        [
+            (120, 50),
+            (0, 0),
+            (120, 50),
+            (120, 64),
+            (330, 48),
+            (330, 48),
+            (0, 48)
+        ]
+    );
 }
 
 #[test]

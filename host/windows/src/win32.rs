@@ -106,6 +106,17 @@ mod transport;
 pub(crate) mod tree;
 const INITIAL: (i32, i32) = (640, 480);
 
+#[cfg(any(feature = "shell", feature = "titlebar"))]
+pub(crate) unsafe fn extend_frame(hwnd: HWND, (left, top): (i32, i32)) -> bool {
+    use windows_sys::Win32::{Graphics::Dwm::DwmExtendFrameIntoClientArea, UI::Controls::MARGINS};
+    let margins = MARGINS {
+        cxLeftWidth: left,
+        cyTopHeight: top,
+        ..Default::default()
+    };
+    DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0
+}
+
 #[cfg(any(feature = "appearance", feature = "titlebar"))]
 pub(crate) fn high_contrast() -> bool {
     use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -483,11 +494,13 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     }
     .then(crate::titlebar::Cutout::default);
     #[cfg(all(feature = "titlebar", not(feature = "warp")))]
-    if let Some(cutout) = cutout.clone() {
+    let _titlebar = if let Some(cutout) = cutout.clone() {
         let shown = targets.watch_buttons();
         let draggable = move |x, y| !shown.covers(x, y);
-        crate::titlebar::TitleBar::install(hwnd, cutout, draggable)?;
-    }
+        Some(crate::titlebar::TitleBar::install(hwnd, cutout, draggable)?)
+    } else {
+        None
+    };
     let size = client_size(hwnd)?;
     #[cfg(feature = "player")]
     if C::TEXT_EXPORT {
@@ -551,8 +564,13 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         #[cfg(feature = "hints")]
         hint: Default::default(),
         #[cfg(feature = "shell")]
-        sidebar: exact_core_link::plan_uses_custom_sidebar(app.program.app().plan())
-            .then(|| Box::new(sidebar::Sidebar::new(hwnd))),
+        sidebar: exact_core_link::plan_uses_custom_sidebar(app.program.app().plan()).then(|| {
+            Box::new(sidebar::Sidebar::new(
+                hwnd,
+                #[cfg(all(feature = "titlebar", not(feature = "warp")))]
+                _titlebar,
+            ))
+        }),
         hwnd,
         targets: targets.clone(),
         tx,

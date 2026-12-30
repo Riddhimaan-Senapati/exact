@@ -28,20 +28,21 @@ private final class MacCustomSidebarHost {
 }
 
 @MainActor private func placeCustomSubtree(
-  _ host: SessionView, _ id: UInt32, in snapshot: Snapshot, into pane: AppRoutePane
+  _ host: SessionView, _ id: UInt32, in snapshot: Snapshot
 ) {
   if let view = host.views[id] {
-    if view.superview !== pane { pane.addSubview(view) }
+    let parent = host.placement(id, in: snapshot).parent
+    if view.superview !== parent { parent.addSubview(view) }
     host.place(id, in: snapshot)
     host.resnapDescendants(id, in: snapshot)
     return
   }
   snapshot.withChildren(id) { children in
-    for child in children { placeCustomSubtree(host, child, in: snapshot, into: pane) }
+    for child in children { placeCustomSubtree(host, child, in: snapshot) }
   }
 }
 
-@MainActor private func retireCustomSidebar(_ sidebar: MacTabSidebar, _ snapshot: Snapshot?) {
+@MainActor private func retireCustomSidebar(_ sidebar: MacTabSidebar, _ snapshot: Snapshot) {
   guard let edge = sidebar.edgeContainer as? CustomSidebarEdge, let held = edge.custom else {
     return
   }
@@ -56,6 +57,9 @@ private final class MacCustomSidebarHost {
     host.routeOwners.mounts[id.node] = nil
     host.routeOwners.stopMeasuring(id)
   }
+  if snapshot.node(id.node)?.generation == id.generation {
+    placeCustomSubtree(host, id.node, in: snapshot)
+  }
   held.pane.removeFromSuperview()
   host.keyViewLoopDirty = true
   DispatchQueue.main.async { [weak host] in
@@ -64,9 +68,6 @@ private final class MacCustomSidebarHost {
     }
     if let snapshot = host.snapshot { host.routeOwners.retainMounted(snapshot) }
     host.reportRoute(id, content: nil)
-  }
-  if let snapshot, snapshot.node(id.node)?.generation == id.generation {
-    host.place(id.node, in: snapshot)
   }
 }
 
@@ -90,7 +91,7 @@ private final class MacCustomSidebarHost {
     held.owner.node == owner.node, held.owner.generation == owner.generation
   {
     edge.subviews.first?.isHidden = true
-    placeCustomSubtree(sidebar.host, owner.node, in: snapshot, into: held.pane)
+    placeCustomSubtree(sidebar.host, owner.node, in: snapshot)
     return true
   }
   retireCustomSidebar(sidebar, snapshot)
@@ -116,13 +117,13 @@ private final class MacCustomSidebarHost {
         host.routeOwners.pane(owner.node, owner.generation) === held.pane
       else { return }
       if host.reportRoute(owner, content: held.pane), let scene = host.snapshot {
-        placeCustomSubtree(host, owner.node, in: scene, into: held.pane)
+        placeCustomSubtree(host, owner.node, in: scene)
       }
     }
   }
   edge.custom = held
   host.keyViewLoopDirty = true
-  placeCustomSubtree(host, owner.node, in: snapshot, into: pane)
+  placeCustomSubtree(host, owner.node, in: snapshot)
   pane.onLayout?()
   return true
 }

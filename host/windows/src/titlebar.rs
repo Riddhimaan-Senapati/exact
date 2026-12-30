@@ -11,7 +11,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*},
     UI::{
-        Controls::{MARGINS, STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_OFFSCREEN},
+        Controls::{STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_OFFSCREEN},
         HiDpi::*,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
@@ -101,13 +101,8 @@ impl Cutout {
             let dpi = GetDpiForWindow(hwnd);
             border(dpi) + GetSystemMetricsForDpi(SM_CYCAPTION, dpi)
         });
-        self.0.extend(request, caption, |(left, top)| {
-            let margins = MARGINS {
-                cxLeftWidth: left,
-                cyTopHeight: top,
-                ..Default::default()
-            };
-            DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0
+        self.0.extend(request, caption, |margins| {
+            crate::win32::extend_frame(hwnd, margins)
         })
     }
 }
@@ -172,7 +167,7 @@ impl TitleBar {
         let data = Rc::into_raw(bar.clone());
         if SetWindowSubclass(hwnd, Some(message), 0, data as usize) == 0 {
             drop(Rc::from_raw(data));
-            DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
+            crate::win32::extend_frame(hwnd, (0, 0));
             return Err("could not install the title bar".into());
         }
         if SetWindowPos(
@@ -188,7 +183,7 @@ impl TitleBar {
             if RemoveWindowSubclass(hwnd, Some(message), 0) != 0 {
                 drop(Rc::from_raw(data));
             }
-            DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
+            crate::win32::extend_frame(hwnd, (0, 0));
             return Err("could not resize the title bar".into());
         }
         bar.measure(hwnd, false);

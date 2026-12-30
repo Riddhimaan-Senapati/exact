@@ -206,7 +206,7 @@ pub(in crate::desktop) enum Action {
     #[cfg(feature = "origin")]
     WriterReleased,
     Size(i32, i32),
-    /// Native GTK 4 sidebar pane width/height (`width == 0` when collapsed).
+    /// GTK sidebar allocation. Zero width returns the aside to the page.
     Sidebar(crate::paint::SidebarHost),
     /// How far the window has scrolled its page to the right and down.
     Page([f32; 2]),

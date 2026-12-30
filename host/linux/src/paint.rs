@@ -341,6 +341,10 @@ pub(crate) fn paint_static<const HARDWARE: bool>(
         && view.caret.is_none()
         && view.companion.open_modals.is_empty()
         && view.snapshot.roots().len() == 1;
+    // A projected pane has its own origin and its controls stay still as the page scrolls.
+    #[cfg(feature = "custom-sidebar")]
+    let eligible =
+        eligible && (view.sidebar_host.is_none() || view.companion.custom_sidebar().is_none());
     let reuse = previous.filter(|old| {
         eligible
             && old.rows.as_ref().is_some_and(|run| {
@@ -404,7 +408,7 @@ pub(crate) fn paint_static<const HARDWARE: bool>(
 #[cfg(feature = "custom-sidebar")]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SidebarHost {
-    /// Logical width of the native sidebar pane (`0` when collapsed).
+    /// Logical pane width. Zero withdraws the pane and returns the aside to the page.
     pub width: u32,
     /// Logical height of the native sidebar pane (`0` falls back to `view.size.1`).
     pub height: u32,

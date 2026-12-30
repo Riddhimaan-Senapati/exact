@@ -115,8 +115,28 @@ fn each_window_finds_its_sidebar_as_it_was() {
 fn a_custom_aside_lives_in_the_native_sidebar_of_the_window() {
     let ws = workspace_root();
     let out = ws.join("target/macos-custom-sidebar-window");
+    let demo = ws.join("apps/custom-sidebar");
+    let app = tempfile::tempdir().unwrap();
+    fs::copy(demo.join("app.json"), app.path().join("app.json")).unwrap();
+    let source = fs::read_to_string(demo.join("app.contract")).unwrap();
+    let source = source
+        .replace("pressed = pressed", "pressed = pressed + 1")
+        .replace(
+            "      aside ",
+            r#"      button press=noop testId="advance":
+        text "Next"
+      aside toolbarPlacement="sidebar" display=(pressed == 3 ? "flex" : "none") width=180:
+        button press=noop testId="other":
+          text "Other"
+      aside "#,
+        )
+        .replace(
+            r#"display="flex""#,
+            r#"display=(pressed == 1 ? "none" : "flex")"#,
+        );
+    fs::write(app.path().join("app.contract"), source).unwrap();
     let home = exercise_window(
-        &ws.join("apps/custom-sidebar"),
+        app.path(),
         &out,
         "CustomSidebar",
         concat!(

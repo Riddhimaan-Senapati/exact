@@ -1079,6 +1079,12 @@ fn custom_sidebar_clears_mica_resizes_and_unmounts_cleanly() {
         "main content fills right edge after remount"
     );
 
+    host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost::default()))
+        .unwrap();
+    let frame = host.frame().unwrap();
+    assert_eq!(frame.pixel(10, 10), Some(0xffff_0000), "inline swatch");
+    assert_eq!(frame.pixel(180, 150), Some(0xff11_2233), "beside the aside");
+
     // Linux mode (`separated: true`): main content keeps full viewport width and does not shift,
     // and the software main frame does not paint the separated sidebar on top of main controls.
     host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost {

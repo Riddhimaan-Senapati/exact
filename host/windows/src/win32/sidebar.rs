@@ -4,12 +4,8 @@
 //! - Native `IDC_SIZEWE` draggable split divider (clamped `160..=320` DIPs)
 use super::*;
 use std::cell::Cell;
-use windows_sys::Win32::{
-    Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW,
-        DWMWA_SYSTEMBACKDROP_TYPE,
-    },
-    UI::Controls::MARGINS,
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
 };
 
 pub(crate) const DEFAULT_WIDTH: i32 = 220;
@@ -22,10 +18,17 @@ pub(super) struct Sidebar {
     width: Cell<i32>,
     active: Cell<bool>,
     dragging: Cell<bool>,
+    #[cfg(all(feature = "titlebar", not(feature = "warp")))]
+    titlebar: Option<std::rc::Rc<crate::titlebar::TitleBar>>,
 }
 
 impl Sidebar {
-    pub(super) unsafe fn new(hwnd: HWND) -> Self {
+    pub(super) unsafe fn new(
+        hwnd: HWND,
+        #[cfg(all(feature = "titlebar", not(feature = "warp")))] titlebar: Option<
+            std::rc::Rc<crate::titlebar::TitleBar>,
+        >,
+    ) -> Self {
         // Older versions of Windows can decline the backdrop.
         let backdrop = DWMSBT_MAINWINDOW;
         let _ = DwmSetWindowAttribute(
@@ -38,6 +41,8 @@ impl Sidebar {
             width: Cell::new(DEFAULT_WIDTH),
             active: Cell::new(false),
             dragging: Cell::new(false),
+            #[cfg(all(feature = "titlebar", not(feature = "warp")))]
+            titlebar,
         }
     }
 
@@ -48,13 +53,13 @@ impl Sidebar {
         } else {
             0
         };
-        let margins = MARGINS {
-            cxLeftWidth: left,
-            cxRightWidth: 0,
-            cyTopHeight: 0,
-            cyBottomHeight: 0,
-        };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        // The caption remembers the panel width when it reapplies both margins on activation.
+        #[cfg(all(feature = "titlebar", not(feature = "warp")))]
+        if let Some(bar) = &self.titlebar {
+            bar.set_margins(hwnd, (left, 0));
+            return;
+        }
+        extend_frame(hwnd, (left, 0));
     }
 
     pub(super) unsafe fn handle(

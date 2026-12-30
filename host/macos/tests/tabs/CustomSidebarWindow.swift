@@ -49,6 +49,36 @@ extension ExactMacAppDelegate {
       macCustomSidebarPane(host) === pane && !sidebar.splitViewItems[0].isCollapsed
         && abs(host.bounds.width - (full - test.edge)) <= 2,
       "sidebar collapsed unexpectedly")
+    let edge = test.edge
+    let width = search.bounds.width
+    sidebar.splitView.setPosition(edge < 240 ? 280 : 180, ofDividerAt: 0)
+    window.layoutIfNeeded()
+    expect(
+      macCustomSidebarPane(host) === pane && abs(test.edge - edge) > 20
+        && abs((search.bounds.width - width) - (test.edge - edge)) <= 2,
+      "divider moved from \(edge) to \(test.edge), search from \(width) to \(search.bounds.width)")
+
+    test.press("advance")
+    expect(
+      macCustomSidebarPane(host) == nil && sidebar.splitViewItems[0].isCollapsed
+        && abs(host.bounds.width - full) <= 2,
+      "closing the sidebar left the page at \(host.bounds.width) of \(full)")
+    test.press("advance")
+    expect(
+      macCustomSidebarPane(host).map { search.isDescendant(of: $0) && navHome.isDescendant(of: $0) }
+        == true && !search.isHiddenOrHasHiddenAncestor && search.stringValue == "hello"
+        && test.edge >= 160 && abs(host.bounds.width - (full - test.edge)) <= 2,
+      "the controls did not return when the sidebar reopened")
+    test.press("advance")
+    expect(
+      macCustomSidebarPane(host).map { test.view("other")?.isDescendant(of: $0) == true } == true,
+      "the earlier aside did not take the pane")
+    // The retiring owner reports its release on the next turn. Check this revision first.
+    let inline = search.isDescendant(of: host) && navHome.isDescendant(of: host)
+    expect(inline, "the previous sidebar controls did not return inline on handoff")
+    expect(
+      !search.isHiddenOrHasHiddenAncestor && !search.visibleRect.isEmpty,
+      "the inline search field is hidden")
     window.close()
     exit(0)
   }
