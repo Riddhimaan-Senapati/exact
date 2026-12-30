@@ -1089,3 +1089,40 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_comparison_needs_no_input_when_the_binding_reads_both_operands() {
+    let compiled = contract::compile(
+        r#"component App:
+  state picked = 1
+  derive selected = picked.toString()
+  view:
+    column:
+      for row in [1, 2] key=row:
+        let code = row.toString()
+        let active = code == selected
+        let other = selected != code
+        text `${active} ${code} ${selected} ${other}`
+        text `${code} ${other}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    let mut scope = Scope::at_arm(&plan, plan.derives[1].owner);
+    scope.flat = true;
+    let keys = plan
+        .bindings
+        .iter()
+        .map(|b| inputs(&plan, b.expr, &scope).unwrap())
+        .filter(|key| !key.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        keys,
+        [
+            vec!["d0('')", "d1(k,items)"],
+            vec!["d1(k,items)", "d3(k,items)"]
+        ]
+    );
+}

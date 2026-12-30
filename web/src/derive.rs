@@ -165,12 +165,32 @@ pub(crate) struct BindingInputs {
     pub separate_frame: bool,
 }
 
+// A comparison cannot change while both scalar inputs are unchanged.
+fn comparison_inputs(plan: &Plan, body: Code) -> Option<[u32; 2]> {
+    let mut ops = instructions(plan.code(body)).map(Result::unwrap);
+    let mut operand = || {
+        let i = ops.next()?;
+        (i.op == Opcode::LoadDerive).then_some(i.args[0] as u32)
+    };
+    let inputs = [operand()?, operand()?];
+    (matches!(ops.next()?.op, Opcode::Eq | Opcode::Ne)
+        && ops.next()?.op == Opcode::Return
+        && ops.next().is_none())
+    .then_some(inputs)
+}
+
 pub(crate) fn binding_inputs(
     plan: &Plan,
     code: Code,
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
     let mut inputs = BTreeSet::new();
+    let mut scalars = BTreeSet::new();
+    let mut comparisons = Vec::new();
+    let release = scope.flat
+        && scope.uses_route_frames(plan)
+        && !plan.facts.development
+        && !plan.facts.test_hooks;
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
@@ -219,8 +239,10 @@ pub(crate) fn binding_inputs(
                     format!("$p[{}]", id - start)
                 }
                 Opcode::LoadDerive => {
-                    let body = plan.derives[id as usize].body;
-                    if !effects(plan, body).nonliteral {
+                    let derive = &plan.derives[id as usize];
+                    let body = derive.body;
+                    let effects = effects(plan, body);
+                    if !effects.nonliteral {
                         continue;
                     }
                     if conditional
@@ -230,7 +252,7 @@ pub(crate) fn binding_inputs(
                     {
                         // A branch reads a dependency in its declaring scope. An arm
                         // with no bound value contributes depth but no array entry.
-                        let owner = plan.derives[id as usize].owner;
+                        let owner = derive.owner;
                         let offset = if rows && owner.is_some() {
                             scope.owner_offset(plan, owner)?
                         } else {
@@ -239,7 +261,22 @@ pub(crate) fn binding_inputs(
                         pending.push((body, offset));
                         continue;
                     }
-                    call(plan, id, scope)?
+                    let value = call(plan, id, scope)?;
+                    if release
+                        && !effects.instance
+                        && matches!(
+                            plan.type_(derive.ty).kind,
+                            TypeKind::Number | TypeKind::Bool | TypeKind::String
+                        )
+                    {
+                        scalars.insert(id);
+                        if let Some(ids) = derive.owner.and_then(|_| comparison_inputs(plan, body))
+                        {
+                            comparisons.push((value, ids));
+                            continue;
+                        }
+                    }
+                    value
                 }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,
@@ -252,6 +289,11 @@ pub(crate) fn binding_inputs(
                     Opcode::LoadSlot | Opcode::LoadDerive | Opcode::LoadItem | Opcode::LoadBound
                 );
             inputs.insert(projected(&ops[at + 1..], value, collection));
+        }
+    }
+    for (comparison, ids) in comparisons {
+        if !ids.iter().all(|id| scalars.contains(id)) {
+            inputs.insert(comparison);
         }
     }
     // A direct reader outside a cached derive needs the whole frame.
