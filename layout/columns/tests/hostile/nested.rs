@@ -795,3 +795,45 @@ fn a_block_starting_above_the_row_can_keep_its_first_leaf_beside_an_unsplit_sibl
     assert_eq!(geometry(&job, id, leaf), [(0, 0, 64, w, 2 * 64)]);
     assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 16 * 64)]);
 }
+
+#[test]
+fn a_short_sibling_can_leave_the_overlap_across_the_first_share() {
+    for (count, leading, pad, max, divides) in [
+        (1, 0., 7., 15., true),
+        (2, 0., 7., 15., true),
+        (1, 1., 9., 13., true),
+        (2, 1., 7., 15., false),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        for _ in 0..count {
+            tree.insert(Some(root), block(Some(leading)));
+        }
+        let mut parent = relative_block(None, pad);
+        parent.max_size[1] = LengthValue::Px(max);
+        let parent = tree.insert(Some(root), parent);
+        let mut leaf = block(Some(10.));
+        leaf.margin[2] = LengthValue::Px(-4.);
+        tree.insert(Some(parent), leaf);
+        let whole = tree.insert(Some(parent), contained(7.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if divides {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overlap across the first share of a padded block"
+                ))
+            );
+        } else {
+            let id = result.unwrap();
+            let w = 200 * 64;
+            assert_eq!(geometry(&job, id, root), [(0, 0, 0, 3 * w, 14 * 64)]);
+            assert_eq!(
+                geometry(&job, id, parent),
+                [(0, 0, 2 * 64, w, 8 * 64), (1, w, 0, w, 14 * 64)]
+            );
+            assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 7 * 64)]);
+        }
+    }
+}

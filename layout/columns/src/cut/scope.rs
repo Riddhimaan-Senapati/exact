@@ -834,8 +834,7 @@ impl Cutter<'_, '_> {
             return Ok(());
         };
         let edge = parent.padding.bottom + parent.border.bottom;
-        if self.segment.len() != 1
-            || self.row.last != Some(parent.node)
+        if self.row.last != Some(parent.node)
             || share <= Z
             || edge < share
             || fit <= child.start.max(self.start + share)
