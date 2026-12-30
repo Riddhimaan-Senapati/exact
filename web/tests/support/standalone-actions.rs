@@ -1061,8 +1061,8 @@ fn standalone_actions_match_recorded_turns() {
             accepted,
             json!([""]),
             json!(["yes"]),
-            r#"(((s0==="")?"":"")+((s0==="")?"yes":"no"))"#,
-            r#"$concat(((s0==="")?"":""),((s0==="")?"yes":"no"),67108864)"#,
+            r#"(((s0===""),"")+((s0==="")?"yes":"no"))"#,
+            r#"$concat(((s0===""),""),((s0==="")?"yes":"no"),67108864)"#,
         ),
         (
             option_argument,
