@@ -93,6 +93,21 @@ impl From<String> for AppleAccessError {
 pub(super) const CALLS: &str = "device.calls";
 use calls::PUSH;
 const LIVE_ACTIVITIES: &str = "device.live-activities";
+pub const ALARMS: &str = "device.alarms";
+pub const ALARM_PROVIDER: &str = "local/alarms";
+
+pub fn alarm_countdown(app: &Path, plan: &exact_plan::Plan) -> Result<bool, String> {
+    if !provider_ids(plan).any(|id| id == ALARM_PROVIDER) {
+        return Ok(false);
+    }
+    let schema = interface(app, ALARM_PROVIDER)?;
+    let grants = &schema.slices[0].grants;
+    if !capabilities(grants).any(|name| name == ALARMS) {
+        return Ok(false);
+    }
+    apple_access(app, ALARM_PROVIDER, Target::Ios, grants).map_err(|e| e.message)?;
+    Ok(true)
+}
 pub(super) const NO_PUSH: &str =
     "Remove device.calls-push from the local provider. Use callEvents from @exact/calls. \
     Keep device.calls on the iOS transport.";
@@ -651,7 +666,7 @@ pub fn apple_access(
                     .extend(service_types(&manifest).map(str::to_owned));
                 &["NSLocalNetworkUsageDescription"]
             }
-            "signin.apple" if id == SIGN_IN => continue,
+            "signin.apple" | "signin.google" if id == SIGN_IN => continue,
             passkeys::GRANT => {
                 result.passkey_domain = Some(passkeys::rp_id(&manifest)?.into());
                 continue;
@@ -869,23 +884,8 @@ pub fn apple_provider(
                 &[("core", &["callEvents"])],
                 include_bytes!("../../../registry/declarations/calls.json"),
             ),
-            login_item::PACKAGE_ID => linked_slice(
-                plan,
-                id,
-                login_item::schema(),
-                &[(
-                    "core",
-                    &["loginItem", "setLoginItem", "openLoginItemSettings"],
-                )],
-                include_bytes!("../../../registry/declarations/login-item.json"),
-            ),
-            vision::PACKAGE_ID => linked_slice(
-                plan,
-                id,
-                vision::schema(),
-                vision::CALLS,
-                include_bytes!("../../../registry/declarations/vision.json"),
-            ),
+            login_item::PACKAGE_ID => login_item::provider(plan, id),
+            vision::PACKAGE_ID => vision::linked(plan, id),
             dictionary::PACKAGE_ID => dictionary_provider(plan, id),
             local_auth::PACKAGE_ID => local_auth_provider(plan, id, local_auth_schema()),
             local_network::PACKAGE_ID => local_network_provider(plan, id, local_network_schema()),
@@ -1077,21 +1077,8 @@ pub fn apple_provider(
     }
     let mut access = apple_access(app, &schema.package_id, target, &grants)?;
     if schema.package_id == vision::PACKAGE_ID {
-        use exact_grants::{Grant, GrantSet};
-        let manifest = release::read_manifest(app)?;
-        for line in grant_lines(&manifest).filter(|line| !line.contains(['\r', '\n'])) {
-            let Ok(set) = GrantSet::parse(line) else {
-                continue;
-            };
-            for grant in set.iter() {
-                let Grant::FsRead(prefix) = grant else {
-                    continue;
-                };
-                let parts = prefix.components();
-                if parts[0] == "app:" {
-                    access.names.push(format!("fs.read {}", parts.join("/")));
-                }
-            }
+        for folder in vision::folders(app)? {
+            access.names.push(format!("fs.read {folder}"));
         }
         access.names.sort_unstable();
         access.names.dedup();
@@ -1112,6 +1099,18 @@ pub fn apple_provider(
         }
         .map_err(|e| e.to_string())?;
         implementations.insert(package.clone(), crate::digest::sha256_hex(&fixed));
+        // A binary that links both providers can still take an Apple-only update.
+        // Apple hosts sign in with the iOS client alone. Their compiled code also refuses
+        // an iOS client equal to the server's, so an update must keep both.
+        if package == SIGN_IN && schema.slice("google").is_some() {
+            let manifest = release::read_manifest(app)?;
+            let clients =
+                serde_json::to_vec(&google_clients(&manifest)?).map_err(|e| e.to_string())?;
+            implementations.insert(
+                format!("{package}/google"),
+                crate::digest::sha256_hex(&clients),
+            );
+        }
         // Pin files separately so an update can drop a slice and its sources.
         for file in &sources {
             let name = file

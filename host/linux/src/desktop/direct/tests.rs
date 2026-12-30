@@ -258,6 +258,24 @@ fn seeded_a_close_guard_opens_through_gtk() {
 }
 
 #[test]
+fn seeded_a_hover_action_that_takes_the_pointer_opens_through_gtk() {
+    for (record, direct) in [("HoverEvent", true), ("PointerEvent", false)] {
+        let source = format!("component App:\n  state on = false\n  action over(inside: bool, e: {record}):\n    on = inside\n  view:\n    column hover=over:\n      text (on ? \"In\" : \"Out\")\n");
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(supports(&plan), direct, "{record}");
+    }
+}
+
+#[test]
+fn seeded_a_virtualized_strip_opens_through_gtk() {
+    for (display, direct) in [("block", true), ("flex", false)] {
+        let source = format!("component App:\n  view:\n    list virtualized=true height=90 display=\"{display}\":\n      for i in range(2000) key=i:\n        text `${{i}}` height=40\n");
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(supports(&plan), direct, "{display}");
+    }
+}
+
+#[test]
 fn seeded_maxlength_keeps_a_painted_field_in_the_direct_window() {
     let source = |limit: &str| {
         format!(

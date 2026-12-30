@@ -366,6 +366,7 @@ def stage_module_guide(core, tracked):
         "modules/schema/src/local/install/microphone/clap-along.ts",
         "modules/schema/src/local/install/midi/play-along.contract",
         "modules/schema/src/local/install/reading-text/sentence.contract",
+        "modules/schema/src/local/install/speech/commands.contract",
         "toolchain/README.md", "toolchain/guides/store.md",
         "android/hybrid/tests/assistive/README.md", "android/hybrid/tests/apps.rs",
         "android/hybrid/tests/jvm/SupabaseTest.kt",
@@ -420,8 +421,7 @@ def stage_mac_sources(core):
         "modules/packages/media/swift/RecordingLevel.swift",
         "modules/packages/notifications/swift/*.swift",
         "modules/packages/passkeys/swift/*.swift",
-        "modules/packages/sign-in/swift/ExactSignIn.swift",
-        "modules/packages/sign-in/swift/AppleProvider.swift",
+        "modules/packages/sign-in/swift/*.swift",
         "modules/packages/photos/swift/*.swift",
         "modules/packages/translation/swift/*.swift",
     ):

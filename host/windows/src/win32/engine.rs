@@ -223,6 +223,8 @@ pub(super) fn engine<C: crate::Sources>(
                 .map_err(|_| "presenter stopped")?;
             done.recv().map_err(|_| "presenter stopped")?
         };
+        #[cfg(feature = "authored-tests")]
+        let mut buttons = Some(0);
         let mut input = targets.capture(Input::Tick);
         let mut pending = None;
         let mut minimized = false;
@@ -232,6 +234,9 @@ pub(super) fn engine<C: crate::Sources>(
         let mut minimized_at = 0;
         #[cfg(feature = "tray")]
         let (mut icons, mut commands) = (tray::Painter::default(), None);
+        #[cfg(feature = "tray")]
+        let mut needs_icon =
+            targets.look.kept.now().0 && !app.shell.as_ref().is_some_and(|s| s.keep);
         let mut caption = String::new();
         #[cfg(not(feature = "shell"))]
         let untitled = "Exact".to_owned();
@@ -300,6 +305,15 @@ pub(super) fn engine<C: crate::Sources>(
             if let (Input::Expose, Some(player)) = (&input.input, &playback) {
                 player.expose();
             }
+            #[cfg(feature = "authored-tests")]
+            if observations::button(&input.input) {
+                let accepted = display.view.accept_for::<C>(&input);
+                buttons = if accepted.as_ref().is_some_and(observations::button) {
+                    buttons.map(|n| n + 1)
+                } else {
+                    None
+                };
+            }
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
                 display.composed_text(input, animation, &show)?
@@ -310,6 +324,8 @@ pub(super) fn engine<C: crate::Sources>(
             };
             #[cfg(feature = "shell")]
             {
+                #[cfg(feature = "authored-tests")]
+                observations::publish(&display, handle, buttons)?;
                 shell::point(handle, &targets, display.host.cursor());
                 if has_sidebar_plan {
                     let active = display.host.has_custom_sidebar();
@@ -353,6 +369,10 @@ pub(super) fn engine<C: crate::Sources>(
             // The window hides only once an icon can bring it back.
             #[cfg(feature = "tray")]
             {
+                // Only the first frame can tell whether a conditional status item is present.
+                if std::mem::take(&mut needs_icon) && display.host.statuses().is_empty() {
+                    resident::ask(handle, true);
+                }
                 icons.publish(&display.host, &targets.tray);
                 bar::publish(&display.host, &targets.bar, &mut commands, handle);
             }

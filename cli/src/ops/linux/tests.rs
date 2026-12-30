@@ -1160,12 +1160,14 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
                 Err(reason) => {
                     assert_ne!(extra, "nothing", "{runner}: {reason}");
                     if extra == "frame counts" {
-                        // The policy of a linked region admits one pinned document.
-                        let named = reason.contains("A Linux game cannot read `exactFrames()`");
-                        assert!(
-                            named || runner == "exact-linux-regions",
-                            "{runner}: {reason}"
-                        );
+                        // The policy of a linked region admits one pinned document, and a cache of
+                        // pictures one kind of window.
+                        let cause = match runner {
+                            "exact-linux-regions" => "",
+                            "exact-linux-picture-cache" => "host.linux.pictureCache",
+                            _ => "A Linux game cannot read `exactFrames()`",
+                        };
+                        assert!(reason.contains(cause), "{runner}: {reason}");
                     }
                     if extra == "fade" {
                         let cause = if runner == "exact-linux-picture-cache" {
@@ -1379,7 +1381,8 @@ fn seeded_only_a_package_with_a_photo_recommends_its_decoders() {
 fn seeded_the_debian_package_has_the_rust_providers() {
     let made = tempfile::tempdir().unwrap();
     let library = "exact_module_meter.so";
-    for file in ["app", "app.exact", library] {
+    let worker = exact_linux_api::live::FILE;
+    for file in ["app", "app.exact", library, worker] {
         std::fs::write(made.path().join(file), file).unwrap();
     }
     let app = exact_linux_api::App {
@@ -1393,7 +1396,12 @@ fn seeded_the_debian_package_has_the_rust_providers() {
         regions: None,
         workspace: None,
         binding: None,
-        payload: None,
+        payload: Some(exact_linux_api::Payload::Providers(
+            exact_linux_api::providers::Linked {
+                queries: Some(exact_linux_api::live::Receipt::new("meter-logic", None)),
+                ..Default::default()
+            },
+        )),
         images: Default::default(),
         vectors: Default::default(),
         hint_delays: Default::default(),
@@ -1410,4 +1418,34 @@ fn seeded_the_debian_package_has_the_rust_providers() {
         list.contains(&format!("/example.meter/{library}")),
         "{list}"
     );
+    let mut lines = list.lines();
+    let worker = lines.find(|line| line.ends_with(&format!("/example.meter/{worker}")));
+    assert!(worker.unwrap().starts_with("-rwxr-xr-x"), "{list}");
+}
+
+#[test]
+fn only_an_app_that_opens_an_address_asks_for_a_presenter_with_web_links() {
+    let made = tempfile::tempdir().unwrap();
+    let root = made.path();
+    let manifest = r#"{"app":{"id":"org.example.help","name":"Help"}}"#;
+    std::fs::write(root.join("app.json"), manifest).unwrap();
+    for (action, wanted) in [
+        ("openURL(\"https://help.example/\")", true),
+        ("asked = true", false),
+    ] {
+        let source = format!("component App:\n  state asked = false\n  action help:\n    {action}\n  view:\n    button \"Help\" press=help aria-keyshortcuts=\"Control+H\"\n");
+        std::fs::write(root.join("app.contract"), source).unwrap();
+        let (app, plan, _) = super::compile(root, false, None).unwrap();
+        assert_eq!(
+            app.provider(&plan),
+            exact_linux_api::Provider::Commands,
+            "{action}"
+        );
+        let mut parts = super::parts(&app, &plan).into_iter();
+        assert_eq!(
+            parts.any(|(part, _)| part == exact_linux_api::LINKS),
+            wanted,
+            "{action}"
+        );
+    }
 }

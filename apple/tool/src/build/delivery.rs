@@ -340,8 +340,12 @@ pub fn ios_needs(plan: &exact_plan::Plan) -> std::collections::BTreeSet<String> 
         .chain(fonts)
         .chain(placed)
         .chain(routes)
+        .chain(selection::glass_availability(plan).then(|| GLASS_AVAILABILITY.to_owned()))
         .chain(screen)
         .chain(controls)
+        .chain(
+            exact_apple_stamp::classify::unlinked_template(plan).map(|_| SHARE_TEMPLATE.to_owned()),
+        )
         .chain(selection::share_files_required(plan, "ios").then(|| SHARE_FILES.to_owned()))
         .chain(exact_core_plan::host_facts::reads_frames(plan).then(|| FRAME_COUNTS.into()))
         .chain(exact_core_plan::show_file_required(plan).then(|| SHOW_FILE.to_owned()))
@@ -396,6 +400,7 @@ pub fn font_table(table: &[u8]) -> String {
     format!("file:font-stacks.json#{:x}", Sha256::digest(table))
 }
 
+const SHARE_TEMPLATE: &str = "host.ios.v1.share_template";
 const SHARE_FILES: &str = "host.ios.v1.share_files";
 const SHOW_FILE: &str = "host.ios.v1.show_file";
 const SHARE_READS: &str = "file:ExactShareReads.json#";
@@ -420,6 +425,7 @@ fn file_grants(
 
 const CONTROL: &str = "host.ios.v1.control:";
 const SECRET_STORE: &str = "host.ios.v1.exact:secrets";
+const GLASS_AVAILABILITY: &str = "host.ios.v1.glass_availability";
 const SCREEN_TURN: &str = "host.ios.v1.screen_turn";
 const DELIVERY_REFUSALS: &str = "host.ios.v1.delivery-refusals";
 const SWIPE_TOGGLES: &str = "host.ios.v1.swipe_toggles";
@@ -442,7 +448,7 @@ pub(super) fn record_ios_needs(
     }
     file_grants(&mut cfg.linked_capabilities, "host.ios.v1", bundle, plan)?;
     let worlds = publication::worlds(&manifest.json)?;
-    let shown = worlds.keys().next();
+    let shown = super::default_world(&worlds);
     let shown = shown.and_then(|first| world_table_name(exact_delivery::IOS_WORLDS, plan, first));
     cfg.linked_capabilities.extend(shown);
     let widgets = super::widgets::declared::digests(app_dir, manifest, plan)?;
@@ -486,6 +492,11 @@ pub fn check_ios_update(
                 .is_some_and(|file| file.starts_with(prefix))
         })
     };
+    if needs.contains(SHARE_TEMPLATE) && !listed.contains(SHARE_TEMPLATE) {
+        return Err(format!(
+            "The update uses a share `template`. Ship a binary with the template renderer. {COPY}"
+        ));
+    }
     if needs.contains(SHARE_FILES) {
         if !listed.contains(SHARE_FILES) {
             return Err(format!("The update uses `share(files=...)` without listing file sharing. Ship a binary with file sharing. {COPY}"));
@@ -552,6 +563,9 @@ pub fn check_ios_update(
     match missing.find(|name| !kept(name)) {
         Some(name) if name.starts_with(CONTROL) => Err(format!(
             "plan.kind-unlinked: {} needs a native control absent from the recovery release. Ship a new binary. {COPY}", &name[CONTROL.len()..]
+        )),
+        Some(name) if name == GLASS_AVAILABILITY => Err(format!(
+            "The update reads liquidGlassAvailable. Ship a binary that reads this field from exactViewport(). {COPY}"
         )),
         Some(name) if name == SCREEN_TURN => Err(format!(
             "The update reads orientationType or orientationAngle. Ship a binary that reads either field from exactViewport(). {COPY}"
@@ -628,8 +642,8 @@ pub(crate) fn configured(app_dir: &Path) -> Result<bool> {
     read(app_dir).map(|cfg| cfg.is_some())
 }
 
-impl core_archive::UIKitFeatures {
-    pub(super) fn link_checks(&self, prefix: &str, header: &mut String, swift: &mut String) {
+impl CoreArchivePlan {
+    pub fn link_checks(&self, prefix: &str, header: &mut String, swift: &mut String) {
         use std::fmt::Write;
         let status = if self.update_refusals {
             header.push_str("typedef struct { uint64_t sequence; uint8_t code; uint8_t reason[12]; } ExactDeliveryStatus;\n");
@@ -783,7 +797,14 @@ pub(super) fn link(
 
 /// Build the same delivery runtime on a non-UIKit Apple target.
 pub fn target_archive(plan: &CoreArchivePlan) -> Result<PathBuf> {
-    build_archive(&plan.target, "delivery", None, plan.development)
+    let (cargo, flags) = archive_variant(
+        &plan.target,
+        "delivery",
+        None,
+        plan.development,
+        plan.update_refusals,
+    )?;
+    core_product::run_archive(cargo, &flags, "exact_apple_delivery")
 }
 
 #[derive(Clone, Copy)]
@@ -796,6 +817,7 @@ pub(super) struct AccountArchive<'a> {
     pub pointer_titles: bool,
     pub access_options: bool,
     pub list_rotors: bool,
+    pub window_rotors: bool,
     pub route_motion: bool,
     pub accessibility_actions: bool,
     pub access_focus: bool,
@@ -812,6 +834,7 @@ pub(super) struct AccountArchive<'a> {
     pub popover_anchor: bool,
     pub popover_rect: bool,
     pub box_transforms: bool,
+    pub list_transitions: bool,
     pub background_layers: bool,
     pub live_options: bool,
     pub search_tokens: bool,
@@ -867,6 +890,7 @@ fn archive_variant(
         (account.is_some_and(|a| a.access_focus), "-access-focus"),
         (account.is_some_and(|a| a.focus_pairs), "-focus-pairs"),
         (account.is_some_and(|a| a.list_rotors), "-list-rotors"),
+        (account.is_some_and(|a| a.window_rotors), "-window-rotors"),
         (account.is_some_and(|a| a.route_motion), "-route-motion"),
         (
             account.is_some_and(|a| a.access_disabled),
@@ -886,6 +910,10 @@ fn archive_variant(
         (account.is_some_and(|a| a.popover_rect), "-popover-rect"),
         (account.is_some_and(|a| a.search_tokens), "-tokens"),
         (account.is_some_and(|a| a.box_transforms), "-box-transforms"),
+        (
+            account.is_some_and(|a| a.list_transitions),
+            "-list-transitions",
+        ),
         (
             account.is_some_and(|a| a.background_layers),
             "-background-layers",
@@ -980,7 +1008,14 @@ fn archive_variant(
     let colours = account
         .map(|a| a.archive.colour_suffix())
         .unwrap_or_default();
-    let name = format!("{catalogue}-{unit}{suffix}{streams}{colours}");
+    let mut name = format!("{catalogue}-{unit}{suffix}{streams}{colours}");
+    let actor = account
+        .filter(|a| !a.origin.account_actor.is_empty())
+        .map(|a| a.origin.account_actor.join("\n"));
+    if let Some(sources) = &actor {
+        let key = exact_apple_stamp::host_manifest::sha256_hex(sources.as_bytes());
+        name.push_str(&format!("-actor-{}", &key[..12]));
+    }
     let target_dir = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
         .map(|target| PathBuf::from(target).join(&name))
         .or_else(|| {
@@ -997,6 +1032,14 @@ fn archive_variant(
     if let Some(account) = account {
         let app = account.origin;
         super::streams::archive(&app.account_streams, &mut args, &mut flags);
+        if let Some(sources) = actor {
+            args.extend([
+                "--config".into(),
+                format!("env.EXACT_DATA_ACTOR.value={sources:?}"),
+                "--config".into(),
+                "env.EXACT_DATA_ACTOR.force=true".into(),
+            ]);
+        }
         catalogue_flags(&mut flags, catalogue, app.account_images);
         flags.extend(cfgs([
             (
@@ -1006,6 +1049,7 @@ fn archive_variant(
             (account.pointer_titles, "exact_pointer_titles"),
             (account.access_options, "exact_access_options"),
             (account.list_rotors, "exact_list_rotors"),
+            (account.window_rotors, "exact_window_rotors"),
             (account.route_motion, "exact_route_motion"),
             (account.accessibility_actions, "exact_accessibility_actions"),
             (account.access_focus, "exact_access_focus"),
@@ -1023,6 +1067,7 @@ fn archive_variant(
             (account.popover_anchor, "exact_popover_anchor"),
             (account.popover_rect, "exact_popover_rect"),
             (account.box_transforms, "exact_box_transforms"),
+            (account.list_transitions, "exact_list_transitions"),
             (account.background_layers, "exact_background_layers"),
             (account.live_options, "exact_live_options"),
             (account.search_tokens, "exact_search_tokens"),
@@ -1068,6 +1113,7 @@ fn archive_variant(
         for feature in selected([
             (clipboard, "exact-apple-session/clipboard-writer"),
             (app.account_gestures, "exact-apple-session/gestures"),
+            (!app.account_actor.is_empty(), "account-actor"),
             (app.account_files, "account-files"),
             (app.account_windows, "windows"),
             (app.account_sources && !app.account_files, "app-sources"),

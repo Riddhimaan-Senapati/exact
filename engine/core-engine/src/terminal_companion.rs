@@ -425,8 +425,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     Frame(..) => continue,
                     #[cfg(any(not(exact_core_product), exact_audio_reports, exact_media_seek))]
                     SeekMedia(..) => continue,
-                    #[cfg(exact_canvas_capture)]
-                    CaptureCanvas(..) => continue,
+                    #[cfg(any(not(exact_core_product), exact_canvas_capture))]
+                    CaptureCanvas(..) => {
+                        self.window.pending_host_commands.push(cmd);
+                        continue;
+                    }
                     #[cfg(exact_show_file)]
                     ShowFile(_) => continue,
                     #[cfg(exact_motion_transaction)]
@@ -473,16 +476,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         }
                         ("setWindowOpacity", args)
                     }
-                    Focus(field) => ("focus", text(&field.id)),
+                    Focus(id) => ("focus", text(&id.id)),
                     ReplaceText(..) | Format(..) => {
                         unreachable!("text edits are only drained on Apple hosts")
                     }
-                    SelectText(id) => ("selectText", text(&id)),
+                    SelectText(id) => ("selectText", text(&id.id)),
                     Blur => ("blur", Vec::new()),
                     #[cfg(any(exact_modal_blur, not(exact_core_product)))]
                     BlurBeforeModal(_) => ("blur", Vec::new()),
                     #[cfg(exact_field_commands)]
-                    BlurField(id) => ("blur", text(&id)),
+                    BlurField(id) => ("blur", text(&id.id)),
                     #[cfg(any(not(exact_core_product), exact_url_results))]
                     UrlResult { .. } => continue,
                     #[cfg(any(not(exact_core_product), exact_restart_session))]
@@ -506,6 +509,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let pending = &mut self.window.pending_host_commands;
                 pending.extend(crate::HostCommand::await_motion(&args));
             }
+            #[cfg(feature = "desktop-capture")]
+            out.extend(s.drain_matching_commands(|name| name != "captureScreenshot"));
+            #[cfg(not(feature = "desktop-capture"))]
             out.extend(s.drain_commands());
         }
         out
@@ -725,14 +731,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let item = scene.item(node)?.node;
                 let flags = scene.row::<Authored>(node).map_or(0, |(a, _)| a.state);
                 let enabled = item.flags & flag::DISABLED == 0;
-                let keys = shortcuts
+                let (keys, shared) = shortcuts
                     .as_deref()
                     .filter(|_| enabled)
                     .unwrap_or_default()
                     .split_ascii_whitespace()
                     .filter_map(&normalize)
-                    .filter(|key| claimed.insert(key.clone()))
-                    .collect();
+                    .partition(|key| claimed.insert(key.clone()));
                 Some(DesktopCommand {
                     node,
                     generation: item.generation,
@@ -742,6 +747,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     enabled,
                     checked: flags & (state::CHECKED | state::PRESSED | state::SELECTED) != 0,
                     keys,
+                    shared,
                 })
             })
             .collect()
@@ -891,6 +897,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .into_iter()
             .filter_map(|(name, args)| crate::EditorCommand::read(&name, &args))
             .collect()
+    }
+
+    /// Drain the `scrollIntoView` and `scrollBy` of an action in their order, for a window that
+    /// scrolls by itself.
+    pub fn take_scroll_commands(&mut self) -> Vec<(String, Vec<Value>)> {
+        self.session.as_mut().map_or_else(Vec::new, |session| {
+            session.drain_matching_commands(|name| matches!(name, "scrollIntoView" | "scrollBy"))
+        })
     }
 
     /// Run the action that a `setSelectionRange` names with `then=`, once.
@@ -1108,7 +1122,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                                     |_| true,
                                 );
                             }
-                            EventKind::Hover => meta.has_hover = true,
+                            EventKind::Hover => {
+                                meta.has_hover = true;
+                                #[cfg(feature = "pointer-events")]
+                                {
+                                    let handler = self.plan.handler(h);
+                                    meta.pointer.crosses = self.plan.hover_pointer(handler);
+                                }
+                            }
                             #[cfg(feature = "pointer-events")]
                             EventKind::Pointerdown => meta.pointer.down = true,
                             #[cfg(feature = "pointer-events")]
@@ -1121,7 +1142,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             EventKind::Selectionchange => meta.hears_selection = true,
                             #[cfg(feature = "shortcut-menu")]
                             EventKind::Contextmenu => meta.has_context = true,
-                            EventKind::Key => meta.has_key = true,
+                            EventKind::Key => {
+                                meta.has_key = true;
+                                meta.supplies_keys = true;
+                            }
+                            EventKind::Keycapture | EventKind::Keyup => meta.supplies_keys = true,
                             EventKind::Submit => meta.has_submit = true,
                             #[cfg(feature = "contact-input")]
                             EventKind::Select => meta.has_select = true,

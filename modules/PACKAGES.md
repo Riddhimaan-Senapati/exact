@@ -28,7 +28,8 @@ a host that cannot link these providers.
   [`readText`](#exactclipboard) and copy HTML with `writeHtml`. The same iOS,
   macOS and Linux apps can copy addresses with `writeUrl` and report changes
   with `clipboardKinds`. The same iOS, macOS, Android and Linux apps, and Windows
-  apps, can copy a picture with `writeImage`. Android can also mark a copy
+  apps, can copy a picture with `writeImage`. The same iOS, macOS, Android and Linux
+  apps can [paste one](#paste-a-picture) with `readImage`. Android can also mark a copy
   as sensitive, and iOS can let one expire.
 - Standalone iOS and Android apps without collections can read the device's
   position with [`@exact/location`](#exactlocation).
@@ -114,7 +115,7 @@ Check each package's entry for browser requirements.
 | [`@exact/barcode-scanner`](#exactbarcode-scanner) | Show the camera and report barcodes and QR codes | `barcode-scanner`, `getSupportedFormats` |
 | [`@exact/bluetooth`](#exactbluetooth) | Find nearby Bluetooth LE devices and exchange packets | Refused |
 | [`@exact/calls`](#exactcalls) | Ring a stopped iPhone app for an incoming call | Refused |
-| [`@exact/clipboard`](#exactclipboard) | Read and write the clipboard | `readText`, `writeText`, `writeHtml`, `writeUrl`, `writeImage` |
+| [`@exact/clipboard`](#exactclipboard) | Read and write the clipboard | `readText`, `readImage`, `writeText`, `writeHtml`, `writeUrl`, `writeImage` |
 | [`@exact/contacts`](#exactcontacts) | Let a person choose contacts | `selectContacts` |
 | [`@exact/device`](#exactdevice) | Device and network details | `getInfo`, `getNetwork`, `networkChanges` |
 | [`@exact/dictionary`](#exactdictionary) | Look a word up in the system dictionary | Refused |
@@ -122,7 +123,7 @@ Check each package's entry for browser requirements.
 | [`@exact/keyboard`](#exactkeyboard) | Hide the software keyboard | `dismiss` |
 | [`@exact/language-model`](#exactlanguage-model) | Stream text from the on-device model | Refused |
 | [`@exact/local-auth`](#exactlocal-auth) | Biometric or passcode check | Refused |
-| [`@exact/login-item`](#exactlogin-item) | Open a Mac app at login | Refused |
+| [`@exact/login-item`](#exactlogin-item) | Open a Mac or Windows app at login | Refused |
 | [`@exact/local-network`](#exactlocal-network) | Find devices on the local network | Refused |
 | [`@exact/local-server`](#exactlocal-server) | Listen on a local port | Refused |
 | [`@exact/location`](#exactlocation) | Find where the device is | `getCurrentPosition`, `geolocationPermission` |
@@ -152,7 +153,7 @@ the iOS, macOS and Android `exitReasons` stream from `@exact/device`, the
 `scan` and `notifications` streams from `@exact/bluetooth`, the iOS
 `callEvents` stream from `@exact/calls`, the `clipboardKinds` stream from
 `@exact/clipboard`, the `nearbyServices` stream from `@exact/local-network`,
-the macOS `loginItem` stream from `@exact/login-item`, the iOS, macOS and
+the macOS and Windows `loginItem` stream from `@exact/login-item`, the iOS, macOS and
 Android `promptStreaming` stream from `@exact/language-model`, the iOS, macOS
 and web `notificationshow` stream from `@exact/notifications` and, on Android
 and the web, the `pushEvents` stream from the same package.
@@ -180,7 +181,8 @@ export async function whereAmI(): Promise<{ text: string }> {
 | Web | Those in the table above, except the ones that need a press, plus `writePng` |
 | iOS | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `stopAudioRecording`, `stopVideoRecording`, `setVideoRecordingMuted`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `setAppBadge`, `clearAppBadge`, `subscribePush`, `unsubscribePush`, `translate`, `translationStatus`, `hasProbableWebURL`, `writeHtml`, `writeImage`, `writePng` and `writeUrl` |
 | Android | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `startAudioRecording`, `stopAudioRecording`, `stopVideoRecording`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `subscribePush`, `unsubscribePush`, `writeHtml`, `writeImage` and `writePng` |
-| macOS | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `isSupported`, `stopAudioRecording`, `stopVideoRecording`, `setVideoRecordingMuted`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `setAppBadge`, `clearAppBadge`, `translate`, `translationStatus`, `hasProbableWebURL`, `writeHtml`, `writeImage` and `writeUrl` |
+| macOS | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `isSupported`, `stopAudioRecording`, `stopVideoRecording`, `setVideoRecordingMuted`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `setAppBadge`, `clearAppBadge`, `translate`, `translationStatus`, `hasProbableWebURL`, `writeHtml`, `writeImage`, `writePng` and `writeUrl` |
+| Linux | `writeHtml`, `writeImage`, `writePng` and `writeUrl` |
 
 An operation that needs a press runs only from a Contract action. Importing
 one, such as `authenticate`, `openBrowser`, `readText` or `pickMedia`, reports
@@ -498,12 +500,15 @@ scope a standard package grant to an origin.
 
 ### `@exact/vision`
 
-On iOS and macOS, add `"packages": ["@exact/vision"]` to `app.json`.
-For a file, grant read access to its folder, for example
-`"grants": ["fs.read app:/data"]`. You can also pass a photo ID from
+Add `"packages": ["@exact/vision"]` to `app.json`. iOS and macOS support all
+three calls. Android supports only `detectFaces` and bundles the offline
+ML Kit detector only when you call it.
+Grant read access to the file or its folder, for example
+`"grants": ["fs.read app:/data/visitor.jpg"]` or `"grants": ["fs.read app:/data"]`.
+On Apple hosts you can also pass a photo ID from
 `pickMedia` or, on iOS, the string from `takePhoto` while the viewfinder
 still shows the shot. Each viewfinder keeps its own shot. These session
-pictures need no file grant. Changing the folders that Vision may read
+pictures need no file grant. Changing the paths that Vision may read
 requires a new binary.
 
 | Operation | Options | Result |
@@ -540,8 +545,10 @@ formats. To narrow the search, choose from `aztec`, `codabar`, `code_39`,
 Vision reads UPC-A as EAN-13 with a leading zero. An unknown format gives `NotSupportedError`.
 
 A missing or expired picture gives `NotFoundError`. A file over 50 MiB or
-one that cannot be decoded gives `InvalidStateError`. A path outside the
-granted folders gives `NotAllowedError`.
+one that cannot be decoded gives `InvalidStateError`. Android also gives
+`InvalidStateError` for pictures over 128 megapixels. A path outside the
+read grants gives `NotAllowedError`. Omit `maxDetectedFaces` or pass a positive
+count. Zero and negative counts give `invalidArgument`.
 
 #### Accept only a photo of a whole face
 
@@ -555,6 +562,7 @@ of it, or that the person looks at the camera. Check these fields:
 | `pose` | Angles in degrees. `yaw` is positive when the person turns to their left, `pitch` when they look up, and `roll` when they lean their head to their left. |
 | `landmarks` | Outlines of the features found, each with a `type` (`eye`, `mouth` or `nose`) and its points in `locations`. Vision also guesses the features it cannot see, so two eyes and a mouth do not prove a whole face. |
 | `faceCaptureQuality` | From 0 to 1, or `none`. Use it to compare photos of the same person. |
+| `android` | On Android, `leftEyeOpenProbability` and `rightEyeOpenProbability` are each a number from 0 to 1 or `none`. On Apple hosts the whole record is `none`. |
 
 The names follow the
 [Shape Detection API](https://wicg.github.io/shape-detection-api/#face-detection-api).
@@ -625,6 +633,18 @@ component Portrait(src: string, box: VisionBox, width: number):
 ```
 
 The crop changes only what the screen shows. The file keeps the whole photo.
+
+On Android, grant `fs.read app:/tmp` to run this example on a photo from
+`pickMedia` or to check the path from `takeStillPhoto` before discarding it.
+For a saved photo under `app:/data`, grant `fs.read app:/data` and use
+[the visitor example](packages/vision/tests/visitor/app.contract).
+To catch a blink, ask for another photo when either available eye probability
+is below 0.3. ML Kit returns points for the eyes and nose and up to three for
+the mouth. It reports no capture quality. The detector works on a copy with
+at most 2048 pixels per side and looks for faces about a tenth of its width
+or larger. Use the dimensions in the answer for the box and points.
+Check thresholds on the devices you use. The two detectors can disagree
+by several degrees.
 
 ### `@exact/barcode-scanner`
 
@@ -831,7 +851,8 @@ paste into a text field. To receive what a person pastes into a field, use its
 
 Every host except Windows supports `writeHtml`. iOS, macOS, Linux and the
 web support `writeUrl`, and iOS, macOS and Linux support `clipboardKinds`.
-All six hosts support `writeImage`. iOS and macOS also support `readImage`.
+All six hosts support `writeImage`. Every host except Windows supports
+[`readImage`](#paste-a-picture).
 When a call is unavailable, `exact check` suggests an alternative. On iOS and Android, an app with collections can use
 only `writeText`. Omit the options on iOS. On Android, only `localOnly` may
 be present and it has no effect. For other restrictions, see
@@ -844,18 +865,10 @@ be present and it has no effect. For other restrictions, see
 | `hasProbableWebURL` | none | `bool` | `clipboard.read` |
 | `writeText` | `text: string` and the [options of a copy](#keep-a-copy-short-or-private) | none | `clipboard.write` |
 | `writeHtml` | `html: string`, `text: string?` and the [options of a copy](#keep-a-copy-short-or-private) | `string` | `clipboard.write` |
-| `writeItems` | `items: ClipboardItem[]` | `bool` | `clipboard.write` |
+| `writeItems` | `items: ClipboardItem[256]` | `bool` | `clipboard.write` |
 | `writeUrl` | `url: string`, `title: string?` | none | `clipboard.write` |
-| `writeImage` | `source: string` | none | `clipboard.write` |
+| `writeImage` | `source: string` | `unit` when sent to a mutation | `clipboard.write` |
 | `writePng` | `png: bytes` | none | `clipboard.write` |
-
-On iOS and macOS, import `readImage` and `ClipboardImage` and declare
-`mutation pasted as shape ClipboardImage`. In a Paste button action, use
-`send pasted = readImage()`. The first picture becomes a temporary PNG
-under `app:/tmp/picked/`. Its `path` lasts until the session closes.
-The result gives its `type` (`image/png`), `width` and `height` in pixels
-after rotation. All four fields are absent when there is no picture.
-The same limits as for `writeImage` apply.
 
 On iOS and macOS, import `writeItems` and `ClipboardItem` from
 `"@exact/clipboard"` and declare `mutation copied as shape bool`. In a
@@ -931,7 +944,7 @@ To copy a picture by its address, use
 
 All six targets refuse a Contract import of `writePng` with
 `contract-module-bytes` because Contract cannot pass its `bytes` argument.
-On iOS, Android and the web, [call it from `app.ts`](#call-a-package-from-typescript)
+On iOS, macOS, Android, Linux and the web, [call it from `app.ts`](#call-a-package-from-typescript)
 with a `Uint8Array`. Keep the bytes in TypeScript and call this helper from
 the function that creates the image.
 
@@ -946,12 +959,76 @@ async function copyPicture(png: Uint8Array): Promise<void> {
 ```
 
 The other app gets the pixels without the comments, dates and place that a PNG
-can hold. On iOS the app must still be active when it writes the sanitized PNG
-to the pasteboard. On Android the other app reads the picture from a file in
+can hold. On iOS, macOS and Linux the app must still be active when the
+sanitized PNG is ready. On Android the other app reads the picture from a file in
 your app's cache, which stays until the next picture. It can read that file
 only after a person pastes, and cannot change it. Invalid PNG data fails with
-`INVALID_PNG`, and more than 64 MiB with `PAYLOAD_TOO_LARGE`. The clipboard
-then keeps what it had.
+`INVALID_PNG`, and more than 64 MiB with `PAYLOAD_TOO_LARGE`. On Linux, a
+picture of more than 64 million pixels fails that way too. After a refusal
+the clipboard keeps what it had. If a later copy starts on Linux before the
+picture is ready, the later one stays and `writePng` fails.
+
+#### Paste a picture
+
+On iOS, macOS, Android, Linux and the web, `readImage` reads a copied picture in a
+button press. It needs the `clipboard.read` grant.
+
+```contract
+use readImage, ClipboardImage from "@exact/clipboard"
+
+component App:
+  mutation pasted as shape ClipboardImage
+  derive path = match pasted { case some(picture) => picture.path ?? "", case none => "" }
+  derive empty = match pasted { case some(picture) => picture.path == none, case none => false }
+  action paste:
+    send pasted = readImage()
+  view:
+    column gap=12:
+      button "Paste a picture" press=paste
+      if failed(pasted):
+        text "Could not read the picture"
+      elif path != "":
+        image path alt="Pasted picture" width=240 height=160 object-fit="contain"
+      elif empty:
+        text "There is no picture to paste"
+```
+
+The first picture on the clipboard becomes a PNG without the place, dates and
+other data of the file. `ClipboardImage` gives its `path`, its `type`
+(`image/png`), and its `width` and `height` in pixels after rotation. All four
+fields are absent when there is no picture. On Linux and the web, a copied file
+is not a picture unless the app that copied it also offers its pixels.
+
+On Android, press Paste while the window has focus. The other app must
+offer an `image/*` clip with a `content://` address. Exact reads the picture
+through that app's provider. A denied read gives `PermissionDenied`.
+A read that takes longer than 1.5 seconds gives `UNAVAILABLE`, even if the
+window loses focus while waiting. If the window lacks focus when the picture
+arrives before the deadline, Exact discards it and gives `PermissionDenied`.
+A file named `photo.png` that contains text gives `INVALID_IMAGE`.
+
+Give `path` to `image`. It lasts until the window or page closes, so do not
+save it. On the web it is a `blob:` address, and on the other hosts it is below
+`app:/tmp/picked/`.
+
+A picture can have at most 64 MiB and 64 million pixels. On Linux, `image`
+[shows smaller pictures](../docs/site/pages/platforms/linux.md#show-a-picture-that-a-module-saved), and a window keeps at most 512
+pasted pictures and 512 MiB of them.
+
+On the web, `readImage` reads at once, as Safari requires. It does not wait for
+a copy that has not finished, even one that the same action started. A refused
+paste reports one of these values in the failure's `code`.
+
+| Code | Reason |
+|---|---|
+| `PermissionDenied` | The person, provider or browser refused the read. Linux does not ask |
+| `UNAVAILABLE` | The clipboard does not give the picture. A web page without HTTPS has no clipboard to read |
+| `INVALID_IMAGE` | The host cannot decode the picture |
+| `PAYLOAD_TOO_LARGE` | The picture is over a limit |
+| `SAVE_FAILED` | The app cannot store the picture |
+
+In a test, answer it with
+`answer call "readImage" with {"path":"assets/map.jpg","type":"image/png","width":240,"height":160}`.
 
 #### Copy a picture by its address
 
@@ -995,10 +1072,74 @@ link and names it in a warning. It stops if Contract names the picture. A Window
 of pictures used only for copying. A picture shown on the page must also
 meet the display limits. On iOS, macOS and Windows, the copy is canceled if the app is in the background when the picture finishes loading or the clipboard has changed.
 
-`writeImage` has no reply in Contract. On Windows, call it only from a
-Contract action. On iOS, macOS, Android and the web, `await` it in `app.ts` to learn
-whether the copy failed. A failed copy leaves the clipboard unchanged
-and reports one of these values in the error's `code`.
+A Windows Rust module can copy a capture from memory. List `local/snip`
+under `packages` and `clipboard.write` under `grants` in `app.json`.
+In `modules/snip/module.contract`, ask for the grant.
+
+```text
+module:
+  requires clipboard.write
+  async copySelection() -> bool
+```
+
+In `modules/snip/windows/lib.rs`, replace the two sample pixels with
+the selection. Pass rows from top to bottom without padding. Each pixel
+has four bytes in red, green, blue, alpha order. Leave the color channels
+unmultiplied by alpha.
+
+```rust
+use super::api::{write_rgba, Context, CopySelectionArgs, Operations};
+
+#[derive(Default)]
+pub struct Provider;
+
+impl Operations for Provider {
+    fn copy_selection(&mut self, context: &Context, _: CopySelectionArgs) -> Result<bool, String> {
+        let pixels = [255, 0, 0, 255, 0, 0, 255, 128];
+        write_rgba(context, 2, 1, &pixels)?;
+        Ok(true)
+    }
+}
+```
+
+Call `copySelection` from a button and keep the window active until
+the call returns. The host puts a PNG with transparency and a bitmap
+on white on the clipboard. It writes no file. The width and height must
+give 1 to 64 million pixels. A buffer of any length other than
+`width × height × 4` bytes fails with an `RGBA length` error.
+
+```contract
+use copySelection from "local/snip"
+
+component App:
+  mutation copied as shape bool
+  action copy:
+    send copied = copySelection()
+  view:
+    button "Copy selection" press=copy
+```
+
+To wait for the copy, send `writeImage` to a `unit` mutation. Its `then`
+action runs only after the host writes the picture. For example, a Windows
+overlay with `host.windows.window.keepRunning` set to `true` can stay open
+for another try if the file is invalid, focus changes or a newer copy wins.
+
+```contract
+use writeImage from "@exact/clipboard"
+
+component App:
+  mutation copied as shape unit then finish
+  action copy:
+    send copied = writeImage(source="assets/sample.png")
+  action finish:
+    hideWindow()
+  view:
+    button (failed(copied) ? "Retry" : "Copy") press=copy
+```
+
+On Windows, call `writeImage` from a Contract action. On the other hosts,
+you can also `await` it in `app.ts`. A file error
+leaves the clipboard unchanged and reports one of these codes.
 
 | Code | Reason |
 |---|---|
@@ -1025,14 +1166,15 @@ macOS the title goes with that address, as its `public.url-name`. The call
 fails for an address without a scheme, or with a space in it. The code is
 `invalidArgument` on iOS and macOS, and `INVALID_URL` on Linux and the web.
 
-On Linux, writes from one press run in order. On the web, calls to
-`@exact/clipboard` from `app.ts` run in order. The last successful write
-stays on the clipboard. For example, calling `writeHtml` then `writeText`
-from the same function leaves only plain text.
-
-In a web Contract action, make one copy per press. The built-in `copyText`
-runs separately, and a `writeText` command can run before an earlier
-`send` to `writeHtml`. On other hosts, make one copy per press too.
+On Linux and the web, the writes of a Contract action run in order, and the
+last successful one stays on the clipboard. For example, `writeHtml` then
+`writeText` leaves only plain text. On the web this includes the built-in
+`copyText`, but a `send` to a `queue` mutation that is still busy copies
+when its turn comes. In a `copy` or `cut` action, `copyText` fills the
+event at once, so another copy in that action replaces it. Calls to
+`@exact/clipboard` from one `app.ts` function run in order too. On the web
+they are not ordered with the copies of the action that called it. On other
+hosts, make one copy per press.
 
 ```contract
 use writeHtml, writeUrl from "@exact/clipboard"
@@ -1185,10 +1327,10 @@ by asking to read it. In a test, answer it with
 - On Linux, omit network requests and remote images beside `app.ts` or a
   device-local collection. An app with an
   [account collection](../docs/site/pages/sign-in.md) sends only the requests
-  of its sign-in and its profile. With either collection,
-  use a press to read text or call `copyText` or `writeText`. The only other
-  package the app can use is `@exact/notifications`, and only without an
-  account.
+  of its sign-in and its profile, and cannot use `readImage`. With either
+  collection, use a press to read the clipboard or call `copyText` or
+  `writeText`. The only other package the app can use is
+  `@exact/notifications`, and only without an account.
 - A Linux app with [reminders](#exactnotifications) can use each of these
   calls, even with a device-local collection or `app.ts`. The
   [limits on copying text](BUILTINS.md#copy-text) apply to `writeText` and
@@ -1288,7 +1430,7 @@ grants without asking the person. `exitReasons` works on Android, iOS and macOS.
 
 The [`networkChanges` stream](#send-again-after-a-reconnect) follows
 `NetworkState`, and the [`exitReasons` stream](#read-how-the-app-ended-before)
-gives `ExitReason[]`. Neither needs a grant.
+gives `ExitReason[16]`. Neither needs a grant.
 
 `DeviceInfo` is `{ os: string, arch: string, logicalCpus: number }`. On
 the web, `os` is `"web"`. `NetworkState` has these fields:
@@ -1777,7 +1919,7 @@ no explanation there.
 | Operation | Options | Result | Grants |
 |---|---|---|---|
 | `canAuthenticate` | none | `LocalAuthCapabilities` | `local-auth` |
-| `authenticate` | `reason: string`, `secret?: string` | `LocalAuthResult` | `local-auth` |
+| `authenticate` | `reason: string`, `secret?: string`, `hold?: "foreground"` | `LocalAuthResult` | `local-auth` |
 
 Call `authenticate` from a press. The system shows `reason`, which can take up
 to 256 bytes. If the person cannot use biometry, the system offers the device
@@ -1824,6 +1966,14 @@ does not accept the passcode. A successful prompt allows one `read`, `write`
 or `remove` on that name in the same session within 10 seconds. Another
 prompt for the name or the end of the module session cancels an unused unlock.
 Android and macOS refuse `secret`, as does iOS for an unprotected name.
+
+When the name's grant ends with `hold=`, as
+`secret.keep totp.entries user-presence apple.accessible=whenUnlockedThisDeviceOnly hold=5m`,
+pass `hold="foreground"` as well. The unlock then serves every `read` of the
+name until that time passes, its screen goes to the background or the device
+locks. A screen that is only inactive, as under Control Center, keeps it. A
+`write` or `remove` still needs its own prompt, which leaves the hold in
+place. iOS refuses `hold` for a name without `hold=`, before any prompt.
 
 The mutation's `then` action also runs after cancellation. Check the status
 before sending the operation that uses the unlock.
@@ -1909,7 +2059,8 @@ each host reports `"hidden"`, and how to cover content in the iOS app switcher.
 Run `exact module install login-item` to add `"@exact/login-item"` to
 `packages` in `app.json`. On macOS 13 and later, `loginItem()` reports
 the app's registration at launch, after a change and whenever the app
-becomes active. Other hosts refuse the import.
+becomes active. On Windows it reports the current user's registration when
+the stream opens and after a change in the app. Other hosts refuse the import.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -1920,11 +2071,11 @@ The [Mac example](../docs/site/pages/platforms/macos.md#add-commands-to-the-menu
 uses two actions that need a press. `setLoginItem(enabled=true)` registers
 the main app and `setLoginItem(enabled=false)` unregisters it. Both return
 a fresh `LoginItem`. A failed request sets the mutation's error.
-`openLoginItemSettings()` opens Login Items in System Settings.
+`openLoginItemSettings()` opens Login Items in System Settings or Startup apps on Windows.
 
 - `status` is `"enabled"`, `"notRegistered"`, `"requiresApproval"` or `"notFound"`.
 - `enabled` is true only for `"enabled"`. A request can succeed and still need approval.
-- `launchedAtLogin` tells whether macOS opened this app at login. Changing the setting leaves this value alone.
+- `launchedAtLogin` tells whether the system opened this app at login. Changing the setting leaves this value alone.
 
 ### `@exact/local-network`
 
@@ -2606,6 +2757,54 @@ fails, and the first recording goes on.
 
 `exact check android` refuses `setVideoRecordingMuted`. That call is available
 on iOS and macOS.
+
+**Analyze frames during a recording on Android**
+
+A Kotlin module can attach one analyzer before the countdown ends.
+Copy the [counter module](packages/media/tests/counter) into
+`modules/counter`, add `"local/counter"` to the packages in `app.json`,
+and import its calls alongside the media calls above.
+
+```contract
+use countFrames, endCount from "local/counter"
+```
+
+Add these declarations to `App`. Wire an Arm button to `arm` and a Detach
+button to `detach`. Press Arm before Record. Detach returns the number of
+images delivered so far and leaves the recording running.
+
+```contract
+  mutation count as shape number
+  action arm:
+    countFrames()
+  action detach:
+    send count = endCount()
+```
+
+The module uses the session's `ExactModuleContext` to subscribe.
+
+```kotlin
+import exact.modules.exact_media.attachVideoAnalyzer
+
+val frames = java.util.concurrent.atomic.AtomicInteger()
+val subscription = attachVideoAnalyzer(context) { frames.incrementAndGet() }
+```
+
+The callback borrows an Android `Image` in `YUV_420_888` format on a worker
+thread. Read its planes before returning. The camera closes the image and
+skips analysis frames while the callback is busy. Use the finished MP4 for
+the recorded frame rate. Call `subscription.close()` to detach. A callback
+already running can finish. A new attachment takes effect on the next take.
+
+The Android build requires both `Viewfinder` and `startVideoRecording` when
+a package uses `attachVideoAnalyzer`. Keep the viewfinder active or the take
+fails with `CameraUnavailable`. A second attachment fails with `AnalyzerBusy`.
+If the callback throws, Android detaches it and keeps recording.
+
+Android tries smaller analysis images and then a smaller recording if the
+camera refuses the three outputs together. If `failure(started)?.code` is
+`some("UnsupportedVideoAnalysis")`, no recording started. Detach and try
+Record again.
 
 #### Offer a recording control on iOS
 
@@ -3811,7 +4010,7 @@ that on the web and macOS, and every call on the other native targets.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
-| `pickMedia` | none | `PhotoAsset[]` | none |
+| `pickMedia` | none | `PhotoAsset[64]` | none |
 | `queryLibrary` | `takenAfter?: number, takenBefore?: number, limit?: number` | `PhotoLibrary` | `photos.library` |
 | `openPhoto` | `id: string` | `PhotoAsset` | `photos.library` |
 
@@ -3854,7 +4053,8 @@ wants. An app that only calls `pickMedia` asks for none of this.
 at `takenAfter` matches, and one taken exactly at `takenBefore` does not.
 `limit` is from 1 to 500, and 50 without it.
 
-`PhotoLibrary` is `{ status, photos }`. Each photo is `{ id, takenAt? }`.
+`PhotoLibrary` has a `status` and a list `photos: LibraryPhoto[500]`.
+Each photo is `{ id, takenAt? }`.
 `takenAt` is the capture time in epoch milliseconds, or `none` if the library
 has no time for the photo. With either bound, photos without a time do not
 match. Without bounds, Android lists them last.
@@ -4054,7 +4254,7 @@ has drawn, and `error` says why it cannot.
 ### `@exact/sign-in`
 
 Sign in with Apple on iOS, macOS or the web. Sign in with Google on
-Android or the web. `exact check` refuses each operation on the other
+iOS, macOS, Android or the web. `exact check` refuses each operation on the other
 hosts. Both return an identity token for your server.
 
 | Operation | Options | Result | Grants |
@@ -4091,14 +4291,48 @@ module. Apple can supply `fullName` and `email` only on first consent.
 Save them then if your app needs them. `getAppleCredentialState` asks the system for
 the current state of the returned `userId`.
 
-A dismissed sheet reports `Cancelled`. Check the account on the device for
-`AccountUnavailable` and the signing profile for `MissingEntitlement`.
+A dismissed sheet reports `Cancelled`. On iOS and macOS, Apple sign-in
+reports `invalidArgument` for a nonce outside the 16 to 256 byte range.
+Check the account on the device for `AccountUnavailable` and the signing
+profile for `MissingEntitlement`.
 When the system gives no specific reason, the call reports `SignInFailed`.
 
-On Android, `signInWithGoogle` shows the accounts on the device in the
-system's [Credential Manager](https://developer.android.com/identity/sign-in/credential-manager-siwg).
-It needs Android 14 or later with Google Play services and adds no library
-to the app. In one Google Cloud project, create two OAuth clients:
+On iOS and macOS, use a standalone app without collections. Keep
+`google.serverClientId` and add `google.iosClientId` for an **iOS** OAuth
+client registered to the signed app's bundle ID in the same Google Cloud
+project. The system opens Google sign-in and the app exchanges the code using
+[PKCE](https://developers.google.com/identity/protocols/oauth2/native-app)
+and returns the ID token. Your server needs no browser callback. Verify
+the iOS client ID as the token audience for this flow. Changing either
+Google client ID requires a new build. A sandboxed Mac App Store build
+includes outgoing network access for the token exchange.
+
+On Android 14 and later, `signInWithGoogle` uses the system's
+[Credential Manager](https://developer.android.com/identity/sign-in/credential-manager-siwg).
+By default the app links no sign-in library and the call reports
+`Unavailable` on Android 10 through 13.
+
+To offer the same sheet on Android 10 through 13, set
+`google.androidLegacy` to `"play-services"` and rebuild the app. This links
+AndroidX Credential Manager and its Google Play services provider.
+Android 14 and later still use the system API. Keep the same Contract
+call and server exchange.
+
+```json
+{
+  "packages": ["@exact/sign-in"],
+  "grants": ["signin.google"],
+  "config": {
+    "@exact/sign-in": {
+      "google.serverClientId": "1234-server.apps.googleusercontent.com",
+      "google.androidLegacy": "play-services"
+    }
+  }
+}
+```
+
+The device needs up-to-date Google Play services. Create two OAuth clients in one
+Google Cloud project.
 
 - A **Web application** client for your server. Set its ID as
   `google.serverClientId`. The token names it as its audience.
@@ -4114,10 +4348,10 @@ these:
 | Code | Reason |
 |---|---|
 | `Cancelled` | The person closed the sheet, or the screen went away |
-| `AccountUnavailable` | Android found no account that can sign in to the app |
-| `Unavailable` | The device runs Android 13 or earlier, or has no Credential Manager. Offer another way to sign in |
+| `AccountUnavailable` | Android found no eligible account or Google requires an account selection |
+| `Unavailable` | The system could not start sign-in, or Android lacks Credential Manager. Offer another way to sign in |
 | `NonceMismatch`, `InvalidCredential` | The token does not answer this call |
-| `InvalidNonce` | The nonce is shorter than 16 or longer than 256 bytes |
+| `InvalidNonce` | The nonce is shorter than 16 or longer than 256 bytes. On iOS and macOS, the argument check reports `invalidArgument` above 256 bytes |
 | `SignInFailed` | Anything else. Check both OAuth clients if every attempt fails |
 
 This app takes a nonce from its server and exchanges the token for the
@@ -4478,7 +4712,7 @@ All six targets refuse the storage partition operations.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
-| `listPartitions` | none | `PartitionSummary[]` | `webview.partition.admin`, `webview.partition.attach` |
+| `listPartitions` | none | `PartitionSummary[1024]` | `webview.partition.admin`, `webview.partition.attach` |
 | `deletePartition` | `partitionId: string` | none | `webview.partition.admin`, `webview.partition.attach` |
 
 `PartitionSummary` is `{ partitionId: string }`. The package's `WebView`

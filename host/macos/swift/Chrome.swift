@@ -34,6 +34,7 @@ final class MacToolbarHost: MacToolbarState, NSToolbarDelegate, NSToolbarItemVal
     // Changes to the scope options or a command's spoken name also refresh the item.
     var detail: String?
     var hasMenu = false
+    var group = MacToolbarGroup()
   }
 
   struct Action: Equatable {
@@ -175,6 +176,7 @@ final class MacToolbarHost: MacToolbarState, NSToolbarDelegate, NSToolbarItemVal
     if let command = macCommandItem(self, toolbar, itemIdentifier) { return command }
     guard let spec = items.first(where: { $0.identifier == itemIdentifier.rawValue })
     else { return macSidebarDivider(self, itemIdentifier) }
+    if let group = spec.group.item(self, spec) { return group }
     // Always mint a fresh `NSToolbarItem` per toolbar (`Exact2 Trap 29`).
     let item = NSToolbarItem(itemIdentifier: itemIdentifier)
     macApplyPriority(item, spec.flags)
@@ -193,9 +195,7 @@ final class MacToolbarHost: MacToolbarState, NSToolbarDelegate, NSToolbarItemVal
   }
 
   @MainActor func configureAction(_ item: NSToolbarItem, _ spec: ItemSpec, spoken: String? = nil) {
-    let icon = spec.symbolName.flatMap {
-      macTemplateIcon($0, 17) ?? NSImage(systemSymbolName: $0, accessibilityDescription: spec.title)
-    }
+    let icon = spec.icon
     let press = #selector(handleItem(_:))
     let menuButton = spec.hasMenu ? toolbarMenuButton(spec.title, self, press) : nil
     let busy = isMacToolbarSpinner(spec.symbolName)
@@ -274,6 +274,14 @@ final class MacToolbarHost: MacToolbarState, NSToolbarDelegate, NSToolbarItemVal
   }
 }
 
+extension MacToolbarHost.ItemSpec {
+  @MainActor var icon: NSImage? {
+    symbolName.flatMap {
+      macTemplateIcon($0, 17) ?? NSImage(systemSymbolName: $0, accessibilityDescription: title)
+    }
+  }
+}
+
 // An app whose tabs can be a sidebar links the concrete overloads.
 @inline(__always) func macSidebarItems<T>(_: T) -> [NSToolbarItem.Identifier]? { nil }
 @inline(__always) private func macSidebarDivider<T>(_: T, _: NSToolbarItem.Identifier)
@@ -283,11 +291,13 @@ final class MacToolbarHost: MacToolbarState, NSToolbarDelegate, NSToolbarItemVal
 /// Reuse windows by target and apply the app's appearance across sessions
 /// (LLP 1212.000, LLP 1252, LLP 1258.001 D2/D3).
 final class MacWindowRegistry: NSObject, NSWindowDelegate {
+  var files = MacFileOpens()
   private var windows: [UInt64: ExactWindow] = [:]
   // A link can request reuse even when the route has no window policy.
   private var requests: [UInt64: (target: String?, url: String, epoch: UInt64)] = [:]
   private var lastSettings: (root: String, pane: String, epoch: UInt64)?
-  private var nextId: UInt64 = 1
+  // The primary keeps session 1 even when AppKit restores it last.
+  private var nextId: UInt64 = 2
 
   func allocateSessionId() -> UInt64 {
     defer { nextId += 1 }
@@ -406,8 +416,8 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   @MainActor func openAuxiliaryWindow(
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
     reuse: Bool, epoch: UInt64, present: Bool = true,
-    placement: Placement = .automatic, source: NSWindow? = nil,
-    prepare: (NSWindow) -> Void = { _ in }
+    placement: Placement = .automatic, source: NSWindow? = nil, restoring: ExactWindow? = nil,
+    prepare: (ExactWindow, SessionView) -> Void = { _, _ in }
   ) -> ExactWindow {
     let named = macosHasNamedWindows && targetId?.hasPrefix("exact:window:") == true
     let settings = targetId == "exact:window:settings"
@@ -428,11 +438,13 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
       return existing
     }
     let sessionId = allocateSessionId()
-    let win = ExactWindow(
-      title: title, contentRect: NSRect(origin: .zero, size: size),
-      style: settings
-        ? [.titled, .closable, .resizable] : [.titled, .closable, .miniaturizable, .resizable],
-      named: named)
+    let win =
+      restoring
+      ?? ExactWindow(
+        title: title, contentRect: NSRect(origin: .zero, size: size),
+        style: settings
+          ? [.titled, .closable, .resizable] : [.titled, .closable, .miniaturizable, .resizable],
+        named: named)
     if named, let targetId,
       let overrides = ExactWindow.options["named"] as? [String: [String: Double]],
       let sizes = overrides[String(targetId.dropFirst("exact:window:".count))],
@@ -468,7 +480,8 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
       win.appearance = ap
       view.appearance = ap
     }
-    prepare(win)
+    if !named { enableMacRestoration(win, primary: false) }
+    prepare(win, view)
     placeMacPage(win, view)
     win.sessionView = view
     win.initialFirstResponder = view

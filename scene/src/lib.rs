@@ -43,17 +43,24 @@ pub mod shadow {
     include!(concat!(env!("OUT_DIR"), "/shadow.rs"));
 }
 
-// The second line is the condition of the `HoverFeedback` table, whose flags are here.
+// Hover and keyboard focus share the paint flags.
 #[cfg(any(
     not(exact_core_no_std),
     exact_native,
     feature = "native_headers",
     test,
     exact_hover_look,
+    exact_focus_look,
     not(any(target_os = "android", target_os = "ios", exact_no_scene_colours)),
 ))]
 pub mod motion {
     include!(concat!(env!("OUT_DIR"), "/motion.rs"));
+
+    /// Host tests can exercise the list wire without rebuilding the workspace with product flags.
+    #[cfg(all(not(exact_core_product), not(exact_box_transforms)))]
+    pub mod with_lists {
+        include!(concat!(env!("OUT_DIR"), "/list_motion.rs"));
+    }
 }
 
 #[cfg(feature = "native_headers")]
@@ -85,12 +92,16 @@ mod apply_work;
 mod entry_index;
 #[cfg(not(exact_core_no_std))]
 pub mod fixed;
+#[cfg(all(not(exact_core_no_std), any(test, not(target_os = "ios"))))]
+mod placed;
 #[cfg(not(exact_core_no_std))]
 mod placement;
 #[cfg(not(exact_core_no_std))]
 pub mod points;
 #[cfg(not(exact_core_no_std))]
 pub mod stacking;
+#[cfg(all(not(exact_core_no_std), any(test, not(target_os = "ios"))))]
+pub use placed::Placed;
 #[cfg(not(exact_core_no_std))]
 pub use placement::{Mounted, Placement, Stand};
 #[cfg(exact_native)]

@@ -21,6 +21,8 @@ pub use lookup::{lookup, provenance};
 mod answers;
 mod frames;
 mod ios_test;
+mod windows_test;
+pub use windows_test::{windows_test, Start as WindowsStart, WindowsTestHost};
 mod selection;
 mod test_files;
 mod unsaved;
@@ -144,6 +146,7 @@ type LaunchIos<'a> =
 
 #[derive(Clone, Copy)]
 enum Driver<'a> {
+    Windows(windows_test::Publish),
     Web(&'a web_test::Publish<'a>),
     Ios(&'a LaunchIos<'a>),
 }
@@ -626,6 +629,11 @@ fn start(app: &Path, how: &[&str]) -> Result<Client, Diagnostic> {
     if let Err(why) = started(child.stdout.take().expect("piped")) {
         let _ = child.wait();
         let message = format!("the session did not start: {why}");
+        if why.ends_with("`exact open web /`.") {
+            let open = ["exact", "open", "web", "/"];
+            let fix = Fix::command("Open it in a browser", Applicability::PossiblyWrong, open);
+            return Err(record(ids::SESSION_NO_APP, message, fix));
+        }
         return Err(explained(ids::SESSION_NO_APP, message));
     }
     Client::connect(&dir).map_err(|_| not_running())

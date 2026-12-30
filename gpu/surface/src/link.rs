@@ -77,8 +77,13 @@ pub struct Link {
     /// Tells the host that a message waits.
     tell: Arc<dyn Fn() + Send + Sync>,
 }
+#[cfg(any(windows, test, feature = "test-files"))]
+type Open = dyn Fn(&str) -> Result<std::fs::File, Refusal> + Send + Sync;
+
 #[derive(Default)]
 struct Passed {
+    #[cfg(any(windows, test, feature = "test-files"))]
+    open: Option<Arc<Open>>,
     #[cfg(feature = "capture")]
     captures: Vec<Capture>,
     #[cfg(feature = "capture")]
@@ -102,6 +107,22 @@ impl Link {
     pub fn new(tell: Arc<dyn Fn() + Send + Sync>) -> Self {
         let passed = Arc::default();
         Self { passed, tell }
+    }
+    #[cfg(any(windows, test, feature = "test-files"))]
+    pub fn set_file_opener(
+        &self,
+        open: impl Fn(&str) -> Result<std::fs::File, Refusal> + Send + Sync + 'static,
+    ) {
+        self.passed().open = Some(Arc::new(open));
+    }
+    #[cfg(any(windows, test, feature = "test-files"))]
+    pub(crate) fn open_granted_file(&self, name: &str) -> Result<std::fs::File, Refusal> {
+        let open = self
+            .passed()
+            .open
+            .clone()
+            .ok_or("Open app files in a mounted Windows canvas.")?;
+        open(name)
     }
     fn passed(&self) -> MutexGuard<'_, Passed> {
         self.passed.lock().unwrap_or_else(PoisonError::into_inner)
@@ -172,6 +193,21 @@ impl Link {
         });
         true
     }
+    /// End the responder's presses in typing order, even if the frame has yet to take them.
+    pub fn release_keys(&self) -> bool {
+        let mut passed = self.passed();
+        let any = !passed.held.is_empty();
+        while let Some(code) = passed.held.pop() {
+            passed.typed.push(Typed::Key {
+                code,
+                key: String::new(),
+                down: false,
+                modifiers: Modifiers::default(),
+            });
+        }
+        any
+    }
+
     /// Keys and edits wait in order. A cancel always finds room, for when the editor leaves, and
     /// one after another adds nothing.
     #[cfg(feature = "edits")]

@@ -10,7 +10,10 @@ use exact_plan::input::{PlanInput, PlanRef};
 use exact_plan::Plan;
 
 // The linked keyframes name `alloc::borrow::Cow`.
-#[cfg(all(exact_core_product, any(exact_android_keyframes, exact_exit_motion)))]
+#[cfg(all(
+    exact_core_product,
+    any(exact_android_keyframes, exact_exit_motion, exact_box_transforms)
+))]
 extern crate alloc;
 
 #[cfg(exact_core_product)]
@@ -166,7 +169,7 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "poster requires --cfg exact_canvas_images --cfg exact_video_poster"
     } else if !cfg!(exact_media_seek) && exact_core_plan::uses_media_seek(plan) {
         "fastSeek and currentTime on an audio require --cfg exact_media_seek"
-    } else if !cfg!(exact_video_picture) && native_tables::drives_picture(plan) {
+    } else if !cfg!(exact_video_picture) && native_tables::android_picture(plan) {
         "picture in picture requires --cfg exact_video_picture"
     } else if cfg!(target_os = "android") && !cfg!(exact_source_pictures) && plan.has_pictures() {
         "a source that answers an Image requires --cfg exact_source_pictures"
@@ -279,6 +282,8 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android -exact-exit-animation requires --cfg exact_native --cfg exact_exit_motion"
     } else if !(native && cfg!(exact_transforms)) && link::plan_uses_android_transforms(plan) {
         "Android transforms require --cfg exact_native --cfg exact_transforms"
+    } else if !cfg!(exact_box_transforms) && link::plan_uses_box_lists(plan) {
+        "Android box transform lists require --cfg exact_box_transforms"
     } else if !(native && cfg!(exact_gradients)) && link::plan_uses_gradient(plan) {
         "Android linear backgrounds require --cfg exact_native --cfg exact_gradients"
     } else if !cfg!(exact_background_layers) && link::plan_uses_background_layers(plan) {

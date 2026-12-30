@@ -14,7 +14,7 @@ pub(crate) mod large_presses;
 mod needs;
 use crate::events::Template;
 use needs::editable;
-pub(crate) use needs::{needs, readonly_diagnostic, tracks_composition, Needs};
+pub(crate) use needs::{needs, readonly_diagnostic, style_notes, tracks_composition, Needs};
 #[path = "control/adopt.rs"]
 mod adopt;
 #[path = "control/doors.rs"]
@@ -175,7 +175,7 @@ pub(crate) struct ColdControls {
     /// The document has an action for a frame, which a module fills.
     pub frames: bool,
     /// The module schedules activation in a later task while the boot holds input.
-    pub deferred_media: bool,
+    pub deferred: bool,
     /// The document sends its first request before its modules arrive.
     pub launch: bool,
     pub inert: Inert,

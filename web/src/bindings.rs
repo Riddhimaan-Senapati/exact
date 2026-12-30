@@ -2,7 +2,7 @@
 use crate::control_emission::{choose, optional, pick, select, CLAIM};
 use crate::events::Template;
 use crate::{expr::Scope, plan::Plan};
-use exact_plan::{ArmsId, BindingsId, Code, NodesId, Opcode, TypeKind};
+use exact_plan::{ArmsId, BindingsId, Code, NodesId, Opcode};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "binding-constants.rs"]
 mod constants;
@@ -551,7 +551,7 @@ fn row_choice(
     derive: &exact_plan::DerivesRow,
     kind: Version,
 ) -> Option<(String, String, Code)> {
-    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadItem, LoadSlot};
+    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadIndex, LoadItem, LoadSlot, Ne};
     if !kind.is_view()
         || plan.facts.development
         || !scope.flat
@@ -561,14 +561,38 @@ fn row_choice(
         return None;
     }
     let arm = derive.owner?;
-    let mut ops = exact_plan::bytecode::instructions(plan.code(derive.body)).map(Result::unwrap);
-    let (a, b, c) = (ops.next()?, ops.next()?, ops.next()?);
-    let (item, field, read) = match (a.op, b.op, c.op) {
-        (LoadItem, Field, _) => (a, b, c),
-        (_, LoadItem, Field) => (b, c, a),
+    let mut ops = exact_plan::bytecode::instructions(plan.code(derive.body))
+        .map(Result::unwrap)
+        .peekable();
+    let selection = ops.next_if(|i| {
+        i.op == LoadSlot || i.op == LoadDerive && plan.derives[i.args[0] as usize].owner.is_none()
+    });
+    let mut item = ops.next()?;
+    let mut fields = Vec::new();
+    // A name for a field of this same row leaves the item's depth unchanged.
+    if item.op == LoadDerive {
+        let source = &plan.derives[item.args[0] as usize];
+        let [row, field] = crate::plan::pair(plan, source.body)?;
+        if source.owner != derive.owner || row.op != LoadItem || field.op != Field {
+            return None;
+        }
+        item = row;
+        fields.push(field.args[0]);
+    }
+    match item.op {
+        LoadItem => {
+            while let Some(field) = ops.next_if(|i| i.op == Field) {
+                fields.push(field.args[0]);
+            }
+            if fields.is_empty() {
+                return None;
+            }
+        }
+        LoadIndex => {}
         _ => return None,
-    };
-    if !matches!(ops.next()?.op, Eq | Opcode::Ne) {
+    }
+    let read = selection.or_else(|| ops.next())?;
+    if !matches!(ops.next()?.op, Eq | Ne) {
         return None;
     }
     let owner = scope.owner(plan, Some(arm)).ok()?;
@@ -605,16 +629,94 @@ fn row_choice(
     ) {
         return None;
     }
-    let row = owner.row_item(plan, item.args[0])?;
+    let row = if item.op == LoadIndex {
+        owner.index(plan, item.args[0])?
+    } else {
+        owner.record_outer_item_read(plan, item.args[0], fields.first().copied());
+        let mut value = owner.item(plan, item.args[0])?;
+        for field in fields {
+            value.push_str(&format!("[{field}]"));
+        }
+        value
+    };
     let consumed = ops.next()?.pc as u32;
     Some((
-        format!("{row}[{}]", field.args[0]),
+        row,
         value,
         Code {
             offset: derive.body.offset + consumed,
             len: derive.body.len - consumed,
         },
     ))
+}
+
+#[derive(PartialEq)]
+enum ModeTest {
+    Comparison(String),
+    Position(Vec<exact_plan::StrId>),
+}
+
+// A leading list of literals cannot take its items from another branch.
+// For both includes and indexOf keep the first match, so a hit at a
+// different position still checks the new amount of list work.
+fn mode_test(
+    plan: &Plan,
+    field: bool,
+    before: &[u8],
+    ops: &mut std::iter::Peekable<impl Iterator<Item = exact_plan::bytecode::Instruction>>,
+) -> Option<ModeTest> {
+    use exact_plan::{
+        Opcode::{Call, List, Number, Str},
+        Stdlib, StrId,
+    };
+    let next = ops.peek()?;
+    // Reading a numeric field can check finiteness, so retain its value.
+    if next.op == Str || (!field && next.op == Number) {
+        return comparison_key(plan, ops.next()?, ops.peek()?.op).map(ModeTest::Comparison);
+    }
+    if next.op != Call
+        || !matches!(
+            Stdlib::from_wire(next.args[0] as u8),
+            Some(Stdlib::Includes | Stdlib::IndexOf)
+        )
+    {
+        return None;
+    }
+    let mut items = exact_plan::bytecode::instructions(before)
+        .map(Result::unwrap)
+        .peekable();
+    let mut words = Vec::new();
+    while let Some(word) = items.next_if(|i| i.op == Str) {
+        if words.len() == 4 {
+            return None;
+        }
+        words.push(StrId(word.args[0] as u32));
+    }
+    let list = items.next()?;
+    (list.op == List && list.args[0] as usize == words.len() && items.next().is_none())
+        .then_some(ModeTest::Position(words))
+}
+
+// Equality and inequality change together. Keep the direction and boundary
+// of an ordered comparison so distinct tests fall back to the input.
+fn comparison_key(
+    plan: &Plan,
+    literal: exact_plan::bytecode::Instruction,
+    op: Opcode,
+) -> Option<String> {
+    use exact_plan::bytecode::{js_binary_operator, js_number_literal};
+    use Opcode::{Eq, Ge, Gt, Le, Lt, Ne, Number, Str};
+    match (literal.op, op) {
+        (Str, Eq | Ne) => {
+            let text = plan.str(exact_plan::StrId(literal.args[0] as u32));
+            Some(format!("==={}", crate::resource::quote(text)))
+        }
+        (Number, Eq | Ne | Lt | Le | Gt | Ge) => {
+            let operator = js_binary_operator(op).unwrap_or("===");
+            Some(format!("{operator}{}", js_number_literal(literal.number)?))
+        }
+        _ => None,
+    }
 }
 
 fn version_inputs(
@@ -633,6 +735,7 @@ fn version_inputs(
     // One exact count anywhere in the view needs the full length.
     let mut record_count = |value, presence| *counts.entry(value).or_insert(true) &= presence;
     let mut slots = BTreeMap::new();
+    let mut comparisons = BTreeMap::new();
     let mut choices = Vec::new();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
@@ -641,7 +744,8 @@ fn version_inputs(
         if !seen.insert((code.offset, code.len)) {
             continue;
         }
-        let mut ops = exact_plan::bytecode::instructions(plan.code(code))
+        let bytes = plan.code(code);
+        let mut ops = exact_plan::bytecode::instructions(bytes)
             .map(Result::unwrap)
             .peekable();
         // At a callback boundary a length call can count the mapped list.
@@ -658,10 +762,7 @@ fn version_inputs(
                 None
             };
             if i.op == Opcode::LoadDerive {
-                if let Some(presence) = count.filter(|_| {
-                    plan.type_(plan.derives[id as usize].ty).kind == TypeKind::List
-                        && crate::derive::validates(plan, id)
-                }) {
+                if let Some(presence) = count.filter(|_| crate::derive::validates(plan, id)) {
                     record_count(crate::derive::call(plan, id, scope)?, presence);
                     continue;
                 }
@@ -710,19 +811,28 @@ fn version_inputs(
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
                         format!("$bv[{index}]")
-                    } else if let Some(presence) = count.filter(|_| {
-                        plan.slots[id as usize].owner.is_none()
-                            && plan.type_(plan.slots[id as usize].ty).kind == TypeKind::List
-                    }) {
+                    } else if let Some(presence) =
+                        count.filter(|_| plan.slots[id as usize].owner.is_none())
+                    {
                         record_count(format!("s{index}"), presence);
                         continue;
                     } else {
                         // Avoid watching unrelated fields. For wide or complete
                         // projections a single record keeps the key compact.
                         let slot = &plan.slots[id as usize];
-                        let field = ops
-                            .peek()
-                            .filter(|i| i.op == Opcode::Field && slot.owner.is_none());
+                        let root = slot.owner.is_none();
+                        let field = ops.next_if(|i| root && i.op == Opcode::Field);
+                        if root && !callback && count.is_none() {
+                            if let Some(test) =
+                                mode_test(plan, field.is_some(), &bytes[..i.pc], &mut ops)
+                            {
+                                let key = (index, field.map(|i| i.args[0]));
+                                if comparisons.get(&key).is_none_or(|prior| *prior == test) {
+                                    comparisons.insert(key, test);
+                                    continue;
+                                }
+                            }
+                        }
                         let entry = slots.entry(index).or_insert_with(|| Some(BTreeSet::new()));
                         if let (Some(fields), Some(read)) = (&mut *entry, field) {
                             fields.insert(read.args[0]);
@@ -766,8 +876,29 @@ fn version_inputs(
         }
         values.insert(slot);
     }
-    // A whole-list read covers the count. Membership also reuses a whole
-    // list from the visible view so its inputs stay a suffix of that view.
+    for ((index, field), test) in comparisons {
+        let slot = format!("s{index}");
+        let input = field.map_or_else(|| slot.clone(), |k| format!("{slot}?.[{k}]"));
+        if values.contains(&slot) || values.contains(&input) {
+            continue;
+        }
+        if matches!(kind, Version::Membership(view) if view.contains(&slot)) {
+            values.insert(slot);
+        } else if matches!(kind, Version::Membership(view) if view.contains(&input)) {
+            values.insert(input);
+        } else {
+            let quoted = |id| crate::resource::quote(plan.str(id));
+            values.insert(match test {
+                ModeTest::Comparison(test) => format!("{input}{test}"),
+                ModeTest::Position(words) => {
+                    let list = crate::resource::comma(words.into_iter().map(quoted));
+                    format!("[{list}].indexOf({input})")
+                }
+            });
+        }
+    }
+    // A full text or list read covers its count. Membership reuses that
+    // input to stay a suffix of the visible view.
     for (value, presence) in counts {
         if matches!(kind, Version::Membership(view) if view.contains(&value)) {
             values.insert(value);
@@ -997,9 +1128,7 @@ pub(crate) fn keep_with_inputs(
     census: &mut crate::census::Census,
 ) -> String {
     if scope.flat {
-        let compute = census
-            .view_functions
-            .callback(plan, scope, &census.css_sheet, body);
+        let compute = census.view_functions.callback(plan, scope, body);
         format!("kept({id},k,{deps},{compute})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")
@@ -1012,6 +1141,15 @@ pub(crate) fn split_revision(plan: &Plan) -> Option<String> {
     use crate::routes::split;
     (split::watched(plan) && (!plan.reads_split() || split::any_asks(plan)))
         .then(|| "routeSplitRevision".into())
+}
+
+/// The inputs that change when the width of the window makes a page a sheet or a pushed page, and
+/// when an open page asks to open over the page below.
+pub(crate) fn presented(plan: &Plan) -> impl Iterator<Item = String> {
+    use crate::routes::split;
+    let compact = split::compact_sheets(plan).then(|| "routeCompact()".into());
+    let asked = split::watches_asks(plan).then(|| "routeOver".into());
+    compact.into_iter().chain(asked)
 }
 
 /// A leaf updates without its row, so the row leaves its slot out. Put back the slots that
@@ -1069,6 +1207,7 @@ pub(crate) fn row_plan(plan: &Plan, id: usize, scope: &Scope) -> Result<RowInput
         };
         deps.push(visibility);
         deps.extend(split_revision(plan));
+        deps.extend(presented(plan));
     }
     Ok(RowInputs { deps, fast })
 }
@@ -1190,6 +1329,10 @@ pub(crate) fn cache_runtime(
         &[
             ("prior", facts.range_prior.get()),
             ("shaped", shaped),
+            (
+                "frame",
+                !single && facts.flat_view.get() && crate::routes::joined(plan),
+            ),
             ("flat", facts.flat_view.get()),
             ("scoped", scoped),
             ("root", root_only && facts.flat_view.get() && !viewport),
@@ -1348,6 +1491,9 @@ pub(crate) fn scope_wire(
     Ok(source)
 }
 
+#[cfg(test)]
+#[path = "binding_comparison_tests.rs"]
+mod comparison_tests;
 #[cfg(test)]
 #[path = "binding_length_tests.rs"]
 mod length_tests;

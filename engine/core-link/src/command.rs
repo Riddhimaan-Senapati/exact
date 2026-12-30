@@ -18,6 +18,7 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-backdrop-blur", link::plan_uses_progressive_blur),
     ("--has-background-layers", link::plan_uses_background_layers),
     ("--has-border-patterns", link::plan_uses_border_patterns),
+    ("--has-box-lists", link::plan_uses_box_lists),
     ("--has-box-shadows", link::plan_uses_canvas_shadow),
     (
         "--has-bundle-version",
@@ -58,6 +59,7 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-field-decorations", features::field_decorations),
     ("--has-field-sizing", link::plan_uses_growing_textarea),
     ("--has-file-input", features::needs_file_picker),
+    ("--has-focus-groups", link::plan_uses_focus_groups),
     ("--has-focus-pairs", link::plan_uses_focus_pairs),
     ("--has-focus-stops", features::has_focus_stops),
     ("--has-font-typography", link::plan_uses_android_typography),
@@ -230,7 +232,7 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-video-part", |plan| {
         native_tables::video_parts(plan).next().is_some()
     }),
-    ("--has-video-picture", native_tables::drives_picture),
+    ("--has-video-picture", native_tables::android_picture),
     ("--has-video-policy", |plan| {
         plan.bindings
             .iter()

@@ -204,6 +204,13 @@ pub(super) fn canvas_digest(plan: &exact_plan::Plan) -> Option<String> {
     (!rows.is_empty()).then(|| delivery::digest(format!("{rows:?}")))
 }
 
+/// The world of a `canvas` that names none, on iOS and macOS: the first name in alphabetical
+/// order. A shader's row belongs to the canvas that names the shader.
+pub fn default_world(rows: &BTreeMap<String, String>) -> Option<&str> {
+    let mut names = rows.keys().map(String::as_str);
+    names.find(|name| !name.starts_with(exact_shader_build::SHADER))
+}
+
 /// An app with worlds lists this name, which begins with `prefix`. An update cannot change which
 /// world a canvas shows.
 pub fn world_table_name(prefix: &str, plan: &exact_plan::Plan, default: &str) -> Option<String> {
@@ -594,10 +601,13 @@ pub(super) fn linked(
                 .or_else(|| dependency(game_ws.get("workspace")?, &game_dir, package))
                 .or_else(|| game_member_dir(package))
                 .ok_or_else(|| {
-                    format!(
+                    let why = format!(
                         "{key}.{surface} names {package}, which neither {} nor game/Cargo.toml lists as a path dependency; fix: add {package} with its path to the app's [dependencies] or game/Cargo.toml",
                         app_manifest.display()
-                    )
+                    );
+                    crate::Failure::Findings(vec![
+                        Diagnostic::new(ids::CHECK_FINDING, why).actual(key)
+                    ])
                 })?
         };
         world_dirs.insert(surface.clone(), dir.clone());

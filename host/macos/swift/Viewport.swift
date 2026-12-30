@@ -23,8 +23,10 @@ final class AppViewport {
     opening = false
     source = WindowSource()
     source?.followSystem(view)
-    last = Sample(
-      size: view.bounds.size, zoom: view.pageZoom.factor, insets: .zero, window: WindowSample())
+    if !needsMarginSample(view) {
+      last = Sample(
+        size: view.bounds.size, zoom: view.pageZoom.factor, insets: .zero, window: WindowSample())
+    }
     fit(view, cover: openingViewportCover(session))
     observation = view.observe(\.safeAreaInsets) { view, _ in
       // Sample only the settled value in layout. Changing window style can
@@ -84,12 +86,14 @@ final class AppViewport {
       size: size, zoom: view.pageZoom.factor, insets: edges,
       window: source.sample(view, safe: points, view.pageZoom))
     let changed = next != last
-    var result: Int32 = 0
-    if changed {
+    var result = reportWindowCorners(view, session)
+    if result >= 0 && changed {
       view.updateWindowTextScale()
       let insets = ExactSafeAreaInsets(top: edges.x, right: edges.y, bottom: edges.z, left: edges.w)
-      result = next.window.report(session, Float(size.width), Float(size.height), next.font, insets)
-      if result >= 0 { last = next }
+      let resized = next.window.report(
+        session, Float(size.width), Float(size.height), next.font, insets)
+      if resized >= 0 { last = next }
+      if resized != 0 { result = resized }
     }
     if result == -2 {
       // A full worker queue leaves the last accepted sample unchanged.
@@ -112,6 +116,11 @@ final class AppViewport {
     return result
   }
 }
+
+@inline(__always) private func reportWindowCorners<T>(_: T, _: UnsafeMutableRawPointer) -> Int32 {
+  0
+}
+@inline(__always) private func needsMarginSample<T>(_: T) -> Bool { false }
 
 // An app whose tabs can be a sidebar links the concrete overloads.
 @inline(__always) private func keepsMacTitleBar<T>(_: T, _: Bool) -> Bool { false }

@@ -210,12 +210,16 @@ pub(super) fn linux_findings(
     let has_video = exact_core_link::plan_uses_video(plan);
     let mut video = linux::VIDEO_REFUSAL.to_owned();
     if message != video {
-        let links = [
+        let windows = [
             linux::window_links(plan),
             linux::providers::links(plan),
             linux::account::links(plan),
-            linux::delivery::live_links(),
         ];
+        let closed = windows.map(|links| linux::without_browser(plan, links));
+        let links = windows
+            .into_iter()
+            .chain(closed)
+            .chain([linux::delivery::live_links()]);
         let Some((mut missing, mut sites)) = links.into_iter().find_map(|links| {
             let mut sites = Sites::new();
             let missing = links
@@ -426,7 +430,7 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "command.format" => FORMAT_REPAIR,
         "command.motion" => exact_core_link::MOTION_REPAIR,
         "command.motion.then" => exact_core_link::MOTION_THEN_REPAIR,
-        "command.captureScreenshot" | "handlers.event.capture" => "Keep `captureScreenshot` and `capture` in an entry for Android, iOS or macOS.",
+        "command.captureScreenshot" | "handlers.event.capture" => "Keep `captureScreenshot` and `capture` in an entry for Android, iOS, macOS or a Windows Rust surface.",
         "command.openFind" => "Remove `openFind` from this entry. Only iOS and macOS open the system's Find bar in an `iframe`.",
         "command.setSelectionRange.then" => "Remove `then=` from this call. Only the web, iOS, macOS and Linux can say what a field has selected.",
         "command.showModal.target" => "Give this id to a `dialog` for `showModal`. To open this popover, use a button with `popovertarget`.",
@@ -441,7 +445,8 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "style.text_decoration_color" => "Omit `text-decoration-color`, or the colour in `text-decoration`, in this entry. The web, iOS, macOS, Android and Linux draw it. Here `text-decoration` draws the line in the text's own colour.",
         "style.text_underline_offset" => "Omit `text-underline-offset` in this entry. The web and Android draw an underline at a distance. Here it is where the font puts it.",
         "value.style.text_underline_offset" => "Give `text-underline-offset` a length such as `4px`, `0.2em` or `1vw`, a percentage of the font size, `auto`, or a `calc()`, `min()`, `max()` or `clamp()` of px, rem, viewport units and percentages. It cannot read `env()`.",
-        "style.writing_mode" => "Remove `writing-mode` for horizontal text or target web.",
+        "value.style.grid_template_columns" | "value.style.grid_template_rows" => "Write at most 4,096 tracks on each axis. A native host sizes a track by a length in px or rem, a percentage, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()` or the `min()` of two lengths.",
+        "style.writing_mode" => contract::WRITING_MODE_REPAIR,
         "layout.position.fixed" => FIXED_REPAIR,
         "style.field_sizing" => "Omit `field-sizing`. For a fixed-height textarea set `rows` to the desired line count.",
         "value.style.control_size" => exact_apple_tool::admit::CONTROL_SIZE_HINT,
@@ -450,7 +455,7 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "style-binding.control-inheritance" => "Give this control a fixed `appearance`.",
         "handlers.event.paste" => "Use `input` or `change` to read the updated field value, including pasted text.",
         exact_core_plan::presentation::SWIPE_HAPTIC => "Omit `haptic` or write `haptic=none`. A swipe on this host plays no cue.",
-        "prop.decorations" => "Omit `decorations` to keep the plain editable text on this host. Use a plain `textarea` or text `input` on the web or in a standalone Android, iOS or macOS app.",
+        "prop.decorations" => "Omit `decorations` on this host. The web and standalone iOS and macOS apps can highlight `text` and plain fields. Android supports plain fields.",
         "value.SwipeActions" => "Use explicit action buttons on this host. SwipeActions requires iOS, macOS or the web.",
         "node.Audio" => "Use audio on the web, on Android or in a standalone iOS or macOS app. Omit controls on native hosts. On Android, omit the event handlers that this check refuses.",
         "timers.tolerance_ms" => "No host groups timers yet. Remove `tolerance=`, and the timer runs at its deadline.",
@@ -735,14 +740,18 @@ pub(super) fn push_admission_missing(
         })) {
             let hint = "Keep `user-select=\"text\"` and put the action on a separate button on iOS. macOS and the web support both on the same paragraph.";
             (format!("On iOS, a context menu (`contextmenu` or `contextPopover`) and `user-select=\"text\"` need the same long press to open the context menu and the edit menu. {hint}"), Some(hint.into()))
+        } else if matches!(host, "macos" | "ios") && key == "value.style.user_select" && sites.is_some_and(|ids| ids.iter().any(|site| {
+            matches!(site, AdmissionSite::NodeBinding(id, binding)
+                if ctx.plan.node(*id).node_type == exact_schema::NodeType::View as u8
+                    && exact_core_plan::selection_binding(ctx.plan, &ctx.plan.binding(*binding)))
+        })) {
+            let hint = "Put `user-select=\"text\"` on a column or row around the paragraphs. Move event handlers, focus attributes and `href` to a separate control.";
+            (format!("The {host} host cannot apply `user-select` to this box ({uses}). {hint}"), Some(hint.into()))
         } else if let Some(refusal) = (key == "theme.contextual")
             .then(|| exact_core_plan::modes::refusal(ctx.plan))
             .flatten()
         {
             (refusal, None)
-        } else if key == "resources.delivery-refusal" {
-            let hint = "Read `version` and `buildNumber` there, which name the installed app.";
-            (format!("The `{host}` host does not say why it refused an update, so its `exactDelivery()` has no `refusedReason` and no `refusedSeq` ({uses}). {hint}"), Some(hint.into()))
         } else {
             let computed = key.ends_with(exact_core_link::COMPUTED);
             let styles = sites.and_then(|ids| authored_styles(ctx.plan, ids));
@@ -822,6 +831,24 @@ pub(super) fn host_finding(
     diag
 }
 
+/// One `rotate` declaration sets an angle and an axis. If a host refuses both, name it once.
+pub(super) fn join_rotations(findings: &mut Vec<Diagnostic>) {
+    let places = |d: &Diagnostic, row: &str| -> Vec<Range> {
+        let of_row = d.actual.as_deref().is_some_and(|key| key.ends_with(row));
+        let related = d.related.iter().map(|other| &other.range);
+        let ranges = d.range.iter().chain(related).filter(|_| of_row);
+        ranges.cloned().collect()
+    };
+    let angles: Vec<_> = findings
+        .iter()
+        .flat_map(|d| places(d, "style.rotate"))
+        .collect();
+    findings.retain(|d| {
+        let axes = places(d, "style.rotate_axis");
+        axes.is_empty() || axes.iter().any(|range| !angles.contains(range))
+    });
+}
+
 pub(super) fn refusal_ranges(
     ctx: &AdmissionContext<'_>,
     key: Option<&str>,
@@ -833,6 +860,29 @@ pub(super) fn refusal_ranges(
             .unwrap_or_default();
     }
     mapped_ranges(ctx, sites)
+}
+
+/// The pictures and media that the plan names and the app does not hold. The web, Linux and
+/// Windows read each file while they check the plan, and need no such list.
+pub(super) fn missing_files(ctx: &AdmissionContext<'_>) -> Vec<Diagnostic> {
+    let mut missing = BTreeMap::<String, BTreeSet<AdmissionSite>>::new();
+    for (node, binding, name) in exact_static_web::named_files(ctx.plan) {
+        if !ctx.map.compiled_app_root().join(&name).is_file() {
+            let site = AdmissionSite::NodeBinding(node, binding);
+            missing.entry(name).or_default().insert(site);
+        }
+    }
+    let finding = |(name, sites): (String, _)| {
+        let hint = "Add the file to the app or correct its path.";
+        let message = format!("The app has no file `{name}`. {hint}");
+        host_finding(
+            message,
+            Some(name),
+            Some(hint.into()),
+            mapped_ranges(ctx, &sites),
+        )
+    };
+    missing.into_iter().map(finding).collect()
 }
 
 fn host_style(key: &str) -> Option<(usize, &str)> {
