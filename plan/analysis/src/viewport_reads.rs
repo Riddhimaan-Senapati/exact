@@ -275,9 +275,17 @@ impl Declared {
                     .iter()
                     .position(|(r, _)| r.0 as u64 == i.args[0])
                     .map_or(Operand::Other, Operand::Resource),
-                Opcode::LoadDerive => returned
-                    .binary_search_by_key(&(i.args[0] as usize), |&(id, _)| id)
-                    .map_or(Operand::Other, |index| returned[index].1.clone()),
+                Opcode::LoadDerive => {
+                    let id = i.args[0] as usize;
+                    // Until the first gap, each result still occupies its own ID.
+                    if returned.get(id).is_some_and(|entry| entry.0 == id) {
+                        returned[id].1.clone()
+                    } else {
+                        returned
+                            .binary_search_by_key(&id, |&(key, _)| key)
+                            .map_or(Operand::Other, |index| returned[index].1.clone())
+                    }
+                }
                 Opcode::LoadParam => params
                     .get(i.args[0] as usize)
                     .cloned()
