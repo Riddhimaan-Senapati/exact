@@ -43,6 +43,22 @@ pub(crate) fn parse_f64_fast(text: &str) -> Option<f64> {
     (len == text.len()).then_some(v)
 }
 
+/// The items of a word in a list of numbers. The sign or decimal point of the
+/// next number separates two of them: `10-5` is `10` and `-5`. A number with a
+/// unit ends its word.
+pub(crate) fn joined_numbers(word: &str) -> impl Iterator<Item = &str> {
+    let mut rest = word;
+    std::iter::from_fn(move || {
+        let end = exact_num::scan_decimal(rest.as_bytes())
+            .map(|(_, len)| len)
+            .filter(|len| rest[*len..].starts_with(['+', '-', '.']))
+            .unwrap_or(rest.len());
+        let (item, tail) = rest.split_at(end);
+        rest = tail;
+        (!item.is_empty()).then_some(item)
+    })
+}
+
 impl Seg {
     /// Whether every coordinate is a finite number inside ±`range`.
     pub fn within(&self, range: f32) -> bool {

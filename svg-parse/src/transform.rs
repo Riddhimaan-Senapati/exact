@@ -183,7 +183,8 @@ impl TransformList {
 
     /// CSS's grammar (`rotate(45deg) translate(10px, 5px)`) or SVG's
     /// attribute grammar (`rotate(45 10 10), translate(10 5)`): numbers
-    /// with or without units, separated by commas and/or whitespace;
+    /// with or without units, separated by commas and/or whitespace, or by
+    /// the next number's sign or point (`translate(10-5)`);
     /// functions separated by whitespace and/or commas. Translations take
     /// user units or `px`; angles `deg` (or unitless), `rad`, `grad`,
     /// `turn`. Percentages in `translate` are refused.
@@ -209,7 +210,9 @@ impl TransformList {
             let mut args = [None; 6];
             let mut slots = args.iter_mut();
             for group in rest[open + 1..close].split(',') {
-                let mut words = group.split_ascii_whitespace();
+                let mut words = group
+                    .split_ascii_whitespace()
+                    .flat_map(crate::path::joined_numbers);
                 *slots.next()? = Some(words.next()?);
                 for word in words {
                     *slots.next()? = Some(word);

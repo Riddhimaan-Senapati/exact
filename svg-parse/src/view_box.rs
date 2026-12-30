@@ -14,7 +14,8 @@ pub struct ViewBox {
 }
 
 /// Parse an `svg`'s `viewBox` string: four numbers separated by whitespace
-/// and/or a comma. A negative width or height invalidates it (`None`).
+/// and/or a comma, or by the next number's sign or point. A negative width or
+/// height invalidates it (`None`).
 pub fn parse_view_box(text: &str) -> Option<ViewBox> {
     // A comma separates two nonempty runs of whitespace-separated numbers.
     let mut numbers = [0.0; 4];
@@ -23,7 +24,8 @@ pub fn parse_view_box(text: &str) -> Option<ViewBox> {
         if run.trim_ascii().is_empty() {
             return None;
         }
-        for word in run.split_ascii_whitespace() {
+        let words = run.split_ascii_whitespace();
+        for word in words.flat_map(crate::path::joined_numbers) {
             *slots.next()? = crate::path::parse_f64_fast(word)? as f32;
         }
     }
