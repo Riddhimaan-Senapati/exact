@@ -131,6 +131,21 @@ fn viewport_retains_keys_without_staging_row_arrays() {
         &crate::control_emission::RowHooks::plain(),
     )
     .unwrap();
+    let short = r#"
+const parent={firstChild:null},removed=[];
+const old=new Map(['a','b','c','d'].map(key=>[key,{remove(){removed.push(key)}}]));
+const rows=[{key:'b'},{key:'a'},{key:'new'}];
+class Set { constructor(){throw Error('indexed a short change')} }
+"#;
+    let kept = "if(removed.join()!=='c,d'||old.size!==2)throw Error('wrong survivors');";
+    check_edits(
+        &prune,
+        |code| format!("{RUNTIME}{short}{code}{kept}"),
+        &[
+            ("indexed a short change", "budget=8", "budget=1"),
+            ("wrong survivors", "if(j===i)i++;", "i=j+1;"),
+        ],
+    );
     let fixture = r#"
 const parent={firstChild:null},removed=[];
 const old=new Map(['kept','existing','nested','gone'].map(key=>[key,{remove(){removed.push(key)}}]));

@@ -500,18 +500,28 @@ pub(crate) fn preserve(
     let platforms = crate::resource::sources::platforms(plan);
     // As in `CLAIM_ROWS`, elements without a row leave before the first row is placed.
     let anchor = "let cursor=viewportCursor(parent,parent.firstChild)";
+    // A match consumes the first pending row only if it is at the front.
+    // Stop after eight misses across the whole list, or when a new group
+    // can adopt old children. Only the remaining rows need an index.
+    let measured = plan.facts.development && platforms;
+    let count = pick(measured, "$work.domScans+=old.size;");
     let wanted = concat!(
-        "const wanted=new Set();",
-        "for(const item of rows){",
+        "let i=0,budget=8,wanted;",
+        "slots:for(const key of old.keys()){",
+        "if(!wanted)for(let j=i;j<rows.length;j++){",
+        "/*read*/const row=rows[j];",
+        "if(row.key===key){if(j===i)i++;continue slots;}",
+        "if(--budget&&(!row.group||old.has(row.key)))continue;",
+        "wanted=new Set();",
+        "for(;i<rows.length;i++){",
+        "/*read*/const item=rows[i];",
         "wanted.add(item.key);",
         "if(item.group&&!old.has(item.key))",
         "for(const child of viewportFlatten(item.children))wanted.add(child.key);",
-        "}"
-    );
-    let count = pick(
-        plan.facts.development && platforms,
-        "$work.patchRows+=rows.length;$work.domScans+=old.size;",
-    );
+        "}break;}",
+        "if(!wanted?.has(key)){const node=old.get(key);"
+    )
+    .replace("/*read*/", pick(measured, "$work.patchRows++;"));
     let reuse = !plan.facts.compared_rows.borrow().is_empty();
     // A range of options leaves its select at once, as one option does (`RowHooks::remove`).
     let select = optional(hooks.select, || {
@@ -530,9 +540,7 @@ pub(crate) fn preserve(
     let source = crate::active::events::replace_once(
         &source,
         anchor,
-        &format!(
-            "{open}{count}{wanted}for(const [key,node]of old)if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}{anchor}"
-        ),
+        &format!("{open}{count}{wanted}{retire}{leave}old.delete(key);}}}}}}{anchor}"),
     )?;
     if reuse {
         ordered(source)
