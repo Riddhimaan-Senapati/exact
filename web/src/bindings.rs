@@ -512,7 +512,7 @@ fn prepare_value(
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
-    subtree_inputs(plan, codes, scope, false)
+    subtree_inputs(plan, codes, scope, false, None)
 }
 
 pub(crate) fn subtree_inputs(
@@ -520,13 +520,14 @@ pub(crate) fn subtree_inputs(
     codes: Vec<Code>,
     scope: &Scope,
     navigation: bool,
+    row: Option<ArmsId>,
 ) -> Result<Vec<String>, String> {
-    Ok(version_inputs(plan, codes, scope, Version::Full, navigation)?.values)
+    Ok(version_inputs(plan, codes, scope, Version::Full(row), navigation)?.values)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Version<'a> {
-    Full,
+    Full(Option<ArmsId>),
     Text,
     Membership(&'a [String]),
     Resource,
@@ -534,7 +535,7 @@ enum Version<'a> {
 
 impl Version<'_> {
     fn is_view(self) -> bool {
-        matches!(self, Self::Full | Self::Text)
+        matches!(self, Self::Full(_) | Self::Text)
     }
 }
 
@@ -712,7 +713,20 @@ fn version_inputs(
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
-                        format!("$bv[{index}]")
+                        // A child list runs after its row initializes the local. Only
+                        // enclosing lists need the version shared by all instances.
+                        let slot = &plan.slots[id as usize];
+                        if kind == Version::Full(slot.owner)
+                            && !plan.conditional_mutations().contains_key(&id)
+                            && matches!(
+                                plan.type_(slot.ty).kind,
+                                TypeKind::Bool | TypeKind::Number | TypeKind::String
+                            )
+                        {
+                            scope.slot(plan, id, index)
+                        } else {
+                            format!("$bv[{index}]")
+                        }
                     } else if let Some(presence) = count.filter(|_| {
                         plan.slots[id as usize].owner.is_none()
                             && plan.type_(plan.slots[id as usize].ty).kind == TypeKind::List
@@ -776,7 +790,7 @@ fn version_inputs(
                     .enclosing_kept
                     .as_deref()
                     .is_some_and(|parent| narrow.clone().all(|field| parent.contains(&field))),
-                Version::Full | Version::Resource => true,
+                Version::Full(_) | Version::Resource => true,
             };
             if project {
                 values.extend(narrow);
@@ -844,7 +858,7 @@ fn visit_inputs(
     let version = if plan.node(node).node_type == exact_kernel_style::NodeType::Text as u8 {
         Version::Text
     } else {
-        Version::Full
+        Version::Full(None)
     };
     if plan.resources.is_empty() {
         return version_inputs(plan, all, scope, version, false);
@@ -1130,7 +1144,7 @@ pub(crate) fn options(
     let node = plan.node(NodesId(id as u32));
     let (all, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
     let fast = crate::leaf_updates::indices(plan, &all);
-    let mut deps = subtree_inputs(plan, all, scope, navigation)?;
+    let mut deps = subtree_inputs(plan, all, scope, navigation, None)?;
     for slot in fast {
         deps.push(format!("s{slot}"));
     }
