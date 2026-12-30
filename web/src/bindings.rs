@@ -561,13 +561,13 @@ fn row_choice(
         return None;
     }
     let arm = derive.owner?;
-    let mut ops = exact_plan::bytecode::instructions(plan.code(derive.body)).map(Result::unwrap);
-    let (a, b, c) = (ops.next()?, ops.next()?, ops.next()?);
-    let (item, field, read) = match (a.op, b.op, c.op) {
-        (LoadItem, Field, _) => (a, b, c),
-        (_, LoadItem, Field) => (b, c, a),
-        _ => return None,
-    };
+    let mut ops = exact_plan::bytecode::instructions(plan.code(derive.body))
+        .map(Result::unwrap)
+        .peekable();
+    let left = ops.next_if(|i| i.op != LoadItem);
+    let item = ops.next_if(|i| i.op == LoadItem)?;
+    let field = ops.next_if(|i| i.op == Field);
+    let read = left.or_else(|| ops.next())?;
     if !matches!(ops.next()?.op, Eq | Opcode::Ne) {
         return None;
     }
@@ -605,10 +605,13 @@ fn row_choice(
     ) {
         return None;
     }
-    let row = owner.row_item(plan, item.args[0])?;
+    let mut row = owner.row_item(plan, item.args[0])?;
+    if let Some(field) = field {
+        row.push_str(&format!("[{}]", field.args[0]));
+    }
     let consumed = ops.next()?.pc as u32;
     Some((
-        format!("{row}[{}]", field.args[0]),
+        row,
         value,
         Code {
             offset: derive.body.offset + consumed,
