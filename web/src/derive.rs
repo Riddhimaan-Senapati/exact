@@ -681,13 +681,15 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
     })
 }
 
-// The record already checks its inputs. Read it once, in the body,
-// so a field or its comparison to a short literal needs no second cache.
+// A row is already in the frame and a derived record checks its own inputs.
+// Read the field once, even when comparing it to a short literal.
 fn row_field(plan: &Plan, body: Code) -> bool {
-    use Opcode::{Eq, Field, LoadDerive, Ne, Return, Str};
+    use Opcode::{Eq, Field, LoadDerive, LoadItem, Ne, Return, Str};
     let mut ops = instructions(plan.code(body)).map(Result::unwrap);
     if !plan.facts.derive_cache.get()
-        || !ops.next().is_some_and(|i| i.op == LoadDerive)
+        || !ops
+            .next()
+            .is_some_and(|i| matches!(i.op, LoadDerive | LoadItem))
         || !ops.next().is_some_and(|i| i.op == Field)
     {
         return false;

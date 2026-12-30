@@ -760,10 +760,11 @@ component App:
         let pair = available && available
         let four = pair && pair
         let eight = four && four
+        let standard = p.code != "Sale"
         text title
         text (available ? "Available" : "Sold out")
         text (first ? p.label : p.code)
-        text (showCode && choose && eight ? "Code" : "Price")
+        text (standard && showCode && choose && eight ? "Code" : "Price")
 "#,
     )
     .unwrap();
@@ -772,7 +773,7 @@ component App:
         plan.facts.development = development;
         plan.facts.joined.set(true).unwrap();
         plan.facts.derive_cache.set(true);
-        for i in 0..9 {
+        for i in 0..10 {
             define(&plan, i).unwrap();
         }
         let script = format!(
@@ -790,7 +791,8 @@ if(d2('p',item(1,false))!=="Closed"||deriveCache.size!==2*{expected}+1) process.
 if(!d4('p',item(1,false))||d4('p',item(1,true))) process.exit(6);
 if(!d5('p',item(1,false))||d5('p',item(0,false))) process.exit(7);
 if(!d8('p',item(1,false))||d8('p',item(1,true))) process.exit(8);
-if(deriveCache.size!=={expected}*6+3) process.exit(9);
+if(!d9('p',item(1,false))||d9('p',[[1,1,false,"Apple","Sale"]])) process.exit(9);
+if(deriveCache.size!=={expected}*7+3) process.exit(10);
 "#,
             prelude(&plan),
             runtime(false, false, false),
