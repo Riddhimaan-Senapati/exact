@@ -327,7 +327,7 @@ const primitiveProbe=`globalThis.primitiveWork={turns:0,bindings:0,rows:0,sample
 function countPrimitives(s){
  s=once(s,'function turn(body){','function turn(body){primitiveWork.turns++;');
  s=once(s,'function kept(id,key,inputs,compute,site){','function kept(id,key,inputs,compute,site){const uncounted=compute;compute=(...args)=>{if(id.startsWith("binding:"))primitiveWork.bindings++;return uncounted(...args);};');
- const row=s.includes('rows.flatMap(v=>{')?'rows.flatMap(v=>{':'for(let i=0;i<rows.length;i++){';
+ const row= ['function row(v){','rows.flatMap(v=>{','for(let i=0;i<rows.length;i++){'].find(hook=>s.includes(hook));
  s=once(s,row,row+'primitiveWork.rows++;');
  return once(s,'function platformRead(row){','function platformRead(row){primitiveWork.samples++;');
 }

@@ -132,7 +132,7 @@ globalThis.cancelAnimationFrame = id => id < 0 ? held?.delete(id) : cancel(id);
 `;
 
 function countRows(html) {
-  const row = html.includes('rows.flatMap(v=>{') ? 'rows.flatMap(v=>{' : 'for(let i=0;i<rows.length;i++){';
+  const row = ['function row(v){','rows.flatMap(v=>{','for(let i=0;i<rows.length;i++){'].find(hook=>html.includes(hook));
   return once(html, row, row + 'readings.rowVisits++;');
 }
 

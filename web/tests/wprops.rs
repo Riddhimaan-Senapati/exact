@@ -348,7 +348,7 @@ component App:
       text "else patch(node,row.children);"
       button "Grow" press=grow
 "#;
-    for caption in ["else patch(node,row.children);", "rows.flatMap(v=>{"] {
+    for caption in ["else patch(node,row.children);", "function row(v){"] {
         let app = source.replace("else patch(node,row.children);", caption);
         for development in [false, true] {
             let (temp, result) = publish(icon_fixture(&app), development);
@@ -357,7 +357,7 @@ component App:
             assert!(html.contains(&format!(r#""{caption}""#)));
             assert!(html.contains("else if(row.attrs['data-symbol'])"));
             assert_eq!(
-                html.contains("rows.flatMap(v=>{$work.rowVisits++;"),
+                html.contains("function row(v){$work.rowVisits++;"),
                 development
             );
         }

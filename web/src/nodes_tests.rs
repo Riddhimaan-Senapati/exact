@@ -619,6 +619,9 @@ const encode=globalThis.encodeURIComponent;
 let calls=0;
 const encodeURIComponent=s=>{{calls++;return encode(s)}};
 const key=v=>v;
+const group=Object.freeze(['label','value']);
+if(each([0],key,()=>group)!==group)throw 'copied single group';
+if(each(Array(1),key,()=>{{throw 'hole'}}).length)throw 'visited hole';
 const ids=each([1,1],key,()=>{{
   const first={id};
   try{{each([2],key,()=>{{if({id}===first)throw 'parent';throw 'stop'}})}}

@@ -46,15 +46,15 @@ fn seeded_number_counter_requires_one_hook() {
 }
 
 pub(crate) fn rows(source: &str) -> Result<String, String> {
-    let counted = "rows.flatMap(v=>{$work.rowVisits++;";
-    replace_once(source, "rows.flatMap(v=>{", counted)
+    let counted = "function row(v){$work.rowVisits++;";
+    replace_once(source, "function row(v){", counted)
 }
 #[test]
 fn seeded_row_counter_requires_one_hook() {
-    for source in ["absent", "rows.flatMap(v=>{rows.flatMap(v=>{"] {
+    for source in ["absent", "function row(v){function row(v){"] {
         assert!(rows(source).is_err());
     }
-    assert!(rows("rows.flatMap(v=>{")
+    assert!(rows("function row(v){")
         .unwrap()
         .contains("$work.rowVisits++"));
 }
