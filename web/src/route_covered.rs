@@ -60,6 +60,8 @@ pub(crate) fn wire(plan: &Plan, js: &mut String) -> Result<(), String> {
         return Ok(());
     };
     let split = plan.facts.split_navigation && !plan.route_splits.is_empty();
+    let late = late(plan);
+    let declared = split::has_presentation(plan);
     let mut source = include_str!("route-covered.js").to_owned();
     for (choice, selected) in [
         // A marker MUST expand before one that encloses it.
@@ -68,11 +70,12 @@ pub(crate) fn wire(plan: &Plan, js: &mut String) -> Result<(), String> {
         ("sheets", split::declared_sheets(plan)),
         ("split", split),
         ("asks", split::has_route_modal(plan)),
-        ("declared", split::has_presentation(plan)),
+        ("declared", declared),
         ("beside", beside(plan)),
         // A split's first commit tells the width of its host, and any commit which pane a hinge hides.
-        ("asking", late(plan)),
-        ("late", late(plan) || split),
+        ("asking", late),
+        ("late", late || split),
+        ("panes", late || split || declared),
     ] {
         source = select_template(&source, choice, selected);
     }
@@ -80,7 +83,7 @@ pub(crate) fn wire(plan: &Plan, js: &mut String) -> Result<(), String> {
     if js.contains("function gates(){") {
         js.after("function gates(){", "coverVisits();")?;
     }
-    if late(plan) && !split {
+    if late && !split {
         js.push_str("const coverCommit=commitView;commitView=(...args)=>{coverCommit(...args);coverCheck();};");
     }
     Ok(())
