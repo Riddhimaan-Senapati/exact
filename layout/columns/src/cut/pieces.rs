@@ -195,9 +195,11 @@ impl Pieces<'_, '_> {
             let capped = piece.start + end + decoration > piece.end
                 && self.after.is_some_and(|at| {
                     !at.forced
-                        && at.ordinal == u32::MAX
-                        && at.owner != frag.node
-                        && !at.in_last_child(ctx, frag.node)
+                        && if at.ordinal == u32::MAX {
+                            at.owner != frag.node && !at.in_last_child(ctx, frag.node)
+                        } else {
+                            at.owner == frag.node
+                        }
                 })
                 && automatic_max(ctx, frag)? == Some(frag.size.height);
             // A forced break can start above the block or leave the
@@ -213,7 +215,18 @@ impl Pieces<'_, '_> {
                         }))
                     && at.in_last_child(ctx, frag.node)
             });
-            let spent = self.spent_maximum(&child);
+            // A soft sibling break can spend the last of a maximum
+            // through several enclosing blocks on the same path.
+            let spent = self.spent_maximum(&child)
+                || self.after.is_some_and(|at| {
+                    !at.forced
+                        && at.ordinal != u32::MAX
+                        && at.in_last_child(ctx, frag.node)
+                        && self.open.iter().any(|b| {
+                            b.remaining_max == Some(child.size.height)
+                                && (b.node == at.owner || at.in_last_child(ctx, b.node))
+                        })
+                });
             let margin = if (shifted || spent || capped || lifted)
                 && ctx.tree.style(frag.node).size[1].is_auto()
             {
@@ -840,13 +853,13 @@ impl Pieces<'_, '_> {
             .iter()
             .find(|b| b.node == child.node)
             .and_then(|b| b.remaining_max);
-        // A break before the static position can pass through several
-        // enclosing blocks after the innermost one spends its maximum.
+        // A break before a sibling or a static position can pass through
+        // several enclosing blocks after the innermost spends its maximum.
         let nested = self.next.first().is_some_and(|b| {
             b.remaining_max == Some(Z)
                 && self.stop_at.is_some_and(|at| {
                     at.owner == b.node
-                        && edges::absolute_tail(self.ctx, at.owner)
+                        && (at.ordinal != u32::MAX || edges::absolute_tail(self.ctx, at.owner))
                         && at.in_last_child(self.ctx, frag.node)
                 })
         });

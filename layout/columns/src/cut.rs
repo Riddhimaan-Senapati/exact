@@ -1221,8 +1221,10 @@ impl Cutter<'_, '_> {
         if content_end <= self.end && !pending {
             return None;
         }
+        // An overlapping box can resume above the preceding border
+        // edge. Rank that break by the space already occupied.
         fitting()
-            .max_by_key(|(i, c)| (c.appeal, c.pos, *i))
+            .max_by_key(|(i, c)| (c.appeal, c.pos.max(c.fit), *i))
             .or_else(|| {
                 let mut first = *self.candidates.first()?;
                 first.appeal = LAST_RESORT;

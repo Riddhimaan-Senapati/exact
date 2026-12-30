@@ -635,6 +635,84 @@ fn the_gap_before_a_whole_child_counts_even_when_a_divisible_sibling_follows() {
 }
 
 #[test]
+fn a_forced_sibling_break_keeps_the_maximum_through_enclosing_blocks() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+    let outer = tree.insert(Some(root), block(None));
+    let middle = tree.insert(Some(outer), block(None));
+    let mut capped = relative_block(None, 0.);
+    capped.max_size[1] = LengthValue::Px(10.);
+    let parent = tree.insert(Some(middle), capped);
+    let mut first = block(Some(10.));
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    let child = tree.insert(Some(parent), contained(2.));
+    let sibling = tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    for node in [outer, middle, parent] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 0)]
+        );
+    }
+    assert_eq!(geometry(&job, id, child), [(0, w, 0, w, 2 * 64)]);
+    assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 5 * 64)]);
+}
+
+#[test]
+fn a_soft_sibling_break_spends_the_remaining_height_after_a_discarded_margin() {
+    for edge in [0, 3] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        let mut capped = block(None);
+        capped.max_size[1] = LengthValue::Px(21.);
+        capped.padding[2] = LengthValue::Px(edge as f32);
+        let parent = tree.insert(Some(root), capped);
+        let inner = tree.insert(Some(parent), block(None));
+        let mut first = contained(16.);
+        first.margin[2] = LengthValue::Px(8.);
+        tree.insert(Some(inner), first);
+        let child = tree.insert(Some(parent), block(Some(1.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(geometry(&job, id, child), [(0, w, 0, w, 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, 16 * 64), (1, w, 0, w, (1 + edge) * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_soft_break_discards_the_negative_margin_before_a_whole_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+    let mut capped = relative_block(None, 0.);
+    capped.max_size[1] = LengthValue::Px(30.);
+    let parent = tree.insert(Some(root), capped);
+    let inner = tree.insert(Some(parent), block(None));
+    let mut first = block(Some(10.));
+    first.margin[2] = LengthValue::Px(-5.);
+    tree.insert(Some(inner), first);
+    let whole = tree.insert(Some(inner), contained(17.));
+    let last = tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 17 * 64)]);
+    assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 5 * 64)]);
+    for (node, height) in [(inner, 17), (parent, 15)] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, 0, 0, w, 15 * 64), (1, w, 0, w, height * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_soft_break_uses_the_gap_before_a_whole_child_only_once() {
     let w = 200 * 64;
     let share = (40 * 64 + 2) / 3;

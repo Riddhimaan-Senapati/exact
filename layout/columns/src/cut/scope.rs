@@ -177,9 +177,27 @@ impl Pieces<'_, '_> {
             && frag.children.iter().enumerate().any(|(i, c)| {
                 let child = self.ctx.arena.borrow(c.fragment);
                 let y = top + c.offset.y;
-                !self.after.is_some_and(|at| {
-                    at.owner == frag.node && at.ordinal != u32::MAX && i < (at.ordinal as usize)
-                }) && !positioned(self.ctx.tree.style(child.node))
+                let moved = self.after.is_some_and(|at| {
+                    if at.owner != frag.node || at.ordinal == u32::MAX {
+                        return false;
+                    }
+                    if i != at.ordinal as usize {
+                        return i < at.ordinal as usize;
+                    }
+                    // A whole child lifted into its preceding sibling
+                    // can overflow at the start of a fresh column.
+                    !at.forced
+                        && y == self.start
+                        && y > top
+                        && i.checked_sub(1)
+                            .and_then(|j| frag.children.get(j))
+                            .is_some_and(|prev| {
+                                bottom(&self.ctx.arena.borrow(prev.fragment), top + prev.offset.y)
+                                    > y
+                            })
+                });
+                !moved
+                    && !positioned(self.ctx.tree.style(child.node))
                     && y < self.end
                     && y + child.size.height > self.end
                     && monolithic(self.ctx.tree, child.node)
@@ -341,13 +359,22 @@ impl Pieces<'_, '_> {
         }
         // Earlier pieces can spend more of a maximum than their
         // unbroken offsets suggest.
-        if maximum.is_some_and(|left| {
-            unbroken_end - self.start > left || left == Z && unbroken_end < self.start
-        }) && self.after.is_some_and(|at| {
-            !at.leaves_tail()
-                && edges::final_empty(self.ctx, frag, at).is_none()
-                && self.sets_sibling_origin(frag.node, at)
-        }) {
+        // At a full column the next top-level sibling already has
+        // its own break, independent of the unbroken offset.
+        let separate = piece.end == self.end
+            && self
+                .stop_at
+                .is_some_and(|cut| cut.owner == self.ctx.node && !cut.forced);
+        if !separate
+            && maximum.is_some_and(|left| {
+                unbroken_end - self.start > left || left == Z && unbroken_end < self.start
+            })
+            && self.after.is_some_and(|at| {
+                !at.leaves_tail()
+                    && edges::final_empty(self.ctx, frag, at).is_none()
+                    && self.sets_sibling_origin(frag.node, at)
+            })
+        {
             return Err(refuse("overflow across a following column sibling"));
         }
         Ok(())

@@ -1432,10 +1432,12 @@ impl Cutter<'_, '_> {
                 }
             }
             let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
-            // A negative margin can lift the next box above the preceding one.
+            let moves_whole = style.size_containment().is_some()
+                && next.top > self.start
+                && bottom(&child, next.top) > self.end;
             self.push(
                 Candidate {
-                    pos: self.sibling_origin(id, next.top, fit, forced),
+                    pos: self.sibling_origin(id, next.top, fit, forced || moves_whole),
                     fit,
                     appeal: if avoided && !forced {
                         VIOLATES_AVOID

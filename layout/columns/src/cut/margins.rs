@@ -102,9 +102,10 @@ impl Cutter<'_, '_> {
         Ok(())
     }
 
-    /// A soft break after deferred padding discards the next child's margin.
-    pub(super) fn sibling_origin(&self, previous: FragmentId, top: U, fit: U, forced: bool) -> U {
-        if forced || top >= fit {
+    /// A soft break discards the overlap when the next box moves
+    /// whole or the preceding block has deferred its padding.
+    pub(super) fn sibling_origin(&self, previous: FragmentId, top: U, fit: U, discard: bool) -> U {
+        if discard || top >= fit {
             return top;
         }
         let node = self.ctx.arena.borrow(previous).node;
