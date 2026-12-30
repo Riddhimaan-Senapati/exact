@@ -904,15 +904,17 @@ pub(crate) fn visit(
 
 // Keep decoded bodies and direct edges. A walk owns the cache until it
 // returns, so even a nested walk sees its own marks.
-fn visit_bodies(
-    plan: &Plan,
-    mut pending: Vec<Code>,
-    mut emit: impl FnMut(&[Instruction], &[Code], &mut Vec<Code>),
-) {
+pub(crate) fn with_bodies<T>(plan: &Plan, visit: impl FnOnce(&mut Bodies) -> T) -> T {
     let mut bodies = plan.facts.bodies.take();
     bodies.walk += 1;
-    while let Some(code) = pending.pop() {
-        let (seen, ops, inputs) = bodies.decoded.entry(code).or_insert_with(|| {
+    let result = visit(&mut bodies);
+    plan.facts.bodies.set(bodies);
+    result
+}
+
+impl Bodies {
+    pub(crate) fn first(&mut self, plan: &Plan, code: Code) -> Option<(&[Instruction], &[Code])> {
+        let (seen, ops, inputs) = self.decoded.entry(code).or_insert_with(|| {
             let ops: Box<[_]> = exact_plan::bytecode::instructions(plan.code(code))
                 .map(Result::unwrap)
                 .collect();
@@ -928,13 +930,30 @@ fn visit_bodies(
             crate::route_results::codes(plan, code, &mut inputs);
             (0, ops, inputs.into_boxed_slice())
         });
-        if *seen == bodies.walk {
-            continue;
+        if *seen == self.walk {
+            return None;
         }
-        *seen = bodies.walk;
-        emit(ops, inputs, &mut pending);
+        *seen = self.walk;
+        Some((ops, inputs))
     }
-    plan.facts.bodies.set(bodies);
+
+    pub(crate) fn inputs(&self, code: Code) -> &[Code] {
+        &self.decoded[&code].2
+    }
+}
+
+fn visit_bodies(
+    plan: &Plan,
+    mut pending: Vec<Code>,
+    mut emit: impl FnMut(&[Instruction], &[Code], &mut Vec<Code>),
+) {
+    with_bodies(plan, |bodies| {
+        while let Some(code) = pending.pop() {
+            if let Some((ops, inputs)) = bodies.first(plan, code) {
+                emit(ops, inputs, &mut pending);
+            }
+        }
+    });
 }
 
 /// Whether the evaluation of `root` can run `code`.

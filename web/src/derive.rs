@@ -963,20 +963,69 @@ pub(crate) struct Effects {
     pub to_fixed: bool,
 }
 
-pub(crate) fn effects(plan: &Plan, code: Code) -> Effects {
-    let mut cache = plan.facts.effects.borrow_mut();
-    *cache.entry(code).or_insert_with(|| summarize(plan, code))
+impl Effects {
+    fn include(&mut self, other: Self) {
+        self.frames |= other.frames;
+        self.instance |= other.instance;
+        self.nonliteral |= other.nonliteral;
+        self.arithmetic |= other.arithmetic;
+        self.resource |= other.resource;
+        self.concat |= other.concat;
+        self.lengthens |= other.lengthens;
+        self.range |= other.range;
+        self.to_fixed |= other.to_fixed;
+    }
 }
 
-fn summarize(plan: &Plan, code: Code) -> Effects {
+pub(crate) fn effects(plan: &Plan, root: Code) -> Effects {
+    let mut cache = plan.facts.effects.borrow_mut();
+    if let Some(&done) = cache.get(&root) {
+        return done;
+    }
+    // Finish children before their parents so a chain costs one walk in either order.
+    let mut total = Effects::default();
+    crate::active::with_bodies(plan, |bodies| {
+        let mut pending = vec![(root, None::<Effects>)];
+        while let Some((code, finish)) = pending.pop() {
+            if let Some(&done) = cache.get(&code) {
+                total.include(done);
+            } else if let Some(mut result) = finish {
+                // On a cycle a child may still be open. Only the root can use
+                // the whole walk's result. Leave incomplete children uncached.
+                if bodies.inputs(code).iter().all(|child| {
+                    let Some(&done) = cache.get(child) else {
+                        return false;
+                    };
+                    result.include(done);
+                    true
+                }) {
+                    cache.insert(code, result);
+                }
+            } else if let Some((ops, inputs)) = bodies.first(plan, code) {
+                let local = summarize(plan, ops);
+                total.include(local);
+                if inputs.is_empty() {
+                    cache.insert(code, local);
+                } else {
+                    pending.push((code, Some(local)));
+                    pending.extend(inputs.iter().map(|&input| (input, None)));
+                }
+            }
+        }
+    });
+    cache.insert(root, total);
+    total
+}
+
+fn summarize(plan: &Plan, ops: &[Instruction]) -> Effects {
     let mut e = Effects::default();
-    for i in crate::active::walk(plan, vec![code]) {
+    for i in ops {
         if literal_op(i.op) {
             continue;
         }
         e.nonliteral = true;
         match i.op {
-            _ if arithmetic(&i) => e.arithmetic = true,
+            _ if arithmetic(i) => e.arithmetic = true,
             Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => e.frames = true,
             Opcode::LoadParam | Opcode::NativeProps => {
                 e.frames = true;

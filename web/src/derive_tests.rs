@@ -3,6 +3,37 @@ use super::*;
 #[path = "list_steps_tests.rs"]
 mod list_steps;
 
+#[test]
+fn a_parent_populates_complete_dependency_effects_only() {
+    let mut compiled = contract::compile(
+        r#"component App:
+  state n = 1
+  derive first = n
+  derive middle = first > 0 ? first : 0
+  derive total = middle + 1
+  derive last = total
+  view:
+    text "${last}"
+"#,
+    )
+    .unwrap();
+    let [first, middle, total, last] = std::array::from_fn(|i| compiled.derives[i].body);
+    {
+        let plan = Plan::new(&compiled);
+        assert!(effects(&plan, last).arithmetic);
+        let summaries = plan.facts.effects.borrow();
+        assert!(!summaries[&first].arithmetic);
+        assert!(!summaries[&middle].arithmetic);
+        assert!(summaries[&total].arithmetic);
+    }
+
+    // Seed a back edge. A partial summary for the middle would miss the addition.
+    compiled.derives[0].body = last;
+    let cyclic = Plan::new(&compiled);
+    assert!(effects(&cyclic, total).arithmetic);
+    assert!(effects(&cyclic, middle).arithmetic);
+}
+
 fn prelude(plan: &Plan) -> String {
     let definitions = plan
         .facts
