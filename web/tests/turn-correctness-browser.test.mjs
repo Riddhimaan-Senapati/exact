@@ -94,7 +94,7 @@ test('stateless cache entries are bounded by mounted rows after eightfold distin
 });
 
 test('unreleased cache entries fail the same mounted-row bound',async()=>{
- const rows=[];for(const n of [8,64])rows.push(await page('lifetime',e=>churn(e,n),s=>cacheProbe(once(s,".delete(k[0]==='|'?k.slice(2):k);",';'))));
+ const rows=[];for(const n of [8,64])rows.push(await page('lifetime',e=>churn(e,n),s=>cacheProbe(once(s,".delete(k[0]==='|'?k.slice(1):k);",';'))));
  expect(lifetimeFailures(rows).length).toBe(2);console.info('TURN_SEED_REFUSED=unreleased stateless cache entries');
 });
 
@@ -964,7 +964,7 @@ function countUnowned(source){
  const owner=source.includes('$c.acceptedScope')?'$c.':'';
  return once(source,'function cacheRefuse(){',`
   window.unowned=()=>[${owner}bindingCache,${owner}regionCache].map((cache,i)=>
-   [...cache.keys()].filter(key=>!cacheRefs.has(i?'|r'+key:key)).length);
+   [...cache.keys()].filter(key=>!cacheRefs.has(i?'|'+key:key)).length);
   function cacheRefuse(){`);
 }
 async function popOnBlur(evaluate){

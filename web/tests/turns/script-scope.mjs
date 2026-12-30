@@ -37,11 +37,11 @@ function typedGuard(test, when) {
       (test.operator === '!==' && when && absent)) return test.left.argument.name;
 }
 
-function cacheTag(test, index, op, tag) {
+function cacheTag(test, op, tag) {
   const {left, right, operator} = test;
   return test.type === 'BinaryExpression' && operator === op && right.value === tag &&
     left.type === 'MemberExpression' && left.computed &&
-    left.object.name === 'k' && left.property.value === index;
+    left.object.name === 'k' && left.property.value === 0;
 }
 
 function emptyArray(node) {
@@ -166,7 +166,7 @@ export function inspect(html, readRegion) {
           ? 'scopeCovered:members' : typedGuard(node.test, true));
         // scopeUse records only binding and region entries when the derive cache is absent.
         const other = node.alternate;
-        if (cacheTag(node.test, 0, '!==', '|') && other.type === 'ConditionalExpression' && cacheTag(other.test, 1, '===', 'r')) {
+        if (cacheTag(node.test, '===', '|') && other.type === 'ConditionalExpression' && cacheTag(other.test, '>', '9')) {
           visit(other.test, current);
           visit(other.consequent, current);
           guarded(other.alternate, current, 'deriveCache:scopeUse');

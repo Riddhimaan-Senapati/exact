@@ -1340,8 +1340,9 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     let facts = &plan.facts;
     let locals = slots.is_some();
     let viewport = crate::viewport_list::enabled(plan);
-    // A binding key starts with its nonempty site name. Only region and derive owners
-    // need a leading separator and tag. The next separator begins the row path in all three.
+    // Binding sites start with a letter and derive sites with a digit. Only regions
+    // need a prefix to distinguish them from derives with the same number and row.
+    // The first separator after position zero starts the row path in all three.
     let source = [
         include_str!("binding-scopes.js"),
         include_str!("scope-retire.js"),

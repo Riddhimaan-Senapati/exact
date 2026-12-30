@@ -11,6 +11,7 @@ fn covered_rows_without_locals_share_one_set_of_removed_paths() {
 const gone='[[1,2]]',nested='[[1,2],[3,"a|b"]]',sibling='[[1,20]]';
 scopeUse('b','n0|'+nested);
 scopeUse('r','1|'+sibling);
+scopeUse('d','1|'+sibling);
 scopeUse('d','2|'+nested);
 scopeKeep('n1|'+gone,{});
 scopeKeep('n2|'+sibling,{});
@@ -18,7 +19,7 @@ sets=0;
 const kept=scopePrune(routeSeen,['p|'+gone]);
 if(reads!==1)throw Error('nested row checked '+reads+' times');
 if(sets!==2)throw Error('expected one path set and one retained entry set, got '+sets);
-if(kept.entries.size!==1||!kept.entries.has('|r1|'+sibling))throw Error('wrong entries');
+if(kept.entries.size!==2||!kept.entries.has('|1|'+sibling)||!kept.entries.has('1|'+sibling))throw Error('wrong entries');
 if(kept.children.size!==1||!kept.children.has('n2|'+sibling))throw Error('wrong children');
 "#;
     crate::tests::run_js(&format!(
