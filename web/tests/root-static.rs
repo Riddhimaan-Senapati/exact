@@ -715,16 +715,32 @@ fn url_input_reasons_name_known_fields_and_preserve_merged_fallback() {
 
 #[test]
 fn a_redirect_beside_documents_with_markdown_names_the_link() {
-    let source = |moved: &str| {
-        format!("routes nav:\n  home \"/\" render=build\n  article \"/a/:slug\" render=build pages=[\"first\"]\n  login \"/login\" render=build\n  notfound render=build\ncomponent App:\n  action follow(url: string):\n    nav = push(nav, {moved})\n  view:\n    column navigationKey=`${{top(nav).id}}` navigate=follow:\n      link \"Home\" href=\"/\"\n      if top(nav).name == \"article\":\n        text(top(nav).params.slug, markup=\"markdown\")\n")
+    let blog = root().join("apps/web-fixture/static-blog");
+    let source = std::fs::read_to_string(blog.join("app.contract")).unwrap();
+    let build = |address: &str| {
+        let view = "  view:\n    column:\n      outlet\n";
+        assert!(source.contains(view));
+        let source = source.replace(
+            view,
+            &format!("  action follow(url: string):\n    nav = push(nav, {address})\n  view:\n    column navigationKey=`${{top(nav).id}}` navigate=follow:\n      outlet\n"),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["app.json", "articles.json"] {
+            std::fs::copy(blog.join(file), dir.path().join(file)).unwrap();
+        }
+        std::fs::write(dir.path().join("app.contract"), source).unwrap();
+        exact_static_web::build(&exact_static_web::Build {
+            app: dir.path().into(),
+            out: dir.path().join("site"),
+            development: false,
+            fragment: None,
+        })
     };
-    let (_dir, _, built) = build_source(&source("url"));
+    let built = build("url");
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-    let (_dir, _, built) = build_source(&source("\"/login\""));
+    let built = build("path(\"home\")");
     assert_ne!(built.exit_code, 0);
     let found = format!("{:?}", built.findings);
-    assert!(
-        found.contains("the `navigate` action can open another address than its link to `/`"),
-        "{found}"
-    );
+    let why = "the `navigate` action can open another address than its link to `/articles/";
+    assert!(found.contains(why), "{found}");
 }
