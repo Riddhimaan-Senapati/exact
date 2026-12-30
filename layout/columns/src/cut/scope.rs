@@ -210,6 +210,15 @@ impl Pieces<'_, '_> {
             })
     }
 
+    // Only the last in-flow path through the open blocks determines
+    // where the next sibling of the outermost block starts.
+    fn sets_sibling_origin(&self, node: NodeKey, at: Break) -> bool {
+        self.open.last().is_some_and(|outer| {
+            self.row.last != Some(outer.node)
+                && (outer.node == node || at.in_last_child(self.ctx, outer.node))
+        })
+    }
+
     pub(super) fn check_piece(
         &self,
         frag: &Fragment,
@@ -227,6 +236,16 @@ impl Pieces<'_, '_> {
             && self.overlaps_sibling_after_break(frag, bounds.start)
         {
             return Err(refuse("overlapping siblings after a forced column break"));
+        }
+        // The sibling can start beside this piece. A forced break
+        // taken entirely in overflow moves only the remaining children.
+        if cut.continues
+            && cut.open.is_some_and(|b| b.remaining_max == Some(Z))
+            && self.stop_at.is_some_and(|at| {
+                at.forced && !at.leaves_tail() && self.sets_sibling_origin(frag.node, at)
+            })
+        {
+            return Err(refuse("overflow across a following column sibling"));
         }
         let placed = cut.open.is_some_and(|b| b.end == BlockEnd::Placed);
         let tail = parent == self.ctx.node
@@ -320,18 +339,14 @@ impl Pieces<'_, '_> {
         {
             return Err(refuse("uncut overflow inside a resumed column block"));
         }
-        // The last in-flow path through the enclosing blocks sets
-        // the next sibling's origin. Earlier pieces can spend more
-        // of a maximum than their unbroken offsets suggest.
+        // Earlier pieces can spend more of a maximum than their
+        // unbroken offsets suggest.
         if maximum.is_some_and(|left| {
             unbroken_end - self.start > left || left == Z && unbroken_end < self.start
         }) && self.after.is_some_and(|at| {
             !at.leaves_tail()
                 && edges::final_empty(self.ctx, frag, at).is_none()
-                && self.open.last().is_some_and(|outer| {
-                    self.row.last != Some(outer.node)
-                        && (outer.node == frag.node || at.in_last_child(self.ctx, outer.node))
-                })
+                && self.sets_sibling_origin(frag.node, at)
         }) {
             return Err(refuse("overflow across a following column sibling"));
         }

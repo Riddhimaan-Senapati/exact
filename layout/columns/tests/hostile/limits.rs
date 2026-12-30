@@ -1140,6 +1140,33 @@ fn an_exhausted_maximum_cannot_shift_a_sibling_below_continuing_overflow() {
 }
 
 #[test]
+fn a_forced_break_after_spending_the_maximum_needs_two_column_origins() {
+    for (columns, height) in [(4, None), (2, Some(20.))] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(columns, height, ColumnFill::Balance));
+        let mut capped = block(None);
+        capped.max_size[1] = LengthValue::Px(16.);
+        let parent = tree.insert(Some(root), capped);
+        tree.insert(Some(parent), block(Some(5.)));
+        let mut whole = contained(16.);
+        whole.margin[2] = LengthValue::Px(-5.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), whole);
+        tree.insert(Some(parent), block(Some(2.)));
+        tree.insert(Some(root), contained(5.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        // The root sibling starts in column two beside the whole box.
+        // Only the overflowing 2 px child moves to column three.
+        assert_eq!(
+            run(&mut job, root).0,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "overflow across a following column sibling"
+            ))
+        );
+    }
+}
+
+#[test]
 fn a_sibling_lifted_beside_a_whole_box_can_use_the_rest_of_the_column() {
     for nested in [false, true] {
         let mut tree = SimpleTree::default();
