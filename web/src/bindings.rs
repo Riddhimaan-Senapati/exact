@@ -460,11 +460,25 @@ impl ValueBinding {
             return self.js;
         };
         let id = format!("\"binding:{}\"", runtime_id(plan, id));
-        // The inputs already include any forwarded values. Only a miss can
-        // need the enclosing rows, and only if the callback refers to them.
-        if inputs.separate_frame {
-            let deps = inputs.values.join(",");
-            let (params, frame) = if self.js.contains("items") {
+        if scope.flat
+            && !scope.root_text
+            && scope.uses_route_frames(plan)
+            && !plan.facts.development
+        {
+            // A direct row read includes the frame in the cache key. Otherwise
+            // only a miss can need the frame, and only for a callback that uses it.
+            let deps = if scope.instances && scope.visit.is_none() {
+                census
+                    .view_functions
+                    .binding_inputs(&inputs.values, inputs.lexical)
+            } else if inputs.lexical {
+                crate::shapes::inputs(plan, scope, inputs.values)
+            } else {
+                format!("[{}]", inputs.values.join(","))
+            };
+            let (params, frame) = if inputs.lexical {
+                ("items,k", "")
+            } else if self.js.contains("items") {
                 ("items,k", ",items")
             } else {
                 ("_,k", "")
@@ -472,7 +486,7 @@ impl ValueBinding {
             let compute = census
                 .view_functions
                 .declare(params, &format!("return {}", self.js));
-            return format!("kept({id},k,[{deps}],{compute}{frame})");
+            return format!("kept({id},k,{deps},{compute}{frame})");
         }
         keep(plan, scope, &id, inputs.values, &self.js, census)
     }

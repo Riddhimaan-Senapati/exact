@@ -70,6 +70,50 @@ impl ViewFunctions {
         format!("\0{value}\0")
     }
 
+    /// Keep row reads at the caller. Two different rows can share the rest of
+    /// the input list, read in the same order on every call.
+    pub fn binding_inputs(&mut self, values: &[String], lexical: bool) -> String {
+        const MIN_TAIL: usize = 96;
+        let with_frame = |mut reads: String| {
+            if lexical {
+                reads.push_if(!reads.is_empty(), ",");
+                reads.push_str("items");
+            }
+            reads
+        };
+        let inline = format!("[{}]", with_frame(values.join(",")));
+        if inline.len() < MIN_TAIL {
+            return inline;
+        }
+        // In an instance binding the only local names are the row and its key.
+        let start = values
+            .iter()
+            .rposition(|s| s.contains("items") || s.contains('k'))
+            .map_or(0, |i| i + 1);
+        let Some(params) = ["a", "b", "c", "d", "e", "f"].get(..start) else {
+            return inline;
+        };
+        let tail = values[start..].join(",");
+        if tail.len() < MIN_TAIL {
+            return inline;
+        }
+        let args = with_frame(values[..start].join(","));
+        let names = with_frame(params.join(","));
+        let body = with_frame(
+            params
+                .iter()
+                .copied()
+                .chain([tail.as_str()])
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        let reader = format!("({names})=>[{body}]");
+        // The quoted source escapes control characters. Count by reader,
+        // then substitute either a call with this row's arguments or the
+        // original array for a reader used only once.
+        self.literal(&format!("{reader}\x05({args})\x05{inline}"))
+    }
+
     /// Count calls after interning the functions in this view.
     pub fn share_literals(&mut self, view: &mut String) {
         if !std::mem::take(&mut self.literals) {
@@ -79,21 +123,28 @@ impl ViewFunctions {
             .bodies
             .iter()
             .chain([&*view])
-            .flat_map(|body| body.split('\0').skip(1).step_by(2));
+            .flat_map(|body| body.split('\0').skip(1).step_by(2))
+            .map(|part| part.split_once('\x05').map_or(part, |(reader, _)| reader));
         let (declarations, names) = shared_constants(literals, "j", self.bodies.len());
         for body in self.bodies.iter_mut().chain([view]) {
             if body.contains('\0') {
-                *body = body
-                    .split('\0')
-                    .enumerate()
-                    .map(|(i, part)| {
-                        if i % 2 == 0 {
-                            part
+                let mut out = String::new();
+                for (i, part) in body.split('\0').enumerate() {
+                    if i % 2 == 0 {
+                        out.push_str(part);
+                    } else if let Some((reader, call)) = part.split_once('\x05') {
+                        let (args, inline) = call.split_once('\x05').unwrap();
+                        if let Some(name) = names.get(reader) {
+                            out.push_str(name);
+                            out.push_str(args);
                         } else {
-                            names.get(part).map_or(part, String::as_str)
+                            out.push_str(inline);
                         }
-                    })
-                    .collect();
+                    } else {
+                        out.push_str(names.get(part).map_or(part, String::as_str));
+                    }
+                }
+                *body = out;
             }
         }
         self.bodies.extend(declarations);

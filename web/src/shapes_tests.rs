@@ -564,3 +564,36 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn shared_inputs_read_each_row_before_the_current_session_values() {
+    let mut f = ViewFunctions::default();
+    let list = |row: &str| {
+        std::iter::once(row.to_string())
+            .chain((0..6).map(|i| format!("resources[{i}].value")))
+            .collect::<Vec<_>>()
+    };
+    let first = f.binding_inputs(&list("d1(k,items)"), true);
+    let second = f.binding_inputs(&list("d2(k,items)"), true);
+    let unique = f.binding_inputs(&list("d3(k,items)"), false);
+    let mut view = format!("[{first},{second},{unique}]");
+    f.share_literals(&mut view);
+    let script = f.take();
+    assert_eq!(script.matches("resources[5].value").count(), 1);
+    assert!(view.contains("[d3(k,items),resources[0].value"));
+    crate::tests::run_js(&format!(
+        r#"import assert from 'node:assert/strict';
+const resources = Array.from({{length:6}},()=>({{value:0}}));
+const d1=(k,items)=>resources[0].value=k;
+const d2=(k,items)=>resources[0].value+=items[0];
+const d3=()=>0;
+{script}
+const read=(k,items)=>{view};
+const items=[2];
+const [x,y]=read(3,items);
+assert.equal(x.at(-1),items);
+assert.equal(y.at(-1),items);
+const [z]=read(9,[4]);
+assert.deepEqual([x[0],x[1],y[0],y[1],z[0],z[1]],[3,3,5,5,9,9]);"#
+    ));
+}

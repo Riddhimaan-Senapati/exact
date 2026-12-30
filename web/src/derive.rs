@@ -168,7 +168,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
 #[derive(PartialEq)]
 pub(crate) struct BindingInputs {
     pub values: Vec<String>,
-    pub separate_frame: bool,
+    pub lexical: bool,
 }
 
 // Several conditional bindings can reach the same derive in different rows.
@@ -310,11 +310,7 @@ pub(crate) fn binding_inputs(
     }
     Ok(BindingInputs {
         values: inputs.into_iter().collect(),
-        separate_frame: !lexical
-            && scope.flat
-            && !scope.root_text
-            && scope.uses_route_frames(plan)
-            && !plan.facts.development,
+        lexical,
     })
 }
 
