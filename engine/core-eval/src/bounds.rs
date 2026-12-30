@@ -38,12 +38,13 @@ impl Size {
     }
 }
 
-/// Keep the largest shared container measured during one evaluation.
+/// Prefer shared containers to a newly constructed value.
 /// Holding the allocation prevents a later value from reusing its address.
 #[derive(Default)]
 pub(super) struct Sizes {
     largest: Option<(Items, Size)>,
     saw_nan: bool,
+    provisional: bool,
 }
 
 impl Sizes {
@@ -68,7 +69,16 @@ impl Sizes {
     }
 
     pub(super) fn check(&mut self, value: &Value, pc: usize) -> Result<(), Trap> {
-        self.size(value, pc).map(|_| ())
+        let size = self.size(value, pc)?;
+        // A newly built collection has just one owner when it is checked.
+        // Keep it for a later reader without replacing a shared child.
+        if size.nodes >= 64 && self.largest.is_none() {
+            if let Value::List(xs) | Value::Record(xs) = value {
+                self.provisional = true;
+                self.largest = Some((xs.clone(), size));
+            }
+        }
+        Ok(())
     }
     pub(super) fn charge(
         &mut self,
@@ -151,8 +161,9 @@ impl Sizes {
                     if self
                         .largest
                         .as_ref()
-                        .is_none_or(|(_, old)| old.nodes < out.nodes)
+                        .is_none_or(|(_, old)| self.provisional || old.nodes < out.nodes)
                     {
+                        self.provisional = false;
                         self.largest = Some((xs.clone(), out));
                     }
                     if level != 0 {
@@ -164,4 +175,23 @@ impl Sizes {
         }
         Ok(out)
     }
+}
+
+#[test]
+fn a_new_list_keeps_its_measurement_until_a_shared_value_needs_it() {
+    let mut sizes = Sizes::default();
+    let large = Value::list(alloc::vec![Value::Unit; 128]);
+    sizes.check(&large, 0).unwrap();
+    let Value::List(items) = &large else {
+        unreachable!()
+    };
+    assert!(Items::ptr_eq(sizes.clean().unwrap(), items));
+
+    let small = Value::list(alloc::vec![Value::Unit; 64]);
+    let wrapper = Value::Record([small.clone()].into());
+    sizes.check(&wrapper, 1).unwrap();
+    let Value::List(child) = &small else {
+        unreachable!()
+    };
+    assert!(Items::ptr_eq(sizes.clean().unwrap(), child));
 }
