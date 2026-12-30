@@ -740,12 +740,10 @@ impl Frame {
             && bottom <= i64::from(visible.y + visible.h);
         // The clip crosses each row at the same columns for every glyph.
         // Scaled dots, smooth corners and tracked tiles still need fill.
-        let clipped = scale == 1
-            && !direct
+        let can_clip = scale == 1
             && !cfg!(feature = "drawn-tiles")
             && !(cfg!(feature = "frames") && clip.round.is_some());
-        let spans: Option<[_; font::LINE as usize]> = clipped
-            .then(|| std::array::from_fn(|i| clip.columns(y + i as i32, 0, self.width as i32)));
+        let mut spans: Option<[_; font::LINE as usize]> = None;
         let cell_width = i64::from(u16::BITS) * i64::from(scale);
         let (scale, mut next) = (scale as i32, x);
         for character in text.chars() {
@@ -772,8 +770,11 @@ impl Frame {
                     }
                     base += self.width as usize;
                 }
-            } else if let Some(spans) = &spans {
-                for (line, (&row, &(left, right))) in rows.iter().zip(spans).enumerate() {
+            } else if can_clip {
+                let spans = spans.get_or_insert_with(|| {
+                    std::array::from_fn(|i| clip.columns(y + i as i32, 0, self.width as i32))
+                });
+                for (line, (&row, &(left, right))) in rows.iter().zip(spans.iter()).enumerate() {
                     let mut bits = row;
                     while bits != 0 {
                         let x = pen + (15 - bits.trailing_zeros()) as i32;
