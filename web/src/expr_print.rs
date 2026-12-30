@@ -711,7 +711,14 @@ pub(super) fn call(
     use Stdlib::{
         At, Concat, ElementsFromPoint, First, Flat, Graphemes, Range, Slice, SortBy, Split,
     };
-    let (disposition, helper) = call_form(f, |i| args[i].value.clone());
+    let (disposition, helper) = if ordered && f == Stdlib::ReplaceAll {
+        (
+            Disposition::Lowered("$replace({0},{1},{2})"),
+            Some(Helper::CheckedReplace),
+        )
+    } else {
+        call_form(f, |i| args[i].value.clone())
+    };
     let list = matches!(
         f,
         Concat | Flat | Slice | Split | Graphemes | Range | SortBy | ElementsFromPoint
@@ -809,8 +816,8 @@ pub(super) fn call(
     value.js = steps.unwrap_or(value.js);
     value.style_type = style_type;
     value.empty = empty;
-    // The escape helper checks expansion before allocating its output on every path.
-    if ordered && f == Stdlib::EscapeHtml {
+    // These helpers check the result's byte limit.
+    if ordered && matches!(f, Stdlib::EscapeHtml | Stdlib::ReplaceAll) {
         *traps = true;
     } else if ordered
         && super::calls::check(f) == super::calls::CallCheck::StringExtent

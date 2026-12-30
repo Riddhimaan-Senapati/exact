@@ -130,6 +130,7 @@ fn text_calls_leave_the_scripts_of_other_pages_alone() {
 fn a_derive_that_can_lengthen_text_carries_the_size_check() {
     for (call, measured) in [
         ("word.toUpperCase()", true),
+        (r#"word.replaceAll("", "-").replaceAll("a", word)"#, true),
         ("word.normalize(\"NFKC\")", true),
         ("foldAccents(word)", true),
         ("word.trim()", false),
@@ -140,6 +141,9 @@ fn a_derive_that_can_lengthen_text_carries_the_size_check() {
             );
             let html = build(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
             assert_eq!(html.contains(",67108864)"), measured, "{call}: {html}");
+            if call.contains("replaceAll") {
+                assert_eq!(html.matches(".replaceAll(").count(), 1);
+            }
         }
     }
 }

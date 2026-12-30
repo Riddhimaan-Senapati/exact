@@ -148,6 +148,8 @@ helpers! {
     StringExtent => concat_limit(),
     CheckedConcat => "const $concat=(a,b,limit)=>{if(!$fits(a,b,limit))throw Error('StringTooLong');return a+b};",
     CheckedText => "const $checkedText=(v,limit)=>{if(!$fits(v,'',limit))throw Error('StringTooLong');return v};",
+    // The standard replaceAll form with the page's string limit.
+    CheckedReplace => "",
     CheckedJoin => concat!(
         "function $checkedJoin(items,sep,limit){if(!items.length)return '';",
         "const gaps=items.length-1,size=s=>{let n=0;for(const c of s){const v=c.codePointAt(0);n+=v<128?1:v<2048?2:v<65536?3:4}return n};",
@@ -409,6 +411,7 @@ impl Helpers {
             Exp | Pow => self.with(High).with(ExpKernel),
             Parsed => self.with(Number),
             CheckedConcat | CheckedText => self.with(StringExtent),
+            CheckedReplace => self.with(CheckedText),
             Day => self.with(Date).with(Time),
             ZoneNames | TimestampAt => self.with(UtcOffsetAt),
             NamedTimestampAt => self.with(TimestampAt).with(ZoneNames),
@@ -499,6 +502,16 @@ impl Helpers {
                     definitions.push_str(range_source(self.mapped, limited));
                 }
                 RangeLimit => (),
+                CheckedReplace => {
+                    let Disposition::Lowered(form) = function(Stdlib::ReplaceAll) else {
+                        unreachable!()
+                    };
+                    let result = super::print(form, &["s", "a", "b"]);
+                    let limit = exact_plan::strings::MAX_STRING;
+                    definitions.push_str(&format!(
+                        "const $replace=(s,a,b)=>$checkedText({result},{limit});"
+                    ));
+                }
                 EscapeHtml => definitions.push_str(&format!(
                     "const $htmlLimit={};{}",
                     exact_plan::strings::MAX_STRING,
