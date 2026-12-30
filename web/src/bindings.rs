@@ -321,6 +321,7 @@ pub(crate) fn app_needs_instances(plan: &Plan) -> bool {
         || plan.facts.tx_split && crate::list_window::enabled(plan)
         || crate::leaf_updates::flat_controls(plan) && !crate::leaf_updates::slots(plan).is_empty()
 }
+pub(crate) const SHAPE_EQUALITY: &str = "const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));";
 pub(crate) const EQUALITY: &str = include_str!("cache-equal.js");
 pub(crate) const RUNTIME: &str = include_str!("bindings.js");
 
@@ -1229,6 +1230,10 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            (
+                "wide-fields",
+                facts.flat_view.get() && plan.types.iter().any(|ty| ty.fields.len >= 64),
+            ),
             ("shaped", shaped),
             (
                 "frame",

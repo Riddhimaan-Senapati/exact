@@ -154,6 +154,42 @@ fn shared_environment_layout_keeps_keyed_lists_on_ordinary_rows() {
 }
 
 #[test]
+fn interleaved_records_recheck_their_own_changed_fields() {
+    let bindings = form(crate::bindings::RUNTIME, &["shaped", "wide-fields"]);
+    let checks = r#"
+let visits=0;
+function prices(index){
+  const a=Array(64).fill(0),b=a.slice();
+  Object.defineProperty(a,1,{get(){visits++;return 0}});
+  a[index]=[0];
+  b[index]=[-0];
+  return [a,b];
+}
+const pairs=[prices(62),prices(63)];
+for(const [a,b] of pairs)if(cacheEqual(a,b))throw Error("signed zero");
+visits=0;
+for(const [index,[a,b]] of pairs.entries()){
+  const [fresh,prior]=prices(62+index);
+  if(cacheEqual(fresh,b)||cacheEqual(a,prior)||visits)throw Error("repeated prefix");
+}
+const [a,b]=pairs[0];
+b[62][0]=0;
+if(!cacheEqual(a,b))throw Error("stale field");
+a[63]=1;
+if(cacheEqual(a,b))throw Error("missed tail");
+a[0]=1;
+a[63]=Array(1000).fill(0);
+b[63]=a[63].slice();
+Object.defineProperty(a[63],10,{get(){throw Error("stale scan")}});
+if(cacheEqual(a,b))throw Error("missed start");
+"#;
+    crate::tests::run_js(&format!(
+        "{}{bindings}{checks}",
+        crate::bindings::SHAPE_EQUALITY
+    ));
+}
+
+#[test]
 fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
     for scoped in [false, true] {
         let scoped_form = if scoped { "scoped" } else { "" };
