@@ -652,18 +652,27 @@ fn row_field(plan: &Plan, body: Code) -> bool {
     {
         return false;
     }
-    let Some(tail) = ops.find(|i| i.op != Field) else {
-        return false;
-    };
-    let direct = match tail.op {
-        Return => true,
-        Str if plan.str(exact_plan::StrId(tail.args[0] as u32)).len() <= 32 => {
-            ops.next().is_some_and(|i| matches!(i.op, Eq | Ne))
-                && ops.next().is_some_and(|i| i.op == Return)
+    let mut tail = ops.skip_while(|i| i.op == Field).peekable();
+    if let Some(text) = tail.next_if(|i| i.op == Str) {
+        if plan.str(exact_plan::StrId(text.args[0] as u32)).len() > 32
+            || !tail.next().is_some_and(|i| matches!(i.op, Eq | Ne))
+        {
+            return false;
         }
-        _ => false,
-    };
-    direct && ops.next().is_none() && !effects(plan, body).instance
+    }
+    // Neither arm introduces a second read.
+    if tail.next_if(|i| i.op == Opcode::JumpIfFalse).is_some() {
+        let literal = |i: Instruction| matches!(i.op, Str | Opcode::Bool | Opcode::Number);
+        if !tail.next().is_some_and(literal)
+            || !tail.next().is_some_and(|i| i.op == Opcode::Jump)
+            || !tail.next().is_some_and(literal)
+        {
+            return false;
+        }
+    }
+    tail.next().is_some_and(|i| i.op == Return)
+        && tail.next().is_none()
+        && !effects(plan, body).instance
 }
 
 // A body needs only the names of its callees. Queue them in read order so
