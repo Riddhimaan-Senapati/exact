@@ -112,7 +112,11 @@ pub(super) fn split(
                 ordinal: u32::MAX,
                 forced: false,
             }),
-            open: vec![(f.node, 1)],
+            open: vec![OpenBox {
+                node: f.node,
+                index: 1,
+                pending_end: false,
+            }],
         });
     } else {
         return None;

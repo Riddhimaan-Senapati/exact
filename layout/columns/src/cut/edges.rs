@@ -194,9 +194,34 @@ pub(super) fn last_piece_end(
     Ok(piece.end.max(piece.start + decoration))
 }
 
+fn last_in_flow<'a>(ctx: &StepContext<'_>, frag: &'a Fragment) -> Option<&'a PlacedChild> {
+    (0..frag.children.len())
+        .rev()
+        .find_map(|i| frag.children.get(i).filter(|c| in_flow(ctx, c.fragment)))
+}
+
+/// An absolute child can be placed on an ancestor of its static position.
+/// Follow the last in-flow path to find the break before that position.
+fn separates_end(ctx: &StepContext<'_>, mut parent: NodeKey, mut id: FragmentId) -> bool {
+    for _ in 0..MAX_DEPTH {
+        if trailing_position(ctx, parent, false) {
+            return edge_break(ctx, id, 1) == ColumnBreak::Force;
+        }
+        let child = ctx.arena.borrow(id);
+        if monolithic(ctx.tree, child.node) || child.lines.is_some() {
+            break;
+        }
+        let Some(last) = last_in_flow(ctx, &child) else {
+            break;
+        };
+        parent = child.node;
+        id = last.fragment;
+    }
+    false
+}
+
 /// The last child carries its block's trailing margin space and decorations
-/// only when there is no free block space to divide after it. A trailing
-/// float can start another column. An absolute child cannot.
+/// only when there is no break or free block space to divide after it.
 pub(super) fn attached_end(
     ctx: &StepContext<'_>,
     frag: &Fragment,
@@ -205,20 +230,22 @@ pub(super) fn attached_end(
         let c = frag.children.get(i)?;
         let child = ctx.arena.borrow(c.fragment);
         let s = ctx.tree.style(child.node);
-        (!positioned(s)).then_some((i, c.offset.y, child.size.height))
+        (!positioned(s)).then_some((i, c, child.size.height))
     });
-    let Some((index, top, height)) = children.next() else {
+    let Some((index, last, height)) = children.next() else {
         return Ok(None);
     };
     let style = ctx.tree.style(frag.node);
     let decoration = frag.padding.bottom + frag.border.bottom;
-    let bottom = top + height;
+    if decoration > Z && style.size[1].is_auto() && separates_end(ctx, frag.node, last.fragment) {
+        return Ok(None);
+    }
+    let bottom = last.offset.y + height;
     let end = frag.size.height - bottom;
     // A break before the last child can truncate adjoining margins and
     // change the space left in a block with a definite height.
     let alone = children.next().is_none();
     if !alone {
-        let last = frag.children.get(index).unwrap();
         if let Some(margin) = collapsed_end_margin(ctx, frag, last.fragment)? {
             return Ok(Some((index, decoration + margin)));
         }
@@ -249,8 +276,8 @@ pub(super) fn attached_end(
 }
 
 /// A final absolute child keeps a place after a forced break even
-/// when its fragment lives on an ancestor. A block with a definite
-/// height or an end decoration must finish before its tail can be empty.
+/// when its fragment lives on an ancestor. A definite height must
+/// finish first. An automatic block can leave its end edge for that piece.
 pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bool {
     let tree = ctx.tree;
     if node == ctx.node {
@@ -280,8 +307,7 @@ pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: 
             && (s.display != Display::Block
                 || !s.min_size[1].is_auto()
                 || !s.max_size[1].is_auto()
-                || !fits_end
-                    && (!s.size[1].is_auto() || !s.padding[2].is_zero_px() || s.border.bottom != Z))
+                || !fits_end && !s.size[1].is_auto())
         {
             return false;
         }
@@ -316,9 +342,7 @@ pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> 
             let edge = if side == 0 {
                 frag.children.iter().find(|c| in_flow(ctx, c.fragment))
             } else {
-                (0..frag.children.len())
-                    .rev()
-                    .find_map(|i| frag.children.get(i).filter(|c| in_flow(ctx, c.fragment)))
+                last_in_flow(ctx, &frag)
             };
             if let Some(edge) = edge {
                 let style = ctx.tree.style(node);

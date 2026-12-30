@@ -59,7 +59,7 @@ impl Pieces<'_, '_> {
         children: &[PlacedChild],
         lines: &[LineRecord],
         piece: std::ops::Range<U>,
-        open: Option<u32>,
+        open: Option<OpenBox>,
         continues: bool,
     ) -> Result<U, LayoutRefusal> {
         if let Some(band) = self.band.filter(|b| b.node == frag.node) {
@@ -71,10 +71,13 @@ impl Pieces<'_, '_> {
             return Ok(end.max(piece.start));
         }
         if !continues {
-            if open.is_some() && self.ctx.tree.style(frag.node).display == Display::Block {
+            if let Some(open) =
+                open.filter(|_| self.ctx.tree.style(frag.node).display == Display::Block)
+            {
                 // A negative margin can put the new origin above the end
-                // of the previous piece. An empty continuation stays empty.
+                // of the previous piece. Only a pending end edge adds height.
                 if self.after.is_some_and(Break::leaves_static_position)
+                    && !open.pending_end
                     && children.iter().all(|c| {
                         let child = self.ctx.arena.borrow(c.fragment);
                         child.index > 0 && child.size.height == Z
@@ -270,11 +273,7 @@ impl Pieces<'_, '_> {
         // its own block size.
         let continues = holds_break
             || ((stop.is_none() || absolute) && self.stop.is_some_and(|end| bottom > end));
-        let open = self
-            .open
-            .iter()
-            .find(|(node, _)| *node == frag.node)
-            .map(|&(_, index)| index);
+        let open = self.open.iter().copied().find(|b| b.node == frag.node);
         // A box no break enters is placed whole in the column it starts in,
         // even where a float beside it divides at the column end.
         let whole = monolithic(self.ctx.tree, frag.node);
@@ -391,9 +390,8 @@ impl Pieces<'_, '_> {
         } else {
             top.max(self.start)
         };
-        let ends_here = continues
-            && self.stop.is_some_and(|end| end >= bottom)
-            && self.stop_at.is_some_and(Break::leaves_static_position);
+        let static_break = continues && self.stop_at.is_some_and(Break::leaves_static_position);
+        let ends_here = static_break && self.stop.is_some_and(|end| end >= bottom);
         if self.purpose.placing()
             && style.column_style().clone_decorations
             && (continues || open.is_some())
@@ -408,7 +406,7 @@ impl Pieces<'_, '_> {
         drop(frag);
         let frag = piece;
         let index = match open {
-            Some(index) => index,
+            Some(b) => b.index,
             None if before_start => return Err(refuse("stale block continuation")),
             None => 0,
         };
@@ -432,11 +430,15 @@ impl Pieces<'_, '_> {
             baselines = kept;
             records
         });
-        let piece_bottom = if ends_here {
+        let edge = frag.padding.bottom + frag.border.bottom;
+        let pending_end = static_break && bottom > self.end && style.size[1].is_auto() && edge > Z;
+        let piece_bottom = if pending_end {
+            (bottom - edge).min(self.end).max(piece_top)
+        } else if ends_here {
             // Earlier columns can consume part of a definite height's
             // end padding. The unbounded estimate still needs the full edge.
             let edge = if self.purpose == CutPurpose::Measure || style.size[1].is_auto() {
-                frag.padding.bottom + frag.border.bottom
+                edge
             } else {
                 Z
             };
@@ -508,7 +510,11 @@ impl Pieces<'_, '_> {
             (border.bottom, padding.bottom) = (Z, Z);
         }
         if continues {
-            self.next.push((frag.node, index + 1));
+            self.next.push(OpenBox {
+                node: frag.node,
+                index: index + 1,
+                pending_end,
+            });
         }
         let id = self.ctx.arena.insert(Fragment {
             index,

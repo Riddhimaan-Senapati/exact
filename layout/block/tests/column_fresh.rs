@@ -523,6 +523,32 @@ fn a_new_sibling_changes_the_resume_offset_of_an_empty_continuation() {
     );
 }
 
+#[test]
+fn a_retained_column_leaves_its_pending_padding_for_the_next_piece() {
+    let work = edited_equals_fresh(
+        || {
+            let (mut tree, root) = sequential(10.);
+            let mut relative = block();
+            relative.position = Position::Relative;
+            relative.padding[2] = LengthValue::Px(6.);
+            let parent = tree.insert(Some(root), relative);
+            let mut first = contained(10.);
+            set_break(&mut first, 1, ColumnBreak::Force);
+            tree.insert(Some(parent), first);
+            let mut absolute = common::sized(10., 6.);
+            absolute.position = Position::Absolute;
+            tree.insert(Some(parent), absolute);
+            tree.insert(Some(root), common::sized(100., 8.));
+            let last = tree.insert(Some(root), contained(1.));
+            (tree, root, last)
+        },
+        |tree, node| restyle(tree, node, |s| s.size[1] = LengthValue::Px(3.)),
+    );
+    if cfg!(debug_assertions) {
+        assert!(work[1] > 0);
+    }
+}
+
 /// A tall float first and a block beside it: the block's width changes.
 #[test]
 fn a_block_beside_a_tall_float_is_cut_again() {

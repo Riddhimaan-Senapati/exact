@@ -752,6 +752,72 @@ fn the_last_static_position_can_start_its_own_run() {
 }
 
 #[test]
+fn the_end_padding_can_follow_a_forced_child_to_the_next_column() {
+    let layout = |outer, margin, contained, after| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, outer);
+        let mut relative = block(None);
+        relative.padding[2] = LengthValue::Px(6.);
+        relative.margin[2] = LengthValue::Px(after);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let mut first = block(Some(10.));
+        if contained {
+            first.size_containment_mut();
+        }
+        first.margin[2] = LengthValue::Px(margin);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let mut absolute = block(Some(6.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(20.);
+        absolute.inset[3] = LengthValue::Px(0.);
+        let child = tree.insert(Some(parent), absolute);
+        let sibling = tree.insert(Some(root), block(Some(4.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        (job, id, parent, child, sibling)
+    };
+    let balanced = |count| container(count, None, ColumnFill::Balance);
+    let (job, id, parent, child, sibling) = layout(balanced(4), -5., false, 0.);
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 6 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [
+            (0, 0, 0, w, 6 * 64),
+            (1, w, 0, w, 6 * 64),
+            (2, 2 * w, 0, w, 0)
+        ]
+    );
+    assert_eq!(geometry(&job, id, child), [(0, 2 * w, 0, 20 * 64, 6 * 64)]);
+    assert_eq!(geometry(&job, id, sibling), [(0, 2 * w, 0, w, 4 * 64)]);
+
+    for (margin, height, used) in [(0., 10., 10), (8., 12., 12), (-5., 10., 5)] {
+        let (job, id, parent, child, sibling) = layout(balanced(3), margin, true, 0.);
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.to_f64(), height);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, used * 64), (1, w, 0, w, 6 * 64)]
+        );
+        assert_eq!(geometry(&job, id, child), [(0, w, 0, 20 * 64, 6 * 64)]);
+        assert_eq!(geometry(&job, id, sibling), [(0, w, 6 * 64, w, 4 * 64)]);
+    }
+
+    // The negative margin puts the next origin at the same offset as
+    // the start of the padding, but the first piece already holds it.
+    let outer = container(3, Some(20.), ColumnFill::Auto);
+    let (job, id, parent, _, sibling) = layout(outer, 0., true, -6.);
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 16 * 64), (1, w, 0, w, 0)]
+    );
+    assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 4 * 64)]);
+}
+
+#[test]
 fn a_definite_height_can_consume_part_of_the_end_padding() {
     for (height, tail) in [(11., 3), (16., 8)] {
         let mut tree = SimpleTree::default();

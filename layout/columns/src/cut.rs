@@ -48,14 +48,23 @@ pub struct Resume {
     used: U,
     start: U,
     after: Option<Break>,
-    open: Vec<(NodeKey, u32)>,
+    open: Vec<OpenBox>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OpenBox {
+    node: NodeKey,
+    index: u32,
+    /// A negative margin can put the next origin at the start of an
+    /// end edge even when the preceding piece already holds the edge.
+    pending_end: bool,
 }
 
 /// A break's identity, which its position alone does not give when boxes
 /// have no block size: the box it is inside, the index of the child (or
 /// line) after it, `u32::MAX` for a division of the box's own block size,
-/// and whether the break is forced. A forced division leaves only
-/// the static position of a trailing absolute child in the next piece.
+/// and whether the break is forced. A forced division leaves a trailing
+/// static position and any unfinished end decoration in the next piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Break {
     pub owner: NodeKey,
@@ -182,6 +191,7 @@ struct Cutter<'a, 'b> {
     started: bool,
     /// An empty continuation shares its break with the next in-flow sibling.
     resume_static: bool,
+    pending_end: bool,
     /// The content's top-level children this cut may take: the run between
     /// two column spanners.
     segment: std::ops::Range<usize>,
@@ -255,9 +265,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
         ctx: &'a StepContext<'b>,
         segment: std::ops::Range<usize>,
         (start, end): (U, U),
-        after: Option<Break>,
+        resume: Option<&Resume>,
         cap: usize,
     ) -> Self {
+        let after = resume.and_then(|r| r.after);
         Self {
             depth: 0,
             candidates: Vec::with_capacity(cap),
@@ -274,6 +285,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             after,
             started: after.is_none(),
             resume_static: false,
+            pending_end: resume.is_some_and(|r| r.open.iter().any(|b| b.pending_end)),
         }
     }
 
@@ -734,7 +746,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     .filter(|at| at.owner == child.node && at.ordinal == u32::MAX)
                 {
                     self.started = true;
-                    self.resume_static = at.forced;
+                    self.resume_static = at.forced && !self.pending_end;
                 }
                 previous = Some((c.fragment, self.fit_end(&child, child_top), self.started));
             } else if let Some(p) = &mut previous {
@@ -765,16 +777,23 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     holds_content,
                 );
             }
-            // Include the completed block's end edge, even when the
-            // static position belongs to its last descendant.
-            if frag.node != ctx.node && end <= self.end {
+            // Keep the end edge here if it fits. Otherwise resume before
+            // the edge, even when the static position is in a descendant.
+            if frag.node != ctx.node && fit <= self.end {
                 if let Some(cut) = self
                     .candidates
                     .last_mut()
                     .filter(|c| c.at.leaves_static_position() && c.fit == fit)
                 {
-                    cut.pos = end;
-                    cut.fit = end;
+                    let edge = frag.padding.bottom + frag.border.bottom;
+                    self.tallest = self.tallest.max(edge);
+                    if end <= self.end {
+                        cut.pos = end;
+                        cut.fit = end;
+                    } else if edge > Z && ctx.tree.style(frag.node).size[1].is_auto() {
+                        cut.pos = end - edge;
+                        cut.fit = self.end.min(cut.pos);
+                    }
                 }
             }
         }
@@ -828,8 +847,8 @@ struct Pieces<'a, 'b> {
     stop: Option<U>,
     stop_at: Option<Break>,
     after: Option<Break>,
-    open: &'a [(NodeKey, u32)],
-    next: Vec<(NodeKey, u32)>,
+    open: &'a [OpenBox],
+    next: Vec<OpenBox>,
     inserted: Vec<FragmentId>,
     depth: u32,
     purpose: CutPurpose,
@@ -890,7 +909,7 @@ pub fn column_in(
         ctx,
         segment.clone(),
         (start, end),
-        resume.after,
+        Some(resume),
         segment.len().min(128),
     );
     let band = block.map(|b| b.band(ctx, resume, limit));
