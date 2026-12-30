@@ -973,12 +973,25 @@ fn main() {
     let _ = writeln!(w, "    ]; LAYOUTS[self as usize] }}");
     w.push_str(
         "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
+    #[inline]
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
         let op = Self::from_wire(r.u8().ok()?)?;
         let args = match op {
 ",
     );
+    let mut widths = vec![0; wire_count];
     for op in &schema.opcodes {
+        match op.operands.as_slice() {
+            [] => continue,
+            [field] => {
+                let width = codec_width(&parse_codec(field));
+                if width <= 4 {
+                    widths[op.wire_id] = width;
+                    continue;
+                }
+            }
+            _ => {}
+        }
         let mut args = vec!["0".to_owned(); 3];
         for (i, operand) in op.operands.iter().enumerate() {
             let bits = codec_width(&parse_codec(operand)) * 8;
@@ -987,7 +1000,15 @@ fn main() {
         }
         let _ = writeln!(w, "            Self::{} => [{}],", op.name, args.join(", "));
     }
-    w.push_str("        };\n        Some((op, args))\n    }\n");
+    let _ = writeln!(
+        w,
+        "            _ => [r.operand(WIDTH[op as usize])?, 0, 0],"
+    );
+    let _ = writeln!(
+        w,
+        "        }};\n        const WIDTH: [u8; {wire_count}] = {widths:?};"
+    );
+    w.push_str("        Some((op, args))\n    }\n");
     let _ = writeln!(w, "}}");
     let _ = writeln!(w);
 

@@ -80,6 +80,24 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
+    // The last word includes the operand even at the end of a body.
+    // Before the fourth byte, only a byte or a half word can fit.
+    #[inline]
+    pub(crate) fn operand(&mut self, width: u8) -> Option<u64> {
+        let end = self.pos + usize::from(width);
+        let prefix = self.bytes.get(..end)?;
+        self.pos = end;
+        Some(if let Some(word) = prefix.last_chunk() {
+            u64::from(u32::from_le_bytes(*word)) >> ((4 - width) * 8)
+        } else {
+            match width {
+                0 => 0,
+                1 => u64::from(prefix[end - 1]),
+                _ => u64::from(u16::from_le_bytes(*prefix.last_chunk()?)),
+            }
+        })
+    }
+
     /// A count that will be allocated from: bounded before it is trusted.
     #[inline]
     pub fn count(&mut self) -> Result<usize, PlanError> {

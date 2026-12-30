@@ -1246,6 +1246,13 @@ opcode’s reads in wire order from its operand widths. The evaluator takes
 the raw bits of a number. The plan decoder puts its value in the separate
 number field and leaves the integer arguments zero.
 
+For a single operand up to four bytes, the reader can take a little-endian
+word ending at the operand and shift out earlier bytes. With no operand
+the same shift discards the whole word. Before the fourth byte, read
+the available byte or pair directly. Wider or multiple fields have their
+own generated reads. A short field leaves the cursor after the last
+complete field.
+
 Dynamic lowering retains only the executable steps. The compiler collects
 their symbols separately. Both resolve the same forward jumps and reject
 targets inside operands. Build a trap only when a read fails. A numeric

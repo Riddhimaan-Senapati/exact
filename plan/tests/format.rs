@@ -1254,3 +1254,41 @@ fn an_edit_can_move_the_bytes_of_an_unchanged_group() {
     };
     assert!(!exact_plan::Items::ptr_eq(a, c));
 }
+
+#[test]
+fn raw_reads_ignore_preceding_bytes_and_stop_at_the_first_short_operand() {
+    use exact_plan::Operand;
+    let mut bytes = [0xa5; 16];
+    for op in Opcode::ALL {
+        for pad in 0..=4 {
+            for (i, b) in bytes.iter_mut().enumerate() {
+                *b = (0x87 + 7 * i) as u8;
+            }
+            bytes[pad] = op as u8;
+            for end in pad..=bytes.len() {
+                let mut actual = Reader::new(&bytes[..end]);
+                actual.bytes(pad).unwrap();
+                let mut r = actual.clone();
+                let expected = (|| {
+                    r.u8().ok()?;
+                    let mut args = [0; 3];
+                    for (arg, operand) in args.iter_mut().zip(op.operands()) {
+                        *arg = match operand {
+                            Operand::U8 | Operand::Enum(_) => r.u8().ok()? as u64,
+                            Operand::U16 => r.u16().ok()? as u64,
+                            Operand::F64 => r.u64().ok()?,
+                            _ => r.u32().ok()? as u64,
+                        };
+                    }
+                    Some((op, args))
+                })();
+                assert_eq!(
+                    Opcode::read_raw(&mut actual),
+                    expected,
+                    "{op:?} at {pad}/{end}"
+                );
+                assert_eq!(actual.position(), r.position());
+            }
+        }
+    }
+}
