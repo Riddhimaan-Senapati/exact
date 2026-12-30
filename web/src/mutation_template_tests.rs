@@ -237,7 +237,7 @@ fn seeded_resource_delivery_keeps_replies_without_a_mutation_queue() {
     let direct = request_template(include_str!("mutation.js"), |choice| {
         matches!(
             choice,
-            "trace" | "forced" | "resources" | "queues" | "mixed" | "reads" | "writes"
+            "trace" | "forced" | "resources" | "queues" | "mixed" | "reads" | "dispatch" | "writes"
         )
     });
     assert!(direct.contains("function send("));
@@ -271,6 +271,64 @@ fn seeded_resource_delivery_keeps_replies_without_a_mutation_queue() {
         assert!(!resources.contains(queued), "{queued}");
         assert!(mutations.contains(queued), "{queued}");
     }
+}
+
+#[test]
+fn release_checks_each_pending_read_against_its_own_slot() {
+    let source = r#"source read(id: string) -> string:
+  url "https://items.example/read/{id}"
+source save() -> string:
+  method "POST"
+  url "https://items.example/save"
+component App:
+  resource answers = read(id) for id in ["a", "b"] as shape string
+  mutation saved as shape string
+  action submit:
+    send saved = save()
+  view:
+    button press=submit:
+      text answers.join(",")
+"#;
+    let emit = |source: &str, development| {
+        let compiled = contract::compile(source).unwrap();
+        let plan = crate::plan::Plan::new(&compiled);
+        let template = page_request_template(&plan, development, true, [false; 4]);
+        let release = template.split_once("function release(){").unwrap().1;
+        release
+            .split_once("for(const entry of wanted)")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    let release = emit(source, false);
+    let check = r#"
+const kept={resource:0},gone={resource:1},sent={mutation:0},dropped={mutation:0};
+const resources=[{active:kept},{active:{resource:1}}],mutations=[{active:[sent]}];
+const book=new Map(),cancelled=[];
+for(const e of [kept,gone,sent,dropped]){
+  e.status='Pending';e.capability=e;e.controller={abort(){cancelled.push(e)}};
+  book.set(e,e);
+}
+release();
+if(book.size!==2||!book.has(kept)||!book.has(sent)||cancelled[0]!==gone||cancelled[1]!==dropped)
+  throw Error('wrong cancellations');
+"#;
+    assert!(emit(source, true).contains("wanted.includes("));
+    assert!(!release.contains("wanted.includes("));
+    crate::tests::run_js(&format!("function release(){{{release}}}{check}"));
+
+    let platform = source
+        .replace(
+            "component App:",
+            "type Window = { width: number }\ncomponent App:",
+        )
+        .replace(
+            r#"read(id) for id in ["a", "b"] as shape string"#,
+            "exactViewport() as shape Window",
+        )
+        .replace(r#"answers.join(",")"#, "answers.width");
+    assert!(emit(&platform, true).contains("resources.map("));
+    assert!(!emit(&platform, false).contains("resources.map("));
 }
 
 #[test]

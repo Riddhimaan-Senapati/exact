@@ -332,6 +332,12 @@ pub(super) fn page_request_template(
     });
     // The extended decoders replace these two whole.
     let decodes = |used: &Cell<bool>| !bare || used.get() || sources::extended(plan);
+    let live = crate::live_reads::enabled(plan);
+    let requests = || {
+        plan.resources
+            .iter()
+            .filter(|r| crate::modules::resource(plan, r) || !sources::bypasses_request(plan, r))
+    };
     let needs = |choice: &str| match choice {
         "hydrate" => hydrate,
         "trace" => development,
@@ -350,9 +356,21 @@ pub(super) fn page_request_template(
         "queues" => !newest,
         "mixed" => writes && !bare,
         "reads" => !writes || !bare,
-        // A live read's own ask is wanted without being the slot's active request.
-        // Any other resource owns at most one pending request.
-        "live" => crate::live_reads::enabled(plan),
+        "live" => live,
+        // Each member read has its own slot. Quiet live polls use a separate request.
+        "member-requests" => {
+            !development && writes && !live && requests().any(|r| !r.each.is_empty())
+        }
+        // App streams, platform rows and world reads dispatch outside the request book.
+        // Paged reads can still own an active request for the next page.
+        "dispatch" => {
+            !writes
+                || !bare
+                    && (development
+                        || live
+                        || !plan.resource_pages.is_empty()
+                        || requests().next().is_some())
+        }
         // Only a follow-up action or a queued send can become due.
         "scheduled" => {
             writes
@@ -418,10 +436,12 @@ fn request_template(source: &str, needs: impl Fn(&str) -> bool) -> String {
         "preparation",
         "queues",
         "mixed",
+        "member-requests",
         "live",
         "scheduled",
         "writes",
         "reads",
+        "dispatch",
     ];
     let choices = choices.map(|choice| (choice, needs(choice)));
     if choices.contains(&("scheduled", true)) {
@@ -435,8 +455,8 @@ fn request_template(source: &str, needs: impl Fn(&str) -> bool) -> String {
 /// The transaction with every record and queue, for a page that sends writes or only reads.
 fn whole_template(source: &str, writes: bool) -> String {
     request_template(source, |choice| match choice {
-        "draft" | "hydrate" | "live" | "instances" | "owners" | "keys" | "replies" | "handlers"
-        | "preparation" => false,
+        "member-requests" | "draft" | "hydrate" | "live" | "instances" | "owners" | "keys"
+        | "replies" | "handlers" | "preparation" => false,
         "mixed" | "scheduled" | "writes" => writes,
         _ => true,
     })
