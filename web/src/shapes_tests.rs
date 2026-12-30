@@ -564,3 +564,34 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn wide_list_versions_compare_live_counters_across_keys_and_restores() {
+    let compiled = exact_plan::Plan::default();
+    let plan = Plan::new(&compiled);
+    let scope = crate::expr::Scope::default();
+    let mut functions = ViewFunctions::default();
+    let mut read = |end| {
+        let mut deps: Vec<_> = (3..end).map(|i| format!("$bv[{i}]")).collect();
+        deps.push("items".into());
+        version_inputs(&plan, &scope, deps, Some(&mut functions))
+    };
+    let long = read(70);
+    let short = read(69);
+    let helpers = functions.take();
+    crate::tests::run_js(&format!(
+        r#"{helpers}
+        const items=[5], read=()=>{long}, shorter=()=>{short};
+        let $bv=Array(71).fill(0);
+        const [before,frame]=read(), saved=$bv.slice();
+        $bv[2]++; $bv[70]++;
+        if (frame!==items||before!==read()[0]) throw Error('lost the item or recopied an unchanged slice');
+        $bv[69]++;
+        const changed=read()[0];
+        if (before[66]!==0||changed[66]!==1||shorter()[0].length!==66) throw Error('tail');
+        $bv=saved;
+        if (read()[0][66]!==0) throw Error('restore');
+        $bv=$bv.map(x=>x+1);
+        if (read()[0].some(x=>x!==1)) throw Error('replacement');"#
+    ));
+}

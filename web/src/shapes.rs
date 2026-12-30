@@ -276,7 +276,25 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
     }
 }
 
-pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<String>) -> String {
+pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, deps: Vec<String>) -> String {
+    version_inputs(plan, scope, deps, None)
+}
+
+// Wide lists compare the same local versions for many keys. Share a slice
+// only after checking each live counter. Restoring the version vector or
+// changing the end of a run needs no cache invalidation.
+const RUN: &str = concat!(
+    "const runs=v.r??=[],old=runs[a];",
+    "if(old?.length===b-a){let i=a;while(i<b&&old[i-a]===v[i])i++;if(i===b)return old}",
+    "return runs[a]=v.slice(a,b)"
+);
+
+pub(crate) fn version_inputs(
+    plan: &Plan,
+    scope: &crate::expr::Scope,
+    mut deps: Vec<String>,
+    mut shared: Option<&mut ViewFunctions>,
+) -> String {
     if scope.flat {
         deps.extend(environment(plan, scope));
     }
@@ -301,6 +319,12 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
         } else {
             let start = index(&run[0]).unwrap();
             let end = start + run.len();
+            if let Some(functions) = shared.as_mut().filter(|_| run.len() >= 16) {
+                let read = functions.declare("v,a,b", RUN);
+                inputs.push_if(inputs.len() > 1, ",");
+                let _ = write!(inputs, "{read}($bv,{start},{end})");
+                continue;
+            }
             if run.len() == deps.len() {
                 return format!("$bv.slice({start},{end})");
             }

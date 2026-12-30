@@ -545,7 +545,7 @@ pub(super) fn regions(
                 None => {}
             }
         }
-        let inputs = crate::viewport_list::inputs(plan, id, scope)?;
+        let inputs = crate::viewport_list::inputs(plan, id, scope, census)?;
         let mut arms = Vec::with_capacity(region.arms.len as usize);
         for (n, a) in region.arms.iter().enumerate() {
             let skipped = !plan.baked_arm(a)
