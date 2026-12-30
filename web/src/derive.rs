@@ -276,6 +276,17 @@ pub(crate) fn binding_inputs(
                         if !seen.insert(id) {
                             continue;
                         }
+                        if scope.derive_callees.is_some()
+                            && !plan.mutations.is_empty()
+                            && !plan.facts.development
+                            && !plan.facts.test_hooks
+                            && *checks(plan, id)
+                                .mutation_guard
+                                .get_or_init(|| mutation_guard(plan, id))
+                        {
+                            inputs.insert(call(plan, id, scope)?);
+                            continue;
+                        }
                         let owner = plan.derives[id as usize].owner;
                         let offset = if rows && owner.is_some() {
                             scope.owner_offset(plan, owner)?
@@ -317,6 +328,55 @@ pub(crate) fn binding_inputs(
     })
 }
 
+// A conditional reader can compare the result of a shared mutation guard
+// when evaluating that guard early cannot refuse or spend list steps.
+fn mutation_guard(plan: &Plan, id: u32) -> bool {
+    use Opcode::*;
+    let root = &plan.derives[id as usize];
+    if root.owner.is_some() || plan.type_(root.ty).kind != TypeKind::Bool {
+        return false;
+    }
+    let mut pending = vec![id];
+    let mut seen = BTreeSet::new();
+    let (mut flag, mut state) = (false, false);
+    let mut budget = 128;
+    while let Option::Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let d = &plan.derives[id as usize];
+        if d.owner.is_some() || d.unsettled || crate::active::numeric(plan, d.ty) {
+            return false;
+        }
+        let mut prior = Return;
+        for i in instructions(plan.code(d.body)).map(Result::unwrap) {
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
+            match i.op {
+                LoadDerive => pending.push(i.args[0] as u32),
+                FailedMutation | PendingMutation => flag = true,
+                LoadResource
+                    if plan
+                        .pagination(exact_plan::ResourcesId(i.args[0] as u32))
+                        .is_none() =>
+                {
+                    state = true
+                }
+                LoadSlot if plan.slots[i.args[0] as usize].owner.is_none() => state = true,
+                Bool | Str | None | Eq | Ne | Not | Field | Jump | JumpIfFalse | JumpIfNone
+                | DropLocal | LoadLocal | BindLocal | Pop | Return => (),
+                // The fallthrough of JumpIfNone still holds its tested value.
+                Unwrap if prior == JumpIfNone => (),
+                _ => return false,
+            }
+            prior = i.op;
+        }
+    }
+    state && flag
+}
+
 // A refusing input stays at the body read. Its declared dependencies still
 // determine when the parent's cached value can be reused.
 fn lazy_input(plan: &Plan, id: u32) -> bool {
@@ -329,6 +389,7 @@ pub(crate) struct BodyChecks {
     read: std::cell::OnceCell<bool>,
     candidate: std::cell::OnceCell<bool>,
     inputs: std::cell::OnceCell<InputBody>,
+    mutation_guard: std::cell::OnceCell<bool>,
 }
 
 /// Cache only checks of the declared body. Route selection still decides if it validates.

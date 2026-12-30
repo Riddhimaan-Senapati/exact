@@ -1242,3 +1242,54 @@ fn development_counts_a_refused_derive_before_its_check() {
         ));
     }
 }
+
+#[test]
+fn a_mutation_guard_stops_equal_results_before_conditional_readers() {
+    let compiled = contract::compile(
+        r#"source save(id: number) -> number:
+  method "POST"
+  url "https://example.test/keep/{id}"
+component App:
+  state open = false
+  state zero = 0
+  mutation saved as shape number
+  derive busy = pending(saved) || failed(saved)
+  derive waiting = open && busy
+  derive status = waiting ? "Waiting" : "Ready"
+  derive inverse = 1 / zero
+  derive check = busy && inverse > 0
+  derive visible = open && check
+  action submit:
+    send saved = save(1)
+  view:
+    button status press=submit
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    define(&plan, 2).unwrap();
+    define(&plan, 5).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0=false,s1=0;
+const saved={{pending:false,failure:null}},mutations=[saved];
+if(d2('')!=="Ready")throw Error();
+const first=deriveCache.get("2|");
+saved.pending=true;
+if(d2('')!=="Ready" || !first || deriveCache.get("2|")!==first)throw Error("recomputed");
+if(d5(''))throw Error("inactive");
+s0=true;
+if(d2('')!=="Waiting")throw Error("missed pending");
+let refused=false;
+try{{d5('')}}catch(e){{refused=String(e).includes("NonFiniteValue")}}
+if(!refused)throw Error("missed refusal");
+saved.pending=false;
+if(d2('')!=="Ready")throw Error("missed completion");
+saved.failure="Retry";
+if(d2('')!=="Waiting")throw Error("missed failure");
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
