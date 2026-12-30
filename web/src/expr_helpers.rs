@@ -145,7 +145,7 @@ helpers! {
     CountedGraphemes => "function $cg(s,a){const p=$segments(a);s(p.length);return p}",
     CountedSlice => concat!(
         "function $cs(s,a,b,c){if(typeof a==='string')return a.slice(b,c).toWellFormed();",
-        "const i=n=>{n=Math.trunc(n)||0;return n<0?Math.max(a.length+n,0):Math.min(n,a.length)};",
+        "const l=a.length,i=(n=l)=>{n=Math.trunc(n)||0;return n<0?Math.max(l+n,0):Math.min(n,l)};",
         "s(Math.max(0,i(c)-i(b)));return a.slice(b,c)}"
     ),
     CountedIncludes => concat!(

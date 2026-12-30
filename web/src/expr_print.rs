@@ -639,6 +639,10 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
             Helper::CountedGraphemes,
             format!("$cg($step,{})", args[0].js),
         ),
+        Slice if args[2].value == Some(Value::Number(f64::MAX)) && args[2].pure_known() => (
+            Helper::CountedSlice,
+            format!("$cs($step,{},{})", args[0].js, args[1].js),
+        ),
         Slice => (
             Helper::CountedSlice,
             format!("$cs($step,{},{},{})", args[0].js, args[1].js, args[2].js),

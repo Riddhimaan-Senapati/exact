@@ -155,6 +155,7 @@ fn counted_helpers_charge_the_steps_of_their_calls() {
         (CountedSplit, "$cp(s,'a,b,c',',',2)", "2 [\"a\",\"b\"]"),
         (CountedGraphemes, "$cg(s,'ab')", "2 [[\"a\",0],[\"b\",1]]"),
         (CountedSlice, "$cs(s,[1,2,3,4],-3,9)", "3 [2,3,4]"),
+        (CountedSlice, "$cs(s,[1,2,3],-2)", "2 [2,3]"),
         (CountedSlice, "$cs(s,[1,2],2,1)", "0 []"),
         (CountedSlice, "$cs(s,'abc',1,2)", "0 \"b\""),
         (CountedIncludes, "$ci(s,[1,NaN,3],NaN)", "2 true"),
@@ -189,7 +190,7 @@ fn counted_calls_stop_at_the_limit_and_start_each_turn_anew() {
   state out = ""
   action run_all:
     let a = xs.includes("alpha") && xs.includes("beta") && xs.includes("gamma")
-    let b = xs.slice(0, 2).concat(xs.slice(1, 3))
+    let b = xs.slice(0, 2).concat(xs.slice(1))
     let c = text_v.split(",").slice(0, 2).join("-")
     let d = text_v.split(",").indexOf("c")
     let e = flag ? range(70000).slice(0, 1).length : 0
@@ -203,6 +204,7 @@ fn counted_calls_stop_at_the_limit_and_start_each_turn_anew() {
     let mut prod = Plan::new(&mc);
     prod.facts.development = false;
     let prod_act = crate::expr::lower(&prod, prod.actions[0].body, &act_scope).unwrap();
+    assert!(!prod_act.contains(&exact_plan::bytecode::js_number_literal(f64::MAX).unwrap()));
     let prod_helpers = prod
         .facts
         .expr_helpers
