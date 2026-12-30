@@ -685,7 +685,19 @@ impl Pieces<'_, '_> {
             let height = last.map_or(Z, |c| {
                 c.offset.y + self.ctx.arena.borrow(c.fragment).size.height
             });
-            let end = (piece.start + height).min(self.end).max(piece.start);
+            // A whole child can exceed the column height without
+            // reaching its maximum. Its parent keeps the same extent.
+            let below_maximum = capped_child
+                && last.zip(self.next.last()).is_some_and(|(c, b)| {
+                    b.node == self.ctx.arena.borrow(c.fragment).node
+                        && b.remaining_max.is_some_and(|v| v > Z)
+                });
+            let end = if below_maximum {
+                piece.start + height
+            } else {
+                (piece.start + height).min(self.end)
+            }
+            .max(piece.start);
             if capped_child || limit.is_some_and(|max| max <= self.end) {
                 return Some((BlockEnd::Placed, end + edge));
             }

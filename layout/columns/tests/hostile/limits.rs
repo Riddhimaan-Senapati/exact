@@ -1,6 +1,247 @@
 use super::*;
 
 #[test]
+fn a_static_position_cannot_pull_a_following_sibling_above_its_column() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(35.));
+    let outer = tree.insert(Some(root), relative_block(None, 3.));
+    let mut inner = block(None);
+    inner.max_size[1] = LengthValue::Px(1000.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), block(Some(5.)));
+    let mut whole = contained(30.);
+    whole.margin[2] = LengthValue::Px(-5.);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), whole);
+    tree.insert(Some(inner), at_static_position(5., 0.));
+    tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "uncut block containing an indivisible box across the column end"
+        ))
+    );
+}
+
+#[test]
+fn an_unused_maximum_keeps_a_resumed_oversized_piece_whole() {
+    for maximum in [
+        LengthValue::Auto,
+        LengthValue::Px(45.),
+        LengthValue::Px(1000.),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(12.));
+        let outer = tree.insert(Some(root), relative_block(None, 0.));
+        let mut inner = block(None);
+        inner.max_size[1] = maximum;
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), block(Some(15.)));
+        let mut whole = contained(20.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let child = tree.insert(Some(inner), at_static_position(5., 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        for node in [outer, inner] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [
+                    (0, 0, 12 * 64, w, 3 * 64),
+                    (1, w, 0, w, 15 * 64),
+                    (2, 2 * w, 0, w, 20 * 64),
+                    (3, 3 * w, 0, w, 0)
+                ]
+            );
+        }
+        assert_eq!(geometry(&job, id, child), [(0, 3 * w, 0, 20 * 64, 5 * 64)]);
+    }
+}
+
+#[test]
+fn an_unused_maximum_preserves_the_margin_before_deferred_padding() {
+    for maximum in [LengthValue::Auto, LengthValue::Px(1000.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(25.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(12.));
+        let mut outer = relative_block(None, 3.);
+        outer.max_size[1] = maximum;
+        let outer = tree.insert(Some(root), outer);
+        let mut inner = block(None);
+        inner.padding[2] = LengthValue::Px(10.);
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), block(Some(5.)));
+        let mut whole = contained(30.);
+        whole.margin[2] = LengthValue::Px(-5.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let child = tree.insert(Some(inner), at_static_position(5., 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        for (node, padding) in [(inner, 10), (outer, 13)] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [
+                    (0, 0, 12 * 64, w, 13 * 64),
+                    (1, w, 0, w, 25 * 64),
+                    (2, 2 * w, 0, w, padding * 64)
+                ]
+            );
+        }
+        assert_eq!(geometry(&job, id, child), [(0, 2 * w, 0, 20 * 64, 5 * 64)]);
+    }
+}
+
+#[test]
+fn an_unused_maximum_keeps_the_break_before_a_static_position() {
+    for maximum in [LengthValue::Auto, LengthValue::Px(1000.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        let mut outer = relative_block(None, 0.);
+        outer.max_size[1] = maximum;
+        let outer = tree.insert(Some(root), outer);
+        let mut inner = block(None);
+        inner.padding[2] = LengthValue::Px(10.);
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), block(Some(15.)));
+        let mut whole = contained(20.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let child = tree.insert(Some(inner), at_static_position(5., 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 20 * 64);
+        for node in [outer, inner] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [
+                    (0, 0, 0, w, 20 * 64),
+                    (1, w, 0, w, 20 * 64),
+                    (2, 2 * w, 0, w, 10 * 64)
+                ]
+            );
+        }
+        assert_eq!(geometry(&job, id, child), [(0, 2 * w, 0, 20 * 64, 5 * 64)]);
+    }
+}
+
+#[test]
+fn an_unused_maximum_keeps_the_static_position_after_an_oversized_box() {
+    for maximum in [LengthValue::Auto, LengthValue::Px(1000.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let mut outer = relative_block(None, 0.);
+        outer.max_size[1] = maximum;
+        let outer = tree.insert(Some(root), outer);
+        let inner = tree.insert(Some(outer), block(None));
+        tree.insert(Some(inner), block(Some(10.)));
+        let mut whole = contained(30.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let child = tree.insert(Some(inner), at_static_position(5., 0.));
+        let next = tree.insert(Some(root), contained(5.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        for node in [outer, inner] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [
+                    (0, 0, 0, w, 20 * 64),
+                    (1, w, 0, w, 30 * 64),
+                    (2, 2 * w, 0, w, 0)
+                ]
+            );
+        }
+        assert_eq!(geometry(&job, id, child), [(0, 2 * w, 0, 20 * 64, 5 * 64)]);
+        assert_eq!(geometry(&job, id, next), [(0, 2 * w, 0, w, 5 * 64)]);
+    }
+}
+
+#[test]
+fn an_unused_maximum_allows_a_negative_margin_before_the_static_position() {
+    for maximum in [
+        LengthValue::Auto,
+        LengthValue::Px(30.),
+        LengthValue::Px(1000.),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(20.));
+        let outer = tree.insert(Some(root), relative_block(None, 0.));
+        let mut inner = block(None);
+        inner.padding[2] = LengthValue::Px(4.);
+        inner.max_size[1] = maximum;
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), block(Some(10.)));
+        let mut whole = contained(16.);
+        whole.margin[2] = LengthValue::Px(-5.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let child = tree.insert(Some(inner), at_static_position(5., 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 46 * 64);
+        for node in [outer, inner] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [(0, 0, 20 * 64, w, 25 * 64), (1, w, 0, w, 0)]
+            );
+        }
+        assert_eq!(geometry(&job, id, child), [(0, w, 0, 20 * 64, 5 * 64)]);
+    }
+}
+
+#[test]
+fn an_unused_maximum_leaves_no_margin_on_the_final_empty_piece() {
+    for maximum in [
+        LengthValue::Auto,
+        LengthValue::Px(45.),
+        LengthValue::Px(1000.),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut outer = relative_block(None, 0.);
+        outer.max_size[1] = maximum;
+        let outer = tree.insert(Some(root), outer);
+        let mut inner = block(None);
+        inner.padding[2] = LengthValue::Px(1.);
+        inner.margin[2] = LengthValue::Px(-3.);
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), block(Some(15.)));
+        let mut last = block(Some(16.));
+        last.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), last);
+        let empty = tree.insert(Some(outer), block(Some(0.)));
+        let mut hidden = block(Some(20.));
+        hidden.display = Display::None;
+        tree.insert(Some(outer), hidden);
+        let next = tree.insert(Some(root), contained(5.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 16 * 64);
+        assert_eq!(
+            geometry(&job, id, outer),
+            [
+                (0, 0, 0, w, 16 * 64),
+                (1, w, 0, w, 16 * 64),
+                (2, 2 * w, 0, w, 0)
+            ]
+        );
+        assert_eq!(geometry(&job, id, empty), [(0, 2 * w, 0, w, 0)]);
+        assert_eq!(geometry(&job, id, next), [(0, 2 * w, 0, w, 5 * 64)]);
+    }
+}
+
+#[test]
 fn an_end_edge_limits_the_margin_before_a_forced_sibling_break() {
     for (padding, margin, height, limit, first, last) in [
         (2., -30., 5., 30., 2, 3),

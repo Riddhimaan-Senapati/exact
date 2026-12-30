@@ -50,12 +50,11 @@ pub(super) fn final_empty<'a>(
     (empty.self_collapsing
         && empty.children.is_empty()
         && in_flow(ctx, last.fragment)
-        && tree.children(frag.node).last() == Some(&empty.node)
+        && last_box_child(tree, frag.node) == Some(empty.node)
         && frag.lines.is_none()
         && style.display == Display::Block
         && style.size[1].is_auto()
         && style.min_size[1].is_auto()
-        && style.max_size[1].is_auto()
         && frag.padding.bottom + frag.border.bottom == Z)
         .then_some(last)
 }
@@ -585,7 +584,9 @@ fn break_before_end(
     for _ in 0..MAX_DEPTH {
         top = top + item.offset.y;
         let child = ctx.arena.borrow(item.fragment);
-        if has_out_of_flow_tail(ctx, parent, true) {
+        // A maximum can shorten the piece without moving the static
+        // position back across a forced break.
+        if tail_fits(ctx, parent, true, absolute_tail(ctx, parent)) {
             return (edge_break(ctx, item.fragment, 1) == ColumnBreak::Force)
                 .then(|| bottom(&child, top));
         }
@@ -699,6 +700,10 @@ pub(super) fn attached_end(
         space: end,
         limit,
     }))
+}
+
+fn absolute_tail(ctx: &StepContext<'_>, node: NodeKey) -> bool {
+    last_box_child(ctx.tree, node).is_some_and(|n| ctx.tree.style(n).position == Position::Absolute)
 }
 
 /// A trailing float or absolute child keeps a place after a forced
@@ -1077,13 +1082,47 @@ impl Cutter<'_, '_> {
         );
     }
 
+    /// An indivisible child can move whole or overflow its column and
+    /// still leave the static position within every enclosing maximum.
+    fn fits_static_break(
+        &self,
+        frag: &Fragment,
+        id: FragmentId,
+        fit: U,
+        end: U,
+        limit: U,
+    ) -> Result<bool, LayoutRefusal> {
+        let ctx = self.ctx;
+        let edge = frag.padding.bottom + frag.border.bottom;
+        if limit == U::MAX || fit + edge > limit || !absolute_tail(ctx, frag.node) {
+            return Ok(false);
+        }
+        let child = ctx.arena.borrow(id);
+        if !monolithic(ctx.tree, child.node) {
+            return Ok(false);
+        }
+        if child.size.height <= self.end - self.start {
+            return Ok(true);
+        }
+        // With a following sibling the overflow and its margin need
+        // distinct break positions. A final piece can keep the margin
+        // before the deferred decoration if its content fits.
+        let margin = end_margin(ctx, frag, child.node)?;
+        let separate = self
+            .open
+            .last()
+            .map_or(edge > Z, |b| Some(b.node) != self.row.last);
+        Ok((margin == Z || margin < Z && !separate) && (edge == Z || end - edge <= self.end))
+    }
+
     pub(super) fn trailing_break(
         &mut self,
         frag: &Fragment,
         top: U,
         (id, fit, holds_content): (FragmentId, U, bool),
         fits_end: bool,
-    ) {
+        limit: U,
+    ) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
         let end = bottom(frag, top);
         let direct = ctx.tree.parent(frag.node) == Some(ctx.node);
@@ -1128,7 +1167,8 @@ impl Cutter<'_, '_> {
             && self.end < end
             && ctx.tree.style(frag.node).display == Display::Block
             && ctx.tree.style(frag.node).size[1].is_auto();
-        if (defer || tail_fits(ctx, frag.node, fits_end && enclosed, fit <= self.end))
+        let fits_max = fit <= self.end || self.fits_static_break(frag, id, fit, end, limit)?;
+        if (defer || tail_fits(ctx, frag.node, fits_end && enclosed, fits_max))
             && self.break_after_piece(id, end) == ColumnBreak::Force
         {
             self.break_before_tail(frag.node, fit, fit, holds_content);
@@ -1136,7 +1176,7 @@ impl Cutter<'_, '_> {
         // Keep the end edge here if it fits. Otherwise resume before
         // the edge, even when the break is in a descendant.
         if frag.node == ctx.node {
-            return;
+            return Ok(());
         }
         if fit > self.end
             && self
@@ -1160,10 +1200,10 @@ impl Cutter<'_, '_> {
                     cut.pos = end - (rest - self.end);
                 }
             }
-            return;
+            return Ok(());
         }
         let Some(index) = self.adjoining_tail(fit) else {
-            return;
+            return Ok(());
         };
         let rest = self.remaining_end(frag);
         let cut = &mut self.candidates[index];
@@ -1202,6 +1242,7 @@ impl Cutter<'_, '_> {
             cut.pos = end - edge;
             cut.fit = self.end.min(cut.pos);
         }
+        Ok(())
     }
 
     fn leading_growth(&self, next: &Sibling, following: FollowingMargin) -> Option<U> {

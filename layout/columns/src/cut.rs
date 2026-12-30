@@ -627,6 +627,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
     /// carries the enclosing block's start and end lengths that stay with
     /// this box. `None` disables that accounting. `tail` tracks which
     /// enclosing blocks must fit to break before out-of-flow children.
+    /// `limit` is the earliest end allowed by their remaining maxima.
     fn scan(
         &mut self,
         frag: &Fragment,
@@ -634,12 +635,13 @@ impl<'a, 'b> Cutter<'a, 'b> {
         avoid: bool,
         attached: Option<[U; 2]>,
         tail: TailPath,
+        limit: U,
     ) -> Result<(), LayoutRefusal> {
         if self.depth >= MAX_DEPTH {
             return Err(refuse("boxes nested deeper than a cut visits"));
         }
         self.depth += 1;
-        let result = self.scan_box(frag, top, avoid, attached, tail);
+        let result = self.scan_box(frag, top, avoid, attached, tail, limit);
         self.depth -= 1;
         result
     }
@@ -766,10 +768,23 @@ impl<'a, 'b> Cutter<'a, 'b> {
         avoid: bool,
         attached: Option<[U; 2]>,
         tail: TailPath,
+        mut limit: U,
     ) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
         if let Some(lines) = frag.lines {
             return self.scan_lines(frag, lines, top, avoid);
+        }
+        if self.end != U::MAX
+            && frag.node != ctx.node
+            && !ctx.tree.style(frag.node).max_size[1].is_auto()
+        {
+            let maximum = match self.open.iter().find(|b| b.node == frag.node) {
+                Some(open) => open.remaining_max,
+                None => automatic_max(ctx, frag)?,
+            };
+            if let Some(maximum) = maximum {
+                limit = limit.min(top.max(self.start) + maximum);
+            }
         }
         if frag.children.is_empty() {
             // An empty content box has no break between its two decorated edges.
@@ -928,7 +943,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 // A float's parallel flow cannot consume a sibling break.
                 let pending_tail = self.pending_tail.take_if(|_| float);
                 let resume_tail = float && std::mem::take(&mut self.resume_tail);
-                self.scan(&child, child_top, avoid, kept, path)?;
+                self.scan(&child, child_top, avoid, kept, path, limit)?;
                 if float {
                     self.pending_tail = pending_tail;
                     self.resume_tail = resume_tail;
@@ -967,7 +982,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
         }
         if let Some(previous) = previous {
-            self.trailing_break(frag, top, previous, tail != TailPath::Overflowing);
+            self.trailing_break(frag, top, previous, tail != TailPath::Overflowing, limit)?;
         }
         self.block_end(frag, top, content_end, avoid);
         Ok(())
@@ -992,6 +1007,7 @@ pub fn balance_floor(
         false,
         Some([Z - row_start, Z]),
         TailPath::Enclosed,
+        U::MAX,
     )?;
     if cutter.nested {
         return Err(refuse("a nested multi-column container in a balanced row"));
@@ -1192,7 +1208,7 @@ pub fn column_in(
     let mut cutter = Cutter::new(ctx, content, segment.clone(), (start, end), Some(resume));
     let band = block.map(|b| b.band(ctx, resume, limit));
     cutter.band = band;
-    cutter.scan(content, Z, false, None, TailPath::Enclosed)?;
+    cutter.scan(content, Z, false, None, TailPath::Enclosed, U::MAX)?;
     let content_end = cutter.content_end(content, resume);
     let chosen = cutter.choose(content_end);
     // Balancing stretches past a broken break-avoidance rule, not past a
