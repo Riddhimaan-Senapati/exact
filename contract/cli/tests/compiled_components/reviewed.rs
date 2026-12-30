@@ -728,7 +728,10 @@ component Editor(key: string, submit: action()):
         let merged = src.replace("column popover=\"manual\"", "column a11y-merge=true");
         let merged_plan =
             contract::compile_at_tier(&merged, contract::ComponentTier::Frames).unwrap();
-        assert!(merged_plan.component_uses.is_empty(), "column a11y-merge=true");
+        assert!(
+            merged_plan.component_uses.is_empty(),
+            "column a11y-merge=true"
+        );
 
         // Under a native `button`, exact interned call-chain filtering (`CallChainInterner`)
         // keeps only the tainted `Pair` uses inside `button` inline while still sharing

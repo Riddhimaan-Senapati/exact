@@ -1171,14 +1171,16 @@ fn shared_zero_arg_blur_matches_inline_across_submit_dismiss_and_modal() {
   state submitted = ""
   action record(name: string):
     submitted = `${submitted}${name},`
+  action present:
+    showModal("confirm")
   view:
     column:
       text submitted testId="log"
-      dialog id="confirm":
+      dialog id="confirm" aria-label="Confirm":
         text "Confirm"
-      Field(id="a", done=record("a"))
-      Field(id="b", done=record("b"))
-component Field(id: string, done: action()):
+      Field(id="a", open=present, done=record("a"))
+      Field(id="b", open=present, done=record("b"))
+component Field(id: string, open: action(), done: action()):
   state focused = false
   action focusIn:
     focused = true
@@ -1189,7 +1191,7 @@ component Field(id: string, done: action()):
     done()
   action openModal:
     blur()
-    showModal("confirm")
+    open()
   view:
     row:
       input id=id aria-label=id focus=focusIn blur=focusOut submit=submit testId=`${id}-input`
@@ -1205,7 +1207,10 @@ component Field(id: string, done: action()):
         "Field with zero-arg blur() should compile as a shared frame"
     );
     assert_eq!(framed.component_uses.len(), 2);
-    for col in [exact_core_plan::StyleColumn::Web, exact_core_plan::StyleColumn::Ios] {
+    for col in [
+        exact_core_plan::StyleColumn::Web,
+        exact_core_plan::StyleColumn::Ios,
+    ] {
         let mut links = exact_core_link::dynamic(col);
         if matches!(col, exact_core_plan::StyleColumn::Ios) {
             links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
@@ -1248,14 +1253,26 @@ component Field(id: string, done: action()):
             vec![
                 vec![("blur".into(), vec![])],
                 vec![("blur".into(), vec![])],
-                vec![modal_blur.clone(), ("showModal".into(), vec![Value::str("confirm")])],
-                vec![modal_blur, ("showModal".into(), vec![Value::str("confirm")])],
+                vec![
+                    modal_blur.clone(),
+                    ("showModal".into(), vec![Value::str("confirm")])
+                ],
+                vec![
+                    modal_blur,
+                    ("showModal".into(), vec![Value::str("confirm")])
+                ],
             ],
             "unexpected commands on {col:?}"
         );
     }
     // Preserve rejection of invalid arities and unchanged focus()/selectText() admission.
-    for cmd in ["blur(id, id)", "focus()", "selectText()", "focus(id, id)", "selectText(id, id)"] {
+    for cmd in [
+        "blur(id, id)",
+        "focus()",
+        "selectText()",
+        "focus(id, id)",
+        "selectText(id, id)",
+    ] {
         let src = format!(
             r#"component App:
   view:
@@ -1395,7 +1412,11 @@ component CodeField:
     )
     .unwrap();
     let census = captured.framing_census.unwrap();
-    let entry = census.components.iter().find(|c| c.name == "CodeField").unwrap();
+    let entry = census
+        .components
+        .iter()
+        .find(|c| c.name == "CodeField")
+        .unwrap();
     assert_eq!(entry.rejection_reason, None);
     assert_eq!(entry.final_defs, vec!["CodeField"]);
     assert_eq!(plan.component_uses.len(), 2);

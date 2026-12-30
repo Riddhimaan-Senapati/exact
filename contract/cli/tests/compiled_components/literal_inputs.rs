@@ -137,7 +137,11 @@ component Toggle(id: string, toggle: bool, selected: bool):
     let Outcome::Accepted(ref compiled) = pair.0 else {
         panic!("valid aria-pressed ternary must compile");
     };
-    assert_eq!(compiled.component_defs.len(), 1, "valid aria-pressed ternary stays shared");
+    assert_eq!(
+        compiled.component_defs.len(),
+        1,
+        "valid aria-pressed ternary stays shared"
+    );
     let runner = boot(compiled.redecode().unwrap()).unwrap();
     for (id, want) in [("a", Some("true")), ("b", Some("false")), ("c", Some(""))] {
         let node = runner
@@ -169,7 +173,10 @@ component Toggle(id: string, toggle: bool, selected: bool):
     button id testId=id appearance="none" aria-pressed=bad
 "#;
     std::fs::write(&entry, invalid_edit).unwrap();
-    let err = session.compile_path_mapped(&entry).err().expect("warm invalid aria-pressed must refuse");
+    let err = session
+        .compile_path_mapped(&entry)
+        .err()
+        .expect("warm invalid aria-pressed must refuse");
     assert_eq!(err.id, "lower-attr-value");
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -192,7 +199,11 @@ component Btn(id: string, toggle: bool, selected: bool, opens: string, glass: bo
     let Outcome::Accepted(ref bc_plan) = bc_pair.0 else {
         panic!("ButtonCore-shaped component must compile");
     };
-    assert_eq!(bc_plan.component_defs.len(), 1, "ButtonCore-shaped component stays shared");
+    assert_eq!(
+        bc_plan.component_defs.len(),
+        1,
+        "ButtonCore-shaped component stays shared"
+    );
     compare("ButtonCore-shaped keyword attrs", bc_pair, &[]).unwrap();
 
     let shadowed_bad = r#"component App:
@@ -212,7 +223,12 @@ component Shadow(id: string, opt: option<string>):
         ),
         "shadowed match local hiding valid derive must stay inline rather than misreading derive"
     );
-    compare("shadowed match local", compile_both_source(shadowed_bad).unwrap(), &[]).unwrap();
+    compare(
+        "shadowed match local",
+        compile_both_source(shadowed_bad).unwrap(),
+        &[],
+    )
+    .unwrap();
 }
 
 /// A call with a key cannot expand. If the checks above cost it its frame, the page compiles
@@ -468,7 +484,10 @@ component Card(tone: string):
     assert!(session.compile_path(path).is_ok());
     session.set_contract_overlay(path, invalid_lit.as_str());
     let warm_err = session.compile_path(path).unwrap_err();
-    assert_eq!((warm_err.id.as_str(), warm_err.span), (framed_err.id.as_str(), framed_err.span));
+    assert_eq!(
+        (warm_err.id.as_str(), warm_err.span),
+        (framed_err.id.as_str(), framed_err.span)
+    );
 
     // 3. Derived invalid color on mixed keyed call site refuses at the derive's literal span.
     let derived_bad = r##"component App:

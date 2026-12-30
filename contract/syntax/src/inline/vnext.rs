@@ -79,7 +79,11 @@ pub(super) fn inline_non_compiled_body_uses(
     compiled: &BTreeSet<String>,
     sites: Option<&super::KeepSite<'_>>,
     flags: (bool, super::Expansion),
-) -> (BTreeMap<String, Vec<Instance>>, BTreeMap<String, Vec<u32>>, Vec<SyntaxError>) {
+) -> (
+    BTreeMap<String, Vec<Instance>>,
+    BTreeMap<String, Vec<u32>>,
+    Vec<SyntaxError>,
+) {
     let mut errors = Vec::new();
     let mut instances = BTreeMap::new();
     let mut use_parents = BTreeMap::new();
@@ -188,7 +192,9 @@ pub(super) fn prune_empty_string_guard_arms(nodes: &mut Vec<Node>, props: &BTree
                 | Node::Use { children, .. }
                 | Node::WithStyle { body: children, .. }
                 | Node::Section { body: children, .. } => go(children, props, shadowed),
-                Node::Each { var, index, body, .. } => {
+                Node::Each {
+                    var, index, body, ..
+                } => {
                     let mark = shadowed.len();
                     shadowed.push(var.clone());
                     if let Some(idx) = index {
@@ -203,7 +209,9 @@ pub(super) fn prune_empty_string_guard_arms(nodes: &mut Vec<Node>, props: &BTree
                     go(body, props, shadowed);
                     shadowed.truncate(mark);
                 }
-                Node::When { then, otherwise, .. } => {
+                Node::When {
+                    then, otherwise, ..
+                } => {
                     go(then, props, shadowed);
                     go(otherwise, props, shadowed);
                 }
@@ -970,9 +978,10 @@ impl CallChainInterner {
             if id == Self::ROOT || other_id == Self::ROOT {
                 return id == other_id;
             }
-            let (Some(&(p1, s1)), Some(&(p2, s2))) =
-                (self.nodes.get(id as usize), other.nodes.get(other_id as usize))
-            else {
+            let (Some(&(p1, s1)), Some(&(p2, s2))) = (
+                self.nodes.get(id as usize),
+                other.nodes.get(other_id as usize),
+            ) else {
                 return false;
             };
             if s1 != s2 {
@@ -1018,4 +1027,3 @@ impl CallChainInterner {
         self.nodes.len() <= 1
     }
 }
-

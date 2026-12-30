@@ -61,13 +61,16 @@ const FRAMED_ROLES: &[&str] = &[
     "none",
     "presentation",
     "progressbar",
+    "radio",
+    "radiogroup",
     "region",
     "separator",
 ];
 
 fn framed_placed(a: &Attr) -> bool {
     if a.name == "role" {
-        return !matches!(&a.value, Expr::Str(r, _) if FRAMED_ROLES.contains(&r.as_str()));
+        return !style_results(&a.value)
+            .all(|v| matches!(v, Expr::Str(r, _) if FRAMED_ROLES.contains(&r.as_str())));
     }
     FRAMED_PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
 }
@@ -136,18 +139,23 @@ pub(crate) fn copyable(
         Node::Element { tag, attrs, .. } => {
             // `role="tabpanel"` links to an enclosing navigation/tab root and waits for its
             // tab (`routes/place.rs`), so it must never be copied into a shared body.
-            if attrs.iter().any(|a| {
-                a.name == "role" && matches!(&a.value, Expr::Str(r, _) if r == "tabpanel")
-            }) {
+            if attrs
+                .iter()
+                .any(|a| a.name == "role" && matches!(&a.value, Expr::Str(r, _) if r == "tabpanel"))
+            {
                 return false;
             }
             if is_scroller(tag) && !in_svg {
                 scrolls = true;
+                if framed_scroller(attrs).is_err() {
+                    return false;
+                }
             }
             let role = |a: &&Attr| a.name == "role" && matches!(&a.value, Expr::Str(..));
             let attrs: Vec<Attr> = attrs.iter().filter(|a| !role(a)).cloned().collect();
             let tag = match tag.as_str() {
                 "strong" | "em" => "text",
+                "scroll" if !in_svg => "view",
                 tag => tag,
             };
             framed_element(tag, &attrs, (in_svg, classes, false)).is_ok()
@@ -212,8 +220,10 @@ pub(crate) fn framed_candidate<'a>(
     if !(props_ok && states_ok && derives_ok && actions_ok) {
         return Err("incomplete-types-or-impure-action");
     }
-    // One root: an element or an `if`, which a `Node::WithStyle` can wrap.
-    let Some(root_tag) = root_element_tag(&c.view) else {
+    // A forwarding component has one root while its callee keeps a frame.
+    let Some(root_tag) = root_element_tag(&c.view)
+        .or_else(|| matches!(c.view.as_slice(), [Node::Use { .. }]).then_some("use"))
+    else {
         return Err("disallowed-view-root");
     };
     let in_svg = root_tag == "svg";
@@ -932,7 +942,9 @@ pub(crate) fn prune_nested_dag(
                 &inlineable_pure_child,
                 &mut c_guards,
             );
-            if bad_use {
+            if bad_use
+                || matches!(c.view.as_slice(), [Node::Use { name, .. }] if !keep.contains(name))
+            {
                 drop_list.push(name.clone());
             } else if !c_guards.is_empty() {
                 next_guarded.insert(name.clone(), c_guards);

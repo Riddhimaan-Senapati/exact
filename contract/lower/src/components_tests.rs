@@ -879,7 +879,13 @@ component TextTint
     let census = census.unwrap();
     assert_eq!(
         census.final_defs,
-        vec!["DerivedTintIcon", "FillIcon", "PathIcon", "SvgIcon", "TextTint"],
+        vec![
+            "DerivedTintIcon",
+            "FillIcon",
+            "PathIcon",
+            "SvgIcon",
+            "TextTint"
+        ],
         "unexpected census: {census:#?}"
     );
     assert_eq!(plan.component_uses.len(), 11);

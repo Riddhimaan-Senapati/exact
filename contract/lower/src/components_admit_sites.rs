@@ -38,7 +38,13 @@ impl SiteFilter {
         self.sites.insert((name, span, popover, chain), ctx);
     }
 
-    pub(crate) fn get(&self, name: &str, span: Span, popover: bool, chain: u32) -> Option<ContextKey> {
+    pub(crate) fn get(
+        &self,
+        name: &str,
+        span: Span,
+        popover: bool,
+        chain: u32,
+    ) -> Option<ContextKey> {
         self.sites
             .get(&(name.to_owned(), span, popover, chain))
             .copied()
@@ -486,7 +492,10 @@ pub(crate) fn names_elsewhere(c: &Component) -> bool {
 }
 
 /// The components that `holds` accepts, and those that call one.
-pub(crate) fn holding(components: &[Component], holds: impl Fn(&Component) -> bool) -> BTreeSet<&str> {
+pub(crate) fn holding(
+    components: &[Component],
+    holds: impl Fn(&Component) -> bool,
+) -> BTreeSet<&str> {
     let names = components.iter().filter(|c| holds(c));
     let mut found: BTreeSet<_> = names.map(|c| c.name.as_str()).collect();
     loop {
@@ -533,6 +542,7 @@ pub(crate) fn places_scroller(n: &Node, styles: &BTreeMap<&str, &[Attr]>) -> boo
     })
 }
 
+/// Whether an element's `class=` or own attributes set `name` to literal `value`.
 pub(crate) fn attr_is_literal(
     attrs: &[Attr],
     styles: &BTreeMap<&str, &[Attr]>,
@@ -552,6 +562,3 @@ pub(crate) fn attr_is_literal(
         .and_then(|rows| rows.iter().rev().find(|a| a.name == name))
         .is_some_and(|a| matches!(&a.value, Expr::Str(s, _) if s == expected))
 }
-
-/// Whether a `list` lowers by the element at the root of its rows, which a call hides: a
-/// virtualized list reads its size and margins, and `reorderdrop` the size of a tile.

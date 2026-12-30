@@ -101,7 +101,7 @@ pub(crate) const PAGE_STATE: &str = "@provided:";
 /// A shared body has no provider stack. Keep it only when it can pass each
 /// child the binding that expansion would find at every call.
 pub(crate) fn nested_inputs(
-    file: &'a contract_syntax::File,
+    file: &contract_syntax::File,
     types: &contract_types::Types,
     expanded: &contract_syntax::Component,
     keep: &mut BTreeSet<String>,
@@ -230,7 +230,7 @@ pub(crate) fn shared_inputs<'a>(
     c: &'a Component,
     types: &contract_types::ComponentTypes,
     all: &contract_types::Types,
-    file: &contract_syntax::File,
+    file: &'a contract_syntax::File,
     family_tokens: &FamilyTokens<'_>,
     (keep_ids, strict, keyed): (bool, bool, bool),
     styles: &BTreeMap<&str, &[Attr]>,
@@ -253,11 +253,7 @@ pub(crate) fn shared_inputs<'a>(
         .iter()
         .map(|d| (d.name.as_str(), &d.expr))
         .collect();
-    let fns: BTreeMap<_, _> = file
-        .fns
-        .iter()
-        .map(|f| (f.name.as_str(), f))
-        .collect();
+    let fns: BTreeMap<_, _> = file.fns.iter().map(|f| (f.name.as_str(), f)).collect();
     // A colour shows a state's start value, so it reads what that value reads.
     let mut sources = derives.clone();
     sources.extend(c.states.iter().map(|s| (s.name.as_str(), &s.expr)));
@@ -364,13 +360,15 @@ pub(crate) fn shared_inputs<'a>(
                     }
                     // A constant derive can inline to a string that needs checking or rewriting.
                     let reads_bools = || {
-                        style_prop_reads(&a.value, &derives, &fns, &props).is_some_and(|reads| {
-                            !reads.is_empty()
-                                && reads.iter().all(|id| {
-                                    !view_names.contains(id)
-                                        && matches!(props.get(id), Some(Ty::Bool))
-                                })
-                        })
+                        style_prop_reads(&a.value, &derives, &BTreeMap::new(), &props).is_some_and(
+                            |reads| {
+                                !reads.is_empty()
+                                    && reads.iter().all(|id| {
+                                        !view_names.contains(id)
+                                            && matches!(props.get(id), Some(Ty::Bool))
+                                    })
+                            },
+                        )
                     };
                     if !infers(&a.value, Ty::Bool) && !reads_bools() {
                         return None;
@@ -390,9 +388,21 @@ pub(crate) fn shared_inputs<'a>(
             if (syntax != values::StyleSyntax::Value || !props.is_empty())
                 && operands().any(|e| matches!(e, Expr::Ident(..)))
             {
+                // A view binding can hide the derive that supplies a bounded number.
+                if operands().any(|e| {
+                    matches!(e, Expr::Ident(id, _) if view_names.contains(id.as_str())
+                        && derives.contains_key(id.as_str()))
+                }) {
+                    return None;
+                }
                 let colour =
                     matches!(&target, AttrTarget::Styles(rows) if values::scheme_colours(rows));
-                let read = style_prop_reads(&a.value, if colour { &sources } else { &derives }, &fns, &props);
+                let read = style_prop_reads(
+                    &a.value,
+                    if colour { &sources } else { &derives },
+                    &fns,
+                    &props,
+                );
                 use values::StyleSyntax;
                 let rows = match target {
                     AttrTarget::Styles(rows) => rows,
@@ -502,9 +512,9 @@ pub(crate) fn shared_inputs<'a>(
                                 .iter()
                                 .all(|row| row.codec() == exact_kernel_style::StyleCodec::Dimension)
                             && !read.is_empty()
-                            && read
-                                .iter()
-                                .all(|name| matches!(props.get(name), Some(Ty::Number | Ty::String)))
+                            && read.iter().all(|name| {
+                                matches!(props.get(name), Some(Ty::Number | Ty::String))
+                            })
                         {
                             for name in read {
                                 if matches!(props.get(name), Some(Ty::String)) {
@@ -669,8 +679,8 @@ fn transforms(attrs: &[Attr], file: &contract_syntax::File) -> bool {
 /// Whether each result of a `flex` is a literal, or a derive that is one. Lowering needs the
 /// text to split it into longhands.
 fn literal_flex(value: &Expr, derives: &BTreeMap<&str, &Expr>, shadowed: &BTreeSet<&str>) -> bool {
-    let empty = BTreeSet::new();
-    crate::components_frames::scoped_style_results(value, &empty).all(|(result, bound)| {
+    static EMPTY: BTreeSet<&str> = BTreeSet::new();
+    crate::components_frames::scoped_style_results(value, &EMPTY).all(|(result, bound)| {
         let result = match result {
             Expr::Ident(id, _)
                 if !shadowed.contains(id.as_str())

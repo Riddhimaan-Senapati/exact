@@ -119,8 +119,8 @@ fn proved_string_expr(
                 if caller_proved.is_some_and(|set| set.contains(name.as_str())) {
                     continue;
                 }
-                let Some(derive) = caller_derives
-                    .and_then(|ds| ds.iter().find(|d| d.name == *name))
+                let Some(derive) =
+                    caller_derives.and_then(|ds| ds.iter().find(|d| d.name == *name))
                 else {
                     return false;
                 };
@@ -234,13 +234,14 @@ fn proved_optional_paint_expr(
     consumer_rows: &BTreeSet<StyleId>,
     fns: &BTreeMap<&str, &contract_syntax::FnDecl>,
     caller_proved: Option<&BTreeMap<String, BTreeSet<StyleId>>>,
+    shadowed: &[&str],
     depth: usize,
 ) -> bool {
     const MAX_FN_DEPTH: usize = 8;
     if depth > MAX_FN_DEPTH {
         return false;
     }
-    for leaf in crate::components_frames::style_results(expr) {
+    for (leaf, bound) in crate::components_frames::scoped_style_results(expr, &BTreeSet::new()) {
         match leaf {
             Expr::None(_) => {}
             Expr::Some(inner, _) => {
@@ -249,9 +250,11 @@ fn proved_optional_paint_expr(
                 }
             }
             Expr::Ident(prop, _) => {
-                let ok = caller_proved
-                    .and_then(|map| map.get(prop.as_str()))
-                    .is_some_and(|parent_rows| consumer_rows.is_subset(parent_rows));
+                let ok = !shadowed.contains(&prop.as_str())
+                    && !bound.iter().any(|(name, _)| *name == prop)
+                    && caller_proved
+                        .and_then(|map| map.get(prop.as_str()))
+                        .is_some_and(|parent_rows| consumer_rows.is_subset(parent_rows));
                 if !ok {
                     return false;
                 }
@@ -292,7 +295,8 @@ fn proved_paint_string_expr(
                     return false;
                 }
                 let mut probe = exact_kernel_style::StyleProps::default();
-                let val = exact_kernel_style::StyleValue::Text(std::borrow::Cow::Borrowed(text.as_str()));
+                let val =
+                    exact_kernel_style::StyleValue::Text(std::borrow::Cow::Borrowed(text.as_str()));
                 for &row in consumer_rows {
                     if probe.set_dynamic(row, &val).is_err() {
                         return false;
@@ -312,6 +316,7 @@ pub(crate) fn use_optional_paint_proved(
     args: &[Attr],
     optional_paint_props: &BTreeMap<String, BTreeMap<String, BTreeSet<StyleId>>>,
     caller: &Component,
+    shadowed: &[&str],
     fns: &BTreeMap<&str, &contract_syntax::FnDecl>,
 ) -> bool {
     let Some(required) = optional_paint_props.get(name) else {
@@ -320,7 +325,14 @@ pub(crate) fn use_optional_paint_proved(
     let caller_paints = optional_paint_props.get(&caller.name);
     required.iter().all(|(prop, rows)| {
         resolved_use_arg(file, name, args, prop).is_some_and(|(expr, explicit)| {
-            proved_optional_paint_expr(expr, rows, fns, explicit.then_some(caller_paints).flatten(), 0)
+            proved_optional_paint_expr(
+                expr,
+                rows,
+                fns,
+                explicit.then_some(caller_paints).flatten(),
+                shadowed,
+                0,
+            )
         })
     })
 }
@@ -352,4 +364,24 @@ pub(crate) fn has_inline_unproved_svg_tint(file: &File, target: &Component, args
                     && !proved(p))
         })
     })
+}
+
+#[test]
+fn a_local_paint_does_not_inherit_the_proof_of_a_prop() {
+    let span = Default::default();
+    let rows = BTreeSet::from([StyleId::Fill]);
+    let props = BTreeMap::from([("ink".to_owned(), rows.clone())]);
+    let proved = |expr: &Expr| {
+        proved_optional_paint_expr(expr, &rows, &BTreeMap::new(), Some(&props), &[], 0)
+    };
+    let ink = Expr::Ident("ink".into(), span);
+    assert!(proved(&ink));
+    let invalid = Expr::Some(Box::new(Expr::Str("bad-paint".into(), span)), span);
+    assert!(!proved(&invalid));
+    assert!(!proved(&Expr::Let {
+        name: "ink".into(),
+        value: Box::new(invalid),
+        body: Box::new(ink),
+        span,
+    }));
 }

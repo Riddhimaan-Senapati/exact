@@ -157,7 +157,8 @@ fn derive_depth(c: &Component) -> usize {
     depth.into_iter().max().unwrap_or(0).max(1)
 }
 
-/// Whether an element's `class=` or own attributes set `name` to literal `value`.
+/// Whether a `list` lowers by the element at the root of its rows, which a call hides: a
+/// virtualized list reads its size and margins, and `reorderdrop` the size of a tile.
 fn reads_rows(tag: &str, attrs: &[Attr]) -> bool {
     tag == "list"
         && attrs.iter().any(|a| match a.name.as_str() {
@@ -186,8 +187,6 @@ fn holds_page(children: &[Node]) -> bool {
                 .any(|a| a.name == "document" && !matches!(a.value, Expr::Bool(false, _)))
     })
 }
-
-
 
 /// Each retained use site's context in an expanded view: `Some(ContextKey)` when its
 /// nearest element is a [`PLAIN`] container or a paragraph with no tainting ancestor and the
@@ -286,6 +285,7 @@ fn use_contexts<'a>(
                     args,
                     optional_paint_props,
                     caller,
+                    &shadowed,
                     fns,
                 );
                 let guard_ok = empty_guard_props.get(name.as_str()).is_none_or(|req| {
@@ -697,11 +697,8 @@ pub(crate) fn prepare_with_expanded_tier(
         String,
         BTreeMap<String, BTreeSet<exact_kernel_style::StyleId>>,
     > = BTreeMap::new();
-    let fns: BTreeMap<&str, &contract_syntax::FnDecl> = file
-        .fns
-        .iter()
-        .map(|f| (f.name.as_str(), f))
-        .collect();
+    let fns: BTreeMap<&str, &contract_syntax::FnDecl> =
+        file.fns.iter().map(|f| (f.name.as_str(), f)).collect();
     for (ci, c) in file.components.iter().enumerate().skip(1) {
         let min_count = if single_use(&c.name) {
             1
@@ -793,6 +790,13 @@ pub(crate) fn prepare_with_expanded_tier(
             )
             .filter(|inputs| !inputs.number_within)
             .ok_or("literal-input")?;
+            // Web factories enumerate direct SVG tints. Other string styles
+            // need the caller's expression to enumerate their CSS values.
+            if options.web_target
+                && (!inputs.dimension_props.is_empty() || !inputs.optional_paint_props.is_empty())
+            {
+                return Err("literal-input");
+            }
             Ok((framed, untyped, inputs))
         });
         match admission {
@@ -916,19 +920,27 @@ pub(crate) fn prepare_with_expanded_tier(
             copied.remove(c.name.as_str());
         }
     }
+    // Only the publication pass can omit a child. The full pass must
+    // lower both arms to report errors at their original locations.
+    let prune = |keep: &mut BTreeSet<String>| {
+        let mut guards = BTreeMap::new();
+        loop {
+            crate::components_frames::prune_nested_dag(file, keep, &copied, &mut guards);
+            if !expanded.owning_arms || guards.is_empty() {
+                break;
+            }
+            keep.retain(|name| !guards.contains_key(name));
+        }
+        propagate_empty_guards(file, keep, &mut guards);
+        guards
+    };
     let mut empty_guard_props: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut nested_inputs = BTreeMap::new();
     if allow_frames {
         let before = census.is_some().then(|| keep.clone());
         nested_inputs =
             crate::components_inputs::nested_inputs(file, types, &expanded.root, &mut keep);
-        crate::components_frames::prune_nested_dag(
-            file,
-            &mut keep,
-            &copied,
-            &mut empty_guard_props,
-        );
-        propagate_empty_guards(file, &keep, &mut empty_guard_props);
+        empty_guard_props = prune(&mut keep);
         if let Some(before) = before {
             crate::components_census::record_pruned(
                 census.as_deref_mut(),
@@ -973,21 +985,16 @@ pub(crate) fn prepare_with_expanded_tier(
         if keep.is_empty() {
             return None;
         }
-        let retain = |name: &str,
-                      span,
-                      popover,
-                      instances: &[contract_syntax::Instance],
-                      parent: u32| {
-            allowed_sites
-                .as_ref()
-                .is_none_or(|sites| sites.contains_instance(name, span, popover, instances, parent))
-        };
+        let retain =
+            |name: &str, span, popover, instances: &[contract_syntax::Instance], parent: u32| {
+                allowed_sites.as_ref().is_none_or(|sites| {
+                    sites.contains_instance(name, span, popover, instances, parent)
+                })
+            };
         // Recheck admission on the published tree. Only an identical set of
         // calls and site filter can use the earlier argument substitutions.
         let cached = if let Some(p) = previous.take_if(|p| {
-            p.keep == keep
-                && p.empty_guard_props == empty_guard_props
-                && p.filter == allowed_sites
+            p.keep == keep && p.empty_guard_props == empty_guard_props && p.filter == allowed_sites
         }) {
             Some((p.expanded, p.called))
         } else {
@@ -1110,38 +1117,25 @@ pub(crate) fn prepare_with_expanded_tier(
                 }
             }
         }
-        // Effective transitive call count for each candidate in `keep`, so a shared child called
-        // inside a heavily reused parent (e.g. `ButtonCore` -> `LoadingIndicatorCore`) is weighed
-        // by the actual dynamic reuse of the parent+child unit rather than raw syntactic site count.
-        let mut effective_uses: BTreeMap<&str, usize> = root_clean_counts;
-        if allow_frames && !body_sites.is_empty() {
+        // Each nested call runs once per use of its parent. Admission bounds
+        // the depth of this graph at 16, so each pass settles one more level.
+        let mut effective_uses = root_clean_counts.clone();
+        if !body_sites.is_empty() {
             for _ in 0..keep.len().min(16) {
-                let mut changed = false;
-                let prev = effective_uses.clone();
-                for name in &keep {
-                    let mut total = contexts.get(name.as_str()).map_or(0, |list| {
-                        let has_a11y_tmpl = a11y_templates.contains_key(name.as_str());
-                        list.iter()
-                            .filter(|&&(sp, ch, ctx, _)| {
-                                ctx.is_some_and(|c| !c.a11y_merged || has_a11y_tmpl)
-                                    && !body_site_owner.contains_key(&(name.as_str(), sp, ch))
-                            })
-                            .count()
-                    });
-                    for &(callee, _, _, ctx, owner) in &body_sites {
-                        if callee == name.as_str() && ctx.is_some() {
-                            let owner_uses = prev.get(owner).copied().unwrap_or(0);
-                            total = total.saturating_add(owner_uses);
-                        }
-                    }
-                    if prev.get(name.as_str()).copied().unwrap_or(0) != total {
-                        effective_uses.insert(name.as_str(), total);
-                        changed = true;
+                let mut next = root_clean_counts.clone();
+                for &(callee, _, _, context, owner) in &body_sites {
+                    if context
+                        .is_some_and(|c| !c.a11y_merged || a11y_templates.contains_key(callee))
+                    {
+                        let total = next.entry(callee).or_default();
+                        *total =
+                            total.saturating_add(effective_uses.get(owner).copied().unwrap_or(0));
                     }
                 }
-                if !changed {
+                if next == effective_uses {
                     break;
                 }
+                effective_uses = next;
             }
         }
         let site_weight = |name: &str, spans: &[(Span, u32)], min_uses: usize| -> usize {
@@ -1172,12 +1166,18 @@ pub(crate) fn prepare_with_expanded_tier(
                 }
             }
             let has_a11y_tmpl = a11y_templates.contains_key(name);
+            let c = file.components.iter().find(|c| c.name == *name);
+            // Without an enclosing element, the nested call inherits its
+            // caller's placement. Its shared body assumes a plain parent.
+            let forwards_root = c.is_some_and(|c| matches!(c.view.as_slice(), [Node::Use { .. }]));
             let mut by_ctx: BTreeMap<ContextKey, Vec<(Span, u32)>> = BTreeMap::new();
             for &(span, chain, ctx, _) in all {
                 let Some(ctx) = ctx else {
                     continue;
                 };
-                if ctx.a11y_merged && !has_a11y_tmpl {
+                if (ctx.a11y_merged && !has_a11y_tmpl)
+                    || (forwards_root && ctx != ContextKey::default())
+                {
                     continue;
                 }
                 by_ctx.entry(ctx).or_default().push((span, chain));
@@ -1187,7 +1187,6 @@ pub(crate) fn prepare_with_expanded_tier(
                 1
             } else {
                 let nested = body_called.contains(name.as_str());
-                let c = file.components.iter().find(|c| c.name == *name);
                 c.map_or(2, |c| crate::components_frames::min_uses(c, nested))
             };
             let mut groups: Vec<(ContextKey, Vec<(Span, u32)>)> = by_ctx
@@ -1288,15 +1287,7 @@ pub(crate) fn prepare_with_expanded_tier(
         }
         if allow_frames {
             let before = census.is_some().then(|| next_keep.clone());
-            let mut next_guards = BTreeMap::new();
-            crate::components_frames::prune_nested_dag(
-                file,
-                &mut next_keep,
-                &copied,
-                &mut next_guards,
-            );
-            propagate_empty_guards(file, &next_keep, &mut next_guards);
-            empty_guard_props = next_guards;
+            empty_guard_props = prune(&mut next_keep);
             if let Some(before) = before {
                 crate::components_census::record_pruned(
                     census.as_deref_mut(),
@@ -1324,15 +1315,7 @@ pub(crate) fn prepare_with_expanded_tier(
             SiteStep::Inline { names, nested } => {
                 next_keep.retain(|name| !names.contains(name.as_str()));
                 if allow_frames {
-                    let mut next_guards = BTreeMap::new();
-                    crate::components_frames::prune_nested_dag(
-                        file,
-                        &mut next_keep,
-                        &copied,
-                        &mut next_guards,
-                    );
-                    propagate_empty_guards(file, &next_keep, &mut next_guards);
-                    empty_guard_props = next_guards;
+                    empty_guard_props = prune(&mut next_keep);
                 }
                 let dropped = keep.difference(&next_keep);
                 if keep.len() == next_keep.len()

@@ -226,7 +226,10 @@ component Note(v: string):
     let super::Outcome::Accepted(ref shared) = pair.0 else {
         panic!("App height=600 must bound nested scroll");
     };
-    assert!(shared.component_uses.is_empty(), "unbounded child scroll keeps caller inline");
+    assert!(
+        shared.component_uses.is_empty(),
+        "unbounded child scroll keeps caller inline"
+    );
     super::compare("caller-bounded child scroll", pair, &[]).unwrap();
 
     // 2. Truly unbounded (`App` has no height bound): both shared and inline refuse identically.
@@ -247,6 +250,9 @@ component Note(v: string):
     let super::Outcome::Accepted(ref shared_s) = pair_s.0 else {
         panic!("self-bounded child scroll must compile");
     };
-    assert!(!shared_s.component_uses.is_empty(), "self-bounded child scroll stays shareable");
+    assert!(
+        !shared_s.component_uses.is_empty(),
+        "self-bounded child scroll stays shareable"
+    );
     super::compare("self-bounded child scroll", pair_s, &[]).unwrap();
 }

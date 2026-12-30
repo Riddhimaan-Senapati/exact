@@ -96,35 +96,15 @@ pub(crate) fn has_unkept_use<'a>(
                 children,
                 ..
             } => {
-                let unkept = if keep.contains(target) {
-                    let Some(&child) = by_name.get(target.as_str()) else {
-                        return false;
-                    };
-                    if child.injects.is_empty() {
-                        false
-                    } else {
-                        let root = file.components.first();
-                        !child.injects.iter().all(|inj| {
-                            args.iter().any(|a| a.name == inj.name)
-                                || c.injects.iter().any(|ci| ci.name == inj.name)
-                                || c.props.iter().any(|p| p.name == inj.name)
-                                || c.states.iter().any(|s| s.name == inj.name)
-                                || c.actions.iter().any(|a| a.name == inj.name)
-                                || root.is_some_and(|r| {
-                                    r.provides.iter().any(|p| p.name == inj.name)
-                                        && r.states.iter().any(|s| s.name == inj.name)
-                                })
-                        })
-                    }
-                } else {
-                    crate::components_frames::has_children_slot(c)
+                // nested_inputs has already resolved providers for retained calls.
+                let unkept = !keep.contains(target)
+                    && (crate::components_frames::has_children_slot(c)
                         || !inlineable_pure_child(target)
                         || by_name.get(target.as_str()).is_some_and(|child| {
                             crate::components_svg_tint::has_inline_unproved_svg_tint(
                                 file, child, args,
                             )
-                        })
-                };
+                        }));
                 if unkept {
                     if let Some(prop) = guard_prop {
                         c_guards.insert(prop.to_owned());
@@ -189,7 +169,7 @@ pub(crate) fn is_non_literal_symbol_expr(
 }
 
 pub(crate) fn style_results(value: &Expr) -> impl Iterator<Item = &Expr> {
-    static EMPTY: std::sync::LazyLock<BTreeSet<&str>> = std::sync::LazyLock::new(BTreeSet::new);
+    static EMPTY: BTreeSet<&str> = BTreeSet::new();
     scoped_style_results(value, &EMPTY).map(|(result, _)| result)
 }
 

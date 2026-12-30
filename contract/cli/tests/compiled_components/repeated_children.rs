@@ -422,7 +422,10 @@ component BtnCore(height: number, press: action):
 "#;
     let shared = contract::compile(src).expect("framed compile");
     let inline = contract::compile_inline(src).expect("inline compile");
-    assert!(!shared.component_uses.is_empty(), "scroll-free sized-children callers should frame");
+    assert!(
+        !shared.component_uses.is_empty(),
+        "scroll-free sized-children callers should frame"
+    );
     let r_shared = boot(shared.redecode().unwrap()).unwrap();
     let r_inline = boot(inline.redecode().unwrap()).unwrap();
     assert_eq!(snap_tree(&r_shared), snap_tree(&r_inline));
@@ -445,13 +448,23 @@ component BoxWrap(shrink: number):
     column min-height=0 flex-shrink=shrink:
       children
 "#;
-    assert_eq!(contract::compile(mixed_bad).unwrap_err().id, "lower-scroll-unbounded");
-    assert_eq!(contract::compile_inline(mixed_bad).unwrap_err().id, "lower-scroll-unbounded");
+    assert_eq!(
+        contract::compile(mixed_bad).unwrap_err().id,
+        "lower-scroll-unbounded"
+    );
+    assert_eq!(
+        contract::compile_inline(mixed_bad).unwrap_err().id,
+        "lower-scroll-unbounded"
+    );
     // Mixed valid callers: plain callers share the frame, bounded scroll caller stays inline.
     let mixed_ok = mixed_bad.replace("BoxWrap(shrink=0):", "BoxWrap(shrink=1):");
     let m_shared = contract::compile(&mixed_ok).expect("mixed ok framed");
     let m_inline = contract::compile_inline(&mixed_ok).expect("mixed ok inline");
-    assert_eq!(m_shared.component_uses.len(), 2, "only the 2 scroll-free callers frame");
+    assert_eq!(
+        m_shared.component_uses.len(),
+        2,
+        "only the 2 scroll-free callers frame"
+    );
     assert_eq!(
         snap_tree(&boot(m_shared.redecode().unwrap()).unwrap()),
         snap_tree(&boot(m_inline.redecode().unwrap()).unwrap()),

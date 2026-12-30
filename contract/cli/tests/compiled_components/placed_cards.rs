@@ -581,7 +581,8 @@ fn a_list_that_reads_its_rows_keeps_them_inline() {
 }
 
 #[test]
-fn web_mounted_references_admits_plain_dialog_ids_while_preserving_default_native_commandfor_alertdialog_and_cache() {
+fn web_mounted_references_admits_plain_dialog_ids_while_preserving_default_native_commandfor_alertdialog_and_cache(
+) {
     let source = r#"component App:
   view:
     column:
@@ -645,9 +646,17 @@ component Line(label: string):
     // 1. Default / disabled (web_target=true, web_mounted_references=false) and non-web targets
     //    keep dialog ids and alertdialog inline.
     let off_plan = lower_with(true, false);
-    assert_eq!(uses(&off_plan), [("Line", 2)], "disabled mounted_refs keeps dialog ids inline");
+    assert_eq!(
+        uses(&off_plan),
+        [("Line", 2)],
+        "disabled mounted_refs keeps dialog ids inline"
+    );
     let native_plan = lower_with(false, true);
-    assert_eq!(uses(&native_plan), [("Line", 2)], "non-web target ignores web_mounted_references");
+    assert_eq!(
+        uses(&native_plan),
+        [("Line", 2)],
+        "non-web target ignores web_mounted_references"
+    );
 
     // 2. Explicitly enabled on web (web_target=true, web_mounted_references=true):
     //    Shell frames its 3 plain-id uses while keeping commandfor, alertdialog, and ComboInput inline.
@@ -676,14 +685,28 @@ component Line(label: string):
     };
     let mut session = contract::CompileSession::for_target(Some("web"));
     write_manifest(false);
-    let (p_off_1, _) = session.compile_path_mapped_with_omissions(&entry, true).unwrap();
+    let (p_off_1, _) = session
+        .compile_path_mapped_with_omissions(&entry, true)
+        .unwrap();
     assert_eq!(uses(&p_off_1), [("Line", 2)], "session off");
     write_manifest(true);
-    let (p_on_1, _) = session.compile_path_mapped_with_omissions(&entry, true).unwrap();
-    assert_eq!(uses(&p_on_1), [("Line", 2), ("Shell", 3)], "session switched off -> on invalidates cache");
+    let (p_on_1, _) = session
+        .compile_path_mapped_with_omissions(&entry, true)
+        .unwrap();
+    assert_eq!(
+        uses(&p_on_1),
+        [("Line", 2), ("Shell", 3)],
+        "session switched off -> on invalidates cache"
+    );
     write_manifest(false);
-    let (p_off_2, _) = session.compile_path_mapped_with_omissions(&entry, true).unwrap();
-    assert_eq!(uses(&p_off_2), [("Line", 2)], "session switched on -> off invalidates cache");
+    let (p_off_2, _) = session
+        .compile_path_mapped_with_omissions(&entry, true)
+        .unwrap();
+    assert_eq!(
+        uses(&p_off_2),
+        [("Line", 2)],
+        "session switched on -> off invalidates cache"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 
     // 4. Refusal provenance parity inside a mounted-refs dialog.

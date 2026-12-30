@@ -1,7 +1,7 @@
 use super::{designed, lower_with_census};
 
 #[test]
-fn style_expr_pure_fn_and_closed_enum_admit_while_pass_through_stays_refused() {
+fn closed_function_results_and_checked_arguments_share_styles() {
     let design = "forma app\n\ntheme\n  brand = #2563eb\n  danger = #dc2626\n  ink = #111827\n";
     let src = r##"enum Tone = "brand" | "danger" | "neutral"
 enum Size = "sm" | "md"
@@ -48,7 +48,11 @@ component BadTone(label: string, tone: Tone?):
         "unexpected census: {census:#?}"
     );
     assert_eq!(plan.component_uses.len(), 8);
-    let leak = census.components.iter().find(|c| c.name == "LeakColor").unwrap();
+    let leak = census
+        .components
+        .iter()
+        .find(|c| c.name == "LeakColor")
+        .unwrap();
     assert_eq!(leak.stage, crate::FramingStage::Display);
     assert_eq!(leak.remaining_inline_uses, 0);
 }
@@ -90,13 +94,28 @@ component DeriveAliasStateColorBox(tint: string):
     let census = census.unwrap();
     assert_eq!(census.final_defs, vec!["ColorBox"], "{census:#?}");
     assert_eq!(plan.component_uses.len(), 2);
-    let cbox = census.components.iter().find(|c| c.name == "ColorBox").unwrap();
-    assert_eq!(cbox.remaining_inline_uses, 2, "dyn_color and multi-side list must stay inline");
+    let cbox = census
+        .components
+        .iter()
+        .find(|c| c.name == "ColorBox")
+        .unwrap();
+    assert_eq!(
+        cbox.remaining_inline_uses, 2,
+        "dyn_color and multi-side list must stay inline"
+    );
     assert_eq!(cbox.context_counts.get("unproved_tint"), Some(&2));
-    let sbox = census.components.iter().find(|c| c.name == "StateColorBox").unwrap();
+    let sbox = census
+        .components
+        .iter()
+        .find(|c| c.name == "StateColorBox")
+        .unwrap();
     assert_eq!(sbox.stage, crate::FramingStage::Fallback);
     assert_eq!(sbox.rejection_reason.as_deref(), Some("literal-input"));
-    let dbox = census.components.iter().find(|c| c.name == "DeriveAliasStateColorBox").unwrap();
+    let dbox = census
+        .components
+        .iter()
+        .find(|c| c.name == "DeriveAliasStateColorBox")
+        .unwrap();
     assert_eq!(dbox.stage, crate::FramingStage::Fallback);
     assert_eq!(dbox.rejection_reason.as_deref(), Some("literal-input"));
 }
@@ -131,8 +150,15 @@ component InnerPic(w: number, h: number, maxH: string):
         vec!["InnerPic", "OuterPic"],
         "unexpected census: {census:#?}"
     );
-    let inner = census.components.iter().find(|c| c.name == "InnerPic").unwrap();
-    assert_eq!(inner.remaining_inline_uses, 1, "dynamic state maxH call site must stay inline");
+    let inner = census
+        .components
+        .iter()
+        .find(|c| c.name == "InnerPic")
+        .unwrap();
+    assert_eq!(
+        inner.remaining_inline_uses, 1,
+        "dynamic state maxH call site must stay inline"
+    );
     assert_eq!(inner.context_counts.get("unproved_tint"), Some(&1));
     assert!(plan.component_uses.len() >= 3);
 }
@@ -185,10 +211,20 @@ fn rating_component_stays_framed_with_mixed_callers_while_invalid_aria_checked_s
     let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
     let analysis = contract_analyze::check(&checked).unwrap();
     let plan = crate::lower(&checked, &analysis, None).unwrap();
-    let defs: Vec<&str> = plan.component_defs.iter().map(|d| plan.str(d.name)).collect();
-    eprintln!("RATING_TEST defs={:?} uses={} nodes={} plan_bytes={}", defs, plan.component_uses.len(), plan.nodes.len(), plan.encode().len());
-    assert!(defs.contains(&"Rating"), "Rating must stay framed: defs={defs:?}");
-    assert_eq!(plan.component_uses.len(), 3, "all 3 mixed callers must reuse Rating");
+    let defs: Vec<&str> = plan
+        .component_defs
+        .iter()
+        .map(|d| plan.str(d.name))
+        .collect();
+    assert!(
+        defs.contains(&"Rating"),
+        "Rating must stay framed: defs={defs:?}"
+    );
+    assert_eq!(
+        plan.component_uses.len(),
+        3,
+        "all 3 mixed callers must reuse Rating"
+    );
 
     // Negative safety check: an invalid string literal passed to `aria-checked` via a string prop MUST still refuse!
     let bad = concat!(
@@ -208,7 +244,10 @@ fn rating_component_stays_framed_with_mixed_callers_while_invalid_aria_checked_s
     let bad_checked = contract_types::check(&bad_file, crate::is_module_tag).unwrap();
     let bad_analysis = contract_analyze::check(&bad_checked).unwrap();
     let err = crate::lower(&bad_checked, &bad_analysis, None).unwrap_err();
-    assert!(err.id == "lower-attr-value" || err.id == "lower-attr-type", "invalid aria-checked string prop must still refuse: {err:?}");
+    assert!(
+        err.id == "lower-attr-value" || err.id == "lower-attr-type",
+        "invalid aria-checked string prop must still refuse: {err:?}"
+    );
 }
 
 #[test]
@@ -345,9 +384,16 @@ component DefaultShadowCaller(label: string, press: action()):
 "##;
     let (plan, census) = lower_with_census(src, None, crate::ComponentTier::Frames, true);
     let census = census.unwrap();
-    let defs: Vec<&str> = plan.component_defs.iter().map(|d| plan.str(d.name)).collect();
+    let defs: Vec<&str> = plan
+        .component_defs
+        .iter()
+        .map(|d| plan.str(d.name))
+        .collect();
     for expected in ["ButtonBase", "ChipCore", "Chip", "DefaultShadowCaller"] {
-        assert!(defs.contains(&expected), "{expected} must be framed: defs={defs:?} census={census:#?}");
+        assert!(
+            defs.contains(&expected),
+            "{expected} must be framed: defs={defs:?} census={census:#?}"
+        );
     }
     for rejected in [
         "BadStateCaller",
@@ -357,8 +403,35 @@ component DefaultShadowCaller(label: string, press: action()):
         "MatchShadowCaller",
         "LetShadowCaller",
     ] {
-        assert!(!defs.contains(&rejected), "{rejected} must stay rejected: defs={defs:?} census={census:#?}");
+        assert!(
+            !defs.contains(&rejected),
+            "{rejected} must stay rejected: defs={defs:?} census={census:#?}"
+        );
     }
+
+    // A web factory cannot enumerate the background colours of a forwarded string.
+    let file = designed(src, None);
+    let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
+    let analysis = contract_analyze::check(&checked).unwrap();
+    let (web, _) = crate::lower_all_with_options(
+        &checked,
+        &analysis,
+        None,
+        false,
+        crate::Profile::Web,
+        None,
+        crate::ComponentTier::Frames,
+        crate::LowerOptions {
+            web_target: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(!web
+        .component_defs
+        .iter()
+        .any(|d| web.str(d.name) == "ButtonBase"));
 
     // Invalid shadowed value parity: a `for`/`match`/`let` local shadowing a valid `derive fill`
     // with an invalid color MUST refuse identically under Frames and Inline lowering.
@@ -416,26 +489,55 @@ component OmitDefault(press: action()):
         let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
         let analysis = contract_analyze::check(&checked).unwrap();
         let framed = crate::lower_all_with_options(
-            &checked, &analysis, None, false, crate::Profile::default(), None,
-            crate::ComponentTier::Frames, crate::LowerOptions::default(), None,
+            &checked,
+            &analysis,
+            None,
+            false,
+            crate::Profile::default(),
+            None,
+            crate::ComponentTier::Frames,
+            crate::LowerOptions::default(),
+            None,
         );
         let inline = crate::lower_all_with_options(
-            &checked, &analysis, None, false, crate::Profile::default(), None,
-            crate::ComponentTier::Inline, crate::LowerOptions::default(), None,
+            &checked,
+            &analysis,
+            None,
+            false,
+            crate::Profile::default(),
+            None,
+            crate::ComponentTier::Inline,
+            crate::LowerOptions::default(),
+            None,
         );
         match (&framed, &inline) {
-            (Err(fe), Err(ie)) => assert_eq!(fe[0].id, ie[0].id, "framed and inline must refuse with identical error id"),
+            (Err(fe), Err(ie)) => assert_eq!(
+                fe[0].id, ie[0].id,
+                "framed and inline must refuse with identical error id"
+            ),
             (Ok((fp, _)), Ok(_)) => {
                 let fdefs: Vec<&str> = fp.component_defs.iter().map(|d| fp.str(d.name)).collect();
-                assert!(!fdefs.contains(&"ShadowBad") && !fdefs.contains(&"OmitDefault"), "invalid shadowed/default caller must stay inline: {fdefs:?}");
+                assert!(
+                    !fdefs.contains(&"ShadowBad") && !fdefs.contains(&"OmitDefault"),
+                    "invalid shadowed/default caller must stay inline: {fdefs:?}"
+                );
             }
-            _ => panic!("framed ({:?}) vs inline ({:?}) verdict mismatch", framed.err(), inline.err()),
+            _ => panic!(
+                "framed ({:?}) vs inline ({:?}) verdict mismatch",
+                framed.err(),
+                inline.err()
+            ),
         }
     }
     // Direct unit check for `Expr::Let` shadowing a caller `derive` in `use_dimension_proved`.
     let let_file = designed(src, None);
-    let caller = let_file.components.iter().find(|c| c.name == "ChipCore").unwrap();
-    let fns: std::collections::BTreeMap<_, _> = let_file.fns.iter().map(|d| (d.name.as_str(), d)).collect();
+    let caller = let_file
+        .components
+        .iter()
+        .find(|c| c.name == "ChipCore")
+        .unwrap();
+    let fns: std::collections::BTreeMap<_, _> =
+        let_file.fns.iter().map(|d| (d.name.as_str(), d)).collect();
     let dims = std::collections::BTreeMap::from([(
         "ButtonBase".to_owned(),
         std::collections::BTreeSet::from(["fill".to_owned()]),
@@ -444,14 +546,73 @@ component OmitDefault(press: action()):
         name: "fill".into(),
         value: contract_syntax::Expr::Let {
             name: "fill".into(),
-            value: Box::new(contract_syntax::Expr::Str("not-a-color".into(), Default::default())),
-            body: Box::new(contract_syntax::Expr::Ident("fill".into(), Default::default())),
+            value: Box::new(contract_syntax::Expr::Str(
+                "not-a-color".into(),
+                Default::default(),
+            )),
+            body: Box::new(contract_syntax::Expr::Ident(
+                "fill".into(),
+                Default::default(),
+            )),
             span: Default::default(),
         },
         span: Default::default(),
         written: false,
     }];
-    assert!(!crate::components_svg_tint::use_dimension_proved(
-        &let_file, "ButtonBase", &shadowed_let_arg, &dims, caller, &[], &fns,
-    ), "Expr::Let local binding must shadow caller derive");
+    assert!(
+        !crate::components_svg_tint::use_dimension_proved(
+            &let_file,
+            "ButtonBase",
+            &shadowed_let_arg,
+            &dims,
+            caller,
+            &[],
+            &fns,
+        ),
+        "Expr::Let local binding must shadow caller derive"
+    );
+}
+
+#[test]
+fn a_shared_empty_guard_still_checks_the_excluded_child() {
+    let source = r#"component App:
+  view:
+    column:
+      Picture(zoom="")
+      Picture(zoom="")
+component Picture(zoom: string):
+  view:
+    column:
+      if zoom != "":
+        Detail()
+      else:
+        text "preview"
+component Detail:
+  state open = false
+  view:
+    text "detail" "extra"
+    text "second"
+"#;
+    let file = designed(source, None);
+    let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
+    let analysis = contract_analyze::check(&checked).unwrap();
+    let valid = source.replace(" \"extra\"", "");
+    let (plan, _) = lower_with_census(&valid, None, crate::ComponentTier::Frames, false);
+    assert_eq!(plan.component_uses.len(), 2);
+    let inline = crate::lower_inline(&checked, &analysis, None).unwrap_err();
+    assert_eq!(inline.id, "lower-positional");
+    let framed = crate::lower_all_with_options(
+        &checked,
+        &analysis,
+        None,
+        false,
+        crate::Profile::default(),
+        None,
+        crate::ComponentTier::Frames,
+        Default::default(),
+        None,
+    )
+    .err()
+    .expect("the excluded child must be checked");
+    assert_eq!((&framed[0].id, framed[0].span), (&inline.id, inline.span));
 }
