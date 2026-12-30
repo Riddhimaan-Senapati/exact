@@ -125,6 +125,37 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
     Some(format!(",items.map((v,i)=>i==={at}?{value}:v)"))
 }
 
+// Each call gives its rows one fresh site. Their guards run in the
+// enclosing scope, before kept enters a row. Share only the initial
+// run of version and page reads. Leave the frame last for kept.
+fn shared_reads(arm: &str) -> Option<String> {
+    let (row, rest) = arm.strip_prefix("[kept('n")?.split_once("',k,[")?;
+    row.parse::<u32>().ok()?;
+    let (deps, callback) = rest.split_once(",items],j")?;
+    callback.strip_suffix(")]")?.parse::<u32>().ok()?;
+    let numbered = |s: &str, prefix: &str, suffix: &str| {
+        s.strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix(suffix))
+            .is_some_and(|s| s.parse::<u32>().is_ok())
+    };
+    let mut roots = 0;
+    let mut len = 0;
+    for term in deps.split(',') {
+        if numbered(term, "d", "('')") {
+            roots += 1;
+        } else if !numbered(term, "$bv[", "]") {
+            break;
+        }
+        len += term.len() + 1;
+    }
+    // Short guards cost less than another array and a nested comparison.
+    if roots < 8 {
+        return None;
+    }
+    let reads = &deps[..len - 1];
+    Some(arm.replacen(reads, &format!("site[2]??=[{reads}]"), 1))
+}
+
 fn with_positions(subject: &str) -> String {
     format!("{subject}.map((v,i)=>[v,i])")
 }
@@ -333,13 +364,27 @@ pub(super) fn emit(
                 "",
             );
             let arm = arm.as_deref().unwrap_or("[]");
+            let shared = (joined
+                && lazy.is_none()
+                && !census.development
+                && !plan.facts.test_hooks
+                && !compared.contains_key(&id)
+                && !subject.starts_with('['))
+            .then(|| shared_reads(arm))
+            .flatten();
+            let site = format!("[parentKey{layout}]");
+            let (args, unpack) = if shared.is_some() {
+                ("site", "const [parentKey,a]=site;")
+            } else {
+                (site.as_str(), "")
+            };
             let mut row_function = |value: &str| {
                 census.view_functions.declare(
-                    &format!("{pattern},key,[parentKey{layout}]"),
-                    &format!("const k={instance};{frames}{parent_key}return {value}"),
+                    &format!("{pattern},key,{args}"),
+                    &format!("{unpack}const k={instance};{frames}{parent_key}return {value}"),
                 )
             };
-            let row = row_function(arm);
+            let row = row_function(shared.as_deref().unwrap_or(arm));
             if let Some(window) = lazy {
                 census.list_windows.include_lazy(window);
                 // A row out of view keeps its height without a new drawing while these stay the same.
