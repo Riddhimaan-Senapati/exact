@@ -14,10 +14,12 @@ fn a_local_text_run_needs_only_the_result_vector_across_a_region() {
   state shown = true
   view:
     column user-select="text":
+      text "Intro"
       if shown:
-        text:
-          text "One"
-          text "Two" user-select="none"
+        if shown:
+          text:
+            text "One"
+            text "Two" user-select="none"
 "#,
     )
     .unwrap();
@@ -26,6 +28,19 @@ fn a_local_text_run_needs_only_the_result_vector_across_a_region() {
     let text = plan.node(paragraph);
     assert!(text.parent.is_none() && text.arm.is_some());
     let group = enclosing_row(&plan, &text).unwrap();
+    let mut site = None;
+    let mut index = ComponentCache::default();
+    let mounts = Mounts::new(&plan, &mut index);
+    let work = state::work_tests::allocation_work(|| {
+        mounts.visit_child_sites(|child, parent, order| {
+            if child == paragraph {
+                assert!(site.replace((parent, order)).is_none());
+            }
+        });
+    });
+    assert_eq!(site, Some((group, 1)));
+    assert_eq!(work, (0, 0));
+
     let mut cache = ComponentCache::default();
     let mounts = Mounts::<{ crate::support::PLAIN_TEXT_NONE }>::new(&plan, &mut cache);
     let (allocations, _) = state::work_tests::allocation_work(|| {

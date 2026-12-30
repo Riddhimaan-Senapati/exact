@@ -112,19 +112,22 @@ pub(super) fn enclosing(p: &Plan, n: NodesId) -> Option<NodesId> {
 }
 
 pub fn enclosing_row(p: &Plan, node: &NodesRow) -> Option<NodesId> {
-    enclosing_site(p, node.parent, node.arm)
+    enclosing_site(p, node.parent, node.arm, node.order).map(|(id, _)| id)
 }
 
+/// The first enclosing node and the order of the declaration that attaches to it.
+/// A component body or fill with no local parent needs its callers.
 pub(super) fn enclosing_site(
     p: &Plan,
     mut parent: Option<NodesId>,
     mut arm: Option<ArmsId>,
-) -> Option<NodesId> {
+    mut order: u32,
+) -> Option<(NodesId, u32)> {
     while parent.is_none() {
         let region = p.region(p.arm(arm?).region);
-        (parent, arm) = (region.parent, region.arm);
+        (parent, arm, order) = (region.parent, region.arm, region.order);
     }
-    parent
+    Some((parent?, order))
 }
 
 pub(super) fn styles<'p>(

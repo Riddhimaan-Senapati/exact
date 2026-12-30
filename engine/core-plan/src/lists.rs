@@ -641,8 +641,9 @@ pub fn opens_long_pages(p: &Plan) -> bool {
             || crate::sites::authored_scroller(p, &node)
     };
     let loops = p.regions.iter().filter(|r| r.kind == RegionKind::Each);
-    let mut parents = loops.filter_map(|r| crate::sites::enclosing_site(p, r.parent, r.arm));
-    !p.routes.is_empty() && parents.any(|id| whole(id) || ancestors(p, id).any(whole))
+    let mut parents =
+        loops.filter_map(|r| crate::sites::enclosing_site(p, r.parent, r.arm, r.order));
+    !p.routes.is_empty() && parents.any(|(id, _)| whole(id) || ancestors(p, id).any(whole))
 }
 
 /// Whether this node is a list that declares `virtualized=true`.

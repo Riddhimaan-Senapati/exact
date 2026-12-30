@@ -1,5 +1,5 @@
 //! Resolve the possible parents of a declaration across component calls and slot fills.
-use crate::sites::enclosing_row;
+use crate::sites::{enclosing_row, enclosing_site};
 use crate::vocab::NodeType;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -166,8 +166,8 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         let p = self.plan;
         for (i, n) in p.nodes.iter().enumerate() {
             let child = NodesId(i as u32);
-            if let Some(parent) = n.parent {
-                visit(child, parent, n.order);
+            if let Some((parent, order)) = enclosing_site(p, n.parent, n.arm, n.order) {
+                visit(child, parent, order);
             } else if n.arm.is_some() {
                 self.ancestors_until(None, n.arm, None, |parent, order, _| {
                     visit(child, parent, order);
