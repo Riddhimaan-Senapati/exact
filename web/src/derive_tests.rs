@@ -1056,7 +1056,7 @@ fn a_published_constant_needs_no_cache_entry() {
 }
 
 #[test]
-fn joined_rows_check_the_selected_number_and_cache_only_the_record() {
+fn joined_rows_check_the_selected_number_and_cache_only_the_sources() {
     let compiled = contract::compile(
         r#"type Details = { code: string, score: number }
 type Row = { title: string, details: Details }
@@ -1076,15 +1076,20 @@ component Card(row: Row):
       let score = row.details.score
       let first = row.details.code == "A"
       let named = row.title != "Label B"
+      let pick = first ? some(row.details) : none
+      let selected = pick != none
+      let full = row.details.score >= 1
+      let partial = score < 1
       text (first && named ? title : row.details.code)
       text score.toString()
+      text (selected && full && !partial ? title : "-")
 "#,
     )
     .unwrap();
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     plan.facts.joined.set(true).unwrap();
-    for id in 1..=4 {
+    for id in 1..=8 {
         define(&plan, id).unwrap();
     }
     let script = format!(
@@ -1096,16 +1101,21 @@ function check(row) {{
         throw Error("stale projection");
     if (d3("key", items) !== (row === "A") || d4("key", items) !== (row !== "B"))
         throw Error("stale comparison");
+    if (d6("key", items) !== (row === "A")) throw Error("stale presence");
+    if (d7("key", items) !== (1/s0 >= 1) || d8("key", items) !== (1/s0 < 1))
+        throw Error("stale selection");
 }}
 check("A");
 s0 = 2;
 check("B");
-if (deriveCache.size !== 1) throw Error("cached each field");
+if (deriveCache.size !== 2) throw Error("cached each field");
 s0 = 0;
 if (d1("key", ["A"]) !== "Label A" || !d3("key", ["A"])) throw Error("unread field");
-let failure;
-try {{ d2("key", ["A"]); }} catch (e) {{ failure = e; }}
-if (!failure?.message.includes("NonFiniteValue")) throw Error("missing numeric check");
+for (const read of [d2, d8]) {{
+    let failure;
+    try {{ read("key", ["A"]); }} catch (e) {{ failure = e; }}
+    if (!failure?.message.includes("NonFiniteValue")) throw Error("missing numeric check");
+}}
 s0 = 4;
 check("A");
 "#,
