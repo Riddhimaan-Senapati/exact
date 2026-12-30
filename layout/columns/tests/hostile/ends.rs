@@ -223,21 +223,60 @@ fn end_padding_keeps_the_collapsed_margin_before_a_forced_break() {
 #[test]
 fn a_forced_sibling_break_stops_at_the_containing_blocks_end() {
     for (height, first_piece, remaining) in [(15., 15, 0), (25., 20, 5)] {
+        for mut first in [block(Some(10.)), contained(10.)] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+            let parent = tree.insert(Some(root), relative_block(Some(height), 0.));
+            first.column_style_mut().breaks[1] = ColumnBreak::Force;
+            tree.insert(Some(parent), first);
+            let last = tree.insert(Some(parent), block(Some(4.)));
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let id = run(&mut job, root).0.unwrap();
+            let w = 200 * 64;
+            assert_eq!(
+                geometry(&job, id, parent),
+                [(0, 0, 0, w, first_piece * 64), (1, w, 0, w, remaining * 64)]
+            );
+            assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 4 * 64)]);
+        }
+    }
+}
+
+#[test]
+fn a_final_child_keeps_dividing_after_the_parent_runs_out_of_height() {
+    for depth in 0..=2 {
         let mut tree = SimpleTree::default();
-        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
-        let parent = tree.insert(Some(root), relative_block(Some(height), 0.));
-        let mut first = contained(10.);
-        first.column_style_mut().breaks[1] = ColumnBreak::Force;
-        tree.insert(Some(parent), first);
-        let last = tree.insert(Some(parent), block(Some(4.)));
+        let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+        let parent = tree.insert(Some(root), relative_block(Some(45.), 0.));
+        tree.insert(Some(parent), block(Some(10.)));
+        tree.insert(Some(parent), contained(15.));
+        let mut current = parent;
+        for _ in 0..depth {
+            current = tree.insert(Some(current), block(None));
+        }
+        let child = tree.insert(Some(current), block(Some(49.)));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
-        let w = 200 * 64;
+        let w = 150 * 64;
+        assert_eq!(
+            geometry(&job, id, child),
+            [
+                (0, w, 15 * 64, w, 5 * 64),
+                (1, 2 * w, 0, w, 20 * 64),
+                (2, 3 * w, 0, w, 20 * 64),
+                (3, 4 * w, 0, w, 4 * 64),
+            ]
+        );
         assert_eq!(
             geometry(&job, id, parent),
-            [(0, 0, 0, w, first_piece * 64), (1, w, 0, w, remaining * 64)]
+            [
+                (0, 0, 0, w, 20 * 64),
+                (1, w, 0, w, 20 * 64),
+                (2, 2 * w, 0, w, 5 * 64),
+                (3, 3 * w, 0, w, 0),
+                (4, 4 * w, 0, w, 0),
+            ]
         );
-        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 4 * 64)]);
     }
 }
 

@@ -70,17 +70,21 @@ impl Cutter<'_, '_> {
         };
         let child = self.ctx.arena.borrow(last.fragment);
         let inside = self.row.last == Some(frag.node)
-            && end == self.start
             && match kind {
                 BlockEnd::InFlow => self.after.is_some_and(|at| {
-                    at.owner == child.node && !at.forced && at.ordinal == u32::MAX
+                    !at.forced
+                        && at.ordinal == u32::MAX
+                        && (end == self.start && at.owner == child.node
+                            || self.row.split && at.in_last_child(self.ctx, frag.node))
                 }),
                 // The child's unbroken end measures the deferred edges only
                 // when the innermost edge still starts at this break.
                 BlockEnd::Placed => {
-                    self.open
-                        .first()
-                        .is_some_and(|b| b.end == BlockEnd::Deferred)
+                    end == self.start
+                        && self
+                            .open
+                            .first()
+                            .is_some_and(|b| b.end == BlockEnd::Deferred)
                         && break_before_end(self.ctx, frag.node, *last) == Some(self.start - top)
                 }
                 BlockEnd::Deferred | BlockEnd::Following => false,
@@ -716,23 +720,21 @@ impl Resume {
         let Some(at) = self.after else {
             return false;
         };
+        let free_end = frag.padding.bottom + frag.border.bottom == Z
+            && !has_out_of_flow_tail(ctx, frag.node, true);
         if at.forced {
-            // A whole child can force the last sibling into the next
-            // column before the containing block has spent its height.
+            // The unused space before a forced sibling break also
+            // counts toward the containing block's height.
             let index = at.ordinal as usize;
             return at.owner == frag.node
                 && frag.lines.is_none()
-                && frag.padding.bottom + frag.border.bottom == Z
-                && !has_out_of_flow_tail(ctx, frag.node, true)
+                && free_end
+                && index > 0
                 && last_in_flow_index(ctx, frag) == Some(index)
                 && frag
                     .children
                     .get(index)
-                    .is_some_and(|c| c.offset.y < self.used)
-                && index
-                    .checked_sub(1)
-                    .and_then(|i| frag.children.get(i))
-                    .is_some_and(|c| monolithic(ctx.tree, ctx.arena.borrow(c.fragment).node));
+                    .is_some_and(|c| c.offset.y < self.used);
         }
         if last_in_flow(ctx, frag).is_some_and(|c| {
             let child = ctx.arena.borrow(c.fragment);
@@ -740,13 +742,17 @@ impl Resume {
         }) {
             return true;
         }
-        if at.owner != frag.node || frag.lines.is_some() {
+        if at.owner != frag.node {
+            return self.used > Z
+                && free_end
+                && at.ordinal == u32::MAX
+                && at.in_last_child(ctx, frag.node);
+        }
+        if frag.lines.is_some() {
             return false;
         }
         // Without an end decoration or a trailing static position, the
         // gap also counts across later cuts through the block's free space.
-        let free_end = frag.padding.bottom + frag.border.bottom == Z
-            && !has_out_of_flow_tail(ctx, frag.node, true);
         if at.ordinal == u32::MAX {
             return free_end;
         }

@@ -145,6 +145,25 @@ impl Break {
         self.forced && self.ordinal == u32::MAX
     }
 
+    /// A break in a final descendant leaves no sibling to position from
+    /// the enclosing block's unbroken end.
+    fn in_last_child(self, ctx: &StepContext<'_>, ancestor: NodeKey) -> bool {
+        let mut node = self.owner;
+        while node != ctx.node {
+            let Some(parent) = ctx.tree.parent(node) else {
+                return false;
+            };
+            if ctx.tree.children(parent).last() != Some(&node) {
+                return false;
+            }
+            if parent == ancestor {
+                return true;
+            }
+            node = parent;
+        }
+        false
+    }
+
     fn boundary(self, ctx: &StepContext<'_>, frag: &Fragment) -> Option<Boundary> {
         if self.owner == frag.node {
             if self.ordinal != u32::MAX {
