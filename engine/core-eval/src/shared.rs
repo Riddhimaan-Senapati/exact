@@ -36,6 +36,15 @@ fn repeatable(call: Stdlib) -> bool {
         )
 }
 
+// An operand can contain the tag. It can only extend the prefix, which
+// the decoder still reads from the first instruction.
+fn through_last_load(code: &[u8]) -> &[u8] {
+    const WIDTH: usize = 1 + size_of::<u32>();
+    code.windows(WIDTH)
+        .rposition(|w| w[0] == Opcode::LoadDerive as u8)
+        .map_or(&[], |i| &code[..i + WIDTH])
+}
+
 /// A lone load in an ordinary binding cannot reuse its result. A load in
 /// a callback, an arm or another derive can run again at the same site.
 fn readers(plan: &Plan) -> Vec<Option<bool>> {
@@ -44,7 +53,7 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
     let mut loads = alloc::vec![0u8; plan.derives.len()];
     let mut count = |body, sites| {
         let code = plan.code_at(body);
-        for step in instructions(&code).flatten() {
+        for step in instructions(through_last_load(&code)).flatten() {
             if step.op == Opcode::LoadDerive {
                 if let Some(n) = loads.get_mut(step.args[0] as usize) {
                     *n = n.saturating_add(sites);
@@ -69,7 +78,7 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
         for id in node.bindings.iter() {
             let code = plan.code_at(plan.binding(id).expr);
             let mut end = 0;
-            for step in instructions(&code).flatten() {
+            for step in instructions(through_last_load(&code)).flatten() {
                 if matches!(step.op, Opcode::Map | Opcode::Filter) {
                     end = end.max(step.args[0] as usize);
                 } else if step.op == Opcode::LoadDerive && step.pc >= end {
