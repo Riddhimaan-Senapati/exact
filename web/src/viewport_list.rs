@@ -288,12 +288,14 @@ pub(crate) fn region(
         let name = census
             .view_functions
             .compute(plan, scope, &census.css_sheet, &compute);
-        // The inner frame contains the outer items. If the same version
-        // guards both lists, a miss outside is already a miss inside.
-        if plan.regions[id].parent.is_none()
-            && scope.enclosing_list.as_ref() == Some(&inputs)
-            && metadata.is_empty()
-        {
+        // The enclosing row or list already checked these inputs. A miss
+        // there also needs a new group with the current key and frame.
+        let parent = if plan.regions[id].parent.is_some() {
+            &scope.enclosing_kept
+        } else {
+            &scope.enclosing_list
+        };
+        if metadata.is_empty() && parent.as_ref() == Some(&inputs) {
             let frame = crate::shapes::inputs(plan, scope, Vec::new());
             return Ok(format!("{name}(0,k,{frame})"));
         }

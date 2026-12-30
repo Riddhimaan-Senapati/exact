@@ -386,9 +386,13 @@ if(removed.length!==2||removed[0]!==stale||removed[1]!==duplicate)throw Error('w
 
 #[test]
 fn navigation_lists_compare_a_shared_version_only_at_the_outer_list() {
-    for (key, extra) in [
-        ("t.name", false),
-        (r#"(shown ? t.name : "alternate")"#, true),
+    for (key, label, extra) in [
+        ("t.name", r#""Cities""#, false),
+        (
+            r#"(shown ? t.name : "alternate")"#,
+            "`Cities at ${screen.width}`",
+            true,
+        ),
     ] {
         let source = r#"type Screen = { width: number }
 routes nav:
@@ -410,8 +414,13 @@ component App:
         for visit in t.stack key=visit.id:
           column navigationKey=visit.url:
             text `${visit.id} ${screen.width}`
+            column:
+              text LABEL
+              for i in range(64) key=i:
+                button `City ${i}` press=toggle
 "#
-        .replace("KEY", key);
+        .replace("KEY", key)
+        .replace("LABEL", label);
         let (_dir, mut request) = crate::regressions_tests::fixture(&source);
         request.development = false;
         let site = crate::prepare(&request).unwrap();
@@ -424,5 +433,7 @@ component App:
         assert!(scripts.contains("viewport-list:1"));
         assert!(scripts.contains("viewportList(0,"));
         assert_eq!(scripts.contains("viewportList(1,"), extra);
+        assert!(scripts.contains("viewport-list:2"));
+        assert_eq!(scripts.contains("viewportList(2,"), extra);
     }
 }
