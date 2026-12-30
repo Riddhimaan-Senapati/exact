@@ -83,11 +83,15 @@ The parser's refusals, for every verb: [`cli.missing-verb`](../diag/REFERENCE.md
 
 ### Build for the web
 
-Run `exact --static-web build APP --out DIRECTORY` to publish a site. See the [website guide](../web/AUTHORING.md).
+Run `exact --static-web build APP --out DIRECTORY` to publish a site (release by default). Pass `--dev` for a development build, `--json` for the JSON envelope (with `--closure` or `--map`), `--previous <dir>` to diff inputs and check URL continuity, `--fragment <id>` for an HTML fragment, `--embed` (with `--history <document|memory|hash>` and `--element <tag-name>`) for an ES module, `--agent-manifest` to write `.well-known/exact-agent.json`, or `--dev --test-hooks` for browser tests. See the [website guide](../web/AUTHORING.md) and the [static web build flags](../web/REFERENCE.md#build-flags).
+
+### Agent preflight
+
+`exact dev-preflight [workspace_root]` starts the local stdio MCP server (`exact-agent-mcp dev-preflight`) scoped to `workspace_root` (default `.`). It checks `EXACT_AGENT_MCP` first, then looks beside `exact`, in `target/release` and `target/debug`, and on `PATH`. See [Check Contract over MCP](../docs/site/pages/agents.md#check-contract-over-mcp).
 
 ### Terminal apps
 
-`exact tui dev terminal.contract app.ts` runs a terminal app with live reload, and `exact tui build terminal.contract app.ts -o my-app` writes it as one executable. Follow the [terminal guide](../docs/site/pages/platforms/terminal.md) to install `exact-tui-build`, the runner for `exact tui`.
+`exact tui dev terminal.contract app.ts` runs a terminal app with live reload, and `exact tui build terminal.contract app.ts -o my-app` writes it as one executable. Follow the [terminal guide](../docs/site/pages/platforms/terminal.md) to install `exact-tui-build`, configure [`exact tui dev`](../docs/site/pages/platforms/terminal.md#control-reloads) and [`exact tui build`](../docs/site/pages/platforms/terminal.md#package-files-and-types) flags, or set [`EXACT_TUI_BUILD`, `EXACT_TUI_STUB`, and `EXACT_TUI_STUBS_DIR`](../docs/site/pages/platforms/terminal.md#environment-variables).
 
 ### The Contract compiler
 
@@ -1312,16 +1316,17 @@ Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
 `new NAME` adds modules/NAME and edits app.json.
 `test NAME` runs Swift tests in modules/NAME/tests on Mac.
 `install NAME`
-Apple camera, contacts, fit-actions, live-text, reading-editor, reminders, scanner, speech, window-resize
-iOS scenes
-Android documents
-Web camera, maps
+Apple contacts, fit-actions, group-storage, live-text, reading-editor, reminders, scanner, window-resize
+iOS alarms, face-tracking, scenes, watch-pulse
+watchOS watch-workout
+iOS/Android gallery
+Web maps
 Windows global-shortcuts, screen-capture, screenshots
 Mac/Linux process
 Mac desktop-accessibility, shortcut-holds, system-audio
 Mac/Windows desktop-window, global-pointer, login-item, window-capture
-Apple/Android storage
-Apple/Android/web audio, kv-storage, microphone, speech-synthesis
+Apple/Android documents, speech, storage
+Apple/Android/web audio, camera, kv-storage, microphone, speech-synthesis
 iOS/Android/web midi
 Apple/web gamepad, reading-text
 `inspect HOST` lists members and grants.

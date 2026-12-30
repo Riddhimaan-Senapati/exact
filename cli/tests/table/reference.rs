@@ -15,6 +15,7 @@ fn every_verb_is_in_one_section() {
         [
             "exact",
             "Build for the web",
+            "Agent preflight",
             "Terminal apps",
             "The Contract compiler",
             "Verbs by section",
@@ -98,8 +99,13 @@ fn page() -> String {
         ids(&exact_cli::help::parser_refusals())
     ));
     out.push_str(
-        "\n### Build for the web\n\nRun `exact --static-web build APP --out DIRECTORY` to publish a site. \
-         See the [website guide](../web/AUTHORING.md).\n\n",
+        "\n### Build for the web\n\nRun `exact --static-web build APP --out DIRECTORY` to publish a site \
+         (release by default). Pass `--dev` for a development build, `--json` for the JSON envelope \
+         (with `--closure` or `--map`), `--previous <dir>` to diff inputs and check URL continuity, \
+         `--fragment <id>` for an HTML fragment, `--embed` (with `--history <document|memory|hash>` \
+         and `--element <tag-name>`) for an ES module, `--agent-manifest` to write \
+         `.well-known/exact-agent.json`, or `--dev --test-hooks` for browser tests. See the \
+         [website guide](../web/AUTHORING.md) and the [static web build flags](../web/REFERENCE.md#build-flags).\n\n",
     );
     out.push_str(TERMINAL_AND_COMPILER);
     out.push_str("\n### Verbs by section\n\n");
@@ -130,11 +136,21 @@ fn page() -> String {
 }
 
 const TERMINAL_AND_COMPILER: &str = "\
+### Agent preflight
+
+`exact dev-preflight [workspace_root]` starts the local stdio MCP server (`exact-agent-mcp dev-preflight`) \
+scoped to `workspace_root` (default `.`). It checks `EXACT_AGENT_MCP` first, then looks beside `exact`, \
+in `target/release` and `target/debug`, and on `PATH`. See \
+[Check Contract over MCP](../docs/site/pages/agents.md#check-contract-over-mcp).
+
 ### Terminal apps
 
 `exact tui dev terminal.contract app.ts` runs a terminal app with live reload, and \
 `exact tui build terminal.contract app.ts -o my-app` writes it as one executable. Follow the \
-[terminal guide](../docs/site/pages/platforms/terminal.md) to install `exact-tui-build`, the runner for `exact tui`.
+[terminal guide](../docs/site/pages/platforms/terminal.md) to install `exact-tui-build`, configure \
+[`exact tui dev`](../docs/site/pages/platforms/terminal.md#control-reloads) and \
+[`exact tui build`](../docs/site/pages/platforms/terminal.md#package-files-and-types) flags, or set \
+[`EXACT_TUI_BUILD`, `EXACT_TUI_STUB`, and `EXACT_TUI_STUBS_DIR`](../docs/site/pages/platforms/terminal.md#environment-variables).
 
 ### The Contract compiler
 

@@ -79,6 +79,52 @@ with `--fragment`, `--embed` or `--agent-manifest`.
   replacement value or promise, or return `run()` to call the app. Use the
   browser's request controls for HTTP sources.
 
+### Build flags
+
+Each flag can appear at most once, and option values cannot start with `-`.
+Builds without `--dev` are already release builds, so `--release` is refused.
+
+| Flag | Default / requirement | What it does |
+| --- | --- | --- |
+| `--out <dir>` | Required | Output directory. Must be new or written by an earlier build of the same app. |
+| `--dev` | Off (release by default) | Builds a development site and writes `provenance.json`. |
+| `--json` | Off | Prints the JSON operation envelope and measures each file's exact Brotli size in `result.files`. |
+| `--closure` | Off | With `--json`, keeps `result.closure` (the map of emitted handler and binding sites). |
+| `--map` | Requires `--json` | Includes private TypeScript source maps in `result.app_source_maps` without changing published files. |
+| `--previous <dir>` | None | Compares against an earlier build from the same app and toolchain revision, records changed inputs, and refuses removed `pages=` URLs without a matching route or `redirect` (`web.url-continuity`). |
+| `--fragment <id>` | Incompatible with `--embed`, `--agent-manifest`, `--test-hooks` | Emits an HTML fragment for an existing element with `id="<id>"`, omitting the document shell. |
+| `--embed` | Incompatible with `--fragment`, `--agent-manifest`, `--test-hooks` | Emits a self-contained ES module (`index.js` and hashed assets) exporting `mount(host, opts)`. |
+| `--history <document\|memory\|hash>` | `document` standalone; `memory` with `--embed` | Selects the browser history adapter. `memory` and `hash` require `--embed`. |
+| `--element <tag-name>` | Requires `--embed` | Registers a custom element (`customElements.define`) that calls `mount()` on connect and `destroy()` on disconnect. |
+| `--agent-manifest` | Incompatible with `--fragment`, `--embed`, `--test-hooks` | Writes the public web agent manifest to `.well-known/exact-agent.json`. |
+| `--test-hooks` | Requires `--dev`; incompatible with `--fragment`, `--embed`, `--agent-manifest` | Exposes `globalThis.__exactTest` and `globalThis.__exactSourceCall` for browser tests. |
+
+To embed an app as an ES module inside another page, pass `--embed`:
+
+```sh
+exact --static-web build apps/hello --out target/site/embed --embed --history hash --element x-hello
+```
+
+`--embed` writes `index.js` and hashed assets. Its exported `mount(host, opts)`
+function accepts `initialUrl` (default `'/'`), `shadow` (default `true` for an
+open ShadowRoot; `false` for `@scope` light DOM with prefixed IDs),
+`storageKey`, and `signal` (`AbortSignal`), and returns `{ destroy, navigate, url }`.
+
+- `--history memory` (the default with `--embed`) keeps an isolated in-memory
+  history stack and never touches `window.history`, `location`, or host
+  scrolling. `--history hash` routes through `location.hash` and allows one
+  active hash mount per window. `--history document` shares `window.history`
+  and `window.navigation`. Standalone builds accept only `document`.
+- `--element <tag-name>` registers a custom element wrapping `mount()`. It
+  reads `initial-url`, `shadow` (`"false"` disables ShadowRoot), and
+  `storage-key` attributes, and exposes `navigate(url)` and `url`. `<tag-name>`
+  must be a valid HTML custom element name: at least three characters, starting
+  with a lowercase ASCII letter, containing `-`, using only lowercase ASCII
+  letters, digits, `-`, `.`, or `_`, and not a reserved SVG or MathML name.
+- `--closure` preserves `result.closure` in the `--json` envelope so scripts
+  can inspect the emitted handler and binding sites. Without `--closure`, the
+  CLI strips `closure` from `result`.
+
 The manifest supplies `name` and optional `lang`. The initial `<html lang>`
 defaults to the base `strings` table's locale, or `en` without tables. A live
 page with a `setLocale` picker always starts in the base language. A
