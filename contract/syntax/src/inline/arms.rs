@@ -39,6 +39,20 @@ pub fn settled(cond: &Expr) -> Option<bool> {
             let same = match (untyped(l), untyped(r)) {
                 (Expr::Str(a, _), Expr::Str(b, _)) => a == b,
                 (Expr::Bool(a, _), Expr::Bool(b, _)) => a == b,
+                (
+                    Expr::EnumVariant {
+                        enum_name: left,
+                        variant: a,
+                        args: x,
+                        ..
+                    },
+                    Expr::EnumVariant {
+                        enum_name: right,
+                        variant: b,
+                        args: y,
+                        ..
+                    },
+                ) if left == right && x.is_empty() && y.is_empty() => a == b,
                 _ => return None,
             };
             Some(same == (*op == Eq))
