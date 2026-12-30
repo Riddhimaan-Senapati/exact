@@ -1254,3 +1254,22 @@ fn an_edit_can_move_the_bytes_of_an_unchanged_group() {
     };
     assert!(!exact_plan::Items::ptr_eq(a, c));
 }
+
+#[test]
+fn a_repeated_list_supplies_only_its_own_json() {
+    let mut decoder = exact_plan::value::ReplyDecoder::default();
+    for (id, text) in [(0, "A"), (1, "A"), (2, "A"), (3, "B")] {
+        let rows = Value::list(vec![Value::str(text); 256]);
+        let reply = Value::record(vec![
+            Value::Number(id as f64),
+            Value::some(rows),
+            Value::list(vec![Value::str("other"); 256]),
+        ]);
+        let value = decoder.decode(&reply.to_bytes()).unwrap();
+        let mut actual = String::from("reply ");
+        decoder.write_json(&value, &mut actual);
+        let mut expected = String::from("reply ");
+        exact_plan::value::untyped_json(&reply, &mut expected);
+        assert_eq!(actual, expected);
+    }
+}

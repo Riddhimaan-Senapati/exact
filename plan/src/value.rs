@@ -1285,12 +1285,17 @@ pub fn quote_json(s: &str, out: &mut String) {
 
 /// Format a plan value as JSON with no type to hand: records positional.
 pub fn untyped_json(v: &Value, out: &mut String) {
+    write_json(v, out, &mut |_, _| false)
+}
+
+fn write_json(v: &Value, out: &mut String, reuse: &mut impl FnMut(&Items, &mut String) -> bool) {
     match v {
         Value::Number(n) => push_json_number(*n, out),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         v @ str_value!() => quote_json(v.text(), out),
         Value::Unit | Value::Option(None) => out.push_str("null"),
-        Value::Option(Some(inner)) => untyped_json(inner, out),
+        Value::Option(Some(inner)) => write_json(inner, out, reuse),
+        Value::List(items) if reuse(items, out) => {}
         Value::List(items) | Value::Record(items) => {
             out.reserve(items.len().saturating_mul(4).saturating_add(2));
             out.push('[');
@@ -1298,7 +1303,7 @@ pub fn untyped_json(v: &Value, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                untyped_json(item, out);
+                write_json(item, out, reuse);
             }
             out.push(']');
         }

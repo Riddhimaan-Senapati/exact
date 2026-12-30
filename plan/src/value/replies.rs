@@ -1,9 +1,10 @@
 //! Share unchanged parts of a list across two app replies.
 
 use super::{Items, PlanError, Pool, Reader, Value};
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 const GROUP: usize = 64;
+const MAX_BYTES: usize = 1024 * 1024;
 
 /// Decode successive unpaged app replies. Keep at most one list from
 /// the preceding reply. Page decoding always charges its own budgets.
@@ -15,6 +16,8 @@ struct List {
     groups: Vec<Group>,
     depth: u32,
     items: Items,
+    // Keep the text only after the same list appears in two replies.
+    json: Option<String>,
 }
 
 struct Group {
@@ -31,6 +34,32 @@ impl ReplyDecoder {
             self.0 = None;
         }
         result
+    }
+
+    /// Write the whole reply, including fields around a list that stayed the same.
+    pub fn write_json(&mut self, value: &Value, out: &mut String) {
+        let Some((held, json)) = self
+            .0
+            .as_mut()
+            .and_then(|list| Some((&list.items, list.json.as_mut()?)))
+        else {
+            return super::untyped_json(value, out);
+        };
+        super::write_json(value, out, &mut |items, out| {
+            if !Items::ptr_eq(items, held) {
+                return false;
+            }
+            if json.is_empty() {
+                let start = out.len();
+                super::untyped_json(&Value::List(items.clone()), out);
+                if out.len() - start <= MAX_BYTES {
+                    json.push_str(&out[start..]);
+                }
+            } else {
+                out.push_str(json);
+            }
+            true
+        });
     }
 
     /// Discard all data at a session boundary.
@@ -55,13 +84,14 @@ impl ReplyDecoder {
     ) -> Result<Value, E> {
         // The count is already checked. Reusing the children deeper
         // could exceed the nesting limit.
-        let old = self
+        let mut old = self
             .0
-            .as_ref()
+            .as_mut()
             .filter(|old| depth <= old.depth && n == old.items.len());
         let mut start = r.clone();
-        if let Some(old) = old {
+        if let Some(old) = old.as_deref_mut() {
             if consume(r, &old.bytes) {
+                old.json.get_or_insert_default();
                 pool.unique = true;
                 return Ok(Value::List(old.items.clone()));
             }
@@ -72,7 +102,7 @@ impl ReplyDecoder {
         for first in (0..n).step_by(GROUP) {
             let end = (first + GROUP).min(n);
             let pos = r.position() - start.position();
-            let matched = old.and_then(|old| {
+            let matched = old.as_deref().and_then(|old| {
                 let group = &old.groups[first / GROUP];
                 consume(r, &old.bytes[group.start..group.end])
                     .then(|| (&old.items[first..end], group.children))
@@ -96,12 +126,13 @@ impl ReplyDecoder {
         }
         let len = r.position() - start.position();
         let items = Items::from(items);
-        self.0 = (len <= 1024 * 1024 && children <= 128 * 1024).then(|| {
+        self.0 = (len <= MAX_BYTES && children <= 128 * 1024).then(|| {
             Box::new(List {
                 bytes: start.bytes(len).expect("decoded list").to_vec(),
                 groups,
                 depth,
                 items: items.clone(),
+                json: None,
             })
         });
         pool.unique = true;

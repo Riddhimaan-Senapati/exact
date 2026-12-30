@@ -1364,6 +1364,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 {
                     None
                 }
+                #[cfg(not(exact_core_no_std))]
+                _ => resource.inspect(|_| decoder.write_json(answer, &mut value)),
+                #[cfg(exact_core_no_std)]
                 _ => resource.inspect(|_| exact_core_plan::untyped(answer, &mut value)),
             };
             if let Some(index) = landed {
