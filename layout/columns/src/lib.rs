@@ -375,10 +375,10 @@ impl Columns {
     ) -> Result<Option<U>, LayoutRefusal> {
         let style = ctx.tree.style(ctx.node);
         self.row_block = None;
+        self.flow_containers.clear();
         let overflow = balance::RowOverflow {
             visible: style.column_style().fill == ColumnFill::Auto
                 && self.metrics.inner(1).is_none(),
-            positioned: self.segments.len() == 1,
         };
         let end = content
             .children

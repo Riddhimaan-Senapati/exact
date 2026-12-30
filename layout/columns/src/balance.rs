@@ -127,7 +127,6 @@ impl Fit {
 #[derive(Clone, Copy)]
 pub(crate) struct RowOverflow {
     pub visible: bool,
-    pub positioned: bool,
 }
 
 impl RowOverflow {
@@ -149,7 +148,7 @@ impl RowOverflow {
     ) -> (U, Option<positioned_flow::FlowContainer>) {
         let mut height = self.in_flow_height(frag, style);
         let mut container = None;
-        if self.positioned && positioned_flow::can_place(style, ctx.tree.style(ctx.node)) {
+        if positioned_flow::can_place(style, ctx.tree.style(ctx.node)) {
             for c in frag.children.iter() {
                 let child = ctx.arena.borrow(c.fragment);
                 let child_style = ctx.tree.style(child.node);

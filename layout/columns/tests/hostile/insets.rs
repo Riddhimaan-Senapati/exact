@@ -71,6 +71,89 @@ fn nested_break(
     (job, id, [parent, inner, child, sibling])
 }
 
+fn spanner() -> BoxStyle {
+    let mut style = block(Some(5.));
+    style.column_style_mut().spans_all = true;
+    style
+}
+
+#[test]
+fn a_positioned_sibling_after_a_spanner_keeps_the_nested_break() {
+    for earlier in [false, true] {
+        let mut tree = SimpleTree::default();
+        let mut columns = container(2, Some(50.), ColumnFill::Auto);
+        columns.size[0] = LengthValue::Px(200.);
+        let root = tree.insert(None, columns);
+        tree.insert(Some(root), spanner());
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        let mut inset = from_top(40., 0., 0.);
+        inset.size[0] = LengthValue::Px(10.);
+        let child = earlier.then(|| tree.insert(Some(parent), inset.clone()));
+        let mut wrapper = block(None);
+        wrapper.padding[2] = LengthValue::Px(20.);
+        let inner = tree.insert(Some(parent), wrapper);
+        let mut first = contained(30.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), first);
+        let mut float = block(Some(5.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(10.);
+        let tail = tree.insert(Some(inner), float);
+        let child = child.unwrap_or_else(|| tree.insert(Some(parent), inset));
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 100 * 64;
+        let y = 5 * 64;
+        for node in [parent, inner] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [(0, 0, y, w, 30 * 64), (1, w, y, w, 20 * 64)]
+            );
+        }
+        assert_eq!(geometry(&job, id, tail), [(0, w, y, 10 * 64, 5 * 64)]);
+        if earlier {
+            assert_eq!(geometry(&job, id, child), [(0, 0, y, 10 * 64, 40 * 64)]);
+        } else {
+            assert_eq!(
+                geometry(&job, id, child),
+                [
+                    (0, 0, 20 * 64, 10 * 64, 30 * 64),
+                    (1, w, y, 10 * 64, 10 * 64)
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_static_position_after_a_spanner_uses_only_its_own_row() {
+    for following in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(45.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(10.));
+        tree.insert(Some(root), contained(10.));
+        tree.insert(Some(root), spanner());
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        let inner = tree.insert(Some(parent), block(None));
+        tree.insert(Some(inner), contained(16.));
+        let mut inset = at_static_position(4., 0.);
+        inset.size[0] = LengthValue::Px(10.);
+        let child = tree.insert(Some(parent), inset);
+        if following {
+            tree.insert(Some(root), spanner());
+            tree.insert(Some(root), contained(4.));
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let (x, y) = if following { (300, 15) } else { (0, 31) };
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, x * 64, y * 64, 10 * 64, 4 * 64)]
+        );
+    }
+}
+
 #[test]
 fn a_nested_break_before_an_absolute_child_moves_the_next_sibling() {
     for bottom in [false, true] {

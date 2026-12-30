@@ -95,7 +95,11 @@ impl FlowContainer {
         let Some((column, shift)) = self.shift_after else {
             return ZERO;
         };
-        let follows = matches!(starts.get(&self.first_positioned), Some(StaticStart::After(k)) if *k == column);
+        let follows = match starts.get(&self.first_positioned) {
+            Some(StaticStart::After(k)) => *k >= column,
+            Some(StaticStart::In(k)) => *k > column,
+            None => false,
+        };
         match (follows, from_last) {
             (true, false) => shift,
             (false, true) => ZERO - shift,
@@ -313,11 +317,8 @@ impl PositionedRuns {
 
 impl Columns {
     pub(super) fn static_starts(&self, ctx: &StepContext<'_>) -> StaticStarts {
-        if self.segments.len() != 1 {
-            return StaticStarts::new();
-        }
         let content = ctx.arena.borrow(self.content.unwrap());
-        let exported = self.forced && !content.out_of_flow.is_empty();
+        let exported = self.segments.len() == 1 && self.forced && !content.out_of_flow.is_empty();
         if !exported && self.placed_containers.is_empty() {
             return StaticStarts::new();
         }
@@ -510,7 +511,10 @@ impl Columns {
                         if matches!(start, StaticStart::In(_)) {
                             _budget.layout_work.column_position_probes += 1;
                         }
-                        start.resolve(&self.record, unbroken.offset.y + child.offset.y)
+                        // Static positions count from this row. The record
+                        // retains earlier rows for baseline alignment.
+                        let base = self.record.len() - (self.column as usize + 1);
+                        start.resolve(&self.record[base..], unbroken.offset.y + child.offset.y)
                     } else if from_bottom(style)
                         && container.bottom_insets.is_some()
                         && container.last_end.0 != original

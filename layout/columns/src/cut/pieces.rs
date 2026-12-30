@@ -168,8 +168,7 @@ impl Pieces<'_, '_> {
         if absolute
             && (parent == self.ctx.node
                 || !self.purpose.placing()
-                || self.single_row
-                    && self.ctx.tree.parent(parent) == Some(self.ctx.node)
+                || self.ctx.tree.parent(parent) == Some(self.ctx.node)
                     && crate::positioned_flow::can_place(
                         self.ctx.tree.style(parent),
                         self.ctx.tree.style(self.ctx.node),
