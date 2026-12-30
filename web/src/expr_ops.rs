@@ -49,7 +49,7 @@ pub(super) fn lower_ops(
     // Deciding whether a page needs transactions can itself lower a derive
     // that calls this pure body.
     let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
-    let pop = |s: &mut Slots| s.pop().ok_or("resource expression stack".to_string());
+    let pop = |s: &mut Slots| s.pop().ok_or("resource expression stack");
     let action = plan.is_action_body(code);
     let format_numbers = !scope.gesture
         && ops
