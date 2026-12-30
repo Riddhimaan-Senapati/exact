@@ -1466,3 +1466,38 @@ assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
 "#,
     );
 }
+
+#[test]
+fn a_moving_difference_never_hides_a_change() {
+    let runtime = crate::tests::form(RUNTIME, &["shaped", "probe"]);
+    let check = r#"
+const assert = require("node:assert/strict");
+let reads = 0;
+const a = new Proxy(Array(128).fill(NaN), {
+    get(row, key) { if (key !== 'length') reads++; return row[key]; }
+});
+const cacheEqual = (x,y) => Object.is(x,y) ||
+    (Array.isArray(x) && Array.isArray(y) && shapeSameInputs(x,y));
+const b = Array(128).fill(NaN);
+for (const i of [90, 90, 91, 92]) {
+    b[i] = 0;
+    assert.equal(shapeSameInputs(a,b), false);
+    b[i] = NaN;
+}
+assert.ok(reads < 110, reads);
+reads = 0;
+for (const i of [110, 92, 110, 92, 0, 92]) {
+    b[i] = 1;
+    assert.equal(shapeSameInputs(a,b), false);
+    b[i] = NaN;
+}
+assert.ok(reads < 140, reads);
+assert.ok(shapeSameInputs(a,b));
+a[0] = [0];
+b[0] = [-0];
+assert.equal(shapeSameInputs(a,b), false);
+b[0][0] = 0;
+assert.ok(shapeSameInputs(a,b));
+"#;
+    crate::tests::run_js(&(runtime + check));
+}

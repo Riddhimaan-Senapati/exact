@@ -1228,6 +1228,16 @@ pub(crate) fn cache_runtime(
     let cache = select(
         RUNTIME,
         &[
+            // Several rows can test the same wide inputs. Remember the last
+            // difference and either its successor or the previous position.
+            // A change at zero is already cheap, so keep both hints for later.
+            // Only a current difference can reject the pair.
+            (
+                "probe",
+                viewport
+                    && facts.flat_view.get()
+                    && plan.types.iter().any(|ty| ty.fields.len >= 32),
+            ),
             ("prior", facts.range_prior.get()),
             ("shaped", shaped),
             (
