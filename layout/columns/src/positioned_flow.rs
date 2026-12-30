@@ -109,7 +109,6 @@ impl FlowContainer {
 
 #[derive(Default)]
 pub(super) struct Insets {
-    pub overflow: U,
     /// An automatic block with a bottom inset needs the final piece
     /// even when the positioned child fits inside the block.
     pub track_end: bool,
@@ -307,7 +306,6 @@ impl PositionedRuns {
                     None
                 };
                 if let Some(anchor) = anchor {
-                    insets.overflow = insets.overflow.max(overflow);
                     insets.children.push(InsetChild {
                         anchor,
                         height: f.size.height,

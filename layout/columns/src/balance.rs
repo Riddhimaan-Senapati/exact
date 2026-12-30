@@ -79,9 +79,9 @@ impl Fit {
     }
 
     /// A block can move to a later column, leaving less room for
-    /// positioned overflow. A soft break in a definite block keeps its
-    /// inset origin on the first piece. A bottom inset in an automatic
-    /// block measures from the last piece.
+    /// positioned overflow. Its first piece sets the top inset origin.
+    /// A bottom inset in an automatic block measures from its end edge.
+    /// A static position can begin after a break in any piece.
     fn positioned_overflow(
         &mut self,
         ctx: &StepContext<'_>,
@@ -102,9 +102,10 @@ impl Fit {
                 continue;
             }
             let whole = c.fragment == container.source.fragment;
-            let next = column.next.as_ref().filter(|_| piece.index == 0);
+            let first = piece.index == 0;
+            let next = column.next.as_ref();
             let auto = ctx.tree.style(piece.node).size[1].is_auto();
-            let soft_split = !whole && !auto && next.is_some_and(|b| !b.forced());
+            let soft_split = first && !whole && next.is_some_and(|b| !b.forced());
             let at_end = next.is_some_and(|b| b.divides_end(piece.node));
             // A nested break can leave only free space in a definite
             // block. The static position still starts in the next column.
@@ -113,22 +114,18 @@ impl Fit {
                 Some(cut::BlockEnd::Following) => !auto && column.tail_only,
                 _ => false,
             };
-            let block_end = c.offset.y + piece.size.height;
-            if !soft_split
-                && !tail
-                && (block_end + insets.overflow <= height || !column.holds_end(from, piece.node))
-            {
+            let holds_end = column.holds_end(from, piece.node);
+            if !first && !tail && !holds_end {
                 continue;
             }
             for child in &insets.children {
                 let top = match child.anchor {
-                    InsetAnchor::End(offset) => block_end + offset,
-                    InsetAnchor::AfterBreak(_) if tail || soft_split && at_end => height,
-                    InsetAnchor::Start(offset) | InsetAnchor::AfterBreak(offset)
-                        if whole || soft_split || tail =>
-                    {
-                        c.offset.y + offset
+                    InsetAnchor::Start(offset) if first => c.offset.y + offset,
+                    InsetAnchor::End(offset) if holds_end => {
+                        c.offset.y + piece.size.height + offset
                     }
+                    InsetAnchor::AfterBreak(_) if tail || soft_split && at_end => height,
+                    InsetAnchor::AfterBreak(offset) if whole || soft_split => c.offset.y + offset,
                     _ => continue,
                 };
                 let end = top + child.height;

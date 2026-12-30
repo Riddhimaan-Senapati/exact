@@ -22,6 +22,54 @@ fn position_after(
 }
 
 #[test]
+fn a_resumed_break_still_needs_room_for_the_static_position() {
+    for (height, first) in [(None, contained(5.)), (Some(20.), block(Some(10.)))] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        for _ in 0..3 {
+            tree.insert(Some(root), contained(10.));
+        }
+        let parent = tree.insert(Some(root), relative_block(height, 0.));
+        tree.insert(Some(parent), first);
+        let child = position_after(&mut tree, parent, contained(15.), 30.);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 30 * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, w, 0, w, 20 * 64), (1, 2 * w, 0, w, 0)]
+        );
+        assert_eq!(geometry(&job, id, child), [(0, 2 * w, 0, 20 * 64, 30 * 64)]);
+    }
+}
+
+#[test]
+fn an_automatic_block_keeps_its_inset_origin_when_its_children_split() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    for _ in 0..2 {
+        tree.insert(Some(root), contained(18.));
+    }
+    let parent = tree.insert(Some(root), relative_block(None, 0.));
+    tree.insert(Some(parent), contained(10.));
+    tree.insert(Some(parent), contained(15.));
+    let child = tree.insert(Some(parent), from_top(40., 10., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 36 * 64);
+    assert_eq!(geometry(&job, id, parent), [(0, w, 0, w, 25 * 64)]);
+    assert_eq!(
+        geometry(&job, id, child),
+        [
+            (0, w, 10 * 64, 20 * 64, 26 * 64),
+            (1, 2 * w, 0, 20 * 64, 14 * 64)
+        ]
+    );
+}
+
+#[test]
 fn a_definite_block_can_keep_empty_space_before_deferred_padding() {
     for (height, margin, limit) in [(15., -15., 20), (25., -19., 30)] {
         let mut tree = SimpleTree::default();
