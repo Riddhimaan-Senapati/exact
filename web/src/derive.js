@@ -6,7 +6,7 @@ const deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal
     const x=a[i],y=b[i];
     if(Object.is(x,y))continue;
     const value=groups?shareFields(x,y,false):cacheEqual(x,y)?x:y;
-    if(!Object.is(value,x))same=false;
+    if(!Object.is(value,x)){if(groups===0)return out??b;same=false}
     if(!Object.is(value,y))(out??=b.slice())[i]=value;
   }
   return same?a:out??b;

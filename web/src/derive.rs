@@ -22,8 +22,8 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
-// A record rebuilt with a new label can repeat a long list. Share that
-// list once before each consumer compares the record with its prior value.
+// A record rebuilt with a new label can repeat a long list. Mode 0 shares
+// fields up to the first difference. Mode 1 shares across all group rows.
 fn sharing_arg(plan: &Plan, d: &exact_plan::DerivesRow) -> &'static str {
     use exact_plan::TypeKind::{List, Record};
     if d.owner.is_some() {

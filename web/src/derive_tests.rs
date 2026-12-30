@@ -815,7 +815,9 @@ if(before[1][0][1]!==0||after[1][0][1]!==1)process.exit(2);
 s0=3;
 const third={catalog};
 if(first[0][2]!==2||second[0][2]!==3)process.exit(3);
-if(second[0]!==third[0]||second[1]!==1||third[1]!==3)process.exit(4);"#
+if(second[0]!==third[0]||second[1]!==1||third[1]!==3)process.exit(4);
+const changed=[1,[2],3];
+if(shareFields([0,[2],3],changed,0)!==changed)process.exit(5);"#
         ))
     };
     assert!(check(for_page(&plan, false, false, false)));
