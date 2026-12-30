@@ -295,14 +295,15 @@ impl<G: Gate> Walk<'_, G> {
         let prefix = at.prefix;
         run.charge(p, prefix.len(), at.subject_pc)?;
         // Checks replay in the row frame. Even a stateless branch shifts item depth.
-        let nested = self.row_region != Some(at.region) || !forest.arm_slots(arm.0).is_empty();
+        let locals = forest.owns_slots(arm.0);
+        let nested = self.row_region != Some(at.region) || locals;
         self.descend(nested, |this| {
             frame.context = if forest.scoped(arm.0 as usize) {
                 this.live.enter_in(
                     this.previous,
                     this.writes,
                     context,
-                    &prefix,
+                    locals.then_some(prefix.as_str()),
                     frame.value.cloned(),
                     frame.index,
                     Some(at.region),

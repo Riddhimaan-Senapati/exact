@@ -307,8 +307,8 @@ impl Forest {
         let path = address_tag(path, b'u', id);
         let call = self.ensure_call(p, id)?;
         let scope = call.scope;
-        let can_split =
-            !scope.captured || (call.args.is_empty() && self.arm_slots(def.arm.0).is_empty());
+        let locals = scope.captured && self.owns_slots(def.arm.0);
+        let can_split = !scope.captured || (call.args.is_empty() && !locals);
         // Handlers and fills retain the props captured before slot initialization.
         let captured: Option<Rc<[Value]>> = if scope.captured {
             let mut eval = |arg: &ExecBody| arg.run_with(&mut run.scratch, p, caller.base);
@@ -343,7 +343,7 @@ impl Forest {
                 previous,
                 writes,
                 caller.context,
-                &path,
+                locals.then_some(path.as_str()),
                 frame.carrier_region,
                 id,
                 def.props.start,

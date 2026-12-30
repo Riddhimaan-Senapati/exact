@@ -285,10 +285,14 @@ impl<V> Instances<V> {
 impl<V: Clone> Instances<V> {
     fn locals<E>(
         &self,
-        address: &str,
+        address: Option<&str>,
         writes: &LocalWrites<V>,
         init: impl FnOnce() -> Result<BTreeMap<u32, V>, E>,
     ) -> Result<(Option<Rc<str>>, Locals<V>), E> {
+        // A handler needs its enclosing context even when this arm owns no slots.
+        let Some(address) = address else {
+            return Ok((None, None));
+        };
         let previous = self.frames.get_key_value(address);
         let changes = writes.get(address).filter(|c| !c.is_empty());
         let locals = match (previous, changes) {
@@ -373,7 +377,16 @@ impl<V: Clone> Instances<V> {
         index: usize,
         init: impl FnOnce() -> Result<BTreeMap<u32, V>, E>,
     ) -> Result<Context<V>, E> {
-        self.enter_in(previous, writes, outer, address, item, index, None, init)
+        self.enter_in(
+            previous,
+            writes,
+            outer,
+            Some(address),
+            item,
+            index,
+            None,
+            init,
+        )
     }
     #[allow(clippy::too_many_arguments)]
     pub fn enter_in<E>(
@@ -381,7 +394,7 @@ impl<V: Clone> Instances<V> {
         previous: &Self,
         writes: &LocalWrites<V>,
         outer: &Context<V>,
-        address: &str,
+        address: Option<&str>,
         value: Option<V>,
         index: impl Into<Option<usize>>,
         region: Option<u32>,
@@ -407,7 +420,7 @@ impl<V: Clone> Instances<V> {
         previous: &Self,
         writes: &LocalWrites<V>,
         outer: &Context<V>,
-        address: &str,
+        address: Option<&str>,
         region: u32,
         use_id: u32,
         props_start: u32,

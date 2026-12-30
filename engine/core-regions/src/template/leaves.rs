@@ -136,7 +136,7 @@ impl Forest {
     pub fn retained_label(&self, region: u32, p: &Plan) -> Option<RetainedLabel> {
         let id = self.stateless_leaf(region, p)?;
         let spec = &p.regions[region as usize];
-        if spec.kind != RegionKind::Each || !self.arm_slots(spec.arms.start).is_empty() {
+        if spec.kind != RegionKind::Each || self.owns_slots(spec.arms.start) {
             return None;
         }
         let entry = self.ensure_node(p, id).ok()?;

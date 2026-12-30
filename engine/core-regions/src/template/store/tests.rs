@@ -368,6 +368,8 @@ fn handler_ancestors_cross_a_local_owner_but_skip_the_other_arm() {
     .unwrap()
     .lower_forest(&plan, exact_core_eval::lower)
     .unwrap();
+    assert!(forest.owns_slots(inner[0].0));
+    assert!(!forest.owns_slots(outer[0].0));
     assert!(forest.scoped(inner[0].0 as usize));
     assert!(forest.scoped(outer[0].0 as usize));
     assert!(!forest.scoped(outer[1].0 as usize));
@@ -521,7 +523,7 @@ fn direct_field_and_resource_ops_match_evaluator_without_growing_exec_body() {
 }
 
 #[test]
-fn checking_an_arm_across_a_word_boundary_does_not_mark_it_scoped() {
+fn checking_an_arm_beyond_the_inline_flags_does_not_mark_it_scoped() {
     let mut b = PlanBuilder::new(1, 1);
     let root = b.node(0, None, None, 0, &[], &[], None);
     let on = b.constant(&Value::Bool(true));

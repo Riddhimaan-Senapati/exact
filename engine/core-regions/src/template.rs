@@ -53,35 +53,34 @@ pub struct Forest {
     unread: Option<fn(&exact_plan::BindingsRow) -> bool>,
 }
 
-// Four bits per arm. A small forest keeps every set in the first word.
+// Small forests keep the flags inline.
 struct ArmFlags {
-    first: Cell<u64>,
-    rest: Box<[Cell<u64>]>,
+    first: [Cell<u8>; 16],
+    rest: Box<[Cell<u8>]>,
 }
 
 impl ArmFlags {
-    const SCOPED: u64 = 1;
-    const CHECKED: u64 = 2;
-    const FORWARDS: u64 = 4;
-    const LEAVES: u64 = 8;
-    const BITS: usize = 4;
-    const PER_WORD: usize = 64 / Self::BITS;
+    const SCOPED: u8 = 1;
+    const CHECKED: u8 = 2;
+    const FORWARDS: u8 = 4;
+    const LEAVES: u8 = 8;
+    const LOCALS: u8 = 16;
 
-    fn word(&self, arm: usize) -> &Cell<u64> {
-        match arm / Self::PER_WORD {
-            0 => &self.first,
-            i => &self.rest[i - 1],
+    fn flags(&self, arm: usize) -> &Cell<u8> {
+        if arm < self.first.len() {
+            &self.first[arm]
+        } else {
+            &self.rest[arm - self.first.len()]
         }
     }
 
-    fn has(&self, arm: usize, flag: u64) -> bool {
-        self.word(arm).get() & (flag << (Self::BITS * (arm % Self::PER_WORD))) != 0
+    fn has(&self, arm: usize, flag: u8) -> bool {
+        self.flags(arm).get() & flag != 0
     }
 
-    fn mark(&self, arm: usize, flag: u64) -> bool {
-        let word = self.word(arm);
-        let mask = flag << (Self::BITS * (arm % Self::PER_WORD));
-        word.replace(word.get() | mask) & mask == 0
+    fn mark(&self, arm: usize, flag: u8) -> bool {
+        let flags = self.flags(arm);
+        flags.replace(flags.get() | flag) & flag == 0
     }
 }
 
@@ -741,10 +740,11 @@ fn arm_flags(
     scopes: &[ComponentScope],
     initializers: &[(u32, SlotsId)],
 ) -> ArmFlags {
-    let words = p.arms.len().saturating_sub(1) / ArmFlags::PER_WORD;
+    let first = [const { Cell::new(0) }; 16];
+    let rest = p.arms.len().saturating_sub(first.len());
     let arms = ArmFlags {
-        first: Cell::new(0),
-        rest: vec![Cell::new(0); words].into_boxed_slice(),
+        first,
+        rest: vec![Cell::new(0); rest].into_boxed_slice(),
     };
     let roots = p
         .nodes
@@ -778,7 +778,7 @@ fn arm_flags(
     }
     // Mark local owners last so an owner cannot stop a handler's ancestor walk.
     for &(arm, _) in initializers {
-        arms.mark(arm as usize, ArmFlags::SCOPED);
+        arms.mark(arm as usize, ArmFlags::SCOPED | ArmFlags::LOCALS);
     }
     // A whole render asks this at each loop, so settle it from the plan once.
     for region in p.regions.iter().filter(|r| r.kind == RegionKind::Each) {
@@ -876,6 +876,10 @@ impl Forest {
 
     pub(super) fn scoped(&self, arm: usize) -> bool {
         self.arms.has(arm, ArmFlags::SCOPED)
+    }
+
+    pub(super) fn owns_slots(&self, arm: u32) -> bool {
+        self.arms.has(arm as usize, ArmFlags::LOCALS)
     }
 
     pub(super) fn forwards(&self, arm: ArmsId) -> bool {

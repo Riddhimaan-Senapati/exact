@@ -404,6 +404,9 @@ impl StepArena {
 
 impl super::Forest {
     pub(super) fn arm_slots(&self, arm: u32) -> &[(u32, SlotsId)] {
+        if !self.owns_slots(arm) {
+            return &[];
+        }
         let start = self.initializers.partition_point(|&(a, _)| a < arm);
         let end = self.initializers.partition_point(|&(a, _)| a <= arm);
         &self.initializers[start..end]

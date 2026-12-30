@@ -34,6 +34,42 @@ fn a_row_reads_the_nearest_property_and_still_sees_higher_outer_slots() {
 }
 
 #[test]
+fn a_stateless_handler_keeps_its_row_and_component_arguments() {
+    let mut live = Instances::<u32>::default();
+    let previous = Instances::default();
+    let writes = LocalWrites::new();
+    let root = Context::default();
+    let row = live
+        .enter_in(
+            &previous,
+            &writes,
+            &root,
+            None,
+            Some(17),
+            3,
+            Some(1),
+            || Err("initialized row"),
+        )
+        .unwrap();
+    let call = live
+        .enter_component(
+            &previous,
+            &writes,
+            &row,
+            None,
+            2,
+            4,
+            5,
+            Rc::from([8]),
+            || Err("initialized component"),
+        )
+        .unwrap();
+    assert_eq!(call.component_prop(5), Some(&8));
+    assert_eq!(call.item(1), Some((&17, 3)));
+    assert!(live.is_empty());
+}
+
+#[test]
 fn staged_fields_keep_the_rendered_entries() {
     let mut live = Instances::default();
     let mut render = Instances::default();
@@ -168,7 +204,9 @@ fn patches_share_the_local_address_and_preserve_other_sites() {
     let current = next.frames.get(address).unwrap().locals.as_ref().unwrap();
     assert!(Rc::ptr_eq(retained, current));
     let writes = LocalWrites::from([(address.into(), BTreeMap::from([(0, 42)]))]);
-    let (_, updated) = next.locals(address, &writes, || Err("lost local")).unwrap();
+    let (_, updated) = next
+        .locals(Some(address), &writes, || Err("lost local"))
+        .unwrap();
     let updated = updated.unwrap();
     assert_eq!(updated.len(), 1);
     assert_eq!(*updated[0].1.value.borrow(), 42);
