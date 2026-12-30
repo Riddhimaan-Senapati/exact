@@ -1248,8 +1248,13 @@ number field and leaves the integer arguments zero.
 
 Dynamic lowering retains only the executable steps. The compiler collects
 their symbols separately. Both resolve the same forward jumps and reject
-targets inside operands. Build a trap only when a read fails. A numeric
-binary operation can replace its left operand once both reads succeed.
+targets inside operands. The sizing pass uses the generated instruction
+lengths to mark instruction starts in groups of 64 bytes. A forward
+target's step is the count before its group plus the number of earlier
+starts in that group. Report bad targets after decoding and linking.
+
+Build a trap only when a read fails. A numeric binary operation can
+replace its left operand once both reads succeed.
 Check short stacks before operand types, at the operator's wire position.
 
 Record and list instructions move operands directly from the stack into
