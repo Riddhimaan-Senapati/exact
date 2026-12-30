@@ -719,15 +719,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let d = &plan.derives[id as usize];
         let joined = d.owner.is_some() && crate::routes::joined(plan);
         let thunk = crate::expr::capture_thunk(plan, d);
-        let release_scalar = joined
-            && !thunk
-            && !plan.facts.development
-            && !plan.facts.test_hooks
-            && matches!(
-                plan.type_(d.ty).kind,
-                TypeKind::Bool | TypeKind::String | TypeKind::Number
-            );
-        let field = release_scalar && row_field(plan, d.body);
+        let release = joined && !thunk && !plan.facts.development && !plan.facts.test_hooks;
+        let kind = plan.type_(d.ty).kind;
+        let scalar = matches!(kind, TypeKind::Bool | TypeKind::String | TypeKind::Number);
+        // A record or list field already shares its source's cache entry.
+        let field = release
+            && (scalar || matches!(kind, TypeKind::Record | TypeKind::List))
+            && row_field(plan, d.body);
         let mut declared = Scope::at_arm(plan, d.owner);
         declared.turns = true;
         declared.shares_fns = true;
@@ -774,7 +772,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 _ => false,
             })
             && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
-        let scalar = release_scalar && (field || direct || row_scalar(plan, d.body, &mut 64));
+        let uncached = field || release && scalar && (direct || row_scalar(plan, d.body, &mut 64));
         // A scalar still owns its slots even when it needs no cache entry.
         // A direct projection reads them through its source.
         // Record `routeLocal` declarations in exact emission order (reusing `callee_cap.route_slots`).
@@ -798,10 +796,10 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 }
             }
         }
-        if literal || scalar {
+        if literal || uncached {
             let cap = callee_cap.borrow();
             let mut body = instantiate_callees(&body_template, &cap.callees, &cap.route_slots);
-            if scalar {
+            if uncached {
                 finite_writes::finish_derive(plan, id, &mut body);
             }
             let mut definition = format!("function d{id}(k{comma}{params}){{");

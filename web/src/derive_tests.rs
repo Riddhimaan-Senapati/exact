@@ -1078,7 +1078,7 @@ fn a_published_constant_needs_no_cache_entry() {
 #[test]
 fn joined_rows_check_the_selected_number_and_cache_only_the_record() {
     let compiled = contract::compile(
-        r#"type Details = { code: string, score: number }
+        r#"type Details = { code: string, score: number, prices: number[] }
 type Row = { title: string, details: Details }
 component App:
   state factor = 1
@@ -1088,7 +1088,7 @@ component App:
     column:
       button "Scale" press=scale
       for row in ["A", "B"] key=row:
-        Card(row=Row(title="Label " + row, details=Details(code=row, score=1 / factor)))
+        Card(row=Row(title="Label " + row, details=Details(code=row, score=1 / factor, prices=[factor])))
 component Card(row: Row):
   view:
     column:
@@ -1096,6 +1096,9 @@ component Card(row: Row):
       let score = row.details.score
       let first = row.details.code == "A"
       let named = row.title != "Label B"
+      let details = row.details
+      let prices = details.prices
+      text prices.length.toString()
       text (first && named ? title : row.details.code)
       text score.toString()
 "#,
@@ -1104,7 +1107,7 @@ component Card(row: Row):
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     plan.facts.joined.set(true).unwrap();
-    for id in 1..=4 {
+    for id in 1..=6 {
         define(&plan, id).unwrap();
     }
     let script = format!(
@@ -1116,6 +1119,8 @@ function check(row) {{
         throw Error("stale projection");
     if (d3("key", items) !== (row === "A") || d4("key", items) !== (row !== "B"))
         throw Error("stale comparison");
+    if (d5("key", items)[0] !== row || d6("key", items)[0] !== s0)
+        throw Error("stale nested field");
 }}
 check("A");
 s0 = 2;
