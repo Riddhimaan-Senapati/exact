@@ -567,6 +567,11 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
         let cheap = match i.op {
             // A root slot has no instance to register or retire.
             LoadSlot => plan.slots[i.args[0] as usize].owner.is_none(),
+            // A plain resource holds its value. Reading pages can assemble a list.
+            LoadResource => {
+                let id = exact_plan::ResourcesId(i.args[0] as u32);
+                plan.pagination(id).is_none() && plan.resource(id).each.is_empty()
+            }
             LoadItem | LoadIndex | Field | Bool | Number | Str | Not | BindLocal | LoadLocal
             | DropLocal | Jump | JumpIfFalse | Return => true,
             Lt | Gt | Le | Ge => numeric,

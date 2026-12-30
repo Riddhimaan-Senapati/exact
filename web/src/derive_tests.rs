@@ -733,13 +733,14 @@ fn row_scalars_read_current_fields_without_comparing_the_list() {
 type Display = { enabled: bool, fallback: string }
 component App:
   state display = Display(enabled=true, fallback="Offline")
+  resource settings = load() as shape Display
   state products = [Product(id=1, count=2, hidden=false, label="Apple", code="P")]
   view:
     column:
       for p in products key=p.id:
         let available = !p.hidden && p.count > 0
         let first = p.label < p.code
-        let title = p.hidden ? "Hidden" : (display.enabled ? p.label : display.fallback)
+        let title = p.hidden ? "Hidden" : (display.enabled && settings.enabled ? p.label : display.fallback)
         let hidden = !available && p.count > 0
         let showCode = !hidden
         let choose = first && available
@@ -765,12 +766,16 @@ component App:
             r#"{}{}
 const $work={{derives:{{}}}};
 let s0=[true,"Offline"];
+const resources=[{{value:[true,""]}}];
 const item=(count,hidden)=>[[1,count,hidden,"Apple","P"]];
 const read=(count,hidden)=>d0('p',item(count,hidden));
 if(!read(1,false)||read(0,false)||read(1,true)) process.exit(1);
 if(deriveCache.size!=={expected}) process.exit(2);
 if(!d1('p',item(1,false))||deriveCache.size!=={expected}+1) process.exit(3);
 if(d2('p',item(1,false))!=="Apple"||d2('p',item(1,true))!=="Hidden") process.exit(4);
+resources[0].value=[false,""];
+if(d2('p',item(1,false))!=="Offline") process.exit(10);
+resources[0].value=[true,""];
 s0=[false,"Closed"];
 if(d2('p',item(1,false))!=="Closed"||deriveCache.size!==2*{expected}+1) process.exit(5);
 if(!d4('p',item(1,false))||d4('p',item(1,true))) process.exit(6);
