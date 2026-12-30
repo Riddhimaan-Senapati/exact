@@ -32,7 +32,7 @@ The first test run uses your shared files. The [Windows target](../testing.md#ru
 
 ## Install the tools
 
-On Windows x64 or Arm, install [Git](https://git-scm.com), [rustup](https://rustup.rs/), [Bun](https://bun.com/) and the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). Follow [Install Exact](../start.md#install-exact). The `exact` command looks beside itself for six programs, one of which it copies into each app. Install them from the clone.
+On Windows x64 or Arm, install [Git](https://git-scm.com), [rustup](https://rustup.rs/), [Bun](https://bun.com/) and the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). On Arm, select the ARM64 build tools in the Visual Studio installer. Follow [Install Exact](../start.md#install-exact). The `exact` command looks beside itself for six programs, one of which it copies into each app. Install them from the clone.
 
 ```sh
 cargo install --locked --path host/windows/app --bin exact-windows-plain
@@ -43,7 +43,7 @@ cargo install --locked --path host/windows/app --bin exact-windows-streams --fea
 cargo install --locked --path host/windows/app --bin exact-windows-sockets --features sockets
 ```
 
-`exact-windows-web` shows an [`iframe`](#show-an-html-document), and `exact-windows-streams` also [follows a declared stream](../../../@main/web/DATA.md#follow-a-declared-stream). `exact-windows-sockets` also [opens a WebSocket](../../../@main/contract/reference/docs/recipes/socket-ticket.md). All three run `app.ts`, as `exact-windows-script` does. Building these four needs LLVM's `clang-cl`, with `CC_x86_64_pc_windows_msvc=clang-cl` set, and your app needs the [TypeScript tools](../start.md#typescript-tools). Skip them if your apps have no `app.ts`, no `iframe`, no declared stream and no WebSocket: `exact setup` then names them as missing, and other apps still build.
+`exact-windows-web` shows an [`iframe`](#show-an-html-document), and `exact-windows-streams` also [follows a declared stream](../../../@main/web/DATA.md#follow-a-declared-stream). `exact-windows-sockets` also [opens a WebSocket](../../../@main/contract/reference/docs/recipes/socket-ticket.md). All three run `app.ts`, as `exact-windows-script` does. These four need LLVM’s `clang-cl` and the [TypeScript tools](../start.md#typescript-tools). Before building them, set `CC_aarch64_pc_windows_msvc=clang-cl` on Arm or `CC_x86_64_pc_windows_msvc=clang-cl` on x64. Skip them if your apps have no `app.ts`, no `iframe`, no declared stream and no WebSocket: `exact setup` then names them as missing, and other apps still build.
 
 Building most apps copies one of these programs and compiles nothing in C++ or Rust. These apps compile a program of their own on your computer:
 
@@ -52,7 +52,7 @@ Building most apps copies one of these programs and compiles nothing in C++ or R
 - An app with a [GPU canvas](../../../@main/contract/reference/docs/recipes/gpu-module.md), which also needs the `spirv-val` tool that its recipe names.
 - An app that sets `"renderer": "uniform"` in `app.json` to [draw with Exact's renderer](../../../@main/contract/reference/APP-JSON.md#draw-the-app-with-exacts-renderer).
 
-They need Rust and the C++ build tools from the list above. An app that also has an `app.ts`, an `iframe`, a declared stream or a WebSocket needs `clang-cl` too, with `CC_x86_64_pc_windows_msvc=clang-cl` set, or `CC_aarch64_pc_windows_msvc=clang-cl` on Arm. On Arm, add the ARM64 build tools in the Visual Studio installer. The build reads the source of the Windows host, so keep the clone that you installed `exact` from.
+They need Rust and the C++ build tools from the list above. An app that has an `app.ts`, an `iframe`, a declared stream or a WebSocket also needs the `clang-cl` setting above. The build reads the source of the Windows host, so keep the clone that you installed `exact` from.
 
 ## Run the app
 
@@ -83,7 +83,7 @@ This builds one unsigned executable instead of a folder and zip. It reads the ap
 
 ## Build Hello from source
 
-`apps/hello` in the checkout that built your CLI is an exception. There, on Windows x64 with MSVC and the Windows SDK, `exact build windows` compiles one executable that holds the app. Start in the root of the checkout.
+`apps/hello` in the checkout that built your CLI is an exception. There, on Windows with MSVC and the Windows SDK, `exact build windows` compiles one executable that holds the app. Start in the root of the checkout.
 
 ```powershell
 cargo fetch --locked
@@ -839,7 +839,7 @@ cargo build --release -p exact-windows --features files --bin exact-files
 | Chat | `chat` | `exact-chat` | A text field, TypeScript functions and pictures inside the conversation |
 | Local Chat | `local-chat` | `exact-local-chat` | HTTP requests to a model server on the same computer |
 
-These examples draw text with DirectWrite. To build Sheet, Chat or Local Chat, follow the [Windows TypeScript build setup](https://github.com/expo/exact/blob/main/host/windows/README.md#calculate-a-table) for the pinned tools (`EXACT_TS_TOOLS_DIR`) and LLVM's `clang-cl` (`CC_x86_64_pc_windows_msvc=clang-cl`). In these examples HTTP reaches only `127.0.0.1`.
+These examples draw text with DirectWrite. To build Sheet, Chat or Local Chat, follow the [Windows TypeScript build setup](https://github.com/expo/exact/blob/main/host/windows/README.md#calculate-a-table) for the pinned tools (`EXACT_TS_TOOLS_DIR`) and LLVM's `clang-cl` (use the [compiler setting for your processor](#install-the-tools)). In these examples HTTP reaches only `127.0.0.1`.
 
 The [Windows notes](https://github.com/expo/exact/blob/main/host/windows/README.md) describe each feature, a separate forms runner with native text fields and how to write a host for your own app.
 
@@ -849,4 +849,4 @@ Try the app on the oldest computer you support. By default, Windows draws the pa
 
 An app that sets `"renderer": "uniform"` in `app.json` draws its page with Direct3D 11 instead, on the GPU or, when no suitable GPU driver is available, on the CPU. The host still paints text fields and other form controls with the CPU, and `exact check windows` refuses [a canvas or a box with `scale`](../../../@main/contract/reference/APP-JSON.md#draw-the-app-with-exacts-renderer) in such an app.
 
-The host has been tried on Windows 11 x64 only. Arm computers, Windows 10 and signed delivery are still being qualified. Windows does not [show games or a `Canvas`](index.md#not-there-yet) yet.
+The host has been tried on Windows 11 on x64 and Arm. Windows 10 and signed delivery are still being qualified. Windows does not [show games or a `Canvas`](index.md#not-there-yet) yet.
