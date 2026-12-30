@@ -33,7 +33,7 @@ The remaining lines name files in your app, as in this output for an Exact 2 app
 ```text
 app.json#/rust: Use a value allowed by the manifest schema.
 app.contract: ready for `exact migrate --write`.
-drums.contract: no host runs `sequence`. On standalone iOS, macOS, Android and web, run `exact module install audio` for timed samples. On standalone iOS, Android and web, run `exact module install midi` for notes from a keyboard.
+drums.contract: no host runs `sequence`. On standalone iOS, macOS, Android and web, run `exact module install audio` for timed samples and `exact module install midi` for notes and control changes from a keyboard.
 pads.contract: unchanged
 pads.contract: `exact check` refuses its sounds on Linux, Windows. To ship there, move them to a component file that you import `by platform`, and add a file without sounds for each of these hosts.
 ```

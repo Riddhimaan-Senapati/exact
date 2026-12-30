@@ -353,11 +353,11 @@ component playSound:
     let steps = out.result["checklist"].as_array().unwrap();
     for (file, reason) in [
         ("beat", "no host runs `exactTransport()`"),
-        ("beat", "standalone iOS, Android and web"),
         (
             "beat",
             "standalone iOS, macOS, Android and web, run `exact module install audio`",
         ),
+        ("beat", "and `exact module install midi`"),
         ("app", "ready"),
         ("midi", "no host runs `requestMIDIAccess()`"),
         ("sequence", "no host runs `sequence`"),
