@@ -541,6 +541,26 @@ fn control_flow_is_forward_only_and_instruction_aligned() {
             ..
         })
     ));
+    // Even a skipped load must identify a slot in the plan.
+    let mut skipped = plan.clone();
+    let index = skipped.slots.len() as u32;
+    let mut code = Asm::new();
+    let end = code.label();
+    code.jump(end)
+        .load_slot(exact_plan::SlotsId(index))
+        .place(end);
+    let body = code.finish();
+    let len = body.len() as u32;
+    let offset = skipped.code.len() as u32;
+    skipped.code_mut().extend(body);
+    assert_eq!(
+        skipped.check_code(Code { offset, len }),
+        Err(CodeError::BadIndex {
+            pc: 5,
+            table: "slots",
+            index
+        })
+    );
     // A forward jump to the Return is fine.
     let mut fine = plan.clone();
     let start = fine.code.len() as u32;

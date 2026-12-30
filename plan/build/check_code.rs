@@ -47,7 +47,11 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         jumps.clear();
         bodies.clear();
         boundaries.clear();
-        while let Some(&b) = bytes.get(at) {
+"#,
+    );
+    write_branch_operands(w, opcodes);
+    w.push_str(
+        r#"        while let Some(&b) = bytes.get(at) {
             last = b;
             let pc = at;
             at += 1;
@@ -93,8 +97,19 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
             if keyed.is_some() {
                 continue;
             }
-            if let Some(word) = boundaries.get_mut(at / 64) {
+            // After the first branch, record a run of common instructions here.
+            // The ordinary reader handles the first exception or short tail.
+            while let Some(word) = boundaries.get_mut(at / 64) {
                 *word |= 1 << (at % 64);
+                let Some(&[op, a, b, c, d]) = bytes[at..].first_chunk() else { break };
+                let (width, check) = OPERANDS[usize::from(op)];
+                let value = u32::from_le_bytes([a, b, c, d]);
+                if u64::from(value) >= limits[usize::from(check)] { break; }
+                if check == 2 {
+                    jumps.push((at as u32, value));
+                }
+                last = op;
+                at += usize::from(width);
             }
         }
         if last != Opcode::Return as u8 { return Err(CodeError::NoReturn); }
@@ -179,4 +194,44 @@ fn write_index(w: &mut String, table: &str) {
                         return Err(CodeError::BadIndex {{ pc, table: "{table}", index }});
                     }}"#
     );
+}
+
+// Each entry gives the instruction width and a bound on the next four
+// bytes. Zero always returns to the ordinary reader, including for errors.
+fn write_branch_operands(w: &mut String, opcodes: &[Opcode]) {
+    let mut shapes = [(0u8, 0u8); 256];
+    let mut limits = vec!["0".to_owned(), "u64::MAX".into(), "u64::MAX".into()];
+    for op in opcodes {
+        if op.format_extension.is_some() || op.name == "CountScalars" {
+            continue;
+        }
+        let operands = op
+            .operands
+            .iter()
+            .map(|s| parse_codec(s))
+            .collect::<Vec<_>>();
+        let table = match operands.as_slice() {
+            [] | [Codec::U8 | Codec::U16] => None,
+            [Codec::U32] if matches!(op.name.as_str(), "Jump" | "JumpIfFalse" | "JumpIfNone") => {
+                shapes[op.wire_id] = (5, 2);
+                continue;
+            }
+            [Codec::Str] => Some("strings"),
+            [Codec::Idx(t)] if !matches!(op.name.as_str(), "SendKey" | "PendingKey") => {
+                Some(t.as_str())
+            }
+            _ => continue,
+        };
+        let width = 1 + operands.iter().map(super::codec_width).sum::<usize>();
+        let check = table.map_or(1, |t| {
+            let limit = format!("self.{t}.len() as u64");
+            limits.iter().position(|x| x == &limit).unwrap_or_else(|| {
+                limits.push(limit);
+                limits.len() - 1
+            })
+        });
+        shapes[op.wire_id] = (width as u8, u8::try_from(check).unwrap());
+    }
+    let _ = writeln!(w, "        const OPERANDS: [(u8,u8);256] = {shapes:?};");
+    let _ = writeln!(w, "        let limits = [{}];", limits.join(","));
 }
