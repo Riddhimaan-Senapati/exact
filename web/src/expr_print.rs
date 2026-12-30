@@ -724,6 +724,12 @@ pub(super) fn call(
     use Stdlib::{
         At, Concat, ElementsFromPoint, First, Flat, Graphemes, Range, Slice, SortBy, Split,
     };
+    // Only a literal can disappear without dropping work in the index expression.
+    let f = if f == At && args[1].js == "0" {
+        First
+    } else {
+        f
+    };
     let (disposition, helper) = call_form(f, |i| args[i].value.clone());
     let list = matches!(
         f,

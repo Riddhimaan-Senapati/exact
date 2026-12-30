@@ -134,11 +134,12 @@ component App:
     })
     .unwrap();
     assert_eq!(chain.matches(".split(").count(), 5);
+    assert_eq!(chain.matches("[0]??null").count(), 5, "{chain}");
     assert_eq!(nested.matches(".split(").count(), 2);
     let probe = format!(
         r#"let reads = 0;
-const at = Array.prototype.at;
-Array.prototype.at = function(i) {{ reads++; return at.call(this, i); }};
+const split = String.prototype.split;
+String.prototype.split = function(...args) {{ reads++; return split.apply(this, args); }};
 for (const [s0, first, rest, count, label, picked] of [
     ["", "", "missing", 1, "missing", "missing"],
     ["a/b", "a", "b", 2, "short", "b"],
