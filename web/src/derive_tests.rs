@@ -1103,3 +1103,40 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_scoped_derive_reuses_the_label_for_each_owner() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.cache_journal.set(true);
+    let check = r#"
+let routeSeen;
+function read(key, n) {
+  routeSeen = {};
+  const value = derived(3, key, [n], () => [n]);
+  if (!routeSeen.entries.has('d|3|' + key) || value[0] !== n) throw Error('wrong owner or value');
+  return value;
+}
+for (const key of ['', '[[7,"a|b"]]']) {
+  const first = read(key, 2);
+  const entry = deriveCache.get('3|' + key);
+  const label = entry.label;
+  if (label !== 'd|3|' + key) throw Error('missing label');
+  let reads = 0;
+  Object.defineProperty(entry, 'label', {get() { reads++; return label }});
+  if (read(key, 2) !== first || reads !== 1) throw Error('rebuilt label');
+  cacheUndo = [];
+  read(key, 3);
+  cacheRefuse();
+  if (read(key, 2) !== first) throw Error('lost original');
+  deriveCache.delete('3|' + key);
+  if (read(key, 2) === first) throw Error('retired row');
+}
+"#;
+    crate::tests::run_js(&format!(
+        "{}{}{}{check}",
+        crate::bindings::EQUALITY,
+        crate::bindings::field_runtime(&plan, true),
+        runtime(true, true, false),
+    ));
+}
