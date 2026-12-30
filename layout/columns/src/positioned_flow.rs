@@ -113,18 +113,23 @@ pub(super) struct Insets {
     /// An automatic block with a bottom inset needs the final piece
     /// even when the positioned child fits inside the block.
     pub track_end: bool,
-    /// Each trial needs the offset from the block end and the child's
-    /// height. A shorter child can supply the smallest shortage.
+    /// A shorter child can supply the smallest shortage.
     pub children: Vec<InsetChild>,
 }
 
 pub(super) struct InsetChild {
-    pub offset: U,
+    pub anchor: InsetAnchor,
     pub height: U,
-    pub from_bottom: bool,
 }
 
-pub(super) fn offset_from_end(parent: &Fragment, child: &PlacedChild) -> U {
+pub(super) enum InsetAnchor {
+    Start(U),
+    End(U),
+    /// Use the original offset until the break reaches the last child.
+    AfterBreak(U),
+}
+
+fn offset_from_end(parent: &Fragment, child: &PlacedChild) -> U {
     child.offset.y - parent.size.height
 }
 
@@ -272,7 +277,7 @@ impl PositionedRuns {
     pub(super) fn include(
         self,
         ctx: &StepContext<'_>,
-        containers: &FlowContainers,
+        containers: &mut FlowContainers,
         runs: &mut Vec<U>,
     ) {
         let starts = self.anchors.starts(ctx);
@@ -290,6 +295,24 @@ impl PositionedRuns {
                 let (run, local) =
                     start.resolve_with(c.offset.y + child.offset.y, |k| self.origins[k]);
                 let style = ctx.tree.style(f.node);
+                let insets = &mut container.insets;
+                let overflow = child.offset.y + f.size.height - parent.size.height;
+                let anchor = if insets.track_end && from_bottom(style) {
+                    Some(InsetAnchor::End(offset_from_end(&parent, child)))
+                } else if automatic(style) && matches!(start, StaticStart::After(_)) {
+                    Some(InsetAnchor::AfterBreak(child.offset.y))
+                } else if overflow > ZERO {
+                    Some(InsetAnchor::Start(child.offset.y))
+                } else {
+                    None
+                };
+                if let Some(anchor) = anchor {
+                    insets.overflow = insets.overflow.max(overflow);
+                    insets.children.push(InsetChild {
+                        anchor,
+                        height: f.size.height,
+                    });
+                }
                 let top = if automatic(style) {
                     local
                 } else if from_bottom(style) {

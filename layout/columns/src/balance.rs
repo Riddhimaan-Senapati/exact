@@ -91,34 +91,43 @@ impl Fit {
         height: U,
         remaining: U,
     ) {
+        use positioned_flow::InsetAnchor;
         for c in &column.children {
             let piece = ctx.arena.borrow(c.fragment);
             let Some(container) = containers.get(&piece.node) else {
                 continue;
             };
             let insets = &container.insets;
-            if insets.overflow == ZERO {
+            if insets.children.is_empty() {
                 continue;
             }
             let whole = c.fragment == container.source.fragment;
-            let first = !whole
-                && piece.index == 0
-                && !ctx.tree.style(piece.node).size[1].is_auto()
-                && column.next.as_ref().is_some_and(|b| !b.forced());
-            let origin = c.offset.y
-                + if first {
-                    ctx.arena.borrow(container.source.fragment).size.height
-                } else {
-                    piece.size.height
-                };
-            if origin + insets.overflow <= height || !first && !column.holds_end(from, piece.node) {
+            let next = column.next.as_ref().filter(|_| piece.index == 0);
+            let auto = ctx.tree.style(piece.node).size[1].is_auto();
+            let soft_split = !whole && !auto && next.is_some_and(|b| !b.forced());
+            let at_end = next.is_some_and(|b| b.divides_end(piece.node));
+            // A nested break can leave part of a definite height unused.
+            // Only the block's own end then fixes the next static position.
+            let tail = (at_end || auto)
+                && next.and_then(|b| b.forced_end(piece.node)) == Some(cut::BlockEnd::Placed);
+            let block_end = c.offset.y + piece.size.height;
+            if !soft_split
+                && !tail
+                && (block_end + insets.overflow <= height || !column.holds_end(from, piece.node))
+            {
                 continue;
             }
             for child in &insets.children {
-                if !child.from_bottom && !whole && !first {
-                    continue;
-                }
-                let top = origin + child.offset;
+                let top = match child.anchor {
+                    InsetAnchor::End(offset) => block_end + offset,
+                    InsetAnchor::AfterBreak(_) if tail || soft_split && at_end => height,
+                    InsetAnchor::Start(offset) | InsetAnchor::AfterBreak(offset)
+                        if whole || soft_split || tail =>
+                    {
+                        c.offset.y + offset
+                    }
+                    _ => continue,
+                };
                 let end = top + child.height;
                 self.violated |= end > remaining;
                 self.empty_at_end |= child.height == ZERO && end == remaining;
@@ -173,18 +182,8 @@ impl RowOverflow {
                 height = height.max(end);
                 let block = container
                     .get_or_insert_with(|| positioned_flow::FlowContainer::new(source, child.node));
-                let from_bottom =
+                block.insets.track_end |=
                     style.size[1].is_auto() && positioned_flow::from_bottom(child_style);
-                if from_bottom || end > frag.size.height {
-                    let insets = &mut block.insets;
-                    insets.track_end |= from_bottom;
-                    insets.overflow = insets.overflow.max(end - frag.size.height);
-                    insets.children.push(positioned_flow::InsetChild {
-                        offset: positioned_flow::offset_from_end(frag, c),
-                        height: child.size.height,
-                        from_bottom,
-                    });
-                }
             }
         }
         (height, container)
@@ -287,7 +286,7 @@ impl Balancer {
         ctx: &StepContext<'_>,
         content: &Fragment,
         row_block: Option<&cut::ConstrainedBlock>,
-        containers: &positioned_flow::FlowContainers,
+        containers: &mut positioned_flow::FlowContainers,
     ) -> Result<Option<U>, LayoutRefusal> {
         let pixel = U::from_raw(64);
         match &mut self.stage {

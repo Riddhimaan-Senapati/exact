@@ -472,7 +472,7 @@ impl Columns {
             ctx,
             &content,
             self.row_block.as_ref(),
-            &self.flow_containers,
+            &mut self.flow_containers,
         ) {
             Ok(None) => FrameStep::Continue,
             Ok(Some(block)) => {

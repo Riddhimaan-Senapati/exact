@@ -30,6 +30,11 @@ impl Resume {
         self.after.is_some_and(|at| at.forced)
     }
 
+    pub(crate) fn divides_end(&self, node: NodeKey) -> bool {
+        self.after
+            .is_some_and(|at| at.owner == node && at.ordinal == u32::MAX)
+    }
+
     pub(crate) fn continues_after_tail(&self, node: NodeKey) -> bool {
         self.after.is_some_and(Break::leaves_tail)
             && self.forced_end(node) == Some(BlockEnd::Following)

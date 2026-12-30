@@ -244,6 +244,95 @@ fn positioned_overflow_can_move_a_whole_block_back_to_the_first_column() {
 }
 
 #[test]
+fn positioned_overflow_uses_the_column_on_its_side_of_a_forced_break() {
+    for (before, height, row) in [(true, 1, 33), (false, 30, 30)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(5, None, ColumnFill::Balance));
+        for _ in 0..3 {
+            tree.insert(Some(root), contained(20.));
+        }
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        let earlier = before.then(|| tree.insert(Some(parent), from_top(44., 20., 0.)));
+        let mut last = contained(20.);
+        last.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), last);
+        let later = tree.insert(Some(parent), at_static_position(height as f32, 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 120 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), row * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 3 * w, 0, w, 20 * 64), (1, 4 * w, 0, w, 0)]
+        );
+        if let Some(earlier) = earlier {
+            assert_eq!(
+                geometry(&job, id, earlier),
+                [
+                    (0, 3 * w, 20 * 64, 20 * 64, 13 * 64),
+                    (1, 4 * w, 0, 20 * 64, 31 * 64)
+                ]
+            );
+        }
+        assert_eq!(
+            geometry(&job, id, later),
+            [(0, 4 * w, 0, 20 * 64, height * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_break_between_siblings_does_not_advance_a_later_static_position() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(10.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(20.), 0.));
+    tree.insert(Some(parent), contained(5.));
+    let mut last = contained(15.);
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), last);
+    let child = tree.insert(Some(parent), at_static_position(50., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    assert_eq!(job.arena().get(id).size.height.raw(), 30 * 64);
+    let w = 150 * 64;
+    assert_eq!(
+        geometry(&job, id, child),
+        [
+            (0, 2 * w, 0, 20 * 64, 30 * 64),
+            (1, 3 * w, 0, 20 * 64, 20 * 64)
+        ]
+    );
+}
+
+#[test]
+fn a_static_position_counts_from_the_break_before_free_space() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(6, None, ColumnFill::Balance));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(12.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(20.), 0.));
+    let mut last = contained(12.);
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), last);
+    let child = tree.insert(Some(parent), at_static_position(44., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    assert_eq!(job.arena().get(id).size.height.raw(), 24 * 64);
+    let w = 100 * 64;
+    assert_eq!(
+        geometry(&job, id, child),
+        [
+            (0, 2 * w, 0, 20 * 64, 24 * 64),
+            (1, 3 * w, 0, 20 * 64, 20 * 64)
+        ]
+    );
+}
+
+#[test]
 fn a_definite_block_can_move_back_before_a_spanner_to_fit_its_overflow() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(45.), ColumnFill::Auto));
