@@ -475,7 +475,7 @@ fn last_in_flow<'a>(ctx: &StepContext<'_>, frag: &'a Fragment) -> Option<&'a Pla
 
 /// A float resumes at the preceding block's border edge. A maximum
 /// or a negative margin can leave a divisible child past that edge.
-fn before_float(ctx: &StepContext<'_>, block: &Fragment, remaining: Option<U>) -> U {
+pub(super) fn before_float(ctx: &StepContext<'_>, block: &Fragment, remaining: Option<U>) -> U {
     let style = ctx.tree.style(block.node);
     let height = block.size.height;
     if !style.size[1].is_auto()
@@ -1039,9 +1039,15 @@ impl Cutter<'_, '_> {
         // Prefer an earlier break, even between children of this block.
         // Without one the last child can leave the end decoration alone.
         let edge = frag.padding.bottom + frag.border.bottom;
+        // A single whole child can extend past the start of the
+        // padding when the maximum is smaller than that child.
+        let overflows_edge = fit > end - edge
+            && frag.children.len() == 1
+            && !ctx.tree.style(frag.node).max_size[1].is_auto()
+            && monolithic(ctx.tree, ctx.arena.borrow(id).node);
         let defer = frag.node != ctx.node
             && self.candidates.is_empty()
-            && fit == end - edge
+            && (fit == end - edge || overflows_edge)
             && self
                 .open
                 .iter()

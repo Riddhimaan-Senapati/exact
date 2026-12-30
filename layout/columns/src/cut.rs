@@ -397,6 +397,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
         {
             return Ok(false);
         }
+        if edges::before_float(self.ctx, &child, None) > child.size.height {
+            return Ok(true);
+        }
         let maximum = automatic_max(self.ctx, parent)?;
         let open = self.open.iter().find(|b| b.node == parent.node);
         // A definite containing block can continue beside the float
