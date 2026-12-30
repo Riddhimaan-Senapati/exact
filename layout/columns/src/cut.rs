@@ -1127,6 +1127,7 @@ struct Pieces<'a, 'b> {
     stop: Option<U>,
     stop_at: Option<Break>,
     next_start: U,
+    required_growth: Option<U>,
     /// Negative end margin held inside the forced sibling break.
     /// Enclosing pieces use the same shortened column extent.
     forced_margin: U,
@@ -1311,10 +1312,6 @@ pub fn column_in(
             shortage = Some(needed);
         }
     }
-    if let Some(needed) = cutter.required_growth {
-        violates = true;
-        shortage = Some(needed);
-    }
     let reach = cutter
         .candidates
         .iter()
@@ -1339,6 +1336,7 @@ pub fn column_in(
         stop,
         stop_at: chosen.map(|c| c.at),
         next_start: chosen.map_or(Z, |c| c.pos),
+        required_growth: cutter.required_growth,
         forced_margin: Z,
         tail_only: chosen.is_some_and(|c| c.at.leaves_tail()),
         stop_forced: chosen.is_some_and(|c| c.forced),
@@ -1363,6 +1361,10 @@ pub fn column_in(
             .is_some_and(|c| c.forced && c.pos > start)
     {
         return Err(refuse("uncut forced break inside a fitting row"));
+    }
+    if let Some(needed) = pieces.required_growth {
+        violates = true;
+        shortage = Some(needed);
     }
     Ok(Column {
         children,

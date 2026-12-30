@@ -157,18 +157,20 @@ impl Pieces<'_, '_> {
         top: U,
         start: Option<Boundary>,
         placed: Option<&PlacedChild>,
-    ) -> Option<U> {
+    ) -> Result<Option<U>, LayoutRefusal> {
         if frag.node != self.ctx.node
             || !self
                 .after
                 .is_some_and(|at| !at.forced && at.ordinal == u32::MAX)
         {
-            return None;
+            return Ok(None);
         }
         let (Some(Boundary::Inside(j)), Some(placed)) = (start, placed) else {
-            return None;
+            return Ok(None);
         };
-        let prev = frag.children.get(j)?;
+        let Some(prev) = frag.children.get(j) else {
+            return Ok(None);
+        };
         let piece = self.ctx.arena.borrow(placed.fragment);
         let before = self.ctx.arena.borrow(prev.fragment);
         if piece.node != before.node
@@ -176,9 +178,12 @@ impl Pieces<'_, '_> {
             || piece.size.height != Z
             || !self.ctx.tree.style(piece.node).size[1].is_auto()
         {
-            return None;
+            return Ok(None);
         }
-        Some((self.start - bottom(&before, top + prev.offset.y)).max(Z))
+        let origin = top + prev.offset.y;
+        let end =
+            automatic_max(self.ctx, &before)?.map_or(self.start, |m| self.start.min(origin + m));
+        Ok(Some((end - bottom(&before, origin)).max(Z)))
     }
 
     pub(super) fn children(
@@ -218,7 +223,7 @@ impl Pieces<'_, '_> {
         {
             if start.is_some_and(|b| i == b.end()) {
                 float_origin = self.float_origin(frag, piece_top, i, children.last())?;
-                empty_shift = self.after_empty_piece(frag, top, start, children.last());
+                empty_shift = self.after_empty_piece(frag, top, start, children.last())?;
                 if let Some(offset) = empty_shift {
                     float_origin = Some(top + offset);
                 }
@@ -231,7 +236,14 @@ impl Pieces<'_, '_> {
             // the preceding block has spent its maximum.
             if let Some(offset) = empty_shift.take_if(|_| !self.beside(c)) {
                 shift = if self.open.iter().any(|b| b.remaining_max == Some(Z)) {
-                    if y < self.start && bottom(&self.ctx.arena.borrow(c.fragment), y) <= self.start
+                    let next = self.ctx.arena.borrow(c.fragment);
+                    // An overlapping divisible sibling can have a piece
+                    // in the preceding column alongside this one.
+                    let overlaps = y + offset < self.start && !monolithic(self.ctx.tree, next.node);
+                    if overlaps
+                        || self.purpose.placing()
+                            && y < self.start
+                            && bottom(&next, y) <= self.start
                     {
                         return Err(refuse("overflow across a following column sibling"));
                     }
@@ -243,7 +255,11 @@ impl Pieces<'_, '_> {
             // Discarding the margin can make a later sibling fit
             // before the chosen break. Only a whole box that still
             // crosses the column end needs the same soft break.
-            if shift < Z && stop == Some(Boundary::Before(i)) && !self.stop_forced {
+            if self.purpose.placing()
+                && shift < Z
+                && stop == Some(Boundary::Before(i))
+                && !self.stop_forced
+            {
                 let next = self.ctx.arena.borrow(c.fragment);
                 let moved = y + shift;
                 if moved <= self.start
@@ -259,8 +275,14 @@ impl Pieces<'_, '_> {
                 let excess = bottom(&next, y) - self.end;
                 let overflow =
                     excess > Z && (y > self.start || !monolithic(self.ctx.tree, next.node));
-                if stop == Some(Boundary::Inside(i)) || overflow {
+                if self.purpose.placing() && (stop == Some(Boundary::Inside(i)) || overflow) {
                     return Err(refuse("overflow across a following column sibling"));
+                }
+                if self.purpose == CutPurpose::Balance && overflow && stop.is_none() {
+                    self.required_growth = Some(
+                        self.required_growth
+                            .map_or(excess, |other| other.min(excess)),
+                    );
                 }
             }
             if let Some(origin) = float_origin {

@@ -359,6 +359,77 @@ fn a_direct_static_position_keeps_the_margin_before_a_lifted_sibling() {
 }
 
 #[test]
+fn balancing_grows_past_a_sibling_shifted_by_an_empty_continuation() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    let [outer, _, _, first, _] = lifted_child(&mut tree, root, 15., 2.);
+    let middle = tree.insert(Some(root), contained(14.));
+    let last = tree.insert(Some(root), contained(2.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, 16 * 64)]);
+    assert_eq!(geometry(&job, id, outer), [(0, 0, 0, w, 13 * 64)]);
+    assert_eq!(geometry(&job, id, first), [(0, 0, 0, w, 16 * 64)]);
+    assert_eq!(geometry(&job, id, middle), [(0, w, 0, w, 14 * 64)]);
+    assert_eq!(geometry(&job, id, last), [(0, w, 14 * 64, w, 2 * 64)]);
+}
+
+#[test]
+fn a_lifted_divisible_sibling_needs_its_own_column_break() {
+    for margin in [-2, 0] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        lifted_child(&mut tree, root, 15., 2.);
+        let mut middle = block(Some(15.));
+        middle.margin[0] = LengthValue::Px(margin as f32);
+        let middle = tree.insert(Some(root), middle);
+        let last = tree.insert(Some(root), contained(2.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if margin < 0 {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overflow across a following column sibling"
+                ))
+            );
+        } else {
+            let id = result.unwrap();
+            let w = 300 * 64;
+            assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, 16 * 64)]);
+            assert_eq!(
+                geometry(&job, id, middle),
+                [(0, 0, 13 * 64, w, 3 * 64), (1, w, 0, w, 12 * 64)]
+            );
+            assert_eq!(geometry(&job, id, last), [(0, w, 12 * 64, w, 2 * 64)]);
+        }
+    }
+}
+
+#[test]
+fn a_divisible_sibling_can_start_before_the_overflow_of_a_capped_block_ends() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    let mut parent = block(None);
+    parent.max_size[1] = LengthValue::Px(10.);
+    let parent = tree.insert(Some(root), parent);
+    let mut first = block(Some(16.));
+    first.margin[2] = LengthValue::Px(-4.);
+    tree.insert(Some(parent), first);
+    tree.insert(Some(parent), contained(2.));
+    tree.insert(Some(root), block(Some(15.)));
+    tree.insert(Some(root), contained(3.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "overflow across a following column sibling"
+        ))
+    );
+}
+
+#[test]
 fn shifting_an_empty_piece_cannot_change_the_column_of_a_sibling() {
     for (limit, gap, height, lifted, extra) in [
         (10., 0., 5., 2., true),

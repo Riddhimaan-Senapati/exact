@@ -1438,6 +1438,21 @@ impl Cutter<'_, '_> {
                     return Ok(leading);
                 }
             }
+            // On the first piece a whole child can fit entirely in
+            // the preceding leaf’s negative end margin. Breaking here
+            // saves no space and can displace the enclosing break.
+            if !forced
+                && self.after.is_none()
+                && parent.node != ctx.node
+                && next.top >= self.start
+                && next.top < fit
+                && fit <= self.end
+                && bottom(&child, next.top) <= fit
+                && monolithic(ctx.tree, child.node)
+                && leading::divisible(ctx, &ctx.arena.borrow(id))
+            {
+                return Ok(leading);
+            }
             let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
             let moves_whole = style.size_containment().is_some()
                 && next.top > self.start
