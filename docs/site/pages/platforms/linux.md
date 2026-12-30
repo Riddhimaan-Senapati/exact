@@ -123,7 +123,7 @@ component App:
 [Play video and audio](../../../@main/modules/BUILTINS.md#play-video-and-audio) explains the parts of a file. On Linux:
 
 - Write `src` as a literal or a choice of literals below `assets/`. `exact build linux` copies the files beside `app`, so keep them together.
-- `exact check linux` refuses a web address, `controls`, `poster` and `playbackRate`. Put Play and Pause on buttons that change `paused`.
+- `exact check linux` refuses a web address, `poster`, `playbackRate`, and every `controls` value except the literal `false`. Put Play and Pause on buttons that change `paused`.
 - A video hears `play`, `playing`, `pause`, `ended`, `error`, `timeupdate` and `durationchange`. `fastSeek` and `currentTime` move it.
 - An app with a collection, an account, native modules, live activities, signed updates, server regions or a game plays no video.
 
