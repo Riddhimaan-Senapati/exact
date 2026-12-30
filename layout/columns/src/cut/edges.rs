@@ -643,19 +643,21 @@ impl Cutter<'_, '_> {
     ) {
         let ctx = self.ctx;
         let end = bottom(frag, top);
-        // A whole child can extend past the column. If its containing
-        // block fits, trailing floats and static positions still need a piece.
         let direct = ctx.tree.parent(frag.node) == Some(ctx.node);
-        let fit = if direct
+        let whole_overflows = direct
             && end <= self.end
             && fit > self.end
-            && monolithic(ctx.tree, ctx.arena.borrow(id).node)
+            && monolithic(ctx.tree, ctx.arena.borrow(id).node);
+        // A resumed block can fit before its last whole child does.
+        // Keep the forced break pending if an earlier cut can move that child.
+        let enclosed = whole_overflows || fit <= end || direct && fit <= self.end;
+        let fit = if whole_overflows
+            && (self.candidates.is_empty() || self.remaining_end(frag).is_none())
         {
             end
         } else {
             fit
         };
-        let enclosed = fit <= end || direct && fit <= self.end;
         // Prefer an earlier break, even between children of this block.
         // Without one the last child can leave the end decoration alone.
         let edge = frag.padding.bottom + frag.border.bottom;
