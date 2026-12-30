@@ -651,7 +651,7 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
 }
 
 #[test]
-fn repeated_labels_share_a_reader_only_without_a_row() {
+fn repeated_labels_and_literal_lists_share_a_reader_only_without_a_row() {
     let source = r#"routes nav:
   tab home "/"
   tab items "/items"
@@ -669,19 +669,26 @@ component App:
         let third = active ? "On" : "Muted"
         let left = row
         let right = row
+        let fruits = ["Apple", "Pear"]
+        let copy = ["Apple", "Pear"]
+        let more = ["Apple", row]
+        let other = ["Apple", row]
         text (first + second + third + left + right)
+        text `${fruits.length} ${copy.length} ${more.length} ${other.length}`
 "#;
     let compiled = contract::compile(source).unwrap();
     for dev in [true, false] {
         let mut plan = Plan::new(&compiled);
         plan.facts.development = dev;
         plan.facts.derive_cache.set(true);
-        let reads = (0..5)
+        let reads = (0..9)
             .map(|id| {
                 let scope = Scope::at_arm(&plan, plan.derives[id].owner);
                 call(&plan, id as u32, &scope).unwrap()
             })
             .collect::<Vec<_>>();
+        assert_eq!(reads[5] == reads[6], !dev, "{reads:?}");
+        assert_ne!(reads[7], reads[8]);
         assert_ne!(reads[3], reads[4]);
         assert_ne!(reads[0], reads[2]);
         assert_eq!(reads[0] == reads[1], !dev, "{reads:?}");

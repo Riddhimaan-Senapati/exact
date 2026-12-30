@@ -505,14 +505,12 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     } else {
         owner.values(plan).join(",")
     };
-    // The plan interns bytecode. Two component labels that read only shared
-    // state can use one reader, even when their components have different keys.
+    // The plan interns bytecode. Literals can share a reader too, since
+    // their numbers are finite and cannot fail a declaration's check.
     if d.owner.is_some()
         && !local
-        && matches!(
-            plan.type_(d.ty).kind,
-            exact_plan::TypeKind::Bool | exact_plan::TypeKind::String
-        )
+        && (matches!(plan.type_(d.ty).kind, TypeKind::Bool | TypeKind::String)
+            || !effects(plan, d.body).nonliteral)
     {
         id = *plan
             .facts
