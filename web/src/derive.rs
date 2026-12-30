@@ -653,6 +653,13 @@ pub(crate) fn flush_pending_in_js(plan: &Plan, pending: &Pending, js: &str) -> R
     Ok(())
 }
 
+pub(crate) fn row_predicate(plan: &Plan, id: usize, remaining: &mut usize) -> bool {
+    let child = &plan.derives[id];
+    child.owner.is_some()
+        && plan.type_(child.ty).kind == TypeKind::Bool
+        && row_scalar(plan, child.body, remaining)
+}
+
 // A short scalar expression can cost less than comparing its enclosing list.
 // An ordering can read two long strings unless one operand is numeric.
 fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
@@ -668,12 +675,7 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
             LoadSlot | LoadItem | LoadIndex | Field | Bool | Number | Str | Not | BindLocal
             | LoadLocal | DropLocal | Jump | JumpIfFalse | Return => true,
             Eq | Ne | Lt | Gt | Le | Ge => numeric,
-            LoadDerive => {
-                let child = &plan.derives[i.args[0] as usize];
-                child.owner.is_some()
-                    && plan.type_(child.ty).kind == TypeKind::Bool
-                    && row_scalar(plan, child.body, remaining)
-            }
+            LoadDerive => row_predicate(plan, i.args[0] as usize, remaining),
             _ => false,
         };
         numeric = matches!(i.op, Number | LoadIndex);

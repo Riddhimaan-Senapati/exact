@@ -4,7 +4,7 @@
 //! structural rows keep exact-equality domination only. Scalar value bindings (text, attribute,
 //! and style strings) never carry row identity; eliding `kept()` on proven O(1) scalar leaves
 //! eliminates thousands of `bindingCache` / `cacheRefs` / `scopeRetire` entries on dynamic lists
-//! while keeping derive calls, resource reads, and non-scalar (recursive list/record) equality
+//! while keeping resource reads and non-scalar (recursive list/record) equality
 //! cached under `P1`.
 use crate::{expr::Scope, plan::Plan};
 use exact_plan::{Code, Opcode, Stdlib, TypeKind};
@@ -44,8 +44,7 @@ pub(crate) fn elide_value_binding(
     Ok(scalar_leaf(plan, code, cached).is_some())
 }
 
-/// Statically prove that `code` executes in bounded O(1) time with zero derive/resource calls
-/// and zero recursive composite equality (`equal(listA, listB)`).
+/// Prove a scalar leaf without relying on a cached condition or row predicate.
 pub(crate) fn is_proven_o1_scalar_leaf(plan: &Plan, code: Code) -> bool {
     scalar_leaf(plan, code, false).is_some()
 }
@@ -104,6 +103,15 @@ fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
             | Opcode::None
             | Opcode::Unit
             | Opcode::LoadIndex => stack.push(true),
+            // Count a row predicate's body at each use, just like an inlined call.
+            Opcode::LoadDerive
+                if cached_condition
+                    && !plan.facts.test_hooks
+                    && crate::routes::joined(plan)
+                    && crate::derive::row_predicate(plan, id, &mut remaining) =>
+            {
+                stack.push(true);
+            }
             Opcode::LoadSlot => {
                 let slot = plan.slots.get(id)?;
                 stack.push(matches!(
