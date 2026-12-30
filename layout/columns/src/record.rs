@@ -175,7 +175,7 @@ impl Retained {
         let m = (1..self.record.columns.len()).find(|&m| {
             resume(&self.record.columns[m - 1].next)
                 .flatten()
-                .is_some_and(|old| next.moved_from(&old, delta, ctx.node, shift))
+                .is_some_and(|old| next.moved_from(old, delta, ctx.node, shift))
         })?;
         let clear = self.record.columns[m..].iter().all(|column| {
             let [new, old] = &self.before_tail;
@@ -188,8 +188,9 @@ impl Retained {
         clear.then_some(m)
     }
 
-    /// An earlier edit can change the number of columns before the
-    /// unchanged tail even when its child ordinals stay the same.
+    /// Return the pieces, band and next continuation of recorded column
+    /// `m` at its new position. An edit can change the column number
+    /// even when every child ordinal stays the same.
     pub fn column(
         &self,
         m: usize,
@@ -200,7 +201,7 @@ impl Retained {
         let column = self.record.columns.get(m)?;
         let shift = first_new as i64 - first_old as i64;
         let next = match resume(&column.next)? {
-            Some(next) => Some(next.moved(current.checked_add(1)?, delta, root, shift)),
+            Some(next) => Some(next.moved(current.checked_add(1)?, delta, root, shift)?),
             None => None,
         };
         let moved = RecordedColumn {

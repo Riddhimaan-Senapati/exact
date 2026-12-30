@@ -173,34 +173,26 @@ impl Resume {
 
     /// Only top-level child ordinals shift when siblings before the
     /// reused tail are inserted or removed.
-    pub fn moved(mut self, column: u32, delta: U, root: NodeKey, shift: i64) -> Resume {
+    pub fn moved(mut self, column: u32, delta: U, root: NodeKey, shift: i64) -> Option<Self> {
         self.column = column;
         self.start = self.start + delta;
-        if let Some(at) = self.after.as_mut().filter(|at| at.owner == root) {
-            at.ordinal = (i64::from(at.ordinal) + shift) as u32;
+        if let Some(at) = self
+            .after
+            .as_mut()
+            .filter(|at| at.owner == root && at.ordinal != u32::MAX)
+        {
+            let ordinal = i64::from(at.ordinal).checked_add(shift)?;
+            // A division of the box itself has no child ordinal.
+            if !(0..i64::from(u32::MAX)).contains(&ordinal) {
+                return None;
+            }
+            at.ordinal = ordinal as u32;
         }
-        self
+        Some(self)
     }
 
-    /// Whether this continuation is `old` moved by `delta` in block offset,
-    /// with the top-level children after the change renumbered by `shift`
-    /// (`root` is the content's node): the columns after both are the same.
-    pub fn moved_from(&self, old: &Resume, delta: U, root: NodeKey, shift: i64) -> bool {
-        let after = match (self.after, old.after) {
-            (Some(new), Some(old)) => {
-                let ordinal = if new.owner == root {
-                    i64::from(old.ordinal) + shift
-                } else {
-                    i64::from(old.ordinal)
-                };
-                new.owner == old.owner
-                    && new.forced == old.forced
-                    && i64::from(new.ordinal) == ordinal
-            }
-            (None, None) => true,
-            _ => false,
-        };
-        after && self.used == old.used && self.start == old.start + delta && self.open == old.open
+    pub fn moved_from(&self, old: Resume, delta: U, root: NodeKey, shift: i64) -> bool {
+        old.moved(self.column, delta, root, shift).as_ref() == Some(self)
     }
 
     /// The block offset in the unbroken content where the column starts.
@@ -258,4 +250,23 @@ fn a_saved_break_preserves_each_open_blocks_end() {
             assert_eq!(Resume::from_bytes(&bytes), None);
         }
     }
+}
+
+#[test]
+fn moving_a_recorded_tail_shifts_only_child_ordinals() {
+    let root = NodeKey::default();
+    let saved = |ordinal| Resume {
+        after: Some(Break {
+            owner: root,
+            ordinal,
+            forced: false,
+        }),
+        ..Resume::default()
+    };
+    assert!(saved(3).moved_from(saved(2), Z, root, 1));
+    assert!(saved(2).moved_from(saved(3), Z, root, -1));
+    let division = saved(u32::MAX);
+    assert!(division.moved_from(saved(u32::MAX), Z, root, -1));
+    assert!(!division.moved_from(saved(u32::MAX - 1), Z, root, 1));
+    assert!(!division.moved_from(saved(0), Z, root, -1));
 }
