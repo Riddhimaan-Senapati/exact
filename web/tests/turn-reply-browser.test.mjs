@@ -53,11 +53,12 @@ function instrument(html) {
 
 function maskPrefixMatch(html) {
   return editActivation(html, (nodes, root, source) => {
-    // A label can compare one field of the reply instead of the whole.
-    const reads = node => resourceValue(node, 1) || node.type === 'ChainExpression'
-      && node.expression.type === 'MemberExpression' && resourceValue(node.expression.object, 1);
+    // The shared visits read Detail.labels, the first field of the reply.
+    const readsLabels = node => node.type === 'ChainExpression'
+      && node.expression.type === 'MemberExpression' && node.expression.property.value === 0
+      && resourceValue(node.expression.object, 1);
     const {test} = exactlyOne(guardedVisitInputs(nodes).filter(dep =>
-      reads(dep.alternate) && excludedVisits(dep.test).includes('other')), 'shared reply input');
+      readsLabels(dep.alternate) && excludedVisits(dep.test).includes('other')), 'shared labels input');
     const comparison = [...syntax(test)].find(node => node.type === 'BinaryExpression');
     const itemName = source.slice(comparison.left.start, comparison.left.end);
     return [[test.end, test.end, `||${itemName}==="homeDetail"`]];
