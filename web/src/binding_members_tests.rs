@@ -242,6 +242,8 @@ fn covered_keys_use_row_arguments_and_keep_the_parent_index() {
         if open:
           for name, j in ["x", "y"] key=`${i}:${name}:${j}`:
             text name
+          for child, n in [title] key=`${i}:${child}:${n}`:
+            text child
 "#,
     )
     .unwrap();
@@ -251,12 +253,13 @@ fn covered_keys_use_row_arguments_and_keep_the_parent_index() {
     let rows = members::tree(&plan, None, None, &Scope::default(), &mut membership).unwrap();
     let code = rows.join(",");
     assert!(!code.contains("((items)=>"), "{code}");
+    assert_eq!(code.matches(".map((v,i)=>[v,i])").count(), 2, "{code}");
     crate::tests::run_js(&format!(
         "const items=[],k='[]',s0=true,keys=[];
          function each(rows,key,emit){{return rows.flatMap(row=>{{
             const id=key(row);keys.push(id);return emit(row,id)
          }})}}
          [{code}];
-         if(keys.join()!=='a,0:x:0,0:y:1,b,1:x:0,1:y:1')throw Error(keys);"
+         if(keys.join()!=='a,0:x:0,0:y:1,0:a:0,b,1:x:0,1:y:1,1:b:0')throw Error(keys);"
     ));
 }

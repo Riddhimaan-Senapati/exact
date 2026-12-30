@@ -237,7 +237,10 @@ pub(super) fn tree(
                 }
                 let key = crate::resource::key_expr(plan, region.key, &args)?;
                 let (subject, row) = if let Some(x) = x {
-                    (format!("{subject}.map((v,i)=>[v,i])"), format!("[{v},{x}]"))
+                    (
+                        crate::resource::range_rows::with_positions(plan, id, &subject),
+                        format!("[{v},{x}]"),
+                    )
                 } else {
                     (subject, v.clone())
                 };

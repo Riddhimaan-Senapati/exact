@@ -125,10 +125,6 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
     Some(format!(",items.map((v,i)=>i==={at}?{value}:v)"))
 }
 
-fn with_positions(subject: &str) -> String {
-    format!("{subject}.map((v,i)=>[v,i])")
-}
-
 #[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
 pub(super) fn emit(
     plan: &Plan,
@@ -372,7 +368,7 @@ pub(super) fn emit(
                 ));
             }
             let mut list_expr = match index {
-                Some(_) => with_positions(subject),
+                Some(_) => super::range_rows::with_positions(plan, id, subject),
                 None => subject.to_owned(),
             };
             if census.data_regions {
@@ -524,9 +520,10 @@ pub(super) fn regions(
         // An ordinary flat list can defer pairing until its key and body are known.
         let pair_now = !scope.flat || lazy_window.is_some();
         let (subject, row) = match &index {
-            Some(x) if pair_now && region.kind == RegionKind::Each && page.is_none() => {
-                (with_positions(&subject), format!("[{v},{x}]"))
-            }
+            Some(x) if pair_now && region.kind == RegionKind::Each && page.is_none() => (
+                range_rows::with_positions(plan, id, &subject),
+                format!("[{v},{x}]"),
+            ),
             _ => (subject, v.clone()),
         };
         if scope.flat

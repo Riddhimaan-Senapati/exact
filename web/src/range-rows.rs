@@ -66,6 +66,18 @@ fn plain_key(plan: &Plan, row: &exact_plan::RegionsRow) -> bool {
         || ops(plan, row.subject).is_some_and(|ops| matches!(ops.as_slice(), [values @ .., list, _] if list.op == Opcode::List && values.iter().all(|i| matches!(i.op, Opcode::Number | Opcode::Bool)))))
 }
 
+pub(crate) fn with_positions(plan: &Plan, id: usize, subject: &str) -> String {
+    // The item itself can contain commas. Check the bytecode for the list length.
+    if let Some(item) = subject
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .filter(|_| crate::list_hint::literal_list_count(plan, plan.regions[id].subject) == Some(1))
+    {
+        return format!("[[{item},0]]");
+    }
+    format!("{subject}.map((v,i)=>[v,i])")
+}
+
 pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<String> {
     let scoped = crate::projection::nodes::scoped_ids(plan);
     let mut rows = plan
