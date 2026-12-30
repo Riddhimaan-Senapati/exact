@@ -424,7 +424,11 @@ fn bounds_depth_limit_is_exact_at_64_vs_65() {
     let (plan, s0, _) = test_plan();
     let mut empty_deep = Value::list(vec![]);
     let mut scalar_deep = Value::list(vec![Value::Number(1.0)]);
+    // The option crosses the depth limit before its payload exceeds the byte limit.
+    let text = Value::str(&"x".repeat(65536));
+    let mut option_deep = Value::some(Value::list(vec![text; 1025]));
     for _ in 0..63 {
+        option_deep = Value::list(vec![option_deep]);
         empty_deep = Value::list(vec![empty_deep]);
         scalar_deep = Value::list(vec![scalar_deep]);
     }
@@ -435,11 +439,12 @@ fn bounds_depth_limit_is_exact_at_64_vs_65() {
     let mut scope_ok = TestScope::new(vec![empty_deep]);
     assert!(run(&steps, &plan, &mut scope_ok).is_ok());
 
-    let mut scope_too_deep = TestScope::new(vec![scalar_deep]);
-    assert_eq!(
-        run(&steps, &plan, &mut scope_too_deep),
-        Err(Trap::ValueTooDeep { pc: 5 })
-    );
+    for value in [scalar_deep, option_deep] {
+        assert_eq!(
+            run(&steps, &plan, &mut TestScope::new(vec![value])),
+            Err(Trap::ValueTooDeep { pc: 5 })
+        );
+    }
 }
 
 #[test]
