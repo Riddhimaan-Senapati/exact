@@ -517,7 +517,7 @@ export function visit(draft: string): number { return ++count }
 
 In the component that owns the string state `draftText`, declare the resource.
 
-```contract
+```text
 resource visits = visit(draftText) as shape number else empty()
 ```
 
