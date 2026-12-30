@@ -8,18 +8,31 @@ impl Pieces<'_, '_> {
         style.float != FloatSide::None || positioned(style)
     }
 
-    /// If the preceding piece kept the end decoration, the trailing
-    /// floats resume from the last in-flow child's end.
-    fn float_origin(&self, frag: &Fragment, piece_top: U, start: Boundary) -> Option<U> {
+    /// The forced break discards the preceding child's collapsed end
+    /// margin. The unbroken float offsets still include it.
+    fn float_origin(
+        &self,
+        frag: &Fragment,
+        piece_top: U,
+        start: Option<Boundary>,
+    ) -> Result<Option<U>, LayoutRefusal> {
+        let Some(last) = start
+            .and_then(|b| b.end().checked_sub(1))
+            .and_then(|i| frag.children.get(i))
+        else {
+            return Ok(None);
+        };
         if !self
             .open
             .iter()
             .any(|b| b.node == frag.node && b.end == BlockEnd::Placed)
         {
-            return None;
+            return Ok(None);
         }
-        let last = frag.children.get(start.end().checked_sub(1)?)?;
-        Some(piece_top - bottom(&self.ctx.arena.borrow(last.fragment), last.offset.y))
+        let child = self.ctx.arena.borrow(last.fragment);
+        let margin = edges::end_margin(self.ctx, frag, child.node)?;
+        let end = bottom(&child, last.offset.y) + edges::with_end_strut(margin, &child);
+        Ok(Some(piece_top - end))
     }
 
     pub(super) fn children(
@@ -44,7 +57,7 @@ impl Pieces<'_, '_> {
             first_reaching(self.ctx, frag, top, self.start, start)
         };
         let mut children = Vec::new();
-        let float_origin = start.and_then(|bound| self.float_origin(frag, piece_top, bound));
+        let float_origin = self.float_origin(frag, piece_top, start)?;
         for (i, c) in frag
             .children
             .iter()
@@ -266,7 +279,10 @@ impl Pieces<'_, '_> {
             whole,
             continues,
         };
-        if self.purpose.placing() && bottom > self.end && top < self.end {
+        if self.purpose.placing()
+            && bottom > self.end
+            && (top < self.end || style.float != FloatSide::None && bottom > top)
+        {
             self.check_column_end(&frag, style, (parent, index), top, cut)?;
         }
         if !before_start && (whole || !continues) && open.is_none() {

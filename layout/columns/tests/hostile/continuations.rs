@@ -456,6 +456,59 @@ fn a_lifted_sibling_can_start_beside_oversized_end_padding() {
 }
 
 #[test]
+fn a_resumed_float_keeps_only_its_own_start_margin() {
+    for (end, start, nested) in [(-4., 0, false), (6., 3, true), (-4., -2, true)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(45.), ColumnFill::Auto));
+        let mut padded = block(None);
+        padded.padding[2] = LengthValue::Px(5.);
+        let parent = tree.insert(Some(root), padded);
+        let inner = if nested {
+            tree.insert(Some(parent), block(None))
+        } else {
+            parent
+        };
+        let mut first = block(Some(15.));
+        first.size_containment_mut();
+        first.margin[2] = LengthValue::Px(end);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), first);
+        let mut float = left_float(5.);
+        float.margin[0] = LengthValue::Px(start as f32);
+        let float = tree.insert(Some(parent), float);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, float),
+            [(0, 300 * 64, start * 64, 50 * 64, 5 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_resumed_float_cannot_start_beyond_its_column() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(45.), ColumnFill::Auto));
+    let parent = tree.insert(Some(root), block(None));
+    let mut first = block(Some(15.));
+    first.size_containment_mut();
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    for _ in 0..2 {
+        let mut float = left_float(45.);
+        float.size[0] = LengthValue::Px(160.);
+        tree.insert(Some(parent), float);
+    }
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "a float across a column boundary"
+        ))
+    );
+}
+
+#[test]
 fn a_trailing_float_can_take_the_break_without_a_positioned_child() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, None, ColumnFill::Balance));

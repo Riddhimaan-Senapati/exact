@@ -194,7 +194,7 @@ pub(super) fn end_margin(
     Ok(resolve_length(s.margin[2], Some(width), ctx.tree.calc_table())?.unwrap_or_default())
 }
 
-fn with_end_strut(own: U, block: &Fragment) -> U {
+pub(super) fn with_end_strut(own: U, block: &Fragment) -> U {
     let strut = block.end_margin_strut;
     own.max(strut.positive) + own.min(strut.negative)
 }
