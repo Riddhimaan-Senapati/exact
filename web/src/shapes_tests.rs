@@ -564,3 +564,25 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn literal_names_stay_short_across_functions_and_distinct_across_views() {
+    let mut functions = ViewFunctions::default();
+    for i in 0..100 {
+        functions.declare("", &format!("return {i}"));
+    }
+    let mut pair = |value: &str| {
+        let literal = functions.literal(value);
+        let mut view = format!("[{literal},{literal}]");
+        functions.share_literals(&mut view);
+        assert!(view.len() < value.len());
+        view
+    };
+    let first = pair(r#""First value 123""#);
+    let second = pair(r#""Other value 456""#);
+    assert_ne!(first, second);
+    crate::tests::run_js(&format!(
+        "{}if({first}[0]!=='First value 123'||{second}[1]!=='Other value 456')throw Error();",
+        functions.take()
+    ));
+}

@@ -36,6 +36,7 @@ pub(crate) struct ViewFunctions {
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
+    literal_count: usize,
 }
 
 /// Share a literal or callback only when its uses pay for the declaration.
@@ -80,7 +81,8 @@ impl ViewFunctions {
             .iter()
             .chain([&*view])
             .flat_map(|body| body.split('\0').skip(1).step_by(2));
-        let (declarations, names) = shared_constants(literals, "j", self.bodies.len());
+        let (declarations, names) = shared_constants(literals, "J", self.literal_count);
+        self.literal_count += declarations.len();
         for body in self.bodies.iter_mut().chain([view]) {
             if body.contains('\0') {
                 *body = body
