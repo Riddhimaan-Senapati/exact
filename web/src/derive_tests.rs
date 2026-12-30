@@ -1110,7 +1110,6 @@ fn a_scoped_derive_reuses_the_label_for_each_owner() {
     let plan = Plan::new(&compiled);
     plan.facts.cache_journal.set(true);
     let check = r#"
-let routeSeen;
 function read(key, n) {
   routeSeen = {};
   const value = derived(3, key, [n], () => [n]);
@@ -1134,9 +1133,10 @@ for (const key of ['', '[[7,"a|b"]]']) {
 }
 "#;
     crate::tests::run_js(&format!(
-        "{}{}{}{check}",
+        "{}{}{}{}{check}",
         crate::bindings::EQUALITY,
         crate::bindings::field_runtime(&plan, true),
+        crate::bindings::scope_runtime(&plan, "", None),
         runtime(true, true, false),
     ));
 }
