@@ -141,6 +141,32 @@ fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
     let n = plan.node(exact_plan::NodesId(site as u32));
     Scope::at_arm(plan, n.arm)
 }
+// A text choice keeps its condition when printed. It cannot be the bare
+// row item with a fixed prefix or suffix. Inspect the final branch before
+// expanding its condition, which can read the same derive many times.
+fn chooses_text(plan: &Plan, code: Code) -> bool {
+    let body = match crate::plan::direct(plan, code) {
+        Some(read) if read.op == Opcode::LoadDerive => plan.derives[read.args[0] as usize].body,
+        Some(_) => return false,
+        None => code,
+    };
+    let Ok(ops) = crate::plan::decode(plan, body) else {
+        return false;
+    };
+    let Some((end, ops)) = ops.split_last() else {
+        return false;
+    };
+    end.op == Opcode::Return
+        && ops.array_windows().any(|[yes, jump, no]| {
+            matches!(yes.op, Opcode::Str | Opcode::Concat)
+                && jump.op == Opcode::Jump
+                && jump.args[0] == end.pc as u64
+                && ops
+                    .iter()
+                    .any(|i| i.op == Opcode::JumpIfFalse && i.args[0] == no.pc as u64)
+        })
+}
+
 // An injective template of the list key names one possible row. Other data
 // expressions cannot prove a unique target and retain the named refusal.
 fn keyed_template(plan: &Plan, site: usize, id: PropId) -> Option<(String, String)> {
@@ -148,6 +174,11 @@ fn keyed_template(plan: &Plan, site: usize, id: PropId) -> Option<(String, Strin
     let context = arms(plan, site);
     let region = plan.region(plan.arm(*context.last()?).region);
     if region.kind != exact_plan::RegionKind::Each {
+        return None;
+    }
+    if crate::plan::direct(plan, region.key).is_some_and(|i| i.op == Opcode::LoadItem)
+        && chooses_text(plan, binding.expr)
+    {
         return None;
     }
     let scope = id_scope(plan, site);

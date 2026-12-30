@@ -394,6 +394,25 @@ fn keyed_alert_references_include_generated_targets() {
 }
 
 #[test]
+fn a_conditional_id_can_be_its_own_row_key() {
+    let choice = r#"(item == "a" ? "first" : "second")"#;
+    for (key, matches) in [("item", false), (choice, true)] {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      for item in ["a", "b"] key={key}:
+        text item id={choice}
+"#
+        );
+        let compiled = contract::compile(&source).unwrap();
+        let plan = crate::plan::Plan::new(&compiled);
+        let target = crate::projection::props::idref::target_site(&plan, None, "first");
+        assert_eq!(target.is_ok(), matches, "{key}: {target:?}");
+    }
+}
+
+#[test]
 fn static_references_follow_only_reachable_arguments_and_keep_row_keys() {
     let other_prop = SHARED_REFERENCE
         .replace("label=current", "label=\"back\"")
