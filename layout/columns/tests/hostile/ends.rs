@@ -800,6 +800,100 @@ fn a_later_sibling_uses_only_the_remaining_end_padding() {
 }
 
 #[test]
+fn a_maximum_cannot_hide_a_break_before_an_overflowing_whole_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    let mut parent = block(None);
+    parent.padding[2] = LengthValue::Px(3.);
+    let parent = tree.insert(Some(root), parent);
+    let mut inner = block(None);
+    inner.max_size[1] = LengthValue::Px(21.);
+    let inner = tree.insert(Some(parent), inner);
+    tree.insert(Some(inner), block(Some(15.)));
+    let mut last = contained(30.);
+    last.margin[2] = LengthValue::Px(8.);
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), last);
+    tree.insert(Some(inner), at_static_position(5., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "in-flow overflow across an uncut maximum height"
+        ))
+    );
+}
+
+#[test]
+fn an_uncut_maximum_cannot_hide_a_break_in_a_nested_block() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(10.));
+    }
+    let [_, middle, inner] = nested_end_margin(&mut tree, root, [4., 4.], -6., 18.);
+    limit_height(&mut tree, middle, Some(0.));
+    tree.insert(Some(inner), at_static_position(10., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "in-flow overflow across an uncut maximum height"
+        ))
+    );
+}
+
+#[test]
+fn a_whole_first_child_can_overflow_its_maximum_from_its_own_start() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(20.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(5.));
+    let parent = tree.insert(Some(root), relative_block(None, 3.));
+    let mut inner = block(None);
+    inner.max_size[1] = LengthValue::Px(15.);
+    let inner = tree.insert(Some(parent), inner);
+    let mut whole = contained(16.);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let child = tree.insert(Some(inner), whole);
+    let next = tree.insert(Some(parent), block(Some(50.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(geometry(&job, id, child), [(0, 0, 5 * 64, w, 16 * 64)]);
+    assert_eq!(
+        geometry(&job, id, next),
+        [
+            (0, w, 0, w, 20 * 64),
+            (1, 2 * w, 0, w, 20 * 64),
+            (2, 3 * w, 0, w, 10 * 64)
+        ]
+    );
+}
+
+#[test]
+fn an_exhausted_maximum_cannot_shift_a_sibling_below_continuing_overflow() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+    let mut parent = relative_block(None, 0.);
+    parent.max_size[1] = LengthValue::Px(30.);
+    let parent = tree.insert(Some(root), parent);
+    let inner = tree.insert(Some(parent), block(None));
+    let mut first = contained(16.);
+    first.margin[2] = LengthValue::Px(-5.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), first);
+    tree.insert(Some(inner), block(Some(17.)));
+    tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "overflow across a following column sibling"
+        ))
+    );
+}
+
+#[test]
 fn a_forced_break_cannot_leave_a_divided_float_in_an_uncut_block() {
     for (lead, following) in [(0., false), (55., false), (0., true)] {
         let mut tree = SimpleTree::default();

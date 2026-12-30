@@ -352,7 +352,7 @@ impl Pieces<'_, '_> {
                 && style.float == FloatSide::None
                 && style.display == Display::Block
             {
-                self.check_nested_floats(&frag, top, self.depth)?;
+                self.check_uncut_flow(&frag, top, self.depth)?;
             }
             if self.purpose.placing()
                 && parent == self.ctx.node

@@ -172,6 +172,22 @@ impl Pieces<'_, '_> {
         {
             return Err(refuse("overlapping siblings after a forced column break"));
         }
+        // A sibling can start alongside the overflow of a block that
+        // used its maximum in earlier columns. The unbroken end would
+        // place the sibling below the continuing child.
+        if parent == self.ctx.node
+            && self.row.last != Some(frag.node)
+            && !cut.continues
+            && cut
+                .open
+                .is_some_and(|b| b.end == BlockEnd::InFlow && b.remaining_max == Some(Z))
+            && self
+                .after
+                .is_some_and(|at| !at.forced && at.ordinal == u32::MAX)
+            && bounds.end > self.start
+        {
+            return Err(refuse("overflow across a following column sibling"));
+        }
         let placed = cut.open.is_some_and(|b| b.end == BlockEnd::Placed);
         let tail = direct
             && !placed
@@ -286,19 +302,18 @@ impl Pieces<'_, '_> {
         Ok(())
     }
 
-    // An uncut block bypasses child placement. A nested float can still
-    // need a separate continuation past a soft or forced break.
-    pub(super) fn check_nested_floats(
+    // An uncut block bypasses child placement. A float or a child
+    // overflowing a maximum can still need a separate continuation.
+    pub(super) fn check_uncut_flow(
         &self,
         frag: &Fragment,
         top: U,
         depth: u32,
     ) -> Result<(), LayoutRefusal> {
         // Visible overflow omits the margins that can move a whole float.
-        if frag.children.is_empty()
-            || self.ctx.tree.style(frag.node).overflow[1] != Overflow::Visible
-                && bottom(frag, top) <= self.end
-        {
+        let parent = self.ctx.tree.style(frag.node);
+        let fits = bottom(frag, top) <= self.end;
+        if frag.children.is_empty() || parent.overflow[1] != Overflow::Visible && fits {
             return Ok(());
         }
         if depth >= MAX_DEPTH {
@@ -312,13 +327,23 @@ impl Pieces<'_, '_> {
             }
             let y = top + p.offset.y;
             let whole = monolithic(self.ctx.tree, child.node);
+            // A whole first child may overflow from its block's start.
+            if fits
+                && parent.size[1].is_auto()
+                && !parent.max_size[1].is_auto()
+                && style.float == FloatSide::None
+                && bottom(&child, y) > self.end
+                && (!whole || y > top && y > self.start)
+            {
+                return Err(refuse("in-flow overflow across an uncut maximum height"));
+            }
             if style.float != FloatSide::None && whole {
                 self.check_whole_float(frag, &child, style, y)?;
             } else if style.float != FloatSide::None && bottom(&child, y) > self.end {
                 return Err(refuse("nested float across a column end"));
             }
             if !whole {
-                self.check_nested_floats(&child, y, depth + 1)?;
+                self.check_uncut_flow(&child, y, depth + 1)?;
             }
         }
         Ok(())
