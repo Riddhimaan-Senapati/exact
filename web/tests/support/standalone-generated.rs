@@ -473,3 +473,28 @@ fn generated_standalone_handlers_match_the_runner() {
         "generated standalone action comparison failed"
     );
 }
+
+#[test]
+fn repeated_reads_queue_each_body_at_its_last_use() {
+    let raw = contract::compile(
+        r#"component App:
+  state n = 1
+  derive left = n + 1
+  derive right = n + 2
+  derive total = left + right + left
+  view:
+    text total.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let [left, right, total] = &plan.derives[..] else {
+        panic!("expected three derives");
+    };
+    let mut queued = vec![];
+    super::visit_bodies(&plan, vec![total.body], |ops, inputs, _| {
+        assert_eq!(ops.iter().filter(|i| i.op == Opcode::LoadDerive).count(), 3);
+        queued.extend_from_slice(inputs);
+    });
+    assert_eq!(queued, [right.body, left.body]);
+}

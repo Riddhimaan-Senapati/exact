@@ -926,6 +926,15 @@ fn visit_bodies(
                 }
             }
             crate::route_results::codes(plan, code, &mut inputs);
+            // The stack visits the last reference first. Earlier copies only
+            // repeat a lookup after the body has been marked.
+            inputs.dedup();
+            if inputs.len() > 2 {
+                let mut seen = std::collections::HashSet::new();
+                inputs.reverse();
+                inputs.retain(|code| seen.insert(*code));
+                inputs.reverse();
+            }
             (0, ops, inputs.into_boxed_slice())
         });
         if *seen == bodies.walk {
