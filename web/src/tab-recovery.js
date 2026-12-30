@@ -129,10 +129,15 @@ root.addEventListener('focusout',({target,relatedTarget})=>{
 });
 function scan(node,add){
     if(node.matches?.(groups))add(node);
-    node.querySelectorAll?.(groups).forEach(add);
+    if(node.childElementCount)node.querySelectorAll(groups).forEach(add);
 }
 new MutationObserver(records=>{
     const dirty=new Set(),add=p=>dirty.add(p);
+    let covered;
+    function visit(node){
+        if(covered&&Node.prototype.contains.call(covered,node))return;
+        scan(covered=node,add);
+    }
     /*panels{*/
     const panel='[role=tabpanel]';
     if(records.some(({target,attributeName:a,addedNodes,removedNodes})=>a?
@@ -145,8 +150,8 @@ new MutationObserver(records=>{
         const p=group(target);
         /*grid{*/if(p?.role==='grid'&&settled(p,record))continue;/*}else{*//*}grid*/
         if(p)add(p);
-        for(const n of addedNodes)scan(n,add);
-        if(attributeName&&!p&&target.childElementCount)scan(target,add);
+        for(const n of addedNodes)visit(n);
+        if(attributeName&&!p&&target.childElementCount)visit(target);
     }
     dirty.forEach(update);
 }).observe(root,{subtree:true,childList:true,attributeFilter:[
