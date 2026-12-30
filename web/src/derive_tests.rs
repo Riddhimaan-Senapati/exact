@@ -940,8 +940,8 @@ component App:
         .effects
         .borrow()
         .contains_key(&plan.derives[0].body));
-    // Both callers decode amount. They share the projections of price.
-    assert_eq!(plan.facts.publication_work.input_body_decodes.get(), 3);
+    // Both callers share the decoded reads and resolve the frame separately.
+    assert_eq!(plan.facts.publication_work.input_body_decodes.get(), 2);
     let read = call(&plan, 1, &scope).unwrap();
     crate::tests::run_js(&format!(
         r#"{}{}

@@ -174,10 +174,12 @@ pub(crate) struct BindingInputs {
 // Several conditional bindings can reach the same derive in different rows.
 // Keep the projection next to its read. Resolve frames, instance keys and
 // component arguments in the caller.
-struct InputBody {
+pub(crate) struct InputBody {
     conditional: bool,
     reads: Vec<(Opcode, u64, Projection)>,
 }
+
+pub(crate) type InputSlot = std::cell::Cell<Option<(Code, InputBody)>>;
 
 struct Projection {
     suffix: String,
@@ -220,7 +222,18 @@ pub(crate) fn binding_inputs(
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
     let mut inputs = BTreeSet::new();
-    let root = InputBody::new(plan, code);
+    // Adjacent bindings often use the same bytecode. Keep only recent reads.
+    // The slot stays free while a nested reader resolves its own frame.
+    const SLOTS: usize = 256;
+    let slots_by_offset = plan
+        .facts
+        .binding_reads
+        .get_or_init(|| (0..SLOTS).map(|_| InputSlot::default()).collect());
+    let slot = &slots_by_offset[code.offset as usize % SLOTS];
+    let root = match slot.take() {
+        Some((previous, body)) if previous == code => body,
+        _ => InputBody::new(plan, code),
+    };
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
@@ -303,6 +316,7 @@ pub(crate) fn binding_inputs(
             inputs.insert(value);
         }
     }
+    slot.set(Some((code, root)));
     // A direct reader outside a cached derive needs the whole frame.
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
