@@ -14,8 +14,21 @@ use std::{
 /// The program's name in a build's report.
 pub(super) const PROGRAM: &str = "exact-windows-provider";
 
+const ARM: bool = cfg!(target_arch = "aarch64");
+
 /// Names the C compiler that the interpreter of app.ts needs.
-const CLANG: &str = "CC_x86_64_pc_windows_msvc";
+const CLANG: &str = if ARM {
+    "CC_aarch64_pc_windows_msvc"
+} else {
+    "CC_x86_64_pc_windows_msvc"
+};
+
+/// The part of Visual Studio with the compiler and linker for this processor.
+const TOOLS: &str = if ARM {
+    "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+} else {
+    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+};
 
 /// Where the C++ compiler and the linker come from.
 pub(in crate::ops) const CPP: &str = "\"Desktop development with C++\" from https://visualstudio.microsoft.com/visual-cpp-build-tools/";
@@ -254,7 +267,8 @@ fn drawn(plan: &Plan) -> Result<(), String> {
 /// Cargo, once everything that compiles a program of this kind is here.
 pub(super) fn cargo(runner: api::Runner) -> Result<PathBuf, String> {
     let cargo = crate::ops::release::windows::cargo_path();
-    let mut missing = Vec::new();
+    let set_clang = format!("LLVM's clang-cl for app.ts, with {CLANG}=clang-cl set");
+    let mut missing: Vec<&str> = Vec::new();
     if cargo.is_none() {
         missing.push("Rust from https://rustup.rs");
     }
@@ -267,7 +281,7 @@ pub(super) fn cargo(runner: api::Runner) -> Result<PathBuf, String> {
         asked.status.success().then_some(())
     };
     if runner >= api::Runner::Script && clang().is_none() {
-        missing.push("LLVM's clang-cl for app.ts, with CC_x86_64_pc_windows_msvc=clang-cl set");
+        missing.push(&set_clang);
     }
     let cargo = cargo
         .filter(|_| missing.is_empty())
@@ -297,10 +311,7 @@ pub(in crate::ops) fn linker() -> bool {
     let query = Path::new(&programs).join("Microsoft Visual Studio/Installer/vswhere.exe");
     let found = Command::new(query)
         .args(["-products", "*", "-property", "installationPath"])
-        .args([
-            "-requires",
-            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-        ])
+        .args(["-requires", TOOLS])
         .output();
     found.is_ok_and(|found| found.status.success() && !found.stdout.is_empty())
 }

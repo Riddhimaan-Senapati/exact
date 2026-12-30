@@ -56,7 +56,7 @@ setup (aarch64-apple-darwin)
   ios ready (local-xcode)
   macos ready (local-xcode)
   linux unavailable — Linux alpha builds require a Linux x86-64 machine with GTK 4
-  windows unavailable — Running and building need Windows on x64. `exact check windows` works on any computer.
+  windows unavailable — Running and building need Windows. `exact check windows` works on any computer.
   android ready (local-android-sdk)
 ```
 
@@ -73,7 +73,7 @@ For the web, [create an app](#create-an-app) now. For other platforms, follow th
 | [macOS](platforms/macos.md) | A Mac with Apple silicon | Xcode |
 | [Android](platforms/android.md) | A Mac or Linux computer | JDK 17 or later, the Android SDK and NDK, Kotlin and the Rust target `aarch64-linux-android` |
 | [Linux](platforms/linux.md) | Linux x86-64 | GTK 4.14 development files, and the Linux presenters from the clone |
-| [Windows](platforms/windows.md) | Windows x64 | The Visual Studio C++ build tools, and the Windows programs from the clone |
+| [Windows](platforms/windows.md) | Windows x64 or Arm | The Visual Studio C++ build tools, and the Windows programs from the clone |
 | [Terminal](platforms/terminal.md) | A Mac or Linux computer | `exact-tui-build` and `exact-tui-stub` from the clone |
 
 From the clone, add the Rust targets for the platforms you plan to use. To add both the iOS Simulator and Android targets, run the following command.

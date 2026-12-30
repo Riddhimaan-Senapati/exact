@@ -32,7 +32,7 @@ The first test run uses your shared files. The [Windows target](../testing.md#ru
 
 ## Install the tools
 
-On Windows x64, install [Git](https://git-scm.com), [rustup](https://rustup.rs/), [Bun](https://bun.com/) and the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). Follow [Install Exact](../start.md#install-exact). The `exact` command looks beside itself for six programs, one of which it copies into each app. Install them from the clone.
+On Windows x64 or Arm, install [Git](https://git-scm.com), [rustup](https://rustup.rs/), [Bun](https://bun.com/) and the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). Follow [Install Exact](../start.md#install-exact). The `exact` command looks beside itself for six programs, one of which it copies into each app. Install them from the clone.
 
 ```sh
 cargo install --locked --path host/windows/app --bin exact-windows-plain
@@ -52,7 +52,7 @@ Building most apps copies one of these programs and compiles nothing in C++ or R
 - An app with a [GPU canvas](../../../@main/contract/reference/docs/recipes/gpu-module.md), which also needs the `spirv-val` tool that its recipe names.
 - An app that sets `"renderer": "uniform"` in `app.json` to [draw with Exact's renderer](../../../@main/contract/reference/APP-JSON.md#draw-the-app-with-exacts-renderer).
 
-They need Rust and the C++ build tools from the list above. An app that also has an `app.ts`, an `iframe`, a declared stream or a WebSocket needs `clang-cl` too, with `CC_x86_64_pc_windows_msvc=clang-cl` set. The build reads the source of the Windows host, so keep the clone that you installed `exact` from.
+They need Rust and the C++ build tools from the list above. An app that also has an `app.ts`, an `iframe`, a declared stream or a WebSocket needs `clang-cl` too, with `CC_x86_64_pc_windows_msvc=clang-cl` set, or `CC_aarch64_pc_windows_msvc=clang-cl` on Arm. On Arm, add the ARM64 build tools in the Visual Studio installer. The build reads the source of the Windows host, so keep the clone that you installed `exact` from.
 
 ## Run the app
 
