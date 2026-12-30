@@ -191,11 +191,14 @@ pub(super) fn project<const MOTION: bool>(
     };
     let mut dialog = None;
     let mut in_dialog = false;
+    #[cfg(feature = "custom-sidebar")]
     let sidebar_root = host
         .view
         .sidebar_host
         .filter(|s| s.separated)
         .and_then(|_| companion.custom_sidebar());
+    #[cfg(not(feature = "custom-sidebar"))]
+    let sidebar_root = None;
     let in_sidebar = std::cell::Cell::new(false);
     let mut controls = Vec::new();
     let mut delegated = std::collections::HashSet::new();
@@ -971,6 +974,7 @@ pub(super) fn project<const MOTION: bool>(
             group,
             passive,
             modal: in_dialog,
+            #[cfg(feature = "custom-sidebar")]
             sidebar: in_sidebar.get(),
             font,
             ink,
@@ -1020,6 +1024,7 @@ pub(super) fn project<const MOTION: bool>(
         &mut paint::Scoped {
             composes: whole && positions.is_none(),
             blends: &blends,
+            #[cfg(feature = "custom-sidebar")]
             sidebar: &in_sidebar,
             delegate: |id, kind, rect, palette| {
                 positions.is_none() && native(id, kind, rect, palette)

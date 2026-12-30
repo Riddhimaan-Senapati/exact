@@ -3,14 +3,13 @@
 //!   extended behind the sidebar pane via `DwmExtendFrameIntoClientArea`
 //! - Native `IDC_SIZEWE` draggable split divider (clamped `160..=320` DIPs)
 use super::*;
+use crate::divider;
 use std::cell::Cell;
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
 };
 
 pub(crate) const DEFAULT_WIDTH: i32 = 220;
-const MIN_WIDTH: i32 = 160;
-const MAX_WIDTH: i32 = 320;
 const DIVIDER_SLOP: i32 = 4;
 pub(super) const ACTIVE: u32 = WM_APP + 56;
 
@@ -47,19 +46,17 @@ impl Sidebar {
     }
 
     unsafe fn extend(&self, hwnd: HWND) {
-        let left = if self.active.get() {
-            let dpi = GetDpiForWindow(hwnd).max(USER_DEFAULT_SCREEN_DPI);
-            scale_dip(self.width.get(), dpi)
-        } else {
-            0
-        };
-        // The caption remembers the panel width when it reapplies both margins on activation.
         #[cfg(all(feature = "titlebar", not(feature = "warp")))]
-        if let Some(bar) = &self.titlebar {
-            bar.set_margins(hwnd, (left, 0));
-            return;
-        }
-        extend_frame(hwnd, (left, 0));
+        let caption = self.titlebar.as_ref().map(|bar| bar.caption(hwnd));
+        #[cfg(all(feature = "titlebar", feature = "warp"))]
+        let caption = None;
+        divider::extend(
+            self.active.get().then(|| self.width.get()),
+            GetDpiForWindow(hwnd),
+            #[cfg(feature = "titlebar")]
+            caption,
+            |margins| extend_frame(hwnd, margins),
+        );
     }
 
     pub(super) unsafe fn handle(
@@ -103,9 +100,7 @@ impl Sidebar {
             }
             WM_MOUSEMOVE if self.dragging.get() => {
                 let x = lparam as i16 as i32;
-                let dpi = GetDpiForWindow(port.hwnd).max(USER_DEFAULT_SCREEN_DPI) as i32;
-                let dip = ((x * USER_DEFAULT_SCREEN_DPI as i32) + dpi / 2) / dpi;
-                let clamped = dip.clamp(MIN_WIDTH, MAX_WIDTH);
+                let clamped = divider::width(x, GetDpiForWindow(port.hwnd));
                 if clamped != self.width.get() {
                     self.width.set(clamped);
                     self.extend(port.hwnd);
@@ -140,7 +135,7 @@ impl Sidebar {
             return false;
         }
         let dpi = GetDpiForWindow(hwnd).max(USER_DEFAULT_SCREEN_DPI);
-        (x_px - scale_dip(self.width.get(), dpi)).abs() <= DIVIDER_SLOP
+        (x_px - divider::pixels(self.width.get(), dpi)).abs() <= DIVIDER_SLOP
     }
 
     unsafe fn cursor_on_divider(&self, hwnd: HWND) -> bool {
@@ -153,8 +148,4 @@ impl Sidebar {
         }
         self.point_on_divider(hwnd, pt.x)
     }
-}
-
-fn scale_dip(dip: i32, dpi: u32) -> i32 {
-    (dip * dpi as i32 + 48) / USER_DEFAULT_SCREEN_DPI as i32
 }

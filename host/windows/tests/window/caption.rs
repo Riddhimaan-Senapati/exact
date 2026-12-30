@@ -75,21 +75,36 @@ fn seeded_activation_restores_both_margins_after_full_screen() {
     assert!(!caption.extend(Some((1, 2)), Some(32), |_| false));
     extend(None, Some(32));
     extend(None, Some(64));
-    extend(Some((330, 0)), Some(48));
-    extend(None, Some(48));
-    extend(Some((0, 0)), Some(48));
-    assert_eq!(
-        applied,
-        [
-            (120, 50),
-            (0, 0),
-            (120, 50),
-            (120, 64),
-            (330, 48),
-            (330, 48),
-            (0, 48)
-        ]
-    );
+    assert_eq!(applied, [(120, 50), (0, 0), (120, 50), (120, 64)]);
+}
+
+#[test]
+fn custom_sidebar_drag_and_scale_keep_both_margins() {
+    use crate::divider;
+    let bar = Caption::default();
+    let dragged = divider::width(375, 144);
+    assert_eq!(dragged, 250);
+    for (pane, dpi, height, expected) in [
+        (Some(220), 96, 32, (220, 32)),
+        (Some(220), 144, 48, (330, 48)),
+        (Some(dragged), 144, 48, (375, 48)),
+        (Some(dragged), 192, 64, (500, 64)),
+        (None, 192, 64, (0, 64)),
+    ] {
+        let mut seen = Vec::new();
+        let mut record = |margins| {
+            seen.push(margins);
+            true
+        };
+        assert!(divider::extend(
+            pane,
+            dpi,
+            Some((&bar, Some(height))),
+            &mut record
+        ));
+        assert!(bar.extend(None, Some(height), record));
+        assert_eq!(seen, [expected; 2]);
+    }
 }
 
 #[test]

@@ -1151,12 +1151,15 @@ pub(crate) fn select_with_modules(
     s.alert_icon = s.dialogs && images && exact_core_plan::alert_icon(plan);
     s.alert_checkboxes = s.dialogs && s.form_controls && exact_core_plan::alert_checkboxes(plan);
     (s.layout_transitions, s.transitions, s.transform) = selection::appkit::motion(plan);
-    s.native_chain |= s.auxiliary_areas;
+    let sidebar_width =
+        s.custom_sidebar && selection::reads_resource(plan, "exactViewport", &["width"]);
+    s.native_chain |= s.auxiliary_areas || sidebar_width;
     (s.window_content_insets, s.screen_insets) = if s.auxiliary_areas {
         (true, true)
     } else {
         selection::appkit_window_insets(plan)
     };
+    s.window_content_insets |= sidebar_width;
     if matches!(session, Session::Origin | Session::Account) {
         s.archive_plan.mac_margins = false;
         s.window_corners = false;

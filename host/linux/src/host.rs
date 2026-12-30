@@ -728,7 +728,7 @@ impl<
         self.engine.url()
     }
 
-    /// The size the session is laid out at, in pixels.
+    /// The size of the window in layout pixels, including any sidebar.
     pub fn size(&self) -> (u32, u32) {
         self.size
     }

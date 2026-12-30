@@ -101,6 +101,11 @@ pub use turns::{dispatch, dispatch_composed, dispatch_layers, dispatch_reusing};
 use turns::{dispatch_frame, position};
 #[cfg(all(feature = "titlebar", any(windows, test)))]
 mod caption;
+#[cfg(any(
+    all(windows, feature = "custom-sidebar"),
+    all(test, feature = "titlebar")
+))]
+mod divider;
 #[cfg(all(windows, feature = "titlebar"))]
 pub mod titlebar;
 #[cfg(windows)]
@@ -806,7 +811,7 @@ pub enum Input {
     FieldFocus(bool),
     #[cfg(feature = "fields")]
     FieldTab(bool),
-    #[cfg(feature = "shell")]
+    #[cfg(feature = "custom-sidebar")]
     SidebarWidth(u32),
     Expose,
     Tick,

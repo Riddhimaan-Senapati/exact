@@ -1085,8 +1085,7 @@ fn custom_sidebar_clears_mica_resizes_and_unmounts_cleanly() {
     assert_eq!(frame.pixel(10, 10), Some(0xffff_0000), "inline swatch");
     assert_eq!(frame.pixel(180, 150), Some(0xff11_2233), "beside the aside");
 
-    // Linux mode (`separated: true`): main content keeps full viewport width and does not shift,
-    // and the software main frame does not paint the separated sidebar on top of main controls.
+    // GTK paints the page alone, starting at its own left edge.
     host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost {
         width: 200,
         height: 200,
@@ -1105,6 +1104,7 @@ fn custom_sidebar_clears_mica_resizes_and_unmounts_cleanly() {
         Some(0xff11_2233),
         "separated mode keeps full main canvas"
     );
+    assert_eq!(frame.width, 300);
 
     #[derive(Default)]
     struct Panes {
@@ -1259,4 +1259,85 @@ fn custom_sidebar_projects_first_visible_aside_and_leaves_second_inline() {
         Some(0xff11_2233),
         "main body fills the content pane once second aside moves to sidebar"
     );
+}
+
+#[test]
+fn custom_sidebar_breakpoint_uses_the_window_width() {
+    let plan = contract::compile(
+        r#"type Size = { width: number }
+component App:
+  resource size = exactViewport() as shape Size
+  view:
+    row width="100%" height="100%":
+      if size.width >= 700:
+        aside toolbarPlacement="sidebar":
+          text "Filters"
+      column flex=1 height="100%" testId="page"
+"#,
+    )
+    .unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (860, 200)).unwrap();
+    assert!(host.has_custom_sidebar());
+    host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost {
+        width: 220,
+        height: 0,
+        separated: false,
+    }))
+    .unwrap();
+    for width in [860, 699, 700, 860] {
+        host.resize((width, width / 2)).unwrap();
+        let open = width >= 700;
+        for _ in 0..2 {
+            host.frame().unwrap();
+            assert_eq!(host.has_custom_sidebar(), open, "{width}");
+            let page = host.find("page").unwrap();
+            assert_eq!(
+                host.view().snapshot.item(page).unwrap().node.width,
+                (width - if open { 220 } else { 0 }) as f32
+            );
+        }
+    }
+}
+
+#[test]
+fn custom_sidebar_follows_the_visible_screen_on_push_and_pop() {
+    let plan = contract::compile(
+        r##"routes nav:
+  home "/" Home:
+    item "/item" Item
+component App:
+  view:
+    main width="100%" height="100%":
+      outlet
+component Home:
+  action open:
+    nav = push(nav, "/item")
+  view:
+    row:
+      aside toolbarPlacement="sidebar":
+        column width=40 height=40 background-color="#ff0000"
+      button "Open" press=open testId="open"
+component Item:
+  action close:
+    nav = back(nav)
+  view:
+    row:
+      aside toolbarPlacement="sidebar":
+        column width=40 height=40 background-color="#00ff00"
+      button "Back" press=close testId="close"
+"##,
+    )
+    .unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (860, 200)).unwrap();
+    host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost {
+        width: 220,
+        height: 0,
+        separated: false,
+    }))
+    .unwrap();
+    assert_eq!(host.frame().unwrap().pixel(10, 10), Some(0xffff0000));
+    host.press(host.find("open").unwrap()).unwrap();
+    assert_eq!(host.frame().unwrap().pixel(10, 10), Some(0xff00ff00));
+    host.press(host.find("close").unwrap()).unwrap();
+    assert_eq!(host.frame().unwrap().pixel(10, 10), Some(0xffff0000));
 }

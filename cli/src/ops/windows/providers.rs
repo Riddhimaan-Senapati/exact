@@ -92,14 +92,21 @@ pub(super) fn stage(
 ) -> Result<Option<Stage>, String> {
     let uniform = uniform(root)?;
     let queries = queries(root, plan, app)?;
+    let custom_sidebar = exact_core_link::plan_uses_custom_sidebar(plan);
     // A page can link a module's view and call none of its functions.
     let modules = !plan.modules.is_empty() || !plan.views.is_empty();
     if uniform {
         drawn(plan)?;
-    } else if !testing && !modules && plan.surfaces.is_empty() && queries.is_none() {
+    } else if !custom_sidebar
+        && !testing
+        && !modules
+        && plan.surfaces.is_empty()
+        && queries.is_none()
+    {
         return Ok(None);
     }
     let mut stage = Stage::default();
+    stage.custom_sidebar = custom_sidebar;
     if modules {
         for id in local::provider_ids(plan) {
             if local::provider_interface(id) == local::app_icon::PACKAGE_ID {
@@ -554,6 +561,9 @@ fn program(
     };
     let mut extra_args = String::new();
     let mut feature = format!("{feature:?}");
+    if stage.custom_sidebar {
+        feature.push_str(r#", "custom-sidebar""#);
+    }
     let mut lookup = String::new();
     if portable {
         feature.push_str(r#", "portable""#);

@@ -73,7 +73,7 @@ mod shape;
 pub use shape::{app_window, hold_shape, shaped};
 #[cfg(feature = "shell")]
 pub mod shell;
-#[cfg(feature = "shell")]
+#[cfg(feature = "custom-sidebar")]
 pub(super) mod sidebar;
 #[cfg(feature = "system-theme")]
 mod theme;
@@ -106,7 +106,7 @@ mod transport;
 pub(crate) mod tree;
 const INITIAL: (i32, i32) = (640, 480);
 
-#[cfg(any(feature = "shell", feature = "titlebar"))]
+#[cfg(any(feature = "custom-sidebar", feature = "titlebar"))]
 pub(crate) unsafe fn extend_frame(hwnd: HWND, (left, top): (i32, i32)) -> bool {
     use windows_sys::Win32::{Graphics::Dwm::DwmExtendFrameIntoClientArea, UI::Controls::MARGINS};
     let margins = MARGINS {
@@ -358,8 +358,8 @@ struct Port {
     frames: frames::Frames,
     #[cfg(feature = "hints")]
     hint: hints::Tooltip,
-    #[cfg(feature = "shell")]
-    sidebar: Option<Box<sidebar::Sidebar>>,
+    #[cfg(feature = "custom-sidebar")]
+    sidebar: Box<sidebar::Sidebar>,
     hwnd: HWND,
     targets: Targets,
     tx: Sender<Message>,
@@ -563,14 +563,12 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         frames: frames::Frames::new(app.calls.web().cloned(), tx.clone(), targets.clone()),
         #[cfg(feature = "hints")]
         hint: Default::default(),
-        #[cfg(feature = "shell")]
-        sidebar: exact_core_link::plan_uses_custom_sidebar(app.program.app().plan()).then(|| {
-            Box::new(sidebar::Sidebar::new(
-                hwnd,
-                #[cfg(all(feature = "titlebar", not(feature = "warp")))]
-                _titlebar,
-            ))
-        }),
+        #[cfg(feature = "custom-sidebar")]
+        sidebar: Box::new(sidebar::Sidebar::new(
+            hwnd,
+            #[cfg(all(feature = "titlebar", not(feature = "warp")))]
+            _titlebar,
+        )),
         hwnd,
         targets: targets.clone(),
         tx,
@@ -757,12 +755,10 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     if hwnd == (*sender).hwnd {
         (*sender).points(message);
     }
-    #[cfg(feature = "shell")]
+    #[cfg(feature = "custom-sidebar")]
     if hwnd == (*sender).hwnd {
-        if let Some(sidebar) = &(*sender).sidebar {
-            if let Some(result) = sidebar.handle(&*sender, message, wparam, lparam) {
-                return result;
-            }
+        if let Some(result) = (*sender).sidebar.handle(&*sender, message, wparam, lparam) {
+            return result;
         }
     }
     #[cfg(feature = "shell")]

@@ -97,11 +97,7 @@ impl Cutout {
     }
 
     unsafe fn extend(&self, hwnd: HWND, request: Option<(i32, i32)>) -> bool {
-        let caption = captioned(hwnd).then(|| {
-            let dpi = GetDpiForWindow(hwnd);
-            border(dpi) + GetSystemMetricsForDpi(SM_CYCAPTION, dpi)
-        });
-        self.0.extend(request, caption, |margins| {
+        self.0.extend(request, caption_height(hwnd), |margins| {
             crate::win32::extend_frame(hwnd, margins)
         })
     }
@@ -188,6 +184,11 @@ impl TitleBar {
         }
         bar.measure(hwnd, false);
         Ok(bar)
+    }
+
+    #[cfg(all(feature = "custom-sidebar", not(feature = "warp")))]
+    pub(crate) unsafe fn caption(&self, hwnd: HWND) -> (&Caption, Option<i32>) {
+        (&self.cutout.0, caption_height(hwnd))
     }
 
     /// Extend the system backdrop behind a left panel and a toolbar. Pass
@@ -321,6 +322,13 @@ unsafe fn caption_buttons(hwnd: HWND, origin: POINT) -> [Option<(RECT, u32)>; 3]
 }
 
 /// A full screen window has no caption, so the page keeps its whole client area.
+unsafe fn caption_height(hwnd: HWND) -> Option<i32> {
+    captioned(hwnd).then(|| {
+        let dpi = GetDpiForWindow(hwnd);
+        border(dpi) + GetSystemMetricsForDpi(SM_CYCAPTION, dpi)
+    })
+}
+
 unsafe fn captioned(hwnd: HWND) -> bool {
     GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION
 }

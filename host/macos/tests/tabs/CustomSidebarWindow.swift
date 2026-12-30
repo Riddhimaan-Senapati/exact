@@ -58,6 +58,9 @@ extension ExactMacAppDelegate {
         && abs((search.bounds.width - width) - (test.edge - edge)) <= 2,
       "divider moved from \(edge) to \(test.edge), search from \(width) to \(search.bounds.width)")
 
+    expect(
+      test.width("window-width") == full,
+      "exactViewport width changed from \(full) to \(test.width("window-width"))")
     test.press("advance")
     expect(
       macCustomSidebarPane(host) == nil && sidebar.splitViewItems[0].isCollapsed

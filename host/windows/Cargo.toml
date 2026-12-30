@@ -66,9 +66,9 @@ authored-tests = ["semantics", "display/surface-rest", "dep:serde_json"]
 surfaces = ["pointers", "display/app-surfaces", "exact-core-link/desktop"]
 canvas-capture = ["surfaces", "display/surface-snapshots", "dep:exact-grants", "dep:exact-fs", "dep:png"]
 koma = ["global-shortcuts", "screen-capture", "dep:exact-grants", "baked", "file-picker"]
+custom-sidebar = ["shell", "display/custom-sidebar"]
 shell = [
     "display/clear-ground",
-    "display/custom-sidebar",
     "display/dialogs",
     "display/pointing",
     "display/sized-buttons",

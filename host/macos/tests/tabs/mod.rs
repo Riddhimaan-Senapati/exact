@@ -120,10 +120,12 @@ fn a_custom_aside_lives_in_the_native_sidebar_of_the_window() {
     fs::copy(demo.join("app.json"), app.path().join("app.json")).unwrap();
     let source = fs::read_to_string(demo.join("app.contract")).unwrap();
     let source = source
+        .replace("component CustomSidebarDemo:", "type Size = { width: number }\ncomponent CustomSidebarDemo:\n  resource size = exactViewport() as shape Size")
         .replace("pressed = pressed", "pressed = pressed + 1")
         .replace(
             "      aside ",
-            r#"      button press=noop testId="advance":
+            r#"      column position="absolute" width=size.width height=1 testId="window-width"
+      button press=noop testId="advance":
         text "Next"
       aside toolbarPlacement="sidebar" display=(pressed == 3 ? "flex" : "none") width=180:
         button press=noop testId="other":

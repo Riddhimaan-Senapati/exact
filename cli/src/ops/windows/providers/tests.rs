@@ -875,3 +875,26 @@ fn pixels_need_the_modules_clipboard_grant() {
         assert!(!manifest.contains("clipboard-image"));
     }
 }
+
+#[test]
+fn custom_sidebar_selects_the_windows_program_only_for_an_aside() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    for (name, sidebar) in [("hello", false), ("custom-sidebar", true)] {
+        let package = super::super::compile(&root.join("apps").join(name), false).unwrap();
+        assert_eq!(package.modules.is_some(), sidebar, "{name}");
+        if let Some((stage, _)) = package.modules {
+            let (_, manifest) = super::program(
+                (&stage, false, false),
+                root,
+                package.runner,
+                "sidebar",
+                &[],
+                None,
+            )
+            .unwrap();
+            assert!(manifest.contains("custom-sidebar"));
+        }
+    }
+}

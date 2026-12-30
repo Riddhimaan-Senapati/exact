@@ -53,9 +53,15 @@ pub(crate) fn select_custom_sidebar_aside(
     numbers: &exact_core::scene_names::NodeNumbers,
     projection: &crate::publication::Projection,
 ) -> Option<u32> {
+    let entries = projection.tables.sides.entries.values();
+    let covered = (entries.len() != 0)
+        .then(|| exact_scene::Snapshot::covered_entry_roots(entries.map(|(entry, _)| *entry)));
     let reader = core.reader();
     let mut stack: alloc::vec::Vec<u32> = projection.tables.roots.iter().rev().copied().collect();
     while let Some(id) = stack.pop() {
+        if covered.as_ref().is_some_and(|roots| roots.contains(&id)) {
+            continue;
+        }
         let Some(slot) = numbers.id(id) else { continue };
         let Some(idx) = projection.rows.index(slot) else {
             continue;

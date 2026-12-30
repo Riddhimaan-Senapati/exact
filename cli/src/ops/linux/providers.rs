@@ -29,6 +29,7 @@ impl Sources {
             clipboard: exact_core_link::app_clipboard_writer(plan, &root.join("app.json"))?,
             ..Self::default()
         };
+        out.stage.custom_sidebar = exact_core_link::plan_uses_custom_sidebar(plan);
         // Planning works without the SDK. Link binds the installed source.
         let (release, standard) = local::linux_providers(root, plan, &[], |id| match id {
             local::NOTIFICATIONS => Some(exact_pkg_notifications::schema()),
@@ -73,7 +74,11 @@ impl Sources {
             out.stage
                 .add(root, &schema, Target::Linux, (PACKAGE, api))?;
         }
-        if release.implementations.is_empty() && !out.clipboard && !uniform(root)? {
+        if release.implementations.is_empty()
+            && !out.clipboard
+            && !uniform(root)?
+            && !out.stage.custom_sidebar
+        {
             return Err("no Linux packages selected".into());
         }
         out.stage.files.insert(
@@ -886,6 +891,9 @@ fn services(app: &api::App, plan: &Plan, script: bool) -> (String, String) {
         Transport::Sends => ("sends", "sends.lock"),
     };
     let mut features = extra.to_owned();
+    if exact_core_link::plan_uses_custom_sidebar(plan) {
+        features.push_str(r#"", "custom-sidebar"#);
+    }
     let mut lock = lock.to_owned();
     if let Some(row) = api::providers::WindowServices::for_app(app, plan) {
         for name in row.features {
@@ -1065,4 +1073,17 @@ fn app_icon_uses_the_desktop_provider() {
     sources.main(b"");
     let main = String::from_utf8_lossy(&sources.stage.files["src/main.rs"]);
     assert!(main.contains("fixed_icon::package("));
+}
+
+#[test]
+fn custom_sidebar_selects_the_linux_presenter_only_for_an_aside() {
+    let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps");
+    for (name, sidebar) in [("hello", false), ("custom-sidebar", true)] {
+        let (app, plan, _) = super::compile(&apps.join(name), false, None).unwrap();
+        assert_eq!(app.provider(&plan) == api::Provider::Providers, sidebar);
+        assert_eq!(
+            services(&app, &plan, false).0.contains("custom-sidebar"),
+            sidebar
+        );
+    }
 }

@@ -207,6 +207,7 @@ pub(in crate::desktop) enum Action {
     WriterReleased,
     Size(i32, i32),
     /// GTK sidebar allocation. Zero width returns the aside to the page.
+    #[cfg(feature = "custom-sidebar")]
     Sidebar(crate::paint::SidebarHost),
     /// How far the window has scrolled its page to the right and down.
     Page([f32; 2]),

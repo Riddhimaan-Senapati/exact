@@ -199,6 +199,7 @@ impl<F: FnMut(u32, Kind, Rect) -> bool> Native for F {
 pub(crate) struct Scoped<'a, F> {
     pub composes: bool,
     pub blends: &'a std::cell::Cell<bool>,
+    #[cfg(feature = "custom-sidebar")]
     pub sidebar: &'a std::cell::Cell<bool>,
     pub delegate: F,
 }
@@ -221,10 +222,12 @@ impl<F: FnMut(u32, Kind, Rect, Palette) -> bool> Native for Scoped<'_, F> {
         self.blends.get()
     }
 
+    #[cfg(feature = "custom-sidebar")]
     fn separates_sidebar(&self) -> bool {
         true
     }
 
+    #[cfg(feature = "custom-sidebar")]
     fn set_sidebar(&mut self, active: bool) {
         self.sidebar.set(active);
     }

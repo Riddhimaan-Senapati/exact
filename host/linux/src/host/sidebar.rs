@@ -68,15 +68,28 @@ impl<
         Some(ContentOwnerId { node, generation })
     }
 
+    fn page_size(&self) -> (u32, u32) {
+        let (width, height) = self.size;
+        let pane = self.sidebar_host().filter(|_| self.has_custom_sidebar());
+        (
+            width.saturating_sub(pane.map_or(0, |p| p.width)).max(1),
+            height,
+        )
+    }
+
+    pub(super) fn frame_size(&self) -> (u32, u32) {
+        if self.sidebar_host().is_some_and(|s| s.separated) {
+            self.page_size()
+        } else {
+            self.size
+        }
+    }
+
     pub(super) fn layout_sidebar(&mut self, font: f32) -> Result<(), String> {
-        let mut size = self.size;
         let next = self.sidebar_host().and_then(|pane| {
             let owner = self.sidebar_owner()?;
-            if !pane.separated {
-                size.0 = size.0.saturating_sub(pane.width).max(1);
-            }
             let height = if pane.height == 0 {
-                size.1
+                self.size.1
             } else {
                 pane.height
             };
@@ -93,10 +106,8 @@ impl<
                 self.withdraw_sidebar(old)?;
             }
         }
-        self.engine.resize(Viewport {
-            font,
-            ..viewport(size)
-        });
+        // Report against the published tree. Resizing the window can retire this
+        // very owner before the next revision reveals its replacement.
         if previous != next {
             if let Some((id, sample)) = next {
                 match self.engine.update_owner(id, Some(sample)) {
@@ -106,6 +117,18 @@ impl<
             }
             if let Some(state) = self.sidebar.as_deref_mut() {
                 state.owner = next;
+            }
+        }
+        let page = Viewport {
+            font,
+            ..viewport(self.page_size())
+        };
+        match self.engine.resize_beside_sidebar(page, self.size.0 as f32) {
+            Verdict::Accepted | Verdict::Idle => {}
+            other => {
+                return Err(format!(
+                    "cannot resize the page beside the sidebar: {other:?}"
+                ))
             }
         }
         Ok(())

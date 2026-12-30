@@ -358,7 +358,8 @@ fn described(
         let app = api::activity::product(root, plan, dev, package.as_deref(), release)?;
         return Ok((app, None));
     }
-    if exact_core_plan::clipboard_writer_required(plan)
+    if exact_core_link::plan_uses_custom_sidebar(plan)
+        || exact_core_plan::clipboard_writer_required(plan)
         || plan
             .modules
             .iter()

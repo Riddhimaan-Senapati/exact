@@ -43,12 +43,10 @@ pub(super) fn engine<C: crate::Sources>(
         targets.clone(),
         wake.clone(),
     )?;
-    #[cfg(feature = "shell")]
-    let has_sidebar_plan = exact_core_link::plan_uses_custom_sidebar(app.program.app().plan());
-    #[cfg(feature = "shell")]
+    #[cfg(feature = "custom-sidebar")]
     let mut sidebar_shown = None;
-    #[cfg(feature = "shell")]
-    if has_sidebar_plan {
+    #[cfg(feature = "custom-sidebar")]
+    {
         display
             .host
             .set_custom_sidebar(Some(display::paint::SidebarHost {
@@ -345,7 +343,8 @@ pub(super) fn engine<C: crate::Sources>(
             #[cfg(feature = "shell")]
             {
                 shell::point(handle, &targets, display.host.cursor());
-                if has_sidebar_plan {
+                #[cfg(feature = "custom-sidebar")]
+                {
                     let active = display.host.has_custom_sidebar();
                     if sidebar_shown.replace(active) != Some(active) {
                         let _ = unsafe {

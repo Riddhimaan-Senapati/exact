@@ -15,7 +15,7 @@ pub(super) struct SidebarPane {
 }
 
 impl SidebarPane {
-    pub(super) fn new(main_scroll: &gtk4::ScrolledWindow, input: Sender<Action>) -> Self {
+    pub(super) fn new(main_scroll: &gtk4::ScrolledWindow) -> Self {
         let ground: Ground = glib::Object::new();
         ground.set_size_request(MIN_WIDTH, 1);
         let fixed = Fixed::new();
@@ -54,22 +54,27 @@ impl SidebarPane {
             }
         });
 
-        let tx = input;
-        scroll::watch_size(&scroll, move |w, h| {
-            if w > 0 && h > 0 {
-                let _ = tx.send(Action::Sidebar(SidebarHost {
-                    width: w as u32,
-                    height: h as u32,
-                    separated: true,
-                }));
-            }
-        });
-
         Self {
             paned,
             scroll,
             ground,
             fixed,
         }
+    }
+}
+
+// Read both widths in the same allocation. The page excludes the divider too.
+pub(super) fn report(paned: &gtk4::Paned, tx: &Sender<Action>, page: i32, height: i32) {
+    let width = paned.width();
+    if width <= 0 {
+        return;
+    }
+    let _ = tx.send(Action::Size(width, height));
+    if width > page && paned.start_child().is_some_and(|c| c.is_visible()) {
+        let _ = tx.send(Action::Sidebar(SidebarHost {
+            width: (width - page) as u32,
+            height: height as u32,
+            separated: true,
+        }));
     }
 }
