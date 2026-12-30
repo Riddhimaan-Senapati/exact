@@ -14,8 +14,8 @@
 //! reveal keeps its own command path and supersedes this one for its turn.
 #![no_std]
 
-/// A single reordered row cannot carry a majority away. Verify the
-/// cancellation vote in a second pass, falling back to the first survivor.
+/// A single reordered row cannot carry a majority away. Verify the vote
+/// only if the candidate differs from the fallback, the first survivor.
 pub fn visible_shift(shifts: impl Iterator<Item = f64> + Clone) -> f64 {
     // Compare shifts in layout units, as both mobile presenters do.
     let shifts = shifts.map(|s| ((s * 64. + 0.5_f64.copysign(s)) as i64) as f64 / 64.);
@@ -29,7 +29,10 @@ pub fn visible_shift(shifts: impl Iterator<Item = f64> + Clone) -> f64 {
         balance += if shift == candidate { 1 } else { -1 };
         count += 1;
     }
-    if balance > 0 && shifts.filter(|&shift| shift == candidate).count() > count / 2 {
+    if balance > 0
+        && first != Some(candidate)
+        && shifts.filter(|&shift| shift == candidate).count() > count / 2
+    {
         candidate
     } else {
         first.unwrap_or(0.)

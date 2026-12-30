@@ -204,10 +204,8 @@ impl List {
         let Some(rows) = &self.placement.shown else {
             return index.restore_anchor(anchor, port, resolve).map(restored);
         };
-        let shift = |(key, top, visible): &(Rc<str>, f64, bool)| {
-            Some((index.prefix(index.position(key)?)? - top, *visible))
-        };
-        let shifts = rows.iter().filter_map(shift);
+        let shift =
+            |(key, top, _): &(Rc<str>, f64, bool)| Some(index.prefix(index.position(key)?)? - top);
         let section = self.placement.section.as_ref();
         let section = rows.iter().find(|(key, ..)| Some(key) == section);
         let staged = self.placement.staged();
@@ -219,20 +217,28 @@ impl List {
         // A reader at the start stays there otherwise. The host decides for one who left.
         let common = if at <= 0. && !paged {
             staged
-        } else if let Some((by, _)) = section.and_then(shift) {
+        } else if let Some(by) = section.and_then(shift) {
             by
         } else {
-            let visible = shifts.clone().filter(|&(_, visible)| visible);
-            visible_shift(visible.map(|(by, _)| by))
+            visible_shift(rows.iter().filter(|row| row.2).filter_map(shift))
         };
-        if shifts.clone().any(|(by, _)| by.abs() > 1. / 64.) || shifts.clone().count() < rows.len()
-        {
-            self.placement.moves.set(true);
-        }
         // A plain edit keeps the other shift of an unanswered mixed edit.
-        let mut others = shifts.map(|(by, _)| by - common);
-        if let Some(other) = others.find(|by| by.abs() > 1. / 64.) {
-            self.placement.other.set(other);
+        let mut mixed = false;
+        for row in rows.iter() {
+            let Some(by) = shift(row) else {
+                self.placement.moves.set(true);
+                continue;
+            };
+            if by.abs() > 1. / 64. {
+                self.placement.moves.set(true);
+            }
+            if !mixed && (by - common).abs() > 1. / 64. {
+                self.placement.other.set(by - common);
+                mixed = true;
+            }
+            if mixed && self.placement.moves.get() {
+                break;
+            }
         }
         let shift = common - staged;
         if anchor.follows_end {

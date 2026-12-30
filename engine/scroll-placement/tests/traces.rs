@@ -1191,6 +1191,16 @@ fn opposite_edits_before_publication_need_no_sequence() {
 }
 
 #[test]
+fn a_vote_for_the_first_survivor_reads_each_row_once() {
+    let reads = std::cell::Cell::new(0);
+    let shifts = [40., -160., 40.]
+        .into_iter()
+        .inspect(|_| reads.set(reads.get() + 1));
+    assert_eq!(exact_scroll_placement::visible_shift(shifts), 40.);
+    assert_eq!(reads.get(), 3);
+}
+
+#[test]
 fn visible_survivors_choose_the_shift_before_rounding() {
     use exact_scroll_placement::visible_shift;
     for (tops, expected) in [
