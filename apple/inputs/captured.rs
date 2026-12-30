@@ -336,6 +336,12 @@ macro_rules! shown_entries {
             (&mut *raw.cast::<Session<$e>>()).engine().is_ok_and(|e| live_alert_target(&e.engine, *target))
         }
 
+        #[export_name = concat!($prefix, "pending_inputs")]
+        pub(crate) unsafe extern "C" fn pending_inputs(raw: *mut c_void) -> usize {
+            let s = &mut *raw.cast::<Session<$e>>();
+            s.engine().map_or(0, |loaded| loaded.engine.posted_len())
+        }
+
         #[export_name = concat!($prefix, "has_posted_run")]
         pub(crate) unsafe extern "C" fn has_posted_run(raw: *mut c_void, remaining: usize) -> bool {
             let session = &mut *raw.cast::<Session<$e>>();
@@ -629,7 +635,10 @@ macro_rules! host_entries {
     }
 }
 
-#[cfg(all(not(exact_apple_canvas), any(exact_core_product, test)))]
+#[cfg(all(
+    not(exact_apple_canvas),
+    any(exact_core_product, all(exact_native, test))
+))]
 pub(crate) fn prepare_window(
     engine: exact_apple_session::CoreEngine,
     initial: Option<&str>,

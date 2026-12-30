@@ -1,9 +1,19 @@
 import UIKit
 
+private func holdTap(_: some UIView, _: UIControl) -> ((Int) -> Void)? { nil }
+private func tapPosition(_: some UIView) -> Int { 0 }
+private func tapPosted(_: some UIView) {}
+private func tapRan(_: some UIView) -> Bool { false }
+private func tapFrame(_: some UIView, _: UnsafeMutableRawPointer) -> Int { 0 }
+private func tapApplied(_: some UIView, _: Int) {}
 private func finishSelectPicks(_: some UIView) {}
 @inline(__always) private func settleLeavingField(_: some UIView, through: UInt64, next: Bool) {}
 private func offerDefaultFocus(_: some UIView) {}
+@inline(__always) private func settleFocusLoss(_: some UIView) {}
 private func watchAccessFocus(_: some UIView) {}
+private func refreshPageTurn(_: some UIView) {}
+private func pagePressCompletion(_: some UIView, _: ExactSceneTarget) -> ((Bool) -> Void)? { nil }
+private func settlePageTurn(_: some UIView, _: Bool) {}
 private func refreshAccessActions(_: some UIView, _: Revision) {}
 private func refreshAccessDetails(_: some UIView, _: Revision) {}
 private func refreshSpokenText(_: some UIView, _: Revision?) {}
@@ -44,6 +54,11 @@ extension SessionView {
   private func applyFieldCommands<T>(_ session: T, _ ack: ExactSceneAcknowledgement?) -> Bool {
     false
   }
+  @inline(__always) private func finishFieldCommands<T>(
+    _ session: T, _ ack: ExactSceneAcknowledgement, pending: ArraySlice<(UInt32, UInt32)>?,
+    blur: inout UInt32?
+  ) -> Bool { false }
+  @inline(__always) private func applyFocusCommand<T>(_ kind: UInt32, _ argument: T) {}
   private func applyAutofocus<T>(_ ids: T, owner: UnsafeMutableRawPointer) {}
   func fieldCompletionAcknowledged<T>(_ accepted: T) {}
   func fieldCompletionDidRun<T>(_ session: T, reported: Bool? = nil) {}
@@ -103,6 +118,8 @@ extension SessionView {
       if !error.isEmpty { NSLog("Exact blocked take: %@", error) }
       return drainImmediateCommands()
     }
+    let tapped = tapFrame(self, session)
+    defer { tapApplied(self, tapped) }
     if taken != nil { publication.unapplied = true }
     #if RESIDENT
       // An empty take leaves the opening for any synchronous successor.
@@ -234,6 +251,7 @@ extension SessionView {
       #endif
       if finishCommands {
         settleSheetReturn(self, false)
+        settlePageTurn(self, false)
         completeModuleCommands(self, false)
         guard hatchSessionAlive(self, session) else { return }
       }
@@ -269,6 +287,7 @@ extension SessionView {
     markDeliveryFirstPixel(self)
     syncTestIdentifiers(session)
     refreshAccessActions(self, revision)
+    refreshPageTurn(self)
     refreshAccessDetails(self, revision)
     refreshSpokenText(self, revision)
     guard hatchSessionAlive(self, session) else { return }
@@ -341,14 +360,19 @@ extension SessionView {
       // Placement precedes the turn's reveals, which supersede it (LLP 1172.002.001).
       if accepted && !fields.placed { applyListPlacementsHook(self) }
       guard hatchObserverAlive(self, session, snapshot, observer) else { return }
-      if accepted, !(fields.finish(self, session) ?? self.applyFieldCommands(session, ack)) {
+      var blur: UInt32?
+      if accepted, !self.finishFieldCommands(session, ack, pending: fields.pending, blur: &blur),
+        !fields.placed
+      {
         self.applyAutofocus(autofocus, owner: session)
       }
       guard hatchObserverAlive(self, session, snapshot, observer) else { return }
       intersections.apply(self, accepted)
+      if blur != nil, self.session != session || self.acknowledgement !== observer { return }
       self.acknowledgement = nil
       setViewportAck(self, nil)
       settleSheetReturn(self, accepted)
+      settlePageTurn(self, accepted)
       if accepted {
         // UIKit can ask for the resized page inside animateChanges. Its measured
         // layout needs the previous revision's acknowledgement to be clear.
@@ -363,8 +387,14 @@ extension SessionView {
       #if DIALOG_COMMANDS
         let held = self.heldDialogPresses
         self.heldDialogPresses = []
-        if accepted { held.forEach { $0() } }
+        held.forEach { $0(accepted) }
       #endif
+      // Finish this frame's commands first. Resigning can take the keyboard layout synchronously.
+      if let blur {
+        guard self.session == session, self.snapshot?.header.revision == h.revision else { return }
+        self.applyFocusCommand(3, blur)
+        guard self.session == session else { return }
+      }
       if accepted { self.notifyCanvasImageMountAcknowledged() }
       if accepted { offerDefaultFocus(self) }
       if accepted { watchAccessFocus(self) }
@@ -439,7 +469,11 @@ extension SessionView {
           let shown: CapturedPress? = nil
           let captured = target
         #endif
-        return heldDialogPresses.append { [weak self, weak control] in
+        let finish = holdTap(self, control)
+        return heldDialogPresses.append { [weak self, weak control] accepted in
+          let before = self.map { tapPosition($0) } ?? 0
+          defer { finish?(before) }
+          guard accepted else { return }
           guard let self, let control, control.window != nil else { return }
           if let front = self.dialogues.owner(), front !== self.dialogues.hostController() {
             guard let view = front.viewIfLoaded, control.isDescendant(of: view) else { return }
@@ -454,7 +488,10 @@ extension SessionView {
         }
       }
     #endif
+    let finish = holdTap(self, control)
+    let before = tapPosition(self)
     dispatchPress(n.node, generation: n.generation, snapshot: snapshot, value: value)
+    finish?(before)
   }
 
   private func pressTarget(_ node: UInt32, _ generation: UInt32, in snapshot: Snapshot)
@@ -472,6 +509,7 @@ extension SessionView {
     _ node: UInt32?, target: ExactSceneTarget, snapshot: Snapshot? = nil,
     shown: CapturedPress? = nil, value: String
   ) {
+    settleFocusLoss(self)
     var value = value
     if let node {
       if scanText(node) || followHref(node) { return }
@@ -495,7 +533,7 @@ extension SessionView {
       if pointerPress(target, value: value) { return }
       var press = target
       guard exact_session_press(session, &press) else { return refuse(sessionError()) }
-      runPosted(activation: true)
+      runPosted(activation: true, completion: pagePressCompletion(self, target))
     #endif
   }
 
@@ -509,7 +547,9 @@ extension SessionView {
       if !exact_session_press(session, &target, shown.authority.raw, &queued) {
         refuse(sessionError())
       }
-      if queued { runPosted(shown: true, activation: true) }
+      if queued {
+        runPosted(shown: true, activation: true, completion: pagePressCompletion(self, target))
+      }
     }
   #else
     typealias CapturedPress = Never
@@ -523,6 +563,7 @@ extension SessionView {
       postedRuns += 1
     #endif
     let observeClose = listPostsClose()
+    tapPosted(self)
     let refreshTurn = beginRefreshPostedTurnHook(self)
     let run = { @MainActor [weak self] in
       guard let self = self, let session = self.session else {
@@ -554,6 +595,7 @@ extension SessionView {
         let accepted = exact_session_run(session)
         let delivered = accepted
       #endif
+      let tapNeedsTake = tapRan(self)
       if !accepted { self.refuse(self.sessionError()) }
       if delivered && activation { activateNativeModules(self) }
       let ibexDelivered = pumpIbexCarrier(self)
@@ -562,7 +604,7 @@ extension SessionView {
       #endif
       #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
         self.fieldCompletionDidRun(session, reported: delivered)
-        var needsTake = publish || ibexDelivered
+        var needsTake = publish || ibexDelivered || tapNeedsTake
         #if FIELD
           // A layout report can drain an edit without taking its revision.
           if !self.dirtyFields.isEmpty { needsTake = true }
@@ -650,7 +692,7 @@ private struct NoModalFields {
     _: UInt32, _: SessionView, _: UnsafeMutableRawPointer, _: ExactSceneAcknowledgement,
     _: () -> Bool
   ) -> Bool { true }
-  @inline(__always) func finish(_: SessionView, _: UnsafeMutableRawPointer) -> Bool? { nil }
+  var pending: ArraySlice<(UInt32, UInt32)>? { nil }
 }
 
 @inline(__always) private func modalFields(_: some UIView) -> NoModalFields { .init() }
