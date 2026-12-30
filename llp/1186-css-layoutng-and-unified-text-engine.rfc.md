@@ -830,6 +830,8 @@ Under size containment an explicit intrinsic inline size replaces the whole colu
 
 For a single row, the arena keeps the last layout in a `ColumnRecord`. It names the container, the unbroken content, the column width and the block size. For a constrained block it also records the height limit. A different limit can change whether the first margin occupies a column even when the balanced height stays the same. For each column the record stores the pieces, the continuation and the band read by the cut. This band runs from the column start to the farthest break point considered (`RecordedColumn::reach`).
 
+When an edit gives a solitary child a sibling or removes its last sibling, cut the row again. A solitary block can leave an empty first piece after its leading margin fills a column.
+
 A forced break can read the margin of a box that lies entirely outside the band. Check the break's position in the tree as well as the band's overlap with the old and new border boxes and their overflow. Before an edit, reuse a column if it resumes at the recorded break, ends within the unchanged prefix and no changed child reaches its band. After an edit, the continuation must reach the unchanged tail and match a recorded continuation shifted by the tail's offset. Reuse the remaining columns only if no earlier child reaches any of their bands in either layout.
 
 The arena rejects a record for another container, a missing fragment or another node's content. It evicts the record if the container is removed or stops establishing columns. The table is made only where a record is set, so an arena that never holds one links none of its code. If layout is cancelled after writing a record, the next layout checks it in the same way.

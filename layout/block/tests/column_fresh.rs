@@ -524,6 +524,36 @@ fn a_new_sibling_changes_the_resume_offset_of_an_empty_continuation() {
 }
 
 #[test]
+fn a_sibling_changes_how_a_margin_at_the_first_column_break_is_cut() {
+    fn after_margin(tree: &mut SimpleTree, root: NodeKey) {
+        let mut child = common::sized(100., 10.);
+        child.margin[0] = LengthValue::Px(30.);
+        tree.insert(Some(root), child);
+    }
+    let single = || {
+        let (mut tree, root) = sequential(20.);
+        after_margin(&mut tree, root);
+        (tree, root, root)
+    };
+    edited_equals_fresh(single, |tree, root| {
+        let first = tree.insert(Some(root), contained(20.));
+        tree.reparent(first, root, 0);
+    });
+    edited_equals_fresh(single, |tree, root| {
+        tree.insert(Some(root), contained(20.));
+    });
+    edited_equals_fresh(
+        || {
+            let (mut tree, root) = sequential(20.);
+            let first = tree.insert(Some(root), contained(20.));
+            after_margin(&mut tree, root);
+            (tree, root, first)
+        },
+        SimpleTree::remove,
+    );
+}
+
+#[test]
 fn a_retained_column_leaves_its_pending_padding_for_the_next_piece() {
     let work = edited_equals_fresh(
         || {

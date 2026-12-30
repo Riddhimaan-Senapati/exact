@@ -76,6 +76,11 @@ impl Retained {
             return None;
         }
         let (new_len, old_len) = (new.children.len(), old.children.len());
+        // Only a solitary block can leave an empty first piece after
+        // a leading margin fills the column (cut::leading::split).
+        if (new_len == 1) != (old_len == 1) {
+            return None;
+        }
         let prefix = (0..new_len.min(old_len))
             .find(|&i| new.children.get(i) != old.children.get(i))
             .unwrap_or(new_len.min(old_len));
