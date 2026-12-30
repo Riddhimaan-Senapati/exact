@@ -453,7 +453,25 @@ fn projected(plan: &Plan, ops: &[Instruction], mut value: String, collection: bo
         if i.op == Opcode::Number && reads.next_if(|op| op.op == Opcode::Neg).is_some() {
             i.number = -i.number;
         }
-        if !reads.next().is_some_and(|op| calls(&op, Stdlib::At)) {
+        let Some(op) = reads.next() else {
+            return view;
+        };
+        // This read observes only the outcome. Other reads of the same
+        // field still contribute their own inputs, including its exact value.
+        if i.op == Opcode::Number {
+            use exact_plan::bytecode::{js_binary_operator, js_number_expr};
+            let test = match op.op {
+                Opcode::Lt | Opcode::Le | Opcode::Gt | Opcode::Ge => js_binary_operator(op.op),
+                Opcode::Eq | Opcode::Ne => Some("==="),
+                _ => None,
+            };
+            if let Some(test) = test {
+                view.suffix.push_str(test);
+                view.suffix.push_str(&js_number_expr(i.number));
+                return view;
+            }
+        }
+        if !calls(&op, Stdlib::At) {
             return view;
         }
         match i.op {

@@ -300,6 +300,10 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
     let prefix = "type Inner = {\n  value: number,\n}\ntype Box = {\n  inner: Inner,\n  other: number,\n  items: number[],\n  show: bool,\n}\ncomponent App:\n  state box = Box(inner=Inner(value=1), other=9, items=[3, 4], show=true)\n  state selected = true\n  state index = 0\n";
     for (body, expected, calls) in [
         ("box.inner.value", vec![1, 1, 2], 2),
+        ("box.other > 2 ? 1 : 0", vec![1, 1, 1], 1),
+        ("box.other != 0 ? 1 : 0", vec![1, 1, 1], 1),
+        ("box.other < 10 ? 1 : 0", vec![1, 0, 0], 2),
+        ("box.other >= 2 ? box.other : 0", vec![9, 10, 10], 2),
         ("[1, 2].filter(n => box.show).length", vec![2, 0, 0], 2),
         ("box.items.length", vec![2, 2, 3], 2),
         ("box.items.isEmpty() ? 1 : 0", vec![0, 0, 0], 1),
