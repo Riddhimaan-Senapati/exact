@@ -190,12 +190,21 @@ impl Pieces<'_, '_> {
             if start.is_some_and(|b| i == b.end()) {
                 float_origin = self.float_origin(frag, piece_top, i, children.last())?;
                 shift = self.after_empty_piece(frag, top, start, children.last(), c)?;
-                // Moving the sibling up can invalidate the chosen break.
-                if shift < Z && stop == Some(Boundary::Before(i)) && !self.stop_forced {
+            }
+            let mut y = top + c.offset.y;
+            // Discarding the margin can make a later sibling fit
+            // before the chosen break. Only a whole box that still
+            // crosses the column end needs the same soft break.
+            if shift < Z && stop == Some(Boundary::Before(i)) && !self.stop_forced {
+                let next = self.ctx.arena.borrow(c.fragment);
+                let moved = y + shift;
+                if moved <= self.start
+                    || bottom(&next, moved) <= self.end
+                    || moved < self.end && !monolithic(self.ctx.tree, next.node)
+                {
                     return Err(refuse("overflow across a following column sibling"));
                 }
             }
-            let mut y = top + c.offset.y;
             if shift != Z && stop.is_none_or(|b| i < b.end()) && !self.beside(c) {
                 y = y + shift;
                 if stop == Some(Boundary::Inside(i))

@@ -840,6 +840,35 @@ fn shifting_an_empty_piece_cannot_change_the_column_of_a_sibling() {
 }
 
 #[test]
+fn a_discarded_margin_can_move_a_later_sibling_across_a_soft_break() {
+    for height in [2, 8, 12] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        lifted_child(&mut tree, root, 15., 2.);
+        let mut sibling = contained(5.);
+        sibling.margin[0] = LengthValue::Px(6.);
+        let sibling = tree.insert(Some(root), sibling);
+        let last = tree.insert(Some(root), contained(height as f32));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if height == 8 {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overflow across a following column sibling"
+                ))
+            );
+        } else {
+            let id = result.unwrap();
+            let w = 150 * 64;
+            assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 5 * 64)]);
+            let (x, y) = if height == 2 { (w, 5 * 64) } else { (2 * w, 0) };
+            assert_eq!(geometry(&job, id, last), [(0, x, y, w, height * 64)]);
+        }
+    }
+}
+
+#[test]
 fn a_soft_break_discards_the_negative_margin_before_a_whole_child() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
