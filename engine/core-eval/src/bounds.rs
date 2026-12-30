@@ -133,12 +133,14 @@ impl Sizes {
                             continue;
                         }
                         Value::Number(n) => self.saw_nan |= n.is_nan(),
-                        _ => {
-                            out.bytes = out.bytes.saturating_add(item.text_len());
+                        exact_plan::str_value!() => {
+                            // At most MAX_STRING plus one byte slice (at most isize::MAX).
+                            out.bytes += item.text_len();
                             if out.bytes > MAX_STRING {
                                 return Err(Trap::ValueTooLarge { pc });
                             }
                         }
+                        _ => {}
                     }
                     out.nodes += 1;
                     if out.nodes > MAX_VALUE_NODES {
