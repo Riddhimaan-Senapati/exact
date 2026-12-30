@@ -576,7 +576,26 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
                 key = "items.parentKey??k";
             }
         }
-        if owner.shift() != 0 && plan.facts.flat_view.get() {
+        // A direct string or boolean field has no cache or numeric check.
+        // Branches count toward depth but do not necessarily bind a value.
+        // Share by the reader's position after this caller slices the frame.
+        let original = id;
+        if !plan.facts.development
+            && !plan.facts.test_hooks
+            && matches!(plan.type_(d.ty).kind, TypeKind::Bool | TypeKind::String)
+        {
+            if let Some((depth, field)) = crate::plan::item_field(plan, d.body) {
+                let at = owner.frame_offset(plan, depth) - offset;
+                id = *plan
+                    .facts
+                    .item_readers
+                    .borrow_mut()
+                    .entry((at, field))
+                    .or_insert(id);
+            }
+        }
+        // A shared reader is lowered just once. Keep every caller's dependencies.
+        if (owner.shift() != 0 || id != original) && plan.facts.flat_view.get() {
             owner.record_inherited_rows(plan, d.body);
         }
         let slice = optional(offset != 0, || format!(".slice({offset})"));

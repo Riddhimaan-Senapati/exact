@@ -167,6 +167,12 @@ pub(crate) fn pair(plan: &RawPlan, code: Code) -> Option<[Instruction; 2]> {
     (ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none()).then_some(pair)
 }
 
+pub(crate) fn item_field(plan: &RawPlan, code: Code) -> Option<(u64, u64)> {
+    let [load, field] = pair(plan, code)?;
+    (load.op == Opcode::LoadItem && field.op == Opcode::Field)
+        .then_some((load.args[0], field.args[0]))
+}
+
 pub(crate) fn literal_string(plan: &RawPlan, code: Code) -> Option<&str> {
     let op = direct(plan, code)?;
     (op.op == Opcode::Str).then(|| plan.str(StrId(op.args[0] as u32)))
@@ -392,6 +398,7 @@ pub(crate) struct Facts {
     pub(crate) hatch_bindings: OnceCell<Vec<usize>>,
     pub(crate) derive_functions: RefCell<BTreeMap<u32, crate::derive::DeriveEntry>>,
     pub(crate) shared_derives: RefCell<HashMap<(Code, TypesId, bool), u32>>,
+    pub(crate) item_readers: RefCell<HashMap<(usize, u64), u32>>,
     /// The place among the page's functions of each `fn` body it prints once and calls.
     pub(crate) shared_fns: OnceCell<Vec<Option<usize>>>,
     /// The constant lists that a page prints once and names, each at its place.

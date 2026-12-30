@@ -367,11 +367,9 @@ impl Scope {
     // A direct field read has the same dependency through a declaration as
     // it does inline. Other declarations can reach more rows through callees.
     pub(crate) fn record_inherited_rows(&self, plan: &Plan, body: Code) {
-        if let Some([load, field]) = crate::plan::pair(plan, body) {
-            if load.op == Opcode::LoadItem && field.op == Opcode::Field {
-                self.record_outer_item_read(plan, load.args[0], Some(field.args[0]));
-                return;
-            }
+        if let Some((depth, field)) = crate::plan::item_field(plan, body) {
+            self.record_outer_item_read(plan, depth, Some(field));
+            return;
         }
         let (outer, inner) = self.frames.split_at(self.visible_frames().len());
         let rows = |frame: &super::Frame| {
