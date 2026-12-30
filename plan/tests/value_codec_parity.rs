@@ -207,3 +207,43 @@ fn record_lists_keep_optional_numbers_and_bounded_enums_strict() {
         assert!(!bad.conforms(&plan, rows));
     }
 }
+
+#[test]
+fn wide_rows_keep_their_field_order_and_numeric_limits() {
+    let mut b = PlanBuilder::new(0, 1);
+    let text = b.primitive(TypeKind::String);
+    let flag = b.primitive(TypeKind::Bool);
+    let number = b.primitive(TypeKind::Number);
+    let state = b.string_enum(&["open".into(), "closed".into()]);
+    let names: Vec<_> = (0..64).map(|i| format!("field{i}")).collect();
+    let fields: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (name.as_str(), [text, number, state, flag][i % 4]))
+        .collect();
+    let row = b.record("Row", &fields);
+    let rows = b.list(row);
+    let plan = b.finish().unwrap();
+    let fields = [
+        Value::str("x"),
+        Value::Number(1.),
+        Value::str("open"),
+        Value::Bool(false),
+    ];
+    let cells: Vec<_> = fields.iter().cycle().take(64).cloned().collect();
+    let mut records = vec![Value::record(cells.clone()); 4];
+    assert!(Value::list(records.clone()).conforms(&plan, rows));
+    for (i, value) in [
+        (60, Value::Unit),
+        (61, Value::Number(f64::NAN)),
+        (62, Value::str("other")),
+        (63, Value::str("x")),
+    ] {
+        let mut last = cells.clone();
+        last[i] = value;
+        records[3] = Value::record(last);
+        let changed = Value::list(records.clone());
+        assert!(!changed.conforms(&plan, rows));
+        assert_eq!(changed.typed(&plan, rows), i == 61);
+    }
+}

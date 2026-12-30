@@ -299,6 +299,9 @@ impl Value {
                 if plan.list_length_violation(ty, items.len()).is_some() {
                     return false;
                 }
+                if items.is_empty() {
+                    return true;
+                }
                 let elem_row = plan.type_(e);
                 match elem_row.kind {
                     TypeKind::Number => items
@@ -388,6 +391,9 @@ impl Value {
                                 })
                         })
                     }
+                    TypeKind::Record if elem_row.fields.len <= 64 && items.len() >= 4 => {
+                        Self::wide_records(items, plan, elem_row.fields, finite)
+                    }
                     _ => items.iter().all(|v| v.conforms_finite(plan, e, finite)),
                 }
             }),
@@ -401,6 +407,50 @@ impl Value {
             }
             _ => false,
         }
+    }
+
+    fn wide_records(items: &[Value], plan: &Plan, range: FieldsRange, finite: bool) -> bool {
+        // Prepare the columns once. Check each scalar kind together even when
+        // the record interleaves them with nested fields.
+        fn all(mut columns: u64, mut valid: impl FnMut(usize) -> bool) -> bool {
+            while columns != 0 {
+                if !valid(columns.trailing_zeros() as usize) {
+                    return false;
+                }
+                columns &= columns - 1;
+            }
+            true
+        }
+        let start = range.start as usize;
+        let count = range.len as usize;
+        let fields = &plan.fields[start..start + count];
+        let (mut text, mut flags, mut numbers, mut other) = (0, 0, 0, 0);
+        for (i, f) in fields.iter().enumerate() {
+            let row = plan.type_(f.ty);
+            let group = match row.kind {
+                TypeKind::String if row.fields.is_empty() => &mut text,
+                TypeKind::Bool => &mut flags,
+                TypeKind::Number => &mut numbers,
+                _ => &mut other,
+            };
+            *group |= 1u64 << i;
+        }
+        items.iter().all(|item| {
+            let Value::Record(values) = item else {
+                return false;
+            };
+            values.len() == count
+                && all(text, |i| values[i].is_str())
+                && all(flags, |i| values[i].as_bool().is_some())
+                && all(numbers, |i| {
+                    values[i]
+                        .as_number()
+                        .is_some_and(|n| !finite || n.is_finite())
+                })
+                && all(other, |i| {
+                    values[i].conforms_finite(plan, fields[i].ty, finite)
+                })
+        })
     }
 
     /// Bump when the canonical bytes or their interpretation change.
