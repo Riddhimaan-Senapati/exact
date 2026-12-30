@@ -132,8 +132,8 @@ fn viewport_retains_keys_without_staging_row_arrays() {
     )
     .unwrap();
     let fixture = r#"
-const parent={firstChild:null},removed=[];
-const old=new Map(['kept','existing','nested','gone'].map(key=>[key,{remove(){removed.push(key)}}]));
+const removed=[];
+const original=new Map(['kept','existing','nested','gone'].map(key=>[key,{remove(){removed.push(key)}}]));
 const rows=[
   {key:'kept'},
   {key:'existing',group:true,get children(){throw Error('rescanned an existing group')}},
@@ -146,11 +146,21 @@ class Set extends globalThis.Set {
   }
 }
 "#;
-    let check = "if(removed.join()!=='gone'||old.size!==3)throw Error('wrong survivors');";
+    let check = r#"
+keep(original,rows);
+if(removed.join()!=='gone'||original.size!==3)throw Error('wrong survivors');
+const one=new Map([['a',{remove(){removed.push('a')}}]]);
+if(keep(one,[{key:'a'}])!==one)throw Error('replaced one slot');
+if(keep(one,[{key:'b'}])===one||removed.join()!=='gone,a')throw Error('stale slot');
+"#;
     check_edits(
-        &prune,
-        |code| format!("{RUNTIME}{fixture}{code}{check}"),
+        &format!("{SLOTS}{prune}"),
+        |code| {
+            format!("{RUNTIME}{fixture}function keep(_slots,rows){{const parent={{_slots,firstChild:null}};{code}return next;}}{check}")
+        },
         &[
+            ("replaced one slot", "only?old:", ""),
+            ("stale slot", "old.get(rows[0].key)", "true"),
             (
                 "temporary key array",
                 "new Set()",

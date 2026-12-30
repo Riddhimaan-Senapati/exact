@@ -305,22 +305,39 @@ pub(crate) fn region(
         Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))
     }
 }
-// A full patch installs the new slot map before removing anything
-// from the old one. The ordered path keeps its map and skips removal.
-const DOM_HOOKS:&[(&str,&str)]=&[
-        ("let cursor=parent.firstElementChild", "let cursor=viewportCursor(parent,parent.firstChild)"),
-        ("for(const row of rows){", "for(const row of rows){if(row.group){let unit=old.get(row.key);const fresh=!unit;old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);next.set(row.key,unit);patch(unit,row.children);if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"),
-        ("let node=old.get(row.key);", "let node=old.get(row.key);if(node)next.set(row.key,node);"),
-        ("node.dataset.k=row.key;}", "node.dataset.k=row.key;}next.set(row.key,node);"),
-    ];
+// An element and a group claim their key the same way. A single match needs
+// neither a removal pass nor a new map. Still check its physical position.
+const SLOTS: &str = concat!(
+    "const old=viewportOld(parent),only=old.size===1&&rows.length===1&&old.get(rows[0].key),",
+    "next=only?old:new Map();parent._slots=next;"
+);
+const DOM_HOOKS: &[(&str, &str)] = &[
+    (
+        "let cursor=parent.firstElementChild",
+        "let cursor=viewportCursor(parent,parent.firstChild)",
+    ),
+    (
+        "for(const row of rows){let node=old.get(row.key);const fresh=!node;old.delete(row.key);",
+        concat!(
+            "for(const row of rows){let node=only||old.get(row.key);const fresh=!node;",
+            "if(node&&old!==next){old.delete(row.key);next.set(row.key,node);}",
+            "if(row.group){const unit=node||viewportRange(parent,row,old,cursor);",
+            "if(fresh){next.set(row.key,unit);}patch(unit,row.children);",
+            "if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);",
+            "cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"
+        ),
+    ),
+    (
+        "node.dataset.k=row.key;}",
+        "node.dataset.k=row.key;next.set(row.key,node);}",
+    ),
+];
 pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<String> {
     if !enabled(plan) {
         return Ok(source);
     }
     let hook = crate::active::events::replace_once;
-    crate::control_emission::replace_claim(&mut source, |_| {
-        "const old=viewportOld(parent),next=new Map();parent._slots=next;".into()
-    })?;
+    crate::control_emission::replace_claim(&mut source, |_| SLOTS.into())?;
     source.patch_all(DOM_HOOKS)?;
     let focused = source.contains("parent.firstChild),focus;");
     let anchor = "cursor=node.nextElementSibling";
@@ -378,7 +395,10 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
         if nested {
             // A new range is in its place when it has no rows, or when the cursor is on one of them:
             // the patch puts that row into the range. A move in front of it would never end.
-            source.before("next.set(row.key,unit);","if(fresh&&(!unit._slots.size||unit._slots.has(cursor?.dataset?.k)))cursor=unit.start;")?;
+            source.before(
+                "next.set(row.key,unit);",
+                "if(!unit._slots.size||unit._slots.has(cursor?.dataset?.k))cursor=unit.start;",
+            )?;
             source.patch("if(!fresh&&unit.start!==cursor", "if(unit.start!==cursor")?;
         }
     }
@@ -407,9 +427,8 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
                 "function patch(parent,rows){",
                 "function patch(parent,rows,batch){",
             )?;
-            source.patch("let node=old.get(row.key);",
+            source.after("cursor=viewportCursor(parent,unit.end.nextSibling);continue;}",
                 concat!(
-                    "let node=old.get(row.key);",
                     "if(batch)position++;",
                     "if(!node&&batch?.tree){",
                     "const copy=batch.tree.cloneNode(true);",
@@ -525,7 +544,7 @@ pub(crate) fn preserve(
         "node.remove();".into()
     };
     let retire = pick(!hooks.holds_leaving, hooks.retire.as_str());
-    let open = choose(reuse, "if(!ordered&&old.size){", "if(old.size){");
+    let open = "if(old!==next&&old.size){";
     let source = crate::active::events::replace_once(
         &source,
         anchor,
@@ -549,30 +568,25 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
         "function patch(parent,rows,changes",
     ),
     (
-        "parent._rows=rows;const old=viewportOld(parent),next=new Map();parent._slots=next;",
-        concat!(
-            "const before=parent._rows,ordered=changes||viewportOrdered(parent,before,rows);",
-            "parent._rows=rows;let position=0;",
-            "const old=ordered?parent._slots:viewportOld(parent),next=ordered?old:new Map();",
-            "parent._slots=next;"
-        ),
+        "parent._rows=rows;",
+        "const before=parent._rows,ordered=changes||viewportOrdered(parent,before,rows);parent._rows=rows;let position=0;",
+    ),
+    (
+        SLOTS,
+        "const old=ordered?parent._slots:viewportOld(parent),next=ordered?old:new Map();parent._slots=next;",
     ),
     (
         "let cursor=viewportCursor(parent,parent.firstChild)",
         "let cursor=ordered?null:viewportCursor(parent,parent.firstChild)",
     ),
     (
-        "for(const row of rows){if(row.group){",
+        "for(const row of rows){let node=only||old.get(row.key);",
         concat!(
             "for(const row of changes||rows){if(ordered&&!changes&&before[position++]===row)continue;",
-            "if(row.group){if(ordered){viewportGroup(old.get(row.key),row);continue;}"
+            "if(ordered&&row.group){viewportGroup(old.get(row.key),row);continue;}",
+            "let node=old.get(row.key);"
         ),
     ),
-    (
-        "if(node)next.set(row.key,node);const fresh=!node;old.delete(row.key);",
-        "const fresh=!node;if(!ordered&&node){old.delete(row.key);next.set(row.key,node);}",
-    ),
-    ("}next.set(row.key,node);", "next.set(row.key,node);}"),
 ];
 fn ordered(mut source: String) -> Checked<String> {
     source.patch_all(ORDERED_HOOKS)?;
