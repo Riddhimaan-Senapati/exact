@@ -385,12 +385,10 @@ mod domain {
     type Step = (u64, Opcode, u64);
 
     pub(super) fn decode(code: &[u8]) -> Option<(Vec<Step>, u64)> {
-        let mut r = exact_plan::bytes::Reader::new(code);
         let mut steps = Vec::new();
-        while !r.is_empty() {
-            let pc = r.position() as u64;
-            let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
-            steps.push((pc, op, args[0]));
+        for header in exact_plan::bytecode::headers(code) {
+            let step = header.ok()?;
+            steps.push((step.pc as u64, step.op, step.argument()));
         }
         let (ret, op, _) = steps.pop()?;
         (op == Opcode::Return).then_some((steps, ret))

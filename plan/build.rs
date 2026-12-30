@@ -978,16 +978,25 @@ fn main() {
         let args = match op {
 ",
     );
+    let mut spans = vec![(0u8, 0u8); wire_count];
     for op in &schema.opcodes {
         let mut args = vec!["0".to_owned(); 3];
+        let (width, first) = &mut spans[op.wire_id];
+        *width = 1;
         for (i, operand) in op.operands.iter().enumerate() {
-            let bits = codec_width(&parse_codec(operand)) * 8;
+            let bytes = codec_width(&parse_codec(operand));
+            *width += bytes as u8;
+            if i == 0 {
+                *first = bytes as u8;
+            }
+            let bits = bytes * 8;
             assert!(bits != 64 || (op.name == "Number" && i == 0));
             args[i] = format!("r.u{bits}().ok()? as u64");
         }
         let _ = writeln!(w, "            Self::{} => [{}],", op.name, args.join(", "));
     }
     w.push_str("        };\n        Some((op, args))\n    }\n");
+    let _ = writeln!(w, "    pub(crate) const SPANS: &[(u8, u8)] = &{spans:?};");
     let _ = writeln!(w, "}}");
     let _ = writeln!(w);
 

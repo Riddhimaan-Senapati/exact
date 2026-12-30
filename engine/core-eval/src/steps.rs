@@ -32,7 +32,7 @@ fn resolve(
     mut handler: impl FnMut(Opcode, Option<Stdlib>) -> Result<Handler, String>,
 ) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
-    let mut steps = Vec::with_capacity(exact_plan::bytecode::instructions(bytes).count());
+    let mut steps = Vec::with_capacity(exact_plan::bytecode::headers(bytes).count());
     let mut jumps = Vec::new();
     while !r.is_empty() {
         let pc = r.position();

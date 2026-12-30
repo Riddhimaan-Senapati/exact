@@ -40,13 +40,13 @@ fn repeatable(call: Stdlib) -> bool {
 /// a callback, an arm or another derive can run again at the same site.
 fn readers(plan: &Plan) -> Vec<Option<bool>> {
     use exact_core::vm::KeyTable;
-    use exact_plan::{bytecode::instructions, Code};
+    use exact_plan::{bytecode::headers, Code};
     let mut loads = alloc::vec![0u8; plan.derives.len()];
     let mut count = |body, sites| {
         let code = plan.code_at(body);
-        for step in instructions(&code).flatten() {
+        for step in headers(&code).flatten() {
             if step.op == Opcode::LoadDerive {
-                if let Some(n) = loads.get_mut(step.args[0] as usize) {
+                if let Some(n) = loads.get_mut(step.argument() as usize) {
                     *n = n.saturating_add(sites);
                 }
             }
@@ -69,11 +69,11 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
         for id in node.bindings.iter() {
             let code = plan.code_at(plan.binding(id).expr);
             let mut end = 0;
-            for step in instructions(&code).flatten() {
+            for step in headers(&code).flatten() {
                 if matches!(step.op, Opcode::Map | Opcode::Filter) {
-                    end = end.max(step.args[0] as usize);
+                    end = end.max(step.argument() as usize);
                 } else if step.op == Opcode::LoadDerive && step.pc >= end {
-                    if let Some(n @ 1) = loads.get_mut(step.args[0] as usize) {
+                    if let Some(n @ 1) = loads.get_mut(step.argument() as usize) {
                         *n = 0;
                     }
                 }

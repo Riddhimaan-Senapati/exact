@@ -59,6 +59,51 @@ pub struct DecodeError {
     pub pc: usize,
 }
 
+/// An instruction whose first operand can be read on demand.
+pub struct Header<'a> {
+    /// Byte offset in the body.
+    pub pc: usize,
+    /// The instruction at that offset.
+    pub op: Opcode,
+    first: &'a [u8],
+}
+
+impl Header<'_> {
+    /// Raw bits of the first operand, or zero when there is none.
+    #[inline]
+    pub fn argument(&self) -> u64 {
+        match self.first.len() {
+            0 => 0,
+            1 => self.first[0].into(),
+            2 => u16::from_le_bytes(self.first.try_into().unwrap()).into(),
+            4 => u32::from_le_bytes(self.first.try_into().unwrap()).into(),
+            _ => u64::from_le_bytes(self.first.try_into().unwrap()),
+        }
+    }
+}
+
+/// Walk instruction boundaries without decoding values. Check the whole
+/// instruction before yielding its header and stop at the first error.
+#[inline]
+pub fn headers(code: &[u8]) -> impl Iterator<Item = Result<Header<'_>, DecodeError>> {
+    let mut at = 0;
+    core::iter::from_fn(move || {
+        let pc = at;
+        let &byte = code.get(pc)?;
+        at = code.len();
+        let Some(op) = Opcode::from_wire(byte) else {
+            return Some(Err(DecodeError { pc }));
+        };
+        let (width, first) = Opcode::SPANS[op as usize];
+        if code.len() - pc < usize::from(width) {
+            return Some(Err(DecodeError { pc }));
+        }
+        at = pc + usize::from(width);
+        let first = &code[pc + 1..pc + 1 + usize::from(first)];
+        Some(Ok(Header { pc, op, first }))
+    })
+}
+
 /// Decode the instruction at `r`.
 #[inline]
 pub fn decode(r: &mut Reader<'_>) -> Result<Instruction, DecodeError> {
@@ -551,6 +596,31 @@ mod tests {
     use super::*;
     use crate::asm::Asm;
     use crate::builder::PlanBuilder;
+
+    #[test]
+    fn headers_agree_with_the_wire_reader_through_truncation() {
+        for byte in 0..=255 {
+            let mut code = [255; 13];
+            code[0] = Opcode::Unit as u8;
+            code[1] = byte;
+            code[12] = Opcode::Return as u8;
+            for end in 0..=code.len() {
+                let body = &code[..end];
+                let expected = instructions(body).map(|s| {
+                    s.map(|i| {
+                        let arg = if i.op == Opcode::Number {
+                            i.number.to_bits()
+                        } else {
+                            i.args[0]
+                        };
+                        (i.pc, i.op, arg)
+                    })
+                });
+                let actual = headers(body).map(|s| s.map(|i| (i.pc, i.op, i.argument())));
+                assert!(actual.eq(expected), "{body:?}");
+            }
+        }
+    }
 
     #[test]
     fn checking_a_missing_input_preserves_the_callback_stack_and_pending_branches() {

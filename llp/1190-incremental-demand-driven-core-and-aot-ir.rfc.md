@@ -1246,6 +1246,11 @@ opcode’s reads in wire order from its operand widths. The evaluator takes
 the raw bits of a number. The plan decoder puts its value in the separate
 number field and leaves the integer arguments zero.
 
+Scans that need only instruction boundaries or the first operand use
+both widths from the same table. Reject an incomplete instruction even
+when the missing operand would go unread. Compare both readers on all
+256 leading bytes at each truncation point.
+
 Dynamic lowering retains only the executable steps. The compiler collects
 their symbols separately. Both resolve the same forward jumps and reject
 targets inside operands. Build a trap only when a read fails. A numeric
