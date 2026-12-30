@@ -295,6 +295,27 @@ impl Value {
             }
             TypeKind::Bool => items.all(|v| matches!(v, Value::Bool(_))),
             TypeKind::String if row.fields.is_empty() => items.all(Value::is_str),
+            TypeKind::Option => {
+                let mut present = |valid: fn(&Value, bool) -> bool| {
+                    items.all(|v| match v {
+                        Value::Option(None) => true,
+                        Value::Option(Some(value)) => valid(value, finite),
+                        _ => false,
+                    })
+                };
+                match row.elem.map(|id| plan.type_(id)) {
+                    Some(t) if t.kind == TypeKind::Number => {
+                        present(|v, check| matches!(v,Value::Number(n) if !check || n.is_finite()))
+                    }
+                    Some(t) if t.kind == TypeKind::String && t.fields.is_empty() => {
+                        present(|v, _| v.is_str())
+                    }
+                    Some(t) if t.kind == TypeKind::Bool => {
+                        present(|v, _| matches!(v, Value::Bool(_)))
+                    }
+                    _ => items.all(|v| v.conforms_finite(plan, ty, finite)),
+                }
+            }
             TypeKind::Record => Self::records_conform(plan, row.fields, items, finite),
             _ => items.all(|v| v.conforms_finite(plan, ty, finite)),
         }

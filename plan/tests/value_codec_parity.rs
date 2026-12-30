@@ -189,10 +189,12 @@ fn record_lists_keep_optional_numbers_and_bounded_enums_strict() {
     let rows = b.list(row);
     let plan = b.finish().unwrap();
     let page = |amount, names: &[&str]| {
-        Value::list(vec![Value::record(vec![
+        let mut page = vec![Value::record(vec![Value::NONE, Value::list(vec![])]); 8];
+        page.push(Value::record(vec![
             amount,
             Value::list(names.iter().map(|name| Value::str(name)).collect()),
-        ])])
+        ]));
+        Value::list(page)
     };
     assert!(page(Value::NONE, &["open"]).conforms(&plan, rows));
     let nonfinite = page(Value::some(Value::Number(f64::INFINITY)), &[]);
