@@ -963,6 +963,11 @@ impl<'a> NodeContext<'a> {
                         format!("e=>{{{stop}{capture}{body}gates();render()}}")
                     }
                 } else {
+                    if !census.development {
+                        if let Some(guard) = crate::commands::key_guard(plan, &h) {
+                            capture.push_str(&guard);
+                        }
+                    }
                     let control_result = matches!(h.event, EventKind::Input | EventKind::Change)
                         && !crate::control::admission::outside(plan);
                     if control_result {

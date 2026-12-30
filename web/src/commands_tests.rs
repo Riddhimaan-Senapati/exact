@@ -84,3 +84,38 @@ mod acceptance {
     include!("../tests/dialog_commands.rs");
     include!("../tests/modal_derive.rs");
 }
+
+#[test]
+fn a_key_miss_skips_the_turn_only_when_nothing_else_runs() {
+    let source = r#"component App:
+  state count = 0
+  action dismiss(key: string, event: KeyboardEvent):
+    if event.code == "Escape" && !event.isComposing && !event.repeat:
+      preventDefault()
+      count = count + 1
+  action confirm(key: string):
+    if key == "Enter":
+      count = count + 10
+  action step(key: string):
+    if key == "ArrowUp":
+      count = count + 1
+    else:
+      count = count - 1
+  action reset(key: string):
+    if key == "Home" || key == "End":
+      count = 0
+  view:
+    column keycapture=dismiss:
+      input keydown=confirm aria-label="Find"
+      input keydown=step aria-label="Step"
+      input keydown=reset aria-label="Reset"
+      text `${count}`
+"#;
+    let (app, result) =
+        crate::tests::build_app(include_str!("../../apps/hello/app.json"), source, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let page = std::fs::read_to_string(app.path().join("out/index.html")).unwrap();
+    assert!(page.contains(r#"if(e.code!=="Escape")return;turn("#));
+    assert!(page.contains(r#"e.stopPropagation();if(e.key!=="Enter")return;turn("#));
+    assert_eq!(page.matches("if(e.key!==").count(), 1);
+}

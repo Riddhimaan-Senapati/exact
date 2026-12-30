@@ -692,6 +692,57 @@ pub(crate) fn handles_key(plan: &Plan, handler: &exact_plan::HandlersRow) -> boo
             || !event_commands(plan, handler.action).is_empty())
 }
 
+/// If the first comparison fails, follow the false branches of a chain of
+/// conjunctions. Only an immediate return proves there is no other action.
+/// Authored arguments may themselves fail, so always evaluate them in a turn.
+pub(crate) fn key_guard(plan: &Plan, h: &exact_plan::HandlersRow) -> Option<String> {
+    use exact_plan::{bytecode::instructions, StrId};
+    if !crate::events::keyboard(h.event) || h.args.len != 0 || plan.view_event_name(h).is_some() {
+        return None;
+    }
+    let action = plan.action(h.action);
+    let code = plan.code(action.body);
+    let mut ops = instructions(code);
+    let param = ops.next()?.ok()?;
+    if param.op != Opcode::LoadParam {
+        return None;
+    }
+    let name = match param.args[0] {
+        0 => "key",
+        1 if crate::events::key_record(plan, h) => {
+            let field = ops.next()?.ok()?;
+            if field.op != Opcode::Field {
+                return None;
+            }
+            let ty = plan.param(action.params.iter().nth(1)?).ty;
+            let id = plan.type_(ty).fields.iter().nth(field.args[0] as usize)?;
+            match plan.str(plan.field(id).name) {
+                name @ ("key" | "code") => name,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let literal = ops.next()?.ok()?;
+    if literal.op != Opcode::Str || ops.next()?.ok()?.op != Opcode::Eq {
+        return None;
+    }
+    let mut jump = ops.next()?.ok()?;
+    while jump.op == Opcode::JumpIfFalse {
+        let mut rest = instructions(code.get(jump.args[0] as usize..)?);
+        let op = rest.next()?.ok()?;
+        if op.op == Opcode::Return {
+            let key = crate::resource::quote(plan.str(StrId(literal.args[0] as u32)));
+            return Some(format!("if(e.{name}!=={key})return;"));
+        }
+        if op.op != Opcode::Bool || op.args[0] != 0 {
+            return None;
+        }
+        jump = rest.next()?.ok()?;
+    }
+    None
+}
+
 pub(crate) fn dialog_command(plan: &Plan, i: &exact_plan::bytecode::Instruction) -> bool {
     !plan.facts.mounted_refs
         && i.op == Opcode::Command
