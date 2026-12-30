@@ -33,6 +33,7 @@ pub(crate) struct Shapes {
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
     interned: HashMap<(String, String), String>,
+    table: usize,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -115,8 +116,29 @@ impl ViewFunctions {
         if let Some(existing) = self.interned.get(&key) {
             return existing.clone();
         }
-        let name = format!("j{}", self.bodies.len());
-        self.declare_named(&name, params, body);
+        // A large view can otherwise put tens of thousands of names in the
+        // session scope. Keep short names, then index functions in groups
+        // small enough for three-digit subscripts.
+        const GROUP: usize = 1000;
+        let id = self.interned.len();
+        let name = if id < GROUP {
+            let name = format!("j{}", self.bodies.len());
+            self.declare_named(&name, params, body);
+            name
+        } else {
+            let (group, slot) = (id / GROUP, id % GROUP);
+            if slot == 0 {
+                self.table = self.bodies.len();
+                self.bodies.push(format!("const J{group}=[];"));
+            }
+            let table = &mut self.bodies[self.table];
+            // Named functions and constants may come between two slots.
+            table.insert_str(
+                table.len() - "];".len(),
+                &format!("function({params}){{{body}}},"),
+            );
+            format!("J{group}[{slot}]")
+        };
         self.interned.insert(key, name.clone());
         name
     }

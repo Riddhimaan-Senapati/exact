@@ -564,3 +564,30 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn large_views_keep_callback_identity_across_groups() {
+    let mut functions = ViewFunctions::default();
+    let mut refs = Vec::new();
+    for i in 0..2002 {
+        let body = format!("return x+offset+{i}");
+        refs.push(functions.declare("x", &body));
+        if i == 1000 {
+            functions.declare_named("first", "x", &format!("return {}(x)", refs[i]));
+            functions.constant("true", None);
+        }
+    }
+    let again = functions.declare("x", "return x+offset+1000");
+    let js = functions.take();
+    assert!(js.matches("function ").count() < refs.len());
+    let list = refs.join(",");
+    crate::tests::run_js(&format!(
+        r#"{js}
+        let offset=3;
+        const calls=[{list}];
+        if (calls[1000]!=={again} || first(1)!==1004) throw Error('reuse');
+        offset=7;
+        calls.forEach((f,i)=>{{if(f(i)!==2*i+7) throw Error('slot '+i)}});
+        "#
+    ));
+}
