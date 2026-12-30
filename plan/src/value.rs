@@ -618,6 +618,7 @@ impl Value {
         }
         // Gather children on the pool's stack to avoid a temporary vector per object.
         let start = pool.stack.len();
+        let mut encoded = r.clone();
         let headroom = if depth == 0 && n > 64 { 32 } else { 0 };
         pool.stack
             .reserve(r.reserve(n + headroom, 1).min(crate::bytes::RESERVE));
@@ -627,9 +628,10 @@ impl Value {
             unique |= pool.unique;
             pool.stack.push(item);
         }
+        let bytes = encoded.bytes(r.position() - encoded.position())?;
         let items = pool
             .objects
-            .get(record, &mut pool.stack, start, unique, r.remaining());
+            .get(record, &mut pool.stack, start, unique, r.remaining(), bytes);
         pool.unique = unique || items.len() > Objects::LONGEST;
         Ok(if record {
             Value::Record(items)
@@ -692,7 +694,7 @@ impl Strings {
         }
         // FxHash over the bytes; the high bits pick the slot.
         let mask = self.slots.len() - 1;
-        let slot = &mut self.slots[(text_hash(s) >> 52) as usize & mask];
+        let slot = &mut self.slots[(byte_hash(s.as_bytes()) >> 52) as usize & mask];
         match slot {
             Some(rc) if **rc == *s => rc.clone(),
             _ => {
@@ -705,21 +707,16 @@ impl Strings {
 }
 
 #[inline]
-fn text_hash(s: &str) -> u64 {
-    let bytes = s.as_bytes();
+fn byte_hash(bytes: &[u8]) -> u64 {
     let mut h = mix(0, bytes.len() as u64);
-    let mut i = 0;
-    while i + 8 <= bytes.len() {
-        let w = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
-        h = mix(h, w);
-        i += 8;
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    for &word in chunks {
+        h = mix(h, u64::from_le_bytes(word));
     }
-    if i < bytes.len() {
-        let mut tail = 0u64;
-        for (shift, &b) in bytes[i..].iter().enumerate() {
-            tail |= u64::from(b) << (shift * 8);
-        }
-        h = mix(h, tail);
+    if !tail.is_empty() {
+        let mut word = [0; 8];
+        word[..tail.len()].copy_from_slice(tail);
+        h = mix(h, u64::from_le_bytes(word));
     }
     h
 }
@@ -729,7 +726,7 @@ fn text_hash(s: &str) -> u64 {
 /// objects (a reaction, a plain styled run, an empty list), and each copy's
 /// allocation is most of what it costs. Sound for the same reason: equal
 /// values are indistinguishable, so `compare::same` may hold of them. The
-/// key is shallow: scalars by content, a string or a nested object by its
+/// match is shallow: scalars by content, a string or a nested object by its
 /// allocation, so strings and children shared first let their parents
 /// match; an object holding a part that is never shared is not looked up
 /// (`Pool::unique`). Direct-mapped and bounded; a collision keeps the later
@@ -779,6 +776,7 @@ impl Objects {
         start: usize,
         unique: bool,
         remaining: usize,
+        bytes: &[u8],
     ) -> Items {
         let items = &stack[start..];
         if unique || items.len() > Self::LONGEST {
@@ -791,13 +789,16 @@ impl Objects {
             let cap = (remaining / 16).next_power_of_two().clamp(256, Self::SLOTS);
             self.slots = vec![None; cap];
         }
-        // The kind and the length are in the hash, so a stored object
-        // with the same hash is compared field by field, and only then.
-        let h = items
-            .iter()
-            .fold(mix(record as u64, items.len() as u64), |h, v| {
-                mix(h, shallow_hash(v))
-            });
+        // For wider rows, hash the contiguous input instead of dispatching
+        // on each field. Limit this to one Value's worth of bytes per field
+        // so nested objects cannot make a parent rescan a large subtree.
+        // A hit still requires the same shallow identity in every field.
+        let seed = mix(record as u64, items.len() as u64);
+        let h = if items.len() > 5 && bytes.len() <= core::mem::size_of_val(items) {
+            mix(seed, byte_hash(bytes))
+        } else {
+            items.iter().fold(seed, |h, v| mix(h, shallow_hash(v)))
+        };
         let mask = self.slots.len() - 1;
         let slot = &mut self.slots[(h >> 51) as usize & mask];
         match slot {
@@ -1086,7 +1087,7 @@ mod decode_tests {
     #[test]
     fn repeated_small_objects_share_one_allocation() {
         let long = "y".repeat(25);
-        let items: Vec<Value> = (0..400)
+        let mut items: Vec<Value> = (0..400)
             .map(|i| match i % 4 {
                 0 => Value::record(vec![Value::str("👍"), Value::Number(3.0)]),
                 1 => Value::list(vec![Value::str("👍"), Value::Number(3.0)]),
@@ -1094,10 +1095,14 @@ mod decode_tests {
                 _ => Value::record(vec![Value::some(Value::Bool(true))]),
             })
             .collect();
+        let wide = |n| Value::record(vec![Value::Number(n); 12]);
+        items.extend([wide(0.0), wide(0.0), wide(-0.0)]);
         let big = Value::List(Items::from(items));
         let decoded = Value::from_bytes(&big.to_bytes()).unwrap();
         assert_eq!(decoded, big);
         let o = objects(&decoded);
+        assert!(Items::ptr_eq(&o[400], &o[401]));
+        assert!(!Items::ptr_eq(&o[401], &o[402]));
         assert!(Items::ptr_eq(&o[396], &o[392]), "late repeats share");
         assert!(Items::ptr_eq(&o[397], &o[393]), "lists too");
         assert!(!Items::ptr_eq(&o[396], &o[397]), "a record is not a list");
