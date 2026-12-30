@@ -294,12 +294,13 @@ pub(crate) fn enter_row(
     let keyed = (plan.facts.tx_split || plan.facts.release_single_session)
         && !development
         && fast.is_empty();
-    let label = (keyed && crate::bindings::item_label(plan, exact_plan::NodesId(id as u32), scope))
-        .then(|| {
-            let mut inputs = deps.clone();
-            inputs.push("items[0]".into());
-            format!("[{}]", inputs.join(","))
-        });
+    let label = (keyed
+        && crate::bindings::item_label(plan, exact_plan::NodesId(id as u32), scope, &deps))
+    .then(|| {
+        let mut inputs = deps.clone();
+        inputs.push("items[0]".into());
+        format!("[{}]", inputs.join(","))
+    });
     let constant = deps.is_empty() && fast.is_empty();
     // The same script compares a child with its parent and guards the row at runtime.
     let inputs = crate::shapes::inputs(plan, scope, deps);

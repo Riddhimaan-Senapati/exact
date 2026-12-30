@@ -1032,7 +1032,7 @@ fn argument_inputs(plan: &Plan, id: usize, deps: &mut Vec<String>) {
 
 // A nested label can read its item through several local declarations.
 // Crossing a bound arm changes what depth zero means in the next body.
-pub(crate) fn item_label(plan: &Plan, site: NodesId, scope: &Scope) -> bool {
+pub(crate) fn item_label(plan: &Plan, site: NodesId, scope: &Scope, deps: &[String]) -> bool {
     use exact_kernel_style::{NodeType, PropId};
     let node = plan.node(site);
     if node.node_type != NodeType::Text as u8
@@ -1062,6 +1062,8 @@ pub(crate) fn item_label(plan: &Plan, site: NodesId, scope: &Scope) -> bool {
                     .owner_offset(plan, owner)
                     .is_ok_and(|depth| scope.frame_offset(plan, depth.into()) == 0)
         }
+        // A guarded or paged resource does not give us its whole value here.
+        Opcode::LoadResource => !deps.contains(&format!("resources[{}].value", op.args[0])),
         op => crate::active::reads_request_state(op),
     });
     item && !other

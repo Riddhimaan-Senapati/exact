@@ -243,14 +243,16 @@ component App:
 #[test]
 fn a_nested_label_can_keep_its_item_when_its_parent_changes() {
     let compiled = contract::compile(
-        r#"component App:
+        r#"type Screen = { width: number }
+component App:
+  resource screen = exactViewport() as shape Screen
   view:
     column:
       for group in ["red", "blue"] key=group:
         let title = group
         for item, i in ["a", "b"] key=item:
           let name = item
-          text name
+          text name width=screen.width
           text `#${i}`
           text title
 "#,
@@ -273,12 +275,16 @@ fn a_nested_label_can_keep_its_item_when_its_parent_changes() {
     }
     crate::tests::run_js(&format!(
         r#"{}{}{}
+const resources=[{{value:[700]}}];
 const draw=(items,k='row')=>[{}];
 const [name,index,title]=draw(['a',0,'red',0]);
 const [same,position,next]=draw(['a',1,'blue',0]);
 if(same!==name||next===title||next.text!=='blue')throw Error('parent change');
 if(position===index||position.text!==1)throw Error('index change');
 if(draw(['a',0,'red',0],'other')[0]===name||draw(['b',1,'blue',0])[0].text!=='b')throw Error('item change');
+const old=draw(['a',0,'red',0])[0];
+resources[0].value=[300];
+if(draw(['a',0,'red',0])[0]===old)throw Error('viewport change');
 "#,
         crate::bindings::EQUALITY,
         crate::bindings::cache_runtime(&plan, false, false, false, false),
