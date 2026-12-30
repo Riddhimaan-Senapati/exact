@@ -29,8 +29,8 @@ pub enum Declaration {
     Transition(crate::presentation::CssList),
     KeyframeAnims(crate::paint::AnimList),
     /// The text of a box's `transform` list.
-    #[cfg(not(exact_core_product))]
-    TransformList(alloc::sync::Arc<str>),
+    #[cfg(any(not(exact_core_product), exact_box_transforms))]
+    TransformList(alloc::sync::Arc<crate::paint::BoxList>),
     Timeline(crate::paint::Timeline),
     Paint(crate::paint::PaintOp),
     PlaceholderColour([u32; 2]),
@@ -323,7 +323,7 @@ pub(crate) fn inline_guard_calls(p: &Plan, b: &BindingsRow) -> bool {
 /// Select the guard reader for calls in closed style choices. A filter
 /// can also read the result of a call made by one of its inputs.
 pub fn guard_calls(p: &Plan) -> u32 {
-    if p.bindings.iter().any(|b| needs_guard_calls(p, &b)) {
+    if p.bindings.unique_iter().any(|b| needs_guard_calls(p, &b)) {
         GUARD_CALLS
     } else {
         0
@@ -415,7 +415,7 @@ fn dynamic_style(
 /// complete a unit begun in the variable part of a concatenation.
 /// An empty unit matches every text suffix. Only numeric results rule it out.
 pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
-    use exact_plan::{Opcode::*, SlotsId, StrId, TypeKind};
+    use exact_plan::{Opcode::*, SlotsId, Stdlib, StrId, TypeKind};
     let code = plan.code_at(binding.expr);
     let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut possible = true;
@@ -436,6 +436,12 @@ pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
             Number | Add | Sub | Mul | Div | Rem | Neg | LoadIndex => false,
             LoadSlot => plan.type_(plan.slot(SlotsId(arg)).ty).kind != TypeKind::Number,
             LoadDerive => plan.type_(plan.derives[arg as usize].ty).kind != TypeKind::Number,
+            Call => !matches!(
+                Stdlib::from_wire(arg as u8),
+                Option::Some(
+                    Stdlib::Floor | Stdlib::Ceil | Stdlib::Round | Stdlib::Min | Stdlib::Max
+                )
+            ),
             Concat => !fixed_suffix,
             DropLocal => possible,
             _ => true,
@@ -960,7 +966,8 @@ fn parse_scalar(
             return None;
         }
         let percent = parse_css_number_open(number)?;
-        let signed = property.margin_side().is_some() || property.offset();
+        let signed =
+            property.margin_side().is_some() || property.offset() || property.underline_offset();
         if percent < 0. && !signed {
             return None;
         }
@@ -1079,7 +1086,7 @@ impl<F: Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>> BoundStyle for D
         // A host links the room between lines for a plan that names it. A word that the plan
         // cannot foresee, such as one from a server, gives none.
         let unforeseen = matches!(d, Declaration::Set(StyleValue::Length(..=-1)))
-            && !crate::gaps_lines(write.plan, &self.binding);
+            && !crate::gaps_lines(write.plan)(self.binding);
         if self.open_height.is_some()
             && (unforeseen || matches!(d, Declaration::Invalid(_) | Declaration::MalformedHeight))
         {
