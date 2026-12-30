@@ -280,6 +280,37 @@ fn layout_only_rows_do_not_call_the_paint_parser() {
 }
 
 #[test]
+fn a_late_writer_cannot_lend_its_initial_value_to_the_next_style() {
+    use exact_core::style_ir::StylePropId;
+    let p = plan(
+        r#"component App:
+  state wide = true
+  state size = "30%"
+  action resize(value: string):
+    size = value
+  view:
+    view:
+      if wide:
+        view height=size width=(wide ? "45%" : "75%")
+"#,
+    );
+    const LINKS: Links = Links {
+        styles: Some(&StyleUnit {
+            parse: |_, _, value| {
+                assert_ne!(value.as_str(), Some("30%"));
+                Some(Declaration::Clear)
+            },
+            ..*DYNAMIC.styles.unwrap()
+        }),
+        ..DYNAMIC
+    };
+    let choices = baked::prepare(&p, LINKS).unwrap();
+    for width in ["45%", "75%"] {
+        assert!(choices.clears(None, StylePropId::WIDTH, true, Literal::Str(width)));
+    }
+}
+
+#[test]
 fn regional_paint_rows_share_choices_across_repeated_declarations() {
     let build = |n| {
         plan(&format!(

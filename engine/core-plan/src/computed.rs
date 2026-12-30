@@ -1233,15 +1233,14 @@ impl Alternatives {
         };
         Some(())
     }
-}
 
-pub(crate) fn alternatives<const SELECT: u32>(
-    p: &Plan,
-    b: &BindingsRow,
-    parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
-) -> Option<Alternatives> {
-    let mut out = Alternatives::default();
-    guarded_values::<SELECT>(p, b, |v: Value| {
+    pub(crate) fn parse(
+        &mut self,
+        p: &Plan,
+        b: &BindingsRow,
+        v: Value,
+        parse: &impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
+    ) -> Option<()> {
         let d = parse(p, b, &v)?;
         // Direct line heights retain their view number. The region check
         // separately refuses invalid alternatives in a row.
@@ -1251,8 +1250,25 @@ pub(crate) fn alternatives<const SELECT: u32>(
         {
             return None;
         }
-        out.insert(v, d)
-    })?;
+        self.insert(v, d)
+    }
+
+    pub(crate) fn forms(self) -> impl Iterator<Item = (Value, Declaration)> {
+        self.numbers
+            .into_iter()
+            .map(|(n, d)| (Value::Number(f64::from_bits(n)), d))
+            .chain(self.strings.into_iter().map(|(s, d)| (Value::str(&s), d)))
+            .chain(self.none.map(|d| (Value::Option(None), d)))
+    }
+}
+
+pub(crate) fn alternatives<const SELECT: u32>(
+    p: &Plan,
+    b: &BindingsRow,
+    parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
+) -> Option<Alternatives> {
+    let mut out = Alternatives::default();
+    guarded_values::<SELECT>(p, b, |v| out.parse(p, b, v, &parse))?;
     Some(out)
 }
 
@@ -1277,17 +1293,7 @@ pub fn guarded_forms<const SELECT: u32>(
     b: &BindingsRow,
     parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
 ) -> Option<Vec<(Value, Declaration)>> {
-    let a = alternatives::<SELECT>(p, b, parse)?;
-    let numbers = a
-        .numbers
-        .into_iter()
-        .map(|(n, d)| (Value::Number(f64::from_bits(n)), d));
-    Some(
-        numbers
-            .chain(a.strings.into_iter().map(|(s, d)| (Value::str(&s), d)))
-            .chain(a.none.map(|d| (Value::Option(None), d)))
-            .collect(),
-    )
+    Some(alternatives::<SELECT>(p, b, parse)?.forms().collect())
 }
 
 /// The display keywords the plan's display bindings name: a literal's, and each closed
