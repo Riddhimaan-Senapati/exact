@@ -10,13 +10,12 @@ export function once(source, from, to) {
 export function instrument(source, eager, detail, perVisit) {
   const flat = source.includes(scopeCovered);
   if (eager === 'full-version') {
-    source = once(source, 'const inputs=version(site,key,true);if(',
-      'const inputs=version(site,key);if(');
+    source = once(source, 'const inputs=version(site,key,true);',
+      'const inputs=version(site,key);');
   } else if (eager === 'no-members') {
     source = once(source, scopeCovered, scopeCovered + 'return old;');
   } else if (eager) {
-    const check = 'if(shapeSameInputs(inputs,old.memberInputs.slice(old.memberInputs.length-inputs.length))){cacheMembership(old,inputs);return old;}';
-    source = once(source, check, '');
+    source = once(source, 'same:{', 'same:{break same;');
   }
   const visit = flat ? 'JSON.stringify(key(v,site))' : 'JSON.stringify(key(v))';
   source = once(source, visit, '(covered&&coveredVisits++,' + visit + ')');

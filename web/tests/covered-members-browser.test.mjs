@@ -317,13 +317,14 @@ describe('covered collection membership', () => {
     source = once(source, 'cacheUndo=[];', 'cacheUndo=[];globalThis.replaced=0;');
     source = once(source, 'function save(key,value){',
       'function save(key,value){if(cacheUndo&&!Object.is(cache.get(key),value))globalThis.replaced++;');
-    source = once(source, 'const previous=entry.memberInputs;',
-      'const previous=entry.memberInputs;if(cacheUndo&&(inputs.length!==previous.length||inputs.some((value,i)=>!Object.is(value,previous[i]))))globalThis.replaced++;');
+    const update = 'old.memberInputs=inputs;';
+    source = once(source, update,
+      'if(cacheUndo&&(inputs.length!==previous.length||inputs.some((value,i)=>!Object.is(value,previous[i]))))globalThis.replaced++;' + update);
     if (source.includes('function leafLinks(')) {
       const row = 'const value=rows[at];';
       source = once(source, row, row + "if(value?.attrs?.['data-testid']?.startsWith('row-'))coveredVisits++;");
     }
-    if (seed) source = once(source, 'const previous=entry.memberInputs;',  'const previous=entry.memberInputs;cacheUndo?.push(()=>{});');
+    if (seed) source = once(source, 'const previous=old.memberInputs;',  'const previous=old.memberInputs;cacheUndo?.push(()=>{});');
     return source;
   }
 
@@ -608,8 +609,8 @@ describe('covered collection membership', () => {
     }, 30000);
 
     test(fixture + ' rereads the entire payload on every turn when keeping the old reference', async () => {
-      const equal = '{cacheMembership(old,inputs);return old;}';
-      const readings = await equalReplyReadings(fixture, source => once(renewed(source), equal, 'return old;'));
+      const equal = 'old.memberInputs=inputs;';
+      const readings = await equalReplyReadings(fixture, source => once(renewed(source), equal, ''));
       console.info(label + '_EQUAL_REPLY_SEED=' + JSON.stringify(readings));
       expect(readings.map(({ size, turns }) => turns.filter(({ reads }) => reads >= size).length))
         .toEqual([10, 10, 10, 10]);
@@ -894,8 +895,8 @@ describe('covered collection membership', () => {
   }, 60000);
 
   function countNameTests(source, seed) {
-    const calling = 'const inputs=version(site,key,true);if(';
-    source = once(source, calling, 'const inputs=compareNames(()=>version(site,key,true));if(');
+    const calling = 'const inputs=version(site,key,true);';
+    source = once(source, calling, 'const inputs=compareNames(()=>version(site,key,true));');
     const grouped = [...source.matchAll(/(items\[\d+\]\[1\]) in (?:\$c\.)?(j\d+)(?=\?m\?)/g)];
     if (grouped.length) {
       expect(grouped).toHaveLength(1);
@@ -1049,10 +1050,10 @@ describe('covered collection membership', () => {
       await fixtureReady({ evaluate }, 'refused decoded reply', 'globalThis.equalIdentity!==undefined');
       return await evaluate('globalThis.equalIdentity');
     }, { fixture: 'member-equal', mutate: source => {
-      source = once(renewed(source), 'entry.memberInputs=inputs;',
-        `entry.memberInputs=inputs;
+      source = once(renewed(source), 'old.memberInputs=inputs;',
+        `old.memberInputs=inputs;
         if(globalThis.rejectEqual&&previous.includes(resources[0].value)===false&&inputs.includes(resources[0].value)){
-          globalThis.rejectEqual=false;globalThis.rejectedMembership={entry,previous,inputs};
+          globalThis.rejectEqual=false;globalThis.rejectedMembership={entry:old,previous,inputs};
           throw Error('Refuse the equal decoded reply');
         }`);
       source = once(source, 'putBack(saved);', `putBack(saved);
@@ -1060,9 +1061,9 @@ describe('covered collection membership', () => {
           const {entry,previous,inputs}=globalThis.rejectedMembership;
           globalThis.equalIdentity=[entry.memberInputs===previous,entry.memberInputs===inputs];
         }`);
-      const undo = source.includes('cacheUndo?.push([Object.assign,entry,{memberInputs:previous}]);')
-        ? 'cacheUndo?.push([Object.assign,entry,{memberInputs:previous}]);'
-        : 'cacheUndo?.push(()=>entry.memberInputs=previous);';
+      const undo = source.includes('cacheUndo?.push([Object.assign,old,{memberInputs:previous}]);')
+        ? 'cacheUndo?.push([Object.assign,old,{memberInputs:previous}]);'
+        : 'cacheUndo?.push(()=>old.memberInputs=previous);';
       return seed ? once(source, undo, '') : source;
     } });
   }
