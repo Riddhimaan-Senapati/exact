@@ -380,28 +380,142 @@ pub trait Sole {
 }
 pub type Hook<'h> = Option<&'h mut dyn Sole>;
 
+/// A replay already has the enclosing frames in order. Borrow each run
+/// between lazy calls as one scope, keeping the innermost binding first.
+struct Saved<'a> {
+    frames: &'a [Enclosing],
+    outer: &'a mut dyn Scope,
+    #[cfg(exact_shared_derives)]
+    shared: alloc::collections::BTreeMap<u32, exact_core_eval::Shared>,
+}
+
+impl Saved<'_> {
+    fn payload(
+        &self,
+        depth: u16,
+        pc: usize,
+        local: impl FnOnce(&Enclosing) -> Option<Value>,
+        outside: impl FnOnce(&dyn Scope, u16, usize) -> Result<Value, Trap>,
+    ) -> Result<Value, Trap> {
+        if let Some(frame) = self.frames.iter().rev().nth(usize::from(depth)) {
+            local(frame).ok_or(Trap::BadScope { pc, depth: 0 })
+        } else {
+            outside(self.outer, depth - self.frames.len() as u16, pc)
+        }
+    }
+}
+
+impl Scope for Saved<'_> {
+    crate::forward_reads!(outer);
+    #[cfg(exact_shared_derives)]
+    exact_core_eval::forward_scope!(outer; shareable);
+
+    #[cfg(exact_shared_derives)]
+    fn values(&mut self, region: Option<u32>) -> Option<&mut exact_core_eval::Shared> {
+        if let Some(id) = region.filter(|id| self.frames.iter().any(|e| e.region == *id)) {
+            Some(self.shared.entry(id).or_default())
+        } else {
+            self.outer.values(region)
+        }
+    }
+
+    fn cut(&self, region: Option<u32>) -> Option<u16> {
+        if let Some(d) = self
+            .frames
+            .iter()
+            .rev()
+            .position(|e| Some(e.region) == region)
+        {
+            return d.try_into().ok();
+        }
+        self.outer
+            .cut(region)?
+            .checked_add(self.frames.len().try_into().ok()?)
+    }
+
+    fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        self.payload(
+            depth,
+            pc,
+            |e| e.value.clone().filter(|_| e.index.is_none()),
+            |s, d, p| s.bound(d, p),
+        )
+    }
+
+    fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        self.payload(
+            depth,
+            pc,
+            |e| e.value.clone().filter(|_| e.index.is_some()),
+            |s, d, p| s.item(d, p),
+        )
+    }
+
+    fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        self.payload(
+            depth,
+            pc,
+            |e| e.index.map(|i| Value::Number(i as f64)),
+            |s, d, p| s.index(d, p),
+        )
+    }
+
+    fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
+        for frame in self.frames.iter().rev() {
+            if let Some(value) = frame.context.render_slot(id.0) {
+                return Ok(value.clone());
+            }
+        }
+        self.outer.slot(id, pc)
+    }
+
+    fn component_prop(
+        &mut self,
+        plan: &Plan,
+        derive: u32,
+        pc: usize,
+        depth: usize,
+    ) -> Result<Option<Value>, Trap> {
+        for frame in self.frames.iter().rev() {
+            if let Some(value) = frame.context.component_prop(derive) {
+                return Ok(Some(value.clone()));
+            }
+        }
+        self.outer.component_prop(plan, derive, pc, depth)
+    }
+}
+
 /// Run `f` in the scope `frames` enclose, outermost first, over `scope`.
 pub fn within<T>(
     frames: &[Enclosing],
     scope: &mut dyn Scope,
     f: impl FnOnce(&mut dyn Scope) -> T,
 ) -> T {
-    match frames.split_first() {
-        None => f(scope),
-        Some((e, rest)) => {
-            if let Some(call) = &e.lazy {
-                let mut frame =
-                    call.frame(e.region, &e.context, scope, false, None, &mut Vec::new());
-                return within(rest, &mut frame, f);
-            }
-            let mut item = super::Item {
-                index: e.index,
-                context: e.context.clone(),
-                ..super::Item::branch(scope, Some(e.region), e.value.as_ref())
-            };
-            within(rest, &mut item, f)
-        }
+    let Some(first) = frames.first() else {
+        return f(scope);
+    };
+    if let Some(call) = &first.lazy {
+        let mut frame = call.frame(
+            first.region,
+            &first.context,
+            scope,
+            false,
+            None,
+            &mut Vec::new(),
+        );
+        return within(&frames[1..], &mut frame, f);
     }
+    let n = frames
+        .iter()
+        .position(|e| e.lazy.is_some())
+        .unwrap_or(frames.len());
+    let mut saved = Saved {
+        frames: &frames[..n],
+        outer: scope,
+        #[cfg(exact_shared_derives)]
+        shared: Default::default(),
+    };
+    within(&frames[n..], &mut saved, f)
 }
 
 /// Inputs supplied by a window's caller outside the ordinary cell subscriptions.

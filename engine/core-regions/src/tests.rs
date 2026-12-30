@@ -200,3 +200,40 @@ fn a_forest_knows_from_its_plan_which_rows_can_pass_on_their_children() {
         assert!(!forest.scoped(arm.0 as usize), "arm {}", arm.0);
     }
 }
+
+#[test]
+fn replay_resolves_the_nearest_saved_frame_and_preserves_outer_depth() {
+    use template::Enclosing;
+    let frame = |region, value, index| Enclosing {
+        region,
+        value: Some(Value::Number(value)),
+        index,
+        context: Default::default(),
+        lazy: None,
+    };
+    let saved = [
+        frame(7, 1., None),
+        frame(8, 2., Some(4)),
+        frame(7, 3., None),
+    ];
+    let mut base = ListScope { list: Value::Unit };
+    let mut outer = Item::row(&mut base, Some(9), &Value::Bool(true), 5);
+    template::within(&saved, &mut outer, |s| {
+        assert_eq!(s.cut(Some(7)), Some(0));
+        assert_eq!(s.cut(Some(8)), Some(1));
+        assert_eq!(s.cut(Some(9)), Some(3));
+        assert_eq!(s.bound(0, 0).unwrap(), Value::Number(3.));
+        assert_eq!(s.item(1, 0).unwrap(), Value::Number(2.));
+        assert_eq!(s.index(1, 0).unwrap(), Value::Number(4.));
+        assert_eq!(s.bound(2, 0).unwrap(), Value::Number(1.));
+        assert_eq!(s.item(3, 0).unwrap(), Value::Bool(true));
+        assert!(matches!(
+            s.item(2, 12),
+            Err(Trap::BadScope { pc: 12, depth: 0 })
+        ));
+        assert!(matches!(
+            s.index(5, 8),
+            Err(Trap::BadScope { pc: 8, depth: 1 })
+        ));
+    });
+}
