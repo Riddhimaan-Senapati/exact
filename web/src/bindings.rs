@@ -1225,9 +1225,15 @@ pub(crate) fn cache_runtime(
     // The only region returned a kept group. No other cache owns it.
     let single =
         root_only && shaped && plan.regions.len() == 1 && facts.fixed_text_range.get() && !viewport;
+    // Retained rows often compare long lists that change in the same place.
+    // Keep only an index per length bucket. Recheck it before trusting it,
+    // and clear it during recursion so equal sublists cannot double the walk
+    // at every level. A collision can only change the order of comparisons.
+    let cuts = viewport && facts.flat_view.get() && facts.keeps_records.get();
     let cache = select(
         RUNTIME,
         &[
+            ("cuts", cuts),
             ("prior", facts.range_prior.get()),
             ("shaped", shaped),
             (

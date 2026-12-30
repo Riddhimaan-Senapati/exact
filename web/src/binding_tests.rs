@@ -1466,3 +1466,36 @@ assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
 "#,
     );
 }
+
+#[test]
+#[ignore = "hourly: repeated comparisons skip a shared prefix and recheck the difference"]
+fn repeated_readers_recheck_the_field_that_changed() {
+    let runtime = crate::tests::form(RUNTIME, &["shaped", "cuts"]);
+    let check = r#"
+let reads=0;
+const cacheEqual=(a,b)=>{reads++;return Object.is(a,b)||Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b)};
+const a=Array.from({length:256},(_,i)=>[i]),b=a.slice();
+b[255]=[-0];
+for(let i=0;i<20;i++){
+  if(cacheEqual([a],[b])||cacheEqual([b],[a]))throw Error('changed');
+}
+if(reads>=512)throw Error('prefix');
+const first=Array(257).fill(0);
+if(cacheEqual(first,first.with(0,-0)))throw Error('first field');
+const shorter=Array(64).fill(0);
+if(cacheEqual(shorter,shorter.with(1,1)))throw Error('collision');
+b[255]=[255];
+if(!cacheEqual(a,b))throw Error('stale');
+b[255]=[-0];
+if(cacheEqual(a,b)||!cacheEqual(b,b.slice()))throw Error('different pair');
+b[255]=[255];
+b[0]=[NaN];
+if(cacheEqual(a,b))throw Error('earlier change');
+const deep=n=>n?[...Array(63).fill(0),deep(n-1)]:[1];
+const x=deep(12),y=deep(12);
+if(cacheEqual(shorter,shorter.with(63,1)))throw Error('tail');
+reads=0;
+if(!cacheEqual(x,y)||reads>2000)throw Error('nested');
+"#;
+    crate::tests::run_js(&format!("{runtime}{check}"));
+}
