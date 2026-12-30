@@ -785,8 +785,26 @@ pub(crate) fn script(
         census.split_regions && !cold,
         transport.after_history,
     )?;
+    // Sibling bindings can compare the same two decoded records. During a
+    // synchronous projection their inputs are immutable. Keep one pair per
+    // width bucket so comparing a child need not evict its parent. A collision
+    // only replaces an entry. Drop all references before patch or rollback.
+    let pair = flat
+        && f.binding_graph.get()
+        && (!delivery || plan.resource_pages.is_empty())
+        && !f.tx_split
+        && !census.split_regions
+        && !census.literal_regions
+        && plan
+            .resources
+            .iter()
+            .any(|r| plan.type_(r.ty).fields.len >= 64);
     if (f.binding_graph.get() || f.replies.atoms) && (!delivery || plan.resource_pages.is_empty()) {
-        if flat && f.binding_graph.get() {
+        if pair {
+            js.push_str(&crate::control_emission::compact(include_str!(
+                "view-pair.js"
+            )));
+        } else if flat && f.binding_graph.get() {
             js.push_str("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));");
         } else {
             js.push_str(crate::bindings::EQUALITY);
@@ -1175,7 +1193,11 @@ pub(crate) fn script(
     } else {
         activation.push_str("const view=");
         let start = activation.len();
-        let _ = write!(activation, "()=>{view};");
+        if pair {
+            let _ = write!(activation, "pairedView(()=>{view});");
+        } else {
+            let _ = write!(activation, "()=>{view};");
+        }
         page.activation_view = Some(start..activation.len() - 1);
     }
     if census.split_regions {

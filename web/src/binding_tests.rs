@@ -1466,3 +1466,31 @@ assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
 "#,
     );
 }
+
+#[test]
+fn sibling_reads_compare_a_wide_record_once_per_view() {
+    let bindings = crate::tests::form(RUNTIME, &["shaped"]);
+    let check = |pair: &str| {
+        let script = format!(
+            r#"{bindings}{pair}
+let reads=0;
+const a=Array(64).fill(0), b=a.slice(), c=a.slice();
+Object.defineProperty(a,0,{{get(){{reads++;return 0;}}}});
+c[63]=-0;
+const other=Array(65).fill(1);
+const project=pairedView(()=>[cacheEqual([a],[b]),(cacheEqual(other,other.slice()),cacheEqual([a],[b]))]);
+if(!project().every(Boolean)||reads!==1)throw Error('repeat');
+b[63]=-0;
+if(project().some(Boolean)||reads!==2)throw Error('stale');
+try{{pairedView(()=>{{cacheEqual(a,b);throw Error('refuse');}})();}}catch{{}}
+b[63]=0;
+if(!cacheEqual(a,b)||cacheEqual(a,c))throw Error('rollback');
+"#
+        );
+        crate::tests::bun::run(&script).status.success()
+    };
+    let pair = include_str!("view-pair.js");
+    assert!(check(pair));
+    assert!(!check(&pair.replace("viewPair&&", "false&&")));
+    assert!(!check(&pair.replace("viewPair=null;", "")));
+}
