@@ -131,6 +131,12 @@ fn viewport_retains_keys_without_staging_row_arrays() {
         &crate::control_emission::RowHooks::plain(),
     )
     .unwrap();
+    let grows = r#"
+const parent={firstChild:null},old=new Map([['a:0',{}],['a:1',{}]]);
+const rows=[{key:'a:1'},{key:'b:0'},{key:'a:0'}];
+class Set { constructor(){ throw Error('indexed surviving keys'); } }
+"#;
+    check_script(&format!("{RUNTIME}{grows}{prune}"), "");
     let fixture = r#"
 const parent={firstChild:null},removed=[];
 const old=new Map(['kept','existing','nested','gone'].map(key=>[key,{remove(){removed.push(key)}}]));

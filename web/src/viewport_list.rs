@@ -496,6 +496,15 @@ pub(crate) fn preserve(
     let platforms = crate::resource::sources::platforms(plan);
     // As in `CLAIM_ROWS`, elements without a row leave before the first row is placed.
     let anchor = "let cursor=viewportCursor(parent,parent.firstChild)";
+    // Keys include an occurrence ordinal. If the number of new keys fits
+    // the growth in row count, every old key survives, even after a move.
+    let measured = plan.facts.development && platforms;
+    let probe = pick(measured, "$work.patchRows++,");
+    let departed = format!(
+        "let extra=rows.length-old.size;\
+         if(extra>=0)for(const row of rows)if({probe}!old.has(row.key)&&--extra<0)break;\
+         if(extra<0){{"
+    );
     let wanted = concat!(
         "const wanted=new Set();",
         "for(const item of rows){",
@@ -505,7 +514,7 @@ pub(crate) fn preserve(
         "}"
     );
     let count = pick(
-        plan.facts.development && platforms,
+        measured,
         "$work.patchRows+=rows.length;$work.domScans+=old.size;",
     );
     let reuse = !plan.facts.compared_rows.borrow().is_empty();
@@ -527,7 +536,7 @@ pub(crate) fn preserve(
         &source,
         anchor,
         &format!(
-            "{open}{count}{wanted}for(const [key,node]of old)if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}{anchor}"
+            "{open}{departed}{count}{wanted}for(const [key,node]of old)if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}}}{anchor}"
         ),
     )?;
     if reuse {
