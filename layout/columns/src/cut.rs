@@ -555,6 +555,42 @@ impl<'a, 'b> Cutter<'a, 'b> {
         Ok(())
     }
 
+    fn first_box(&mut self, child: &Fragment, index: usize, top: U, child_top: U) {
+        if index == 0 && child.self_collapsing {
+            self.tallest = self.tallest.max(child_top - top);
+        }
+        if self.after.is_some() || child_top <= top || child.lines.is_some() {
+            return;
+        }
+        let initial = index == 0 && child.children.is_empty() && child.out_of_flow.is_empty();
+        let empty = self.segment.start == 0
+            && child.size.height == Z
+            && self.ctx.tree.style(self.ctx.node).column_style().fill == ColumnFill::Balance;
+        if !(initial || empty) || !monolithic(self.ctx.tree, child.node) {
+            return;
+        }
+        // Under a cap smaller than the leading margin and the first
+        // indivisible box, the margin can end a column of its own.
+        let end = bottom(child, child_top);
+        self.tallest = self.tallest.max(end - top);
+        if end > self.end {
+            self.push(
+                Candidate {
+                    pos: child_top,
+                    fit: top,
+                    appeal: PERFECT,
+                    forced: false,
+                    at: Break {
+                        owner: self.ctx.node,
+                        ordinal: index as u32,
+                        forced: false,
+                    },
+                },
+                false,
+            );
+        }
+    }
+
     fn scan_box(
         &mut self,
         frag: &Fragment,
@@ -624,41 +660,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
             // A float is beside the flow: the only break point between it
             // and the sibling before it is a forced one.
             let float = style.float != FloatSide::None;
-            if index == 0 && frag.node == ctx.node && !float && child.self_collapsing {
-                self.tallest = self.tallest.max(child_top - top);
-            }
-            if previous.is_none()
-                && frag.node == ctx.node
-                && !float
-                && child_top > top
-                && self.after.is_none()
-                && child.lines.is_none()
-                && monolithic(ctx.tree, child.node)
-                && ((index == 0 && child.children.is_empty() && child.out_of_flow.is_empty())
-                    || (self.segment.start == 0
-                        && child.size.height == Z
-                        && ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Balance))
-            {
-                // A first monolithic box and its leading margin set a
-                // balancing floor. Under a smaller cap the margin ends the
-                // first column and the box moves whole to the next.
-                self.tallest = self.tallest.max(child_bottom - top);
-                if child_bottom > self.end {
-                    self.push(
-                        Candidate {
-                            pos: child_top,
-                            fit: top,
-                            appeal: PERFECT,
-                            forced: false,
-                            at: Break {
-                                owner: frag.node,
-                                ordinal: index as u32,
-                                forced: false,
-                            },
-                        },
-                        false,
-                    );
-                }
+            if frag.node == ctx.node && !float && previous.is_none() {
+                self.first_box(&child, index, top, child_top);
             }
             let enclosing = attached.filter(|_| !float);
             let keeps_edges = enclosing.is_some() && style.size_containment().is_some();
@@ -849,6 +852,59 @@ pub(super) fn union(a: LayoutRect, b: LayoutRect) -> LayoutRect {
     }
 }
 
+impl Cutter<'_, '_> {
+    fn content_end(&self, content: &Fragment, resume: &Resume) -> U {
+        if let Some(band) = self.band {
+            return band.content_end;
+        }
+        // A negative margin can lift this column above a finished sibling.
+        // Use the same first child for fitting and placement, including floats.
+        let ctx = self.ctx;
+        let first = resume.first_child(ctx, content).unwrap_or(0);
+        let lines = content.lines.map_or(self.start, |lines| {
+            line_output::line_boxes(&ctx.arena.lines(lines))
+                .last()
+                .map_or(self.start, |&(y, h)| y + h)
+        });
+        content
+            .children
+            .iter()
+            .take(self.segment.end)
+            .skip(first.max(self.segment.start))
+            .filter_map(|c| {
+                let child = ctx.arena.borrow(c.fragment);
+                let style = ctx.tree.style(child.node);
+                (!positioned(style)).then(|| self.fit_end(&child, c.offset.y))
+            })
+            .max()
+            .unwrap_or(self.start)
+            .max(lines)
+    }
+
+    fn choose(&self, content_end: U) -> Option<(usize, Candidate)> {
+        let fitting = || {
+            self.candidates
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, c)| c.fit <= self.end)
+        };
+        if let Some(forced) = fitting().find(|(_, c)| c.forced) {
+            return Some(forced);
+        }
+        if content_end <= self.end {
+            return None;
+        }
+        fitting()
+            .max_by_key(|(i, c)| (c.appeal, c.pos, *i))
+            .or_else(|| {
+                let mut first = *self.candidates.first()?;
+                first.appeal = LAST_RESORT;
+                Some((0, first))
+            })
+    }
+}
+
 /// Cuts a column from the top-level children in `segment` only.
 ///
 /// Balancing probes search for the height. Publication judges unsupported
@@ -882,53 +938,8 @@ pub fn column_in(
     let band = block.map(|b| b.band(ctx, resume, limit));
     cutter.band = band;
     cutter.scan(content, Z, false, None, true)?;
-    // A negative margin can lift this column above a finished sibling.
-    // Use the same first child for fitting and placement, including floats.
-    let first = resume.first_child(ctx, content).unwrap_or(0);
-    let content_end = content
-        .children
-        .iter()
-        .enumerate()
-        .skip(first)
-        .filter(|(i, _)| segment.contains(i))
-        .filter_map(|(_, c)| {
-            let child = ctx.arena.borrow(c.fragment);
-            let style = ctx.tree.style(child.node);
-            (!positioned(style)).then(|| cutter.fit_end(&child, c.offset.y))
-        })
-        .max()
-        .unwrap_or(start)
-        .max(content.lines.map_or(start, |lines| {
-            line_output::line_boxes(&ctx.arena.lines(lines))
-                .last()
-                .map_or(start, |&(y, h)| y + h)
-        }));
-    let content_end = band.map_or(content_end, |b| b.content_end);
-    let fitting = || {
-        cutter
-            .candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.fit <= end)
-    };
-    let chosen = if let Some((i, forced)) = fitting().find(|(_, c)| c.forced) {
-        Some((i, *forced))
-    } else if content_end <= end {
-        None
-    } else {
-        fitting()
-            .max_by_key(|(i, c)| (c.appeal, c.pos, *i))
-            .map(|(i, c)| (i, *c))
-            .or_else(|| {
-                cutter.candidates.first().map(|c| {
-                    let c = Candidate {
-                        appeal: LAST_RESORT,
-                        ..*c
-                    };
-                    (0, c)
-                })
-            })
-    };
+    let content_end = cutter.content_end(content, resume);
+    let chosen = cutter.choose(content_end);
     // Balancing stretches past a broken break-avoidance rule, not past a
     // line rule, as the pinned browser does.
     let mut violates = chosen.is_some_and(|(_, c)| !c.forced && c.appeal == VIOLATES_AVOID);
