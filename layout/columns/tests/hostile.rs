@@ -511,6 +511,72 @@ mod ends;
 mod insets;
 
 #[test]
+fn a_wrapper_keeps_the_break_inside_a_capped_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut outer = block(None);
+    outer.padding[2] = LengthValue::Px(3.);
+    let outer = tree.insert(Some(root), outer);
+    let mut inner = block(None);
+    inner.max_size[1] = LengthValue::Px(30.);
+    let inner = tree.insert(Some(outer), inner);
+    let mut whole = contained(20.);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), whole);
+    let child = tree.insert(Some(inner), block(Some(50.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 25 * 64);
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, w, 0, w, 25 * 64), (1, 2 * w, 0, w, 25 * 64)]
+    );
+    for (node, remaining) in [(outer, 8), (inner, 5)] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [
+                (0, 0, 0, w, 25 * 64),
+                (1, w, 0, w, remaining * 64),
+                (2, 2 * w, 0, w, 0)
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_wrapper_keeps_the_position_after_the_last_piece_of_a_capped_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(12.));
+    let outer = tree.insert(Some(root), relative_block(None, 3.));
+    let mut inner = block(None);
+    inner.max_size[1] = LengthValue::Px(15.);
+    inner.padding[2] = LengthValue::Px(4.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), block(Some(10.)));
+    let mut last = block(Some(30.));
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let last = tree.insert(Some(inner), last);
+    let position = tree.insert(Some(inner), at_static_position(5., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    let height = 1110;
+    assert_eq!(job.arena().get(id).size.height.raw(), height);
+    let y = 22 * 64 - height;
+    let first = height - y;
+    assert_eq!(
+        geometry(&job, id, last),
+        [(0, w, y, w, first), (1, 2 * w, 0, w, 30 * 64 - first)]
+    );
+    assert_eq!(
+        geometry(&job, id, position),
+        [(0, 3 * w, 0, 20 * 64, 5 * 64)]
+    );
+}
+
+#[test]
 fn the_gap_before_a_whole_child_counts_even_when_a_divisible_sibling_follows() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, None, ColumnFill::Balance));

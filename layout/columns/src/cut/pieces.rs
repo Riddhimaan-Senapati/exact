@@ -782,7 +782,12 @@ impl Pieces<'_, '_> {
         });
         // The first unbounded run shares the definite height across
         // columns. The next run adds only its own in-flow content.
-        let piece_bottom = if self.purpose == CutPurpose::Measure && nested_break {
+        let placed = self.row.last == Some(frag.node)
+            && style.size[1].is_auto()
+            && open.is_some_and(|b| b.end == BlockEnd::Placed);
+        let piece_bottom = if placed && !tail_break {
+            piece_top
+        } else if self.purpose == CutPurpose::Measure && nested_break {
             piece_top + frag.size.height
         } else if self.purpose == CutPurpose::Measure
             && following
@@ -866,7 +871,13 @@ impl Pieces<'_, '_> {
         }
         let empty_tail =
             index > 0 && size.height == Z && self.after.is_some_and(Break::leaves_tail);
-        let ends_here = matches!(tail, Some((BlockEnd::Placed, _)));
+        let capped = self.row.last == Some(frag.node)
+            && !leaves_tail
+            && capped_end.is_some_and(|end| end <= self.end)
+            && self
+                .stop_at
+                .is_some_and(|at| at.forced || at.ordinal == u32::MAX);
+        let ends_here = capped || matches!(tail, Some((BlockEnd::Placed, _)));
         if empty_tail
             || band.map_or(continues && !ends_here, |b| {
                 b.exhausted || (continues && piece_bottom < b.border_end)
@@ -881,6 +892,8 @@ impl Pieces<'_, '_> {
                 remaining_max: maximum.map(|m| (m - size.height).max(Z)),
                 end: if let Some((state, _)) = tail {
                     state
+                } else if capped {
+                    BlockEnd::Placed
                 } else if nested_break || following || fixed && leaves_tail {
                     BlockEnd::Following
                 } else {

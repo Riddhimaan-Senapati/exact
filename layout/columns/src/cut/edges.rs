@@ -99,7 +99,6 @@ impl Cutter<'_, '_> {
         let open = self.open.last()?;
         if self.row.last != Some(frag.node)
             || open.node != frag.node
-            || open.remaining_max.is_none()
             || open.end != BlockEnd::InFlow
         {
             return None;
@@ -107,8 +106,17 @@ impl Cutter<'_, '_> {
         let at = self.after?;
         let division = !at.forced && at.ordinal == u32::MAX;
         let sibling = at.forced && !at.leaves_tail();
-        if !(division || sibling) || at.owner != frag.node && !at.in_last_child(self.ctx, frag.node)
-        {
+        if !(division || sibling) {
+            return None;
+        }
+        if open.remaining_max.is_none() {
+            if !self.open.iter().any(|b| b.remaining_max.is_some()) {
+                return None;
+            }
+            let end = top + nested_overflow(self.ctx, frag, at)?;
+            return (end > self.end).then_some(end);
+        }
+        if at.owner != frag.node && !at.in_last_child(self.ctx, frag.node) {
             return None;
         }
         let last = last_in_flow(self.ctx, frag)?;
@@ -353,6 +361,55 @@ pub(super) fn run_height(
     Ok(end)
 }
 
+/// The last divisible child of a capped block can outlive both the
+/// block and its automatic parent. Include it in the run after the
+/// forced break and keep its later cuts available at the trial height.
+fn nested_overflow(ctx: &StepContext<'_>, parent: &Fragment, at: Break) -> Option<U> {
+    if !ctx.tree.style(parent.node).size[1].is_auto() {
+        return None;
+    }
+    let placed = last_in_flow(ctx, parent)?;
+    let block = ctx.arena.borrow(placed.fragment);
+    let style = ctx.tree.style(block.node);
+    if last_box_child(ctx.tree, parent.node) != Some(block.node)
+        || !style.size[1].is_auto()
+        || style.max_size[1].is_auto()
+        || !style.margin[2].is_zero_px()
+    {
+        return None;
+    }
+    let index = last_in_flow_index(ctx, &block)?;
+    let last = block.children.get(index)?;
+    let leaf = ctx.arena.borrow(last.fragment);
+    if monolithic(ctx.tree, leaf.node)
+        || !leaf.children.is_empty()
+        || leaf.lines.is_some()
+        || leaf.size.height == Z
+    {
+        return None;
+    }
+    if at.owner == block.node {
+        // In the unbroken block, the preceding sibling must meet the
+        // last child. The measured continuation already starts there.
+        if block.index == 0 {
+            let before = block.children.get(index.checked_sub(1)?)?;
+            let previous = ctx.arena.borrow(before.fragment);
+            if !at.forced
+                || at.ordinal as usize != index
+                || bottom(&previous, before.offset.y) != last.offset.y
+            {
+                return None;
+            }
+        }
+    } else if at.owner != leaf.node
+        && ctx.tree.style(leaf.node).column_style().breaks[1] != ColumnBreak::Force
+    {
+        return None;
+    }
+    let extent = bottom(&leaf, last.offset.y);
+    (extent > block.size.height).then_some(placed.offset.y + extent)
+}
+
 impl Column {
     /// A forced break discards the preceding margin during placement, but
     /// the unbounded run still includes it in the balancing estimate.
@@ -367,13 +424,24 @@ impl Column {
             .next
             .as_ref()
             .filter(|next| next.after.is_some_and(|at| at.owner == content.node));
-        let height = run_height(
+        let mut height = run_height(
             ctx,
             content,
             &self.children,
             self.next.is_none() || direct.is_some(),
             Some((from, overflow)),
         )?;
+        if let (Some(at), Some(last)) = (
+            from.after.filter(|at| at.forced && !at.leaves_tail()),
+            self.children.last(),
+        ) {
+            let parent = ctx.arena.borrow(last.fragment);
+            if last_box_child(ctx.tree, ctx.node) == Some(parent.node) {
+                if let Some(end) = nested_overflow(ctx, &parent, at) {
+                    height = height.max(last.offset.y + end);
+                }
+            }
+        }
         if self.tail_only {
             if let Some(last) = self.children.last() {
                 let block = ctx.arena.borrow(last.fragment);
