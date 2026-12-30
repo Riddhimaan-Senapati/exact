@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
+    fmt::Write,
+    hash::BuildHasher,
+    ops::Range,
 };
 
 #[derive(Clone, Copy)]
@@ -31,11 +34,51 @@ pub(crate) struct Shapes {
 /// the values they had when the view prepared the record.
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
-    bodies: Vec<String>,
-    interned: HashMap<(String, String), String>,
+    code: String,
+    count: usize,
+    // The original declaration text is the lookup key until the view is complete.
+    interned: HashMap<u64, Declaration>,
+    resolved: usize,
+    edits: Vec<LiteralEdit>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
+}
+
+struct Declaration {
+    id: usize,
+    params: Range<usize>,
+    body: Range<usize>,
+}
+
+struct LiteralEdit {
+    start: usize,
+    end: usize,
+    name: Option<String>,
+}
+
+// A reference is shorter than its marked literal. Compact the script from the front.
+fn resolve(source: String, edits: Vec<LiteralEdit>) -> String {
+    if edits.is_empty() {
+        return source;
+    }
+    let mut bytes = source.into_bytes();
+    let (mut read, mut write) = (0, 0);
+    for LiteralEdit { start, end, name } in edits {
+        bytes.copy_within(read..start, write);
+        write += start - read;
+        if let Some(name) = name {
+            bytes[write..write + name.len()].copy_from_slice(name.as_bytes());
+            write += name.len();
+        } else {
+            bytes.copy_within(start + 1..end - 1, write);
+            write += end - start - 2;
+        }
+        read = end;
+    }
+    bytes.copy_within(read.., write);
+    bytes.truncate(write + bytes.len() - read);
+    String::from_utf8(bytes).expect("UTF-8 literal replacements")
 }
 
 impl ViewFunctions {
@@ -51,63 +94,88 @@ impl ViewFunctions {
             return;
         }
         let mut counts = BTreeMap::new();
-        for body in self.bodies.iter().chain([&*view]) {
+        for body in [&self.code[self.resolved..], view.as_str()] {
             for value in body.split('\0').skip(1).step_by(2) {
                 *counts.entry(value).or_insert(0usize) += 1;
             }
         }
         let mut names = HashMap::new();
-        let mut declarations = Vec::new();
+        let mut declarations = String::new();
         for (value, count) in counts {
-            let name = format!("j{}", self.bodies.len() + declarations.len());
+            let name = format!("j{}", self.count);
             if (count - 1) * value.len() > (count + 1) * name.len() + "const =;".len() {
-                declarations.push(format!("const {name}={value};"));
-                names.insert(value.to_owned(), name);
+                write!(declarations, "const {name}={value};").unwrap();
+                self.count += 1;
+                names.insert(value, name);
             }
         }
-        for body in self.bodies.iter_mut().chain([view]) {
-            if body.contains('\0') {
-                *body = body
-                    .split('\0')
-                    .enumerate()
-                    .map(|(i, part)| {
-                        if i % 2 == 0 {
-                            part
-                        } else {
-                            names.get(part).map_or(part, String::as_str)
-                        }
-                    })
-                    .collect();
+        // Delay edits to the indexed declarations. A later view can still reuse them.
+        let edits = |source: &str, base, out: &mut Vec<LiteralEdit>| {
+            let mut next = source[base..].match_indices('\0');
+            while let Some((a, _)) = next.next() {
+                let (b, _) = next.next().expect("paired literal marks");
+                let start = base + a;
+                let end = base + b + 1;
+                out.push(LiteralEdit {
+                    start,
+                    end,
+                    name: names.get(&source[start + 1..end - 1]).cloned(),
+                });
             }
-        }
-        self.bodies.extend(declarations);
+        };
+        edits(&self.code, self.resolved, &mut self.edits);
+        let mut view_edits = Vec::new();
+        edits(view, 0, &mut view_edits);
+        self.code.push_str(&declarations);
+        self.resolved = self.code.len();
+        *view = resolve(std::mem::take(view), view_edits);
     }
 
     pub fn constant(&mut self, value: &str, template: Option<&mut String>) -> String {
         let prefix = template.as_ref().map_or("j", |_| "routeMemberTable");
-        let name = format!("{prefix}{}", self.bodies.len());
+        let name = format!("{prefix}{}", self.count);
         let declaration = format!("const {name}={value};");
         if let Some(template) = template {
             template.push_str(&declaration);
         }
-        self.bodies.push(declaration);
+        self.code.push_str(&declaration);
+        self.count += 1;
         name
     }
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
-        let key = (params.to_owned(), body.to_owned());
-        if let Some(existing) = self.interned.get(&key) {
-            return existing.clone();
+        let mut hash = self.interned.hasher().hash_one((params, body));
+        while let Some(prior) = self.interned.get(&hash) {
+            if &self.code[prior.params.clone()] == params && &self.code[prior.body.clone()] == body
+            {
+                return format!("j{}", prior.id);
+            }
+            // Entries survive until take, so the first unused key ends the search.
+            hash = hash.wrapping_add(1);
         }
-        let name = format!("j{}", self.bodies.len());
-        self.declare_named(&name, params, body);
-        self.interned.insert(key, name.clone());
+        let name = format!("j{}", self.count);
+        let entry = self.append(&name, params, body);
+        self.interned.insert(hash, entry);
         name
     }
 
     pub fn declare_named(&mut self, name: &str, params: &str, body: &str) {
-        self.bodies
-            .push(format!("function {name}({params}){{{body}}}"));
+        self.append(name, params, body);
+    }
+
+    fn append(&mut self, name: &str, params: &str, body: &str) -> Declaration {
+        let id = self.count;
+        self.count += 1;
+        write!(self.code, "function {name}(").unwrap();
+        let start = self.code.len();
+        self.code.push_str(params);
+        let params = start..self.code.len();
+        self.code.push_str("){");
+        let start = self.code.len();
+        self.code.push_str(body);
+        let body = start..self.code.len();
+        self.code.push('}');
+        Declaration { id, params, body }
     }
 
     /// Keep site arguments in the event handler or component callback. Only the
@@ -217,14 +285,16 @@ impl ViewFunctions {
 
     pub fn retained(&mut self) -> &'static str {
         if !self.retained {
-            self.bodies.push(crate::tokens::retained(true));
+            self.code.push_str(&crate::tokens::retained(true));
+            self.count += 1;
             self.retained = true;
         }
         "retainedRegion"
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let Self { code, edits, .. } = std::mem::take(self);
+        resolve(code, edits)
     }
 }
 

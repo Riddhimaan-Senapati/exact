@@ -34,6 +34,26 @@ fn document(app: &tempfile::TempDir, development: bool) -> String {
 }
 
 #[test]
+fn later_views_reuse_functions_after_literal_sharing() {
+    let mut functions = ViewFunctions::default();
+    let text = r#""A long caption for a résumé""#;
+    let mut first = functions.literal(text);
+    let body = format!("return {first};");
+    assert_eq!(functions.declare("x", &body), "j0");
+    functions.share_literals(&mut first);
+    assert_eq!(first, "j1");
+    assert_eq!(functions.declare("x", &body), "j0");
+    let mut second = functions.literal("7");
+    assert_eq!(functions.declare("y", &body), "j2");
+    functions.share_literals(&mut second);
+    assert_eq!(second, "7");
+    assert_eq!(
+        functions.take(),
+        format!("function j0(x){{return j1;}}const j1={text};function j2(y){{return {text};}}")
+    );
+}
+
+#[test]
 fn live_choices_share_their_colours_across_different_conditions() {
     let mut source = String::from(
         r#"component App:
