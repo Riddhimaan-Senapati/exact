@@ -276,7 +276,24 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
     }
 }
 
-pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<String>) -> String {
+pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, deps: Vec<String>) -> String {
+    encode_inputs(plan, scope, deps, false)
+}
+
+// A retained list compares the whole key. Other consumers can address a
+// membership suffix or a particular position in the original input array.
+pub(crate) fn list_inputs(plan: &Plan, scope: &crate::expr::Scope, deps: Vec<String>) -> String {
+    // Bound the argument count in Math.max and String.fromCharCode.
+    let pack = !plan.facts.tx_split && plan.facts.cold_region.is_none() && plan.slots.len() <= 8192;
+    encode_inputs(plan, scope, deps, pack)
+}
+
+fn encode_inputs(
+    plan: &Plan,
+    scope: &crate::expr::Scope,
+    mut deps: Vec<String>,
+    pack: bool,
+) -> String {
     if scope.flat {
         deps.extend(environment(plan, scope));
     }
@@ -301,6 +318,12 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
         } else {
             let start = index(&run[0]).unwrap();
             let end = start + run.len();
+            if pack && run.len() >= 16 {
+                plan.facts.packed_versions.set(true);
+                inputs.push_if(inputs.len() > 1, ",");
+                let _ = write!(inputs, "$versions({start},{end})");
+                continue;
+            }
             if run.len() == deps.len() {
                 return format!("$bv.slice({start},{end})");
             }

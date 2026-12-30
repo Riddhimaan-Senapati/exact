@@ -251,7 +251,7 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
         deps.extend(crate::bindings::split_revision(plan));
         deps.extend(crate::bindings::presented(plan));
     }
-    Ok(Some(crate::shapes::inputs(plan, scope, deps).into()))
+    Ok(Some(crate::shapes::list_inputs(plan, scope, deps).into()))
 }
 
 pub(crate) fn region(

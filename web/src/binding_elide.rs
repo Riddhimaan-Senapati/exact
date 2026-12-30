@@ -34,7 +34,7 @@ pub(crate) fn elide_value_binding(
         } else {
             crate::bindings::inputs(plan, vec![code], scope)?
         };
-        let key = crate::shapes::inputs(plan, scope, norm);
+        let key = crate::shapes::list_inputs(plan, scope, norm);
         if key == enclosing {
             return Ok(true);
         }
@@ -295,8 +295,8 @@ pub(crate) fn enter_row(
         && fast.is_empty();
     let constant = deps.is_empty() && fast.is_empty();
     // The same script compares a child with its parent and guards the row at runtime.
-    let inputs = crate::shapes::inputs(plan, scope, deps);
     if keyed {
+        let inputs = crate::shapes::list_inputs(plan, scope, deps);
         if scope.enclosing_kept.as_deref() == Some(&inputs) {
             return Ok((None, None));
         }
@@ -305,7 +305,7 @@ pub(crate) fn enter_row(
         inner.enclosing_kept = Some(inputs.clone());
         return Ok((Some(RowPlan::Shared(inputs)), Some(inner)));
     }
-    let rp = RowPlan::Local(inputs, fast);
+    let rp = RowPlan::Local(crate::shapes::inputs(plan, scope, deps), fast);
     // Without a key, a button with no changing inputs can still own its literal caption.
     if !development && constant {
         let site = exact_plan::NodesId(id as u32);

@@ -564,3 +564,54 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn list_inputs_compare_exact_version_runs_across_writes_and_restores() {
+    let compiled = exact_plan::Plan::default();
+    let plan = Plan::new(&compiled);
+    let scope = crate::expr::Scope::default();
+    let deps = (0..64)
+        .map(|i| format!("$bv[{i}]"))
+        .chain(["frame".into()])
+        .collect();
+    let encoded = list_inputs(&plan, &scope, deps);
+    let instances = form(
+        include_str!("route-instances.js"),
+        &["packed", "graph", "ordinary-local", "route-locals"],
+    );
+    let kept = form(
+        include_str!("route-kept.js"),
+        &["packed", "kept-bindings", "startup"],
+    );
+    let runtime = crate::bindings::scope_runtime(&plan, &instances, Some(65));
+    crate::tests::run_js(&format!(
+        r#"{runtime}{kept}
+        const routeOwn={{1:0}};
+        const cacheEqual=Object.is, routeDepth=Array(65).fill(0), read=()=>[], frame={{}};
+        const key=()=>{encoded}, assert=require('node:assert/strict');
+        const initial=key(), saved=$bv.slice();
+        assert.equal(initial.length,2);
+        assert.equal(initial[1],frame);
+        routeWrite(64,'',1);
+        assert.deepEqual(key(),initial);
+        routeWrite(63,'',1);
+        assert.notDeepEqual(key(),initial);
+        $bv=saved;
+        assert.deepEqual(key(),initial);
+        $bv=$bv.map(v=>v+1);
+        assert.notDeepEqual(key(),initial);
+        const refreshed=key();
+        routeDepth[1]=1;
+        keptValue(1,'[[0,"1"]]',null,3);
+        assert.notDeepEqual(key(),refreshed);
+        $bv=$bv.map((v,i)=>i===64?65535:0);
+        routeWrite(64,'',2);
+        assert.deepEqual(key(),initial);
+        $bv=$bv.map((v,i)=>i===0?65535:0);
+        const before=key();
+        routeWrite(0,'',2);
+        assert.notDeepEqual(key(),initial);
+        assert.notDeepEqual(key(),before);
+        "#
+    ));
+}

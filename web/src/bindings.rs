@@ -1368,7 +1368,14 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
-        Some(slots) => format!("{scopes}let $bv=Array({slots}).fill(0);{instances}"),
+        Some(slots) => {
+            let mut out = format!("{scopes}let $bv=Array({slots}).fill(0);");
+            if facts.packed_versions.get() {
+                out.push_script(include_str!("version-runs.js"));
+            }
+            out.push_str(instances);
+            out
+        }
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }
 }
