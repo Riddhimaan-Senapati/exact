@@ -394,6 +394,32 @@ pub(super) fn find_first(plan: &Plan, ops: &[Instruction], end: usize) -> bool {
     false
 }
 
+// Only consume the lookup if its list comes entirely from this filter.
+pub(super) fn filtered_lookup(
+    ops: &[Instruction],
+    end: usize,
+    item: usize,
+) -> Option<(usize, i64)> {
+    use Opcode::{Call, Field, LoadLocal, Map, Neg, Number};
+    let tail = &ops[ops.partition_point(|i| i.pc < end)..];
+    let (call, field) = match tail {
+        [one, neg, call, ..] if one.op == Number && one.number == 1. && neg.op == Neg => (call, -1),
+        [map, read, field, zero, call, ..]
+            if map.op == Map
+                && map.args[0] as usize == zero.pc
+                && read.op == LoadLocal
+                && read.args[0] as usize == item
+                && field.op == Field
+                && zero.op == Number
+                && zero.number == 0. =>
+        {
+            (call, field.args[0] as i64)
+        }
+        _ => return None,
+    };
+    (call.op == Call && call.args[0] == Stdlib::At as u64).then_some((call.pc, field))
+}
+
 pub(super) fn selection_slot(
     plan: &Plan,
     code: Code,

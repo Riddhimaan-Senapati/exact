@@ -45,7 +45,7 @@ pub(super) fn lower_ops(
     let mut joins: Vec<Join> = vec![];
     let mut found_at = None;
     // Open callbacks remember the caller's stack and the start of their statements.
-    let mut callbacks: Vec<(usize, Slots, String, usize, bool)> = vec![];
+    let mut callbacks: Vec<(usize, Slots, String, usize, bool, Option<usize>)> = vec![];
     // Deciding whether a page needs transactions can itself lower a derive
     // that calls this pure body.
     let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
@@ -115,6 +115,7 @@ pub(super) fn lower_ops(
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((at, i)) = remaining.next() {
         scope.spend(stack.last().map_or(0, |e| e.js.len()))?;
+        let mut lookup = None;
         let mut close_branches = || -> Checked<()> {
             loop {
                 if joins
@@ -244,7 +245,8 @@ pub(super) fn lower_ops(
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                     check.take(); // A callback owns its own checks.
-                    let (_, caller, call, start, filter) = callbacks.pop().unwrap();
+                    let (_, caller, call, start, filter, pick) = callbacks.pop().unwrap();
+                    lookup = pick;
                     let body = pop(&mut stack)?;
                     let at = locals.len() - 2;
                     reject_if(!stack.is_empty(), "callback result")?;
@@ -279,6 +281,11 @@ pub(super) fn lower_ops(
             }
         };
         close_branches()?;
+        if let Some(pc) = lookup {
+            while remaining.next_if(|(_, i)| i.pc < pc).is_some() {}
+            found_at = Some(pc);
+            continue;
+        }
         if let Some(shared) = fns::Call::at(plan, &mut calls, i.pc) {
             if let Some((mut value, refuses)) =
                 shared.print(plan, &locals, ordered, counted, &mut each, traps)?
@@ -462,7 +469,20 @@ pub(super) fn lower_ops(
                     if plan.facts.development {
                         Helper::ListSteps.require(plan);
                     }
-                    let call = if counted || plan.facts.development {
+                    let pick = if counted && !scope.page && i.op == Opcode::Filter {
+                        printer::filtered_lookup(&ops[at..], id as usize, locals.len()).filter(
+                            |&(pc, _)| {
+                                joins.last().is_none_or(|j| j.end > pc)
+                                    && callbacks.last().is_none_or(|c| c.0 > pc)
+                            },
+                        )
+                    } else {
+                        None
+                    };
+                    let call = if let Some((_, field)) = pick {
+                        Helper::CountedLookup.require(plan);
+                        format!("$pick($step,{list},{field},")
+                    } else if counted || plan.facts.development {
                         each = true;
                         format!("$each({list},{},", i.op == Opcode::Filter)
                     } else if i.op == Opcode::Filter {
@@ -504,6 +524,7 @@ pub(super) fn lower_ops(
                         call,
                         statements.len(),
                         i.op == Opcode::Filter,
+                        pick.map(|(pc, _)| pc),
                     ));
                     None
                 }
