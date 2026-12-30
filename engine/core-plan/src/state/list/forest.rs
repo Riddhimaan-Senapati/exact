@@ -1178,6 +1178,17 @@ impl Windows {
             .collect()
     }
 
+    // With one mounted window its live slots alone identify the generation.
+    // Select it once for the reader so publishing a node need not walk its parents.
+    pub(super) fn reader(&self) -> WindowReader<'_> {
+        if self.registry.paths.len() == 1 {
+            let (key, window) = self.registry.mounted.iter().next().unwrap();
+            WindowReader::Single(slot(key), &window.list, &window.live)
+        } else {
+            WindowReader::Forest(self)
+        }
+    }
+
     pub(super) fn get(&self, id: SlotId) -> Option<&Window> {
         self.registry.mounted.get(slot_key(id)).map(Rc::as_ref)
     }

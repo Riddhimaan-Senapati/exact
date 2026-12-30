@@ -747,7 +747,17 @@ fn check_arm_exchange(n: usize) {
     );
     s.acknowledge(next.epoch).unwrap();
     assert!(s.take_revision().is_none());
+    let generations = |s: &Session| {
+        let reader = s.style_reader();
+        held[1]
+            .iter()
+            .map(|&id| reader.list_generation(id).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let stamps = generations(&s);
     check_exchange_work(&mut s, n, false);
+    assert!(matches!(s.window_reader(), Some(WindowReader::Single(id, ..)) if id == b));
+    assert_eq!(generations(&s), stamps);
     assert!(s.window_position(a).is_none());
     assert!(s.reader().get(a).is_none());
     for id in &held[0] {
@@ -767,6 +777,7 @@ fn check_arm_exchange(n: usize) {
     assert_eq!(rows(&s, b), held[1]);
     drain(&mut s);
     check_exchange_work(&mut s, n, true);
+    assert_eq!(generations(&s), stamps);
     let remount = s.target("window-1").unwrap();
     assert_ne!(remount, a);
     assert_eq!(s.window_position(remount).unwrap().0, 0.);

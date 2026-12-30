@@ -64,7 +64,7 @@ impl<'a> WindowReader<'a> {
     pub(super) fn new(state: Option<&'a State>) -> Option<Self> {
         let region = state?.region.as_ref()?;
         if let Some(windows) = region.windows() {
-            return Some(Self::Forest(windows));
+            return Some(windows.reader());
         }
         Some(Self::Single(
             region.position.parent,
