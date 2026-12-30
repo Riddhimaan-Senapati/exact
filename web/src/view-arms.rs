@@ -529,10 +529,8 @@ pub(super) fn regions(
         }
         let inputs = crate::viewport_list::inputs(plan, id, scope)?;
         let mut arms = Vec::with_capacity(region.arms.len as usize);
-        for (n, a) in region.arms.iter().enumerate() {
-            let skipped = !plan.baked_arm(a)
-                || crate::bindings::dead_length_arms(plan).contains(&a)
-                || selected.is_some_and(|selected| selected != n)
+        for a in region.arms.iter() {
+            let skipped = !crate::regions::included(plan, None, Some(a))
                 || census.literal_regions && plan.empty_arm(a);
             // Store the scope with its arm before descending into its children.
             let arm = || {
