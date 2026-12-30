@@ -32,6 +32,8 @@ pub(crate) struct Shapes {
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
+    pub index_callbacks: bool,
+    callbacks: Vec<usize>,
     interned: HashMap<(String, String), String>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
@@ -99,8 +101,24 @@ impl ViewFunctions {
         if let Some(existing) = self.interned.get(&key) {
             return existing.clone();
         }
-        let name = format!("j{}", self.bodies.len());
-        self.declare_named(&name, params, body);
+        // A large view can put tens of thousands of names in the same
+        // scope. Give short callbacks one binding and keep large siblings
+        // as declarations for the chunk hoister.
+        let index = self.bodies.len();
+        let name = if self.index_callbacks
+            && index >= 4096
+            && params.len() + body.len() + "function(){}".len()
+                < crate::chunk_api::HOIST_THRESHOLD_BYTES
+        {
+            let name = format!("$j[{}]", self.callbacks.len());
+            self.callbacks.push(index);
+            self.bodies.push(format!("function({params}){{{body}}}"));
+            name
+        } else {
+            let name = format!("j{index}");
+            self.declare_named(&name, params, body);
+            name
+        };
         self.interned.insert(key, name.clone());
         name
     }
@@ -224,7 +242,20 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let mut functions = std::mem::take(self);
+        if functions.callbacks.is_empty() {
+            return functions.bodies.concat();
+        }
+        let length = functions.bodies.iter().map(String::len).sum::<usize>();
+        let mut source = String::with_capacity(length + functions.callbacks.len() + 12);
+        source.push_str("const $j=[");
+        for index in functions.callbacks {
+            source.push_str(&std::mem::take(&mut functions.bodies[index]));
+            source.push(',');
+        }
+        source.push_str("];");
+        source.extend(functions.bodies);
+        source
     }
 }
 

@@ -473,3 +473,29 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn large_views_keep_shared_callbacks_in_declaration_order() {
+    let mut f = ViewFunctions {
+        index_callbacks: true,
+        ..Default::default()
+    };
+    let initial = f.declare("i", "return i+1");
+    for i in 1..4096 {
+        f.declare("", &format!("return {i}"));
+    }
+    let next = f.declare("v", &format!("return {initial}(v)*2"));
+    f.declare_named("tile", "v", &format!("return {next}(v)"));
+    let text = f.literal(r#""a sufficiently long repeated literal""#);
+    let large = " ".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES);
+    f.declare("", &large);
+    let read = f.declare("k", &format!("return [tile(k),{text}]"));
+    assert_eq!(read, f.declare("k", &format!("return [tile(k),{text}]")));
+    let mut view = format!("if({read}(2)[0]!==6||{read}(3)[1]!=={text})throw Error()");
+    f.share_literals(&mut view);
+    let js = f.take();
+    assert_eq!(js.matches("function j").count(), 4097);
+    assert_eq!(js.matches("sufficiently long").count(), 1);
+    crate::tests::run_js(&format!("{js}{view}"));
+    assert_eq!(f.declare("", "return 1"), initial);
+}

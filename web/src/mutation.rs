@@ -466,6 +466,12 @@ pub(crate) fn script(
     let cold_writer = !platform && !focus && !retire && (!restore_controls || controls.ordinary);
     f.keeps_static
         .set(!variable_address && cold_writer && crate::tx_opt::keeps_static(plan, census));
+    // A split publication needs separate names to move each route's helpers.
+    census.view_functions.index_callbacks = !(development
+        || f.tx_split
+        || census.data_regions
+        || census.literal_regions
+        || census.split_regions);
     let view = view(plan, None, None, census, instances);
     if plan.facts.tx_split {
         census.list_windows.include_siblings(plan, cap_plan);
