@@ -412,3 +412,24 @@ fn a_padded_block_keeps_only_its_remaining_height_beside_a_whole_child() {
         assert_eq!(geometry(&job, id, last), [(0, w, 22 * 64, w, 8 * 64)]);
     }
 }
+
+#[test]
+fn a_margin_can_fill_the_first_column_before_a_spanner_in_either_fill_mode() {
+    for fill in [ColumnFill::Auto, ColumnFill::Balance] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(12.), fill));
+        let mut empty = contained(0.);
+        empty.margin[0] = LengthValue::Px(30.);
+        let empty = tree.insert(Some(root), empty);
+        let inner = tree.insert(Some(empty), block(Some(2.)));
+        let mut span = block(Some(3.));
+        span.column_style_mut().spans_all = true;
+        let span = tree.insert(Some(root), span);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(geometry(&job, id, empty), [(0, w, 0, w, 0)]);
+        assert_eq!(geometry(&job, id, inner), [(0, w, 0, w, 2 * 64)]);
+        assert_eq!(geometry(&job, id, span), [(0, 0, 12 * 64, 2 * w, 3 * 64)]);
+    }
+}

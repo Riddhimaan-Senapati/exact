@@ -817,9 +817,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             return;
         }
         let initial = index == 0 && child.children.is_empty() && child.out_of_flow.is_empty();
-        let empty = self.segment.start == 0
-            && child.size.height == Z
-            && self.ctx.tree.style(self.ctx.node).column_style().fill == ColumnFill::Balance;
+        let empty = self.segment.start == 0 && child.size.height == Z && self.row.kind.balances();
         if !(initial || empty) || !monolithic(self.ctx.tree, child.node) {
             return;
         }
