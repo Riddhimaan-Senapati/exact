@@ -1100,3 +1100,49 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_row_reads_the_selected_rate_without_tracking_the_fee() {
+    let raw = contract::compile(
+        r#"type Rate = { unit: number, fee: number }
+source quote() -> Rate:
+  url "https://example.org/rate"
+component App:
+  resource standard = quote() as shape Rate else empty()
+  derive base = standard
+  view:
+    column:
+      for offered, index in [some(Rate(unit=2,fee=3)), none] key=index:
+        let rate = offered ?? base
+        let display = rate.unit > 0 ? rate.unit : 0
+        text `${display}`
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&raw);
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let scope = Scope::at_arm(&plan, plan.derives[2].owner);
+    let read = call(&plan, 2, &scope).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const $work={{derives:{{}}}},resources=[{{value:[1,0]}}];
+function check(override, standard, expected) {{
+    const items=[override,0], k="row";
+    resources[0].value=standard;
+    if ({read}!==expected) throw Error("stale unit");
+}}
+check(null,[1,0],1);
+check(null,[1,7],1);
+check(null,[3,7],3);
+check([2,4],[3,7],2);
+check([2,8],[5,7],2);
+check([4,8],[5,7],4);
+check(null,[5,7],5);
+if ($work.derives[2]!==5) throw Error("rate recomputed for an unrelated input");
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}

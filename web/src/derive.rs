@@ -169,9 +169,50 @@ pub(crate) struct BindingInputs {
 // Keep the projection next to its read. Resolve frames, instance keys and
 // component arguments in the caller.
 struct InputBody {
-    row_field: bool,
+    row: Option<RowSource>,
     conditional: bool,
     reads: Vec<(Opcode, u64, String)>,
+}
+
+enum RowSource {
+    Field,
+    Reply(u32),
+}
+
+// A field of a named row record can be read in its declaring frame.
+// For `row ?? reply`, both arms must be direct reads.
+fn row_source(plan: &Plan, ops: &[Instruction]) -> Option<RowSource> {
+    use Opcode::*;
+    if !matches!(ops.first()?.op, LoadItem | LoadBound) {
+        return Option::None;
+    }
+    if matches!(ops, [_, field, ret] if field.op == Field && ret.op == Return) {
+        return Option::Some(RowSource::Field);
+    }
+    let [_, branch, unwrap, bind, local, drop, done, pop, fallback, ret] = ops else {
+        return Option::None;
+    };
+    if [
+        branch.op, unwrap.op, bind.op, local.op, drop.op, done.op, pop.op, ret.op,
+    ] != [
+        JumpIfNone, Unwrap, BindLocal, LoadLocal, DropLocal, Jump, Pop, Return,
+    ] || local.args[0] != 0
+        || branch.args[0] as usize != pop.pc
+        || done.args[0] as usize != ret.pc
+    {
+        return Option::None;
+    }
+    let mut source = *fallback;
+    if source.op == LoadDerive {
+        let d = &plan.derives[source.args[0] as usize];
+        if d.owner.is_some() {
+            return Option::None;
+        }
+        source = crate::plan::direct(plan, d.body)?;
+    }
+    let id = source.args[0] as u32;
+    (source.op == LoadResource && plan.pagination(exact_plan::ResourcesId(id)).is_none())
+        .then_some(RowSource::Reply(id))
 }
 
 impl InputBody {
@@ -200,12 +241,8 @@ impl InputBody {
             );
             reads.push((i.op, i.args[0], suffix));
         }
-        let row_field = matches!(ops.as_slice(), [load, field, ret]
-            if matches!(load.op, Opcode::LoadItem | Opcode::LoadBound)
-                && field.op == Opcode::Field
-                && ret.op == Opcode::Return);
         Self {
-            row_field,
+            row: row_source(plan, &ops),
             conditional,
             reads,
         }
@@ -279,14 +316,18 @@ pub(crate) fn binding_inputs(
                         let reads = checks(plan, id)
                             .inputs
                             .get_or_init(|| InputBody::new(plan, body));
-                        // Given `let rate = row.rate`, track `rate.unit` as
-                        // `row.rate.unit` in the frame that declares rate.
-                        if rows && reads.row_field && !suffix.is_empty() {
+                        if let Some(row) = reads.row.as_ref().filter(|_| rows && !suffix.is_empty())
+                        {
                             let (_, depth, path) = &reads.reads[0];
                             let item = scope
                                 .item(plan, depth + u64::from(offset))
                                 .ok_or("derive item")?;
-                            inputs.insert(format!("{item}{path}{suffix}"));
+                            inputs.insert(match row {
+                                RowSource::Field => format!("{item}{path}{suffix}"),
+                                RowSource::Reply(id) => {
+                                    format!("({item}??resources[{id}].value){suffix}")
+                                }
+                            });
                             continue;
                         }
                         pending.push((body, offset, reads));
