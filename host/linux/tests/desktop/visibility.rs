@@ -655,6 +655,21 @@ fn seeded_visible_element_stays_when_the_box_around_it_hides() {
     assert!(nest.own("middle")[0]);
 }
 
+/// A box with a gesture has no motion of its own, and empties like any other box.
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_visible_element_stays_in_a_hidden_box_with_a_gesture() {
+    let source = NEST.replace(
+        "testId=\"panel\"",
+        "testId=\"panel\" gesture=\"swipe(both, knee=40)\" swipeleft=toggle swiperight=toggle",
+    );
+    let mut nest = Nest::open(&source, &["go", "panel", "plain", "stays"], 1);
+    nest.0.next();
+    nest.0.wait();
+    nest.expect(&["stays"], &["plain"]);
+    assert_eq!(nest.own("panel"), [false; 2]);
+}
+
 /// A browser starts the transition of the child when its parent hides.
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
