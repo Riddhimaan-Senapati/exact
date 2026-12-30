@@ -398,9 +398,11 @@ fn limit_height(tree: &mut SimpleTree, node: NodeKey, limit: Option<f32>) {
 
 #[test]
 fn a_child_keeps_dividing_after_the_maximum_height_is_spent() {
-    for (height, count, lead, limit, first, last, second) in [
-        (Some(25.), 3, 12., 21., 5., 50., 25),
-        (None, 4, 0., 7., 0., 17., 7),
+    for (height, count, lead, limit, first, last, second, trailing) in [
+        (Some(25.), 3, 12., 21., 5., 50., 25, None),
+        (Some(25.), 3, 12., 21., 5., 50., 25, Some(Display::None)),
+        (None, 4, 0., 7., 0., 17., 7, None),
+        (None, 4, 0., 7., 0., 17., 7, Some(Display::Contents)),
     ] {
         let mut tree = SimpleTree::default();
         let fill = if height.is_some() {
@@ -420,7 +422,14 @@ fn a_child_keeps_dividing_after_the_maximum_height_is_spent() {
             inner.margin[2] = LengthValue::Px(-3.);
         }
         let parent = tree.insert(Some(root), parent);
-        let inner = tree.insert(Some(parent), inner);
+        let group = if trailing == Some(Display::Contents) {
+            let mut group = block(None);
+            group.display = Display::Contents;
+            tree.insert(Some(parent), group)
+        } else {
+            parent
+        };
+        let inner = tree.insert(Some(group), inner);
         if first > 0. {
             tree.insert(Some(inner), block(Some(first)));
         }
@@ -429,6 +438,11 @@ fn a_child_keeps_dividing_after_the_maximum_height_is_spent() {
         whole.column_style_mut().breaks[1] = ColumnBreak::Force;
         tree.insert(Some(inner), whole);
         let child = tree.insert(Some(inner), block(Some(last)));
+        if let Some(display) = trailing {
+            let mut empty = block(None);
+            empty.display = display;
+            tree.insert(Some(parent), empty);
+        }
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
         let w = 600 * 64 / count as i32;

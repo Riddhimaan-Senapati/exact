@@ -646,19 +646,10 @@ fn tail_fits(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool, fits_max: boo
     if node == ctx.node {
         return false;
     }
-    let Some(&last) = tree.children(node).last() else {
+    let Some(last) = last_box_child(tree, node) else {
         return false;
     };
-    let style = match tree.style(last).display {
-        Display::Contents | Display::None => {
-            let mut children = BoxChildren::measured(node);
-            let Some(child) = std::iter::from_fn(|| children.step(tree)).flatten().last() else {
-                return false;
-            };
-            tree.style(child)
-        }
-        _ => tree.style(last),
-    };
+    let style = tree.style(last);
     let float = style.float != FloatSide::None && !positioned(style);
     if !float && style.position != Position::Absolute {
         return false;

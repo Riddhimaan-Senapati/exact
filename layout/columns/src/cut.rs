@@ -92,6 +92,16 @@ fn definite_container(style: &BoxStyle) -> bool {
         && !style.size[1].is_auto()
 }
 
+fn last_box_child(tree: &dyn LayoutTree, node: NodeKey) -> Option<NodeKey> {
+    let last = *tree.children(node).last()?;
+    if matches!(tree.style(last).display, Display::Contents | Display::None) {
+        let mut children = BoxChildren::measured(node);
+        std::iter::from_fn(|| children.step(tree)).flatten().last()
+    } else {
+        Some(last)
+    }
+}
+
 fn automatic_max(ctx: &StepContext<'_>, frag: &Fragment) -> Result<Option<U>, LayoutRefusal> {
     let style = ctx.tree.style(frag.node);
     if !style.size[1].is_auto() || style.max_size[1].is_auto() {
@@ -151,10 +161,16 @@ impl Break {
     fn in_last_child(self, ctx: &StepContext<'_>, ancestor: NodeKey) -> bool {
         let mut node = self.owner;
         while node != ctx.node {
-            let Some(parent) = ctx.tree.parent(node) else {
+            let Some(mut parent) = ctx.tree.parent(node) else {
                 return false;
             };
-            if ctx.tree.children(parent).last() != Some(&node) {
+            while ctx.tree.style(parent).display == Display::Contents {
+                let Some(next) = ctx.tree.parent(parent) else {
+                    return false;
+                };
+                parent = next;
+            }
+            if last_box_child(ctx.tree, parent) != Some(node) {
                 return false;
             }
             if parent == ancestor {
