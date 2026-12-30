@@ -62,24 +62,30 @@ fn left_float(height: f32) -> BoxStyle {
 
 #[test]
 fn a_float_after_a_static_break_starts_before_the_ancestors_end_padding() {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
-    let mut relative = block(None);
-    relative.position = Position::Relative;
-    relative.padding[2] = LengthValue::Px(6.);
-    let outer = tree.insert(Some(root), relative);
-    let inner = tree.insert(Some(outer), block(None));
-    let absolute = trailing_position(&mut tree, inner, 5.);
-    let float = tree.insert(Some(outer), left_float(5.));
-    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-    let id = run(&mut job, root).0.unwrap();
-    let w = 200 * 64;
-    assert_eq!(geometry(&job, id, float), [(0, w, 0, 50 * 64, 5 * 64)]);
-    assert_eq!(geometry(&job, id, absolute), [(0, w, 0, 20 * 64, 5 * 64)]);
-    assert_eq!(
-        geometry(&job, id, outer),
-        [(0, 0, 0, w, 16 * 64), (1, w, 0, w, 0)]
-    );
+    for (height, followed) in [(5, false), (9, true), (14, true)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        relative.padding[2] = LengthValue::Px(6.);
+        let outer = tree.insert(Some(root), relative);
+        let inner = tree.insert(Some(outer), block(None));
+        let absolute = trailing_position(&mut tree, inner, 5.);
+        let float = tree.insert(Some(outer), left_float(height as f32));
+        let sibling = followed.then(|| tree.insert(Some(root), block(Some(10.))));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(geometry(&job, id, float), [(0, w, 0, 50 * 64, height * 64)]);
+        if let Some(sibling) = sibling {
+            assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 10 * 64)]);
+        }
+        assert_eq!(geometry(&job, id, absolute), [(0, w, 0, 20 * 64, 5 * 64)]);
+        assert_eq!(
+            geometry(&job, id, outer),
+            [(0, 0, 0, w, 16 * 64), (1, w, 0, w, 0)]
+        );
+    }
 }
 
 #[test]

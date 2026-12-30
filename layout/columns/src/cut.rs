@@ -739,7 +739,13 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     && (child_bottom <= self.end
                         || child_bottom - child.padding.bottom - child.border.bottom <= self.end
                             && edges::can_defer_end(ctx, &child));
+                // Breaks inside a float belong to a parallel flow. The
+                // enclosing end edge can still join the static break.
+                let adjoining = self.adjoining.take_if(|_| float);
                 self.scan(&child, child_top, avoid, kept, fits)?;
+                if float {
+                    self.adjoining = adjoining;
+                }
                 if self.done {
                     return Ok(());
                 }
