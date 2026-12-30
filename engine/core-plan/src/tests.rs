@@ -150,6 +150,7 @@ fn inspect(
         links,
         |_, _| {},
     )
+    .map(|(report, _)| report)
 }
 
 fn hello() -> Plan {

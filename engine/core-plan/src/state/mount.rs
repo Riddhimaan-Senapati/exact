@@ -247,13 +247,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         0
     };
     let mutations = delivered::mutations::<DATA, SELECT>(p);
-    let (root_order, dependent_joins) = crate::code::derive_order::<DATA, SELECT>(
-        p,
-        DATA && links
-            .data
-            .is_some_and(|d| d.members != exact_core_data::Members::None)
-            && used.get("resources.each").is_some_and(|&n| n > 1),
-    )?;
+    let crate::inspection::BootOrder {
+        roots: root_order,
+        dependent_joins,
+    } = &admitted.order;
     // Owned slots live in their instances. A settled derive defines one cell
     // even when it aliases a slot, while an at-read body defines none.
     let roots = p.slots.iter().filter(|s| s.owner.is_none()).count();
@@ -273,7 +270,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             lower,
             links.fetches,
             failure_readers,
-            &dependent_joins,
+            dependent_joins,
             link.viewport.map(|v| (v, viewport_sample)),
             link.terminal_surface,
             link.host_facts,
@@ -568,7 +565,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         Ok(())
     };
     if state.route_guards.is_empty() {
-        for index in root_order {
+        for &index in root_order {
             if DATA && index >= p.derives.len() {
                 let res_idx = index - p.derives.len();
                 seed_resource(&mut state, &mut questions, res_idx)?;
@@ -600,7 +597,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let hold_slot_idx = p.route_hold_slot().map(|s| s.0);
         let mut deferred_derives = BTreeSet::new();
         let mut deferred_order = Vec::new();
-        for index in root_order {
+        for &index in root_order {
             if DATA && index >= p.derives.len() {
                 let res = index - p.derives.len();
                 if guard_res.contains(&res) {

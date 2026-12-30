@@ -45,16 +45,27 @@ pub(super) fn code_counts<'a, const DATA: bool, const SELECT: u32>(
     (pooled, code_at): (bool, &impl Fn(Code) -> CodeSlice<'a>),
     site: &mut impl FnMut(AdmissionSite, &str),
     mut record: impl FnMut(&str, usize),
-) -> (KeyTable<usize>, Vec<usize>) {
+) -> (KeyTable<usize>, BootOrder) {
     let code_counts =
         census::count::<DATA, SELECT>(p, links, host, scan, (pooled, code_at), site, &mut record);
     events::inspect::<SELECT>(p, links, host, &mut record);
     crate::admission_support::check_derives(p, scan, code_at, &mut record);
-    let (order, _) = code::derive_order::<DATA, SELECT>(p, false).unwrap_or_else(|reason| {
-        record(reason, 1);
-        Default::default()
-    });
-    (code_counts, order)
+    let track_joins = DATA
+        && links
+            .data
+            .is_some_and(|d| d.members != exact_core_data::Members::None);
+    let (roots, dependent_joins) = code::derive_order::<DATA, SELECT>(p, track_joins)
+        .unwrap_or_else(|reason| {
+            record(reason, 1);
+            Default::default()
+        });
+    (
+        code_counts,
+        BootOrder {
+            roots,
+            dependent_joins,
+        },
+    )
 }
 
 pub(super) fn text_root(p: &Plan, links: Links, mut record: impl FnMut(&str, usize)) {

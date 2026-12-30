@@ -1177,6 +1177,7 @@ impl Links {
             self,
             site,
         )
+        .map(|(report, _)| report)
     }
 
     /// Inspect the dynamic product and identify bindings behind value and scope refusals.
@@ -1211,12 +1212,13 @@ impl Links {
         p: &Plan,
     ) -> Result<Admission, String> {
         self.inspect_input::<DATA, SELECT, false>(p.into())
+            .map(|(report, _)| report)
     }
 
     fn inspect_input<const DATA: bool, const SELECT: u32, const DOCUMENT: bool>(
         self,
         input: exact_plan::input::PlanView<'_>,
-    ) -> Result<Admission, String> {
+    ) -> Result<(Admission, inspection::BootOrder), String> {
         inspect_selected::<DATA, SELECT, DOCUMENT>(
             input,
             self.lookup::<SELECT>(),

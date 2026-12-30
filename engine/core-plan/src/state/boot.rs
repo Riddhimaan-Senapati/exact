@@ -114,6 +114,7 @@ pub struct Admitted<const DATA: bool, const SELECT: u32> {
     pub(super) plan: crate::PlanRef,
     pub(super) links: crate::Links,
     pub(super) used: crate::Counts,
+    pub(super) order: crate::inspection::BootOrder,
     #[cfg(not(exact_core_product))]
     pub development: Option<Box<DevelopmentLaunch>>,
     #[cfg(not(exact_core_no_std))]
@@ -143,10 +144,23 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
         links: crate::Links,
     ) -> Result<Self, String> {
         let input = p.into_input();
-        let admission = links.inspect_input::<DATA, SELECT, DOCUMENT>(input.view())?;
+        let (admission, mut order) = links.inspect_input::<DATA, SELECT, DOCUMENT>(input.view())?;
         crate::require_supported::<SELECT>(&admission)?;
+        let plan = crate::IntoPlan::into_plan(input);
+        // A guard follows dependencies through at-read derives. Other boots only
+        // visit settled derives and resources.
+        if plan.route_guards.is_empty() {
+            order
+                .roots
+                .retain(|&i| plan.derives.get(i).is_none_or(|row| !row.unsettled));
+            order.roots.shrink_to_fit();
+        }
+        if !admission.used.get("resources.each").is_some_and(|&n| n > 1) {
+            order.dependent_joins.clear();
+        }
         Ok(Self {
-            plan: crate::IntoPlan::into_plan(input),
+            plan,
+            order,
             links,
             used: admission.used,
             #[cfg(not(exact_core_product))]

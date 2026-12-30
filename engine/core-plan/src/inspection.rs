@@ -15,6 +15,13 @@ mod unlinked;
 
 pub(super) const PAGE: usize = u16::MAX as usize + 1;
 
+/// Admission and boot use the same dependency graph for this plan and selection.
+#[derive(Clone, Default)]
+pub(super) struct BootOrder {
+    pub roots: Vec<usize>,
+    pub dependent_joins: Vec<usize>,
+}
+
 pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: bool>(
     p: &Plan,
     lookup: impl Fn(&str) -> Option<Lower>,
@@ -22,7 +29,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     scan: &mut code::Scan,
     links: Links,
     mut site: impl FnMut(AdmissionSite, &str),
-) -> Result<Admission, String> {
+) -> Result<(Admission, inspection::BootOrder), String> {
     use alloc::collections::BTreeMap;
     use exact_core::style_ir::StylePropId as P;
     use exact_core::vm::KeyTable;
@@ -70,7 +77,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     if (text_only || text_driver) && !plain_text_root(p) {
         a.count_str("layout.text-root", 1, false);
         if text_only {
-            return Ok(a);
+            return Ok((a, BootOrder::default()));
         }
     }
     // A large pool can contain few live bodies. Cap temporary decompression at
@@ -104,11 +111,11 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
         if needs_session(p, &a.used, links.opcodes) {
             a.count_str("evaluator.unlinked", 1, false);
         }
-        return Ok(a);
+        return Ok((a, order));
     }
     if DOCUMENT {
         support(&mut a, false);
-        return Ok(a);
+        return Ok((a, order));
     }
     let parent = plan_checks::nodes_and_regions::<SELECT>(p, links, host, record);
     let rule_key = |kind: BindingKind, id: u16| (u128::from(kind as u8) << 16) | u128::from(id);
@@ -160,7 +167,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     #[cfg(not(exact_core_no_std))]
     let mut fixed = false;
     let display_scope = styles.and_then(|unit| unit.display_scope);
-    let mut scope = DisplayScope::new(p, &order);
+    let mut scope = DisplayScope::new(p, &order.roots);
     let grid_guard = styles.and_then(|unit| unit.grid?.guard_in_scope);
     #[cfg(not(exact_core_no_std))]
     let rotations = styles.and_then(|unit| unit.paint?.rotation);
@@ -1314,5 +1321,5 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     if regions::LIVE_OPTIONS {
         regions::check_options(&opt_outs.mounts, &mut admission, &mut site);
     }
-    Ok(admission)
+    Ok((admission, order))
 }
