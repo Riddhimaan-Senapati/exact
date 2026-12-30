@@ -115,6 +115,7 @@ impl Parser<'_> {
     /// `opt_seq`), keeping `self.cst` active so disabled slashdash items format losslessly
     /// (`LLP 1223.000` D3).
     pub(super) fn discarding<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let outer = std::mem::replace(&mut self.discarded, true);
         let saved_names = std::mem::take(&mut self.names);
         let saved_expr_ranges = std::mem::take(&mut self.expression_ranges);
         let saved_free = std::mem::take(&mut self.free);
@@ -128,6 +129,7 @@ impl Parser<'_> {
         let saved_opt_seq = self.opt_seq;
 
         let res = f(self);
+        self.discarded = outer;
 
         self.names = saved_names;
         self.expression_ranges = saved_expr_ranges;
@@ -143,12 +145,8 @@ impl Parser<'_> {
         res
     }
 
-    /// Parse an indented Slate block (`:` followed by newline + indented items),
-    /// refusing retired Option B `{ ... }` block delimiters (`LLP 1248` D1, `P17`, `W5`).
-    pub(super) fn block_or_brace<T>(
-        &mut self,
-        mut item: impl FnMut(&mut Self) -> R<T>,
-    ) -> R<Vec<T>> {
+    /// End a Slate block header. Refuse the braced form (LLP 1248 D1).
+    fn block_colon(&mut self) -> R<()> {
         if self.at_punct("{") {
             return self.err(
                 "syntax-legacy-brace-block",
@@ -156,22 +154,65 @@ impl Parser<'_> {
             );
         }
         self.eat_block_colon();
+        Ok(())
+    }
+
+    pub(super) fn optional_block_follows(&mut self) -> R<bool> {
+        self.block_colon()?;
+        self.item_end()?;
+        Ok(matches!(self.peek_kind(), TokenKind::Indent))
+    }
+
+    fn marked_block<T>(&mut self, read: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        self.block_colon()?;
         self.newline()?;
-        let m = self.mark();
-        let mut items = Vec::new();
-        self.block(|p| {
-            if p.at_slashdash() {
-                let sm = p.mark();
-                p.next(); // `/-`
-                p.discarding(&mut item)?;
-                p.finish(sm, SyntaxKind::SlashdashItem);
-                return Ok(());
+        let mark = self.mark();
+        let result = read(self)?;
+        self.finish(mark, SyntaxKind::IndentBlock);
+        Ok(result)
+    }
+
+    /// Keep the marked text for the formatter. Discard the parsed item and its side tables.
+    pub(super) fn discard_item<T>(&mut self, read: impl FnOnce(&mut Self) -> R<T>) -> R<()> {
+        let mark = self.mark();
+        self.bump();
+        self.discarding(read)?;
+        self.finish(mark, SyntaxKind::SlashdashItem);
+        Ok(())
+    }
+
+    /// Older compilers kept marked rows here, so stop before changing a live block.
+    pub(super) fn block_checking_slashdash(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> R<()>,
+    ) -> R<()> {
+        self.marked_block(|p| p.block(|p| {
+            if !p.at_slashdash() {
+                return item(p);
             }
-            items.push(item(p)?);
-            Ok(())
-        })?;
-        self.finish(m, SyntaxKind::IndentBlock);
-        Ok(items)
+            if p.discarded {
+                // The whole block is already off. Read it as before.
+                return p.discard_item(&mut item);
+            }
+            p.err(
+                "syntax-active-slashdash",
+                "older compilers kept this item even with `/-`. Should it stay on? Remove `/-`. To turn it off, remove the whole item, including its body and any `elif` or `else`.",
+            )
+        })).map(drop)
+    }
+
+    pub(super) fn block_or_brace<T>(&mut self, item: impl Fn(&mut Self) -> R<T>) -> R<Vec<T>> {
+        self.marked_block(|p| {
+            let mut rows = Vec::new();
+            p.block(|q| {
+                if q.at_slashdash() {
+                    return q.discard_item(&item);
+                }
+                rows.push(item(q)?);
+                Ok(())
+            })?;
+            Ok(rows)
+        })
     }
 
     /// Like [`Self::block_or_brace`], requiring at least one non-slashdashed item.
@@ -179,7 +220,7 @@ impl Parser<'_> {
         &mut self,
         span: Span,
         construct: &str,
-        item: impl FnMut(&mut Self) -> R<T>,
+        item: impl Fn(&mut Self) -> R<T>,
     ) -> R<Vec<T>> {
         let items = self.block_or_brace(item)?;
         if items.is_empty() {

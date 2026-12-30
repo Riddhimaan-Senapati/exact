@@ -519,7 +519,7 @@ impl Parser<'_> {
         };
         let mut timer = None;
         let mut options = Vec::new();
-        self.block_or_brace(|p| {
+        self.block_checking_slashdash(|p| {
             let (f, fspan) = p.ident()?;
             let mut kind = match f.as_str() {
                 "every" => TaskKind::Every,

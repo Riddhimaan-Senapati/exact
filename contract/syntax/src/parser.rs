@@ -179,6 +179,7 @@ struct Parser<'src> {
     /// Types open around the current token (`option<…>`, `action(…)`).
     type_depth: usize,
     /// Statements open around the current token.
+    discarded: bool,
     stmt_depth: usize,
     view_depth: usize,
     /// The tree depth of the expression last parsed.
@@ -652,13 +653,19 @@ impl Parser<'_> {
                     self.bump();
                 }
                 TokenKind::Punct("/-") => {
-                    let sm = self.mark();
-                    self.bump();
-                    let _ = self.discarding(|p| {
+                    if matches!(
+                        self.peek2(),
+                        TokenKind::Newline | TokenKind::Punct(";") | TokenKind::Eof
+                    ) {
+                        return self.err(
+                            "syntax-empty-slashdash",
+                            "older compilers could ignore this `/-`. Remove it to keep what follows as is. To leave a declaration out, put `/-` at the start of its first line.",
+                        );
+                    }
+                    self.discard_item(|p| {
                         let mut dummy = File::default();
                         p.declaration(&mut dummy)
                     })?;
-                    self.finish(sm, crate::cst::SyntaxKind::SlashdashItem);
                 }
                 TokenKind::Ident(w) if w == "font" => file.fonts.push(self.font_decl()?),
                 TokenKind::Ident(w) if w == "sound" => file.sounds.push(self.sound_decl()?),

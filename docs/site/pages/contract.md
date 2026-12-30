@@ -149,7 +149,9 @@ component Greeting:
 
 ### Comments and discarded lines
 
-`//` starts a comment that runs to the end of the line. `/-` discards the declaration, attribute or view subtree that follows it, so you can turn off part of a view without deleting it.
+`//` comments out the rest of the line. To leave a declaration or view out and keep it in your file, put `/-` on its first line.
+
+Did Exact stop at `/-` after an upgrade? A marked step could still run in older builds. [Choose what it should do](contract-grammar.md#comments).
 
 ```contract
 // The app's root component.

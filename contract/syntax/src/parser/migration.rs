@@ -35,6 +35,7 @@ impl<'src> Parser<'src> {
             expression_ranges: Vec::new(),
             depth: 0,
             type_depth: 0,
+            discarded: false,
             stmt_depth: 0,
             view_depth: 0,
             last: 0,

@@ -633,14 +633,8 @@ impl Parser<'_> {
             children.push(p.route_line(depth + 1, fragment)?);
             Ok(())
         };
-        if self.at_punct("{") {
-            self.block_or_brace(parse_child)?;
-        } else {
-            self.eat_block_colon();
-            self.item_end()?;
-            if matches!(self.peek_kind(), TokenKind::Indent) {
-                self.block(parse_child)?;
-            }
+        if self.optional_block_follows()? {
+            self.block(parse_child)?;
         }
         for field in row.fields.iter().filter(|a| a.name == "handoff") {
             if !matches!(field.value, Expr::Bool(_, _)) {

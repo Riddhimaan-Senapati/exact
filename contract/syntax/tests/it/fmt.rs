@@ -738,7 +738,7 @@ fn llp1223_single_lexer_brace_newlines() {
 fn llp1223_complete_option_b_and_slashdash() {
     use contract_syntax::{parse, parse_cst};
     // Complete Slate v1 syntax across component, type, enum, style, api, routes, action, view,
-    // and universal `/-` slashdash (including `/- text(?)` not leaking typed holes!),
+    // and `/-` (a hole inside a disabled item or declaration must stay there),
     // plus seeded W1 refusals for retired legacy forms (`LLP 1248`).
     let src = r##"type Item = {
   id: string,
@@ -758,6 +758,8 @@ style Card:
 
 api shop:
   url "https://shop.example/graphql"
+  // url "https://other.example"
+  // source remove() -> bool
   method "POST"
   source home() -> Item[]
 
@@ -765,14 +767,30 @@ routes nav:
   tab home "/" Home:
     detail "/item/:id" Detail
 
+/- api retired:
+  /- url "https://old.example"
+  source list() -> string[]
+
 /- component Disabled:
+  action future:
+    /- x = 1
   view:
     text(?)
 
 component Home:
+  chrome:
+    title = "Shop"
+    // title = ""
+  task update mount:
+    after(1ms, toggle)
+    // every(frame, toggle)
   state maybe: string? = none
+  mutation saved as shape string
+    on failed(e):
+      // maybe = some("retry")
   /- state dead: number = ?
   action toggle():
+    // maybe = none
     if true:
       maybe = some("ok")
     /- else:
@@ -794,7 +812,7 @@ component Detail:
   view:
     text("detail")
 "##;
-    let file = parse(src).expect("complete Slate v1 + universal slashdash must parse");
+    let file = parse(src).expect("the marked items should parse");
     // Disabled `/-` nodes/members/decls MUST NOT leak holes or components!
     assert_eq!(file.components.len(), 2);
     assert!(
@@ -805,6 +823,25 @@ component Detail:
     assert_eq!(file.routes.as_ref().unwrap().rows[1].parent, Some(0));
     assert_eq!(file.sources.len(), 1);
     assert_eq!(parse_cst(src).text(), src);
+
+    // These line comments mark rows that older compilers kept even with `/-`.
+    assert_eq!(src.matches("// ").count(), 6);
+    let mut old = src.replace("// ", "/- ");
+    for (at, _) in src.match_indices("// ") {
+        let err = parse(&old).unwrap_err();
+        assert_eq!(err.id, "syntax-active-slashdash", "{err}");
+        let prefix = &old[..at];
+        assert_eq!(err.span.line as usize, prefix.lines().count());
+        assert_eq!(err.span.col as usize, at - prefix.rfind('\n').unwrap());
+        old.replace_range(at..at + 2, "//");
+    }
+    assert_eq!(old, src);
+
+    for next in [format!("\n{src}"), format!("; {src}"), String::new()] {
+        let err = parse(&format!("/-{next}")).unwrap_err();
+        assert_eq!(err.id, "syntax-empty-slashdash");
+        assert_eq!((err.span.line, err.span.col), (1, 1));
+    }
 
     // Seeded W1 refusal: retired Option B `{ ... }` blocks fail loudly with `syntax-legacy-brace-block`.
     let bad_brace = "component A {\n  view {\n    text(\"a\")\n  }\n}\n";

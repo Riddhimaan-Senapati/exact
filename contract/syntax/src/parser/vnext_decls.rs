@@ -72,7 +72,7 @@ impl Parser<'_> {
             scroll_edge_primary: false,
             span,
         };
-        self.block_or_brace(|p| {
+        self.block_checking_slashdash(|p| {
             let (key, kspan) = p.ident()?;
             p.expect_punct("=")?;
             match key.as_str() {
@@ -722,7 +722,7 @@ impl Parser<'_> {
         let mut setting = None;
         let mut shared_lines: Vec<SourceLine> = Vec::new();
         let mut endpoints: Vec<(String, Vec<Param>, TypeExpr, Vec<SourceLine>, Span)> = Vec::new();
-        self.block_or_brace(|p| {
+        self.block_checking_slashdash(|p| {
             if p.at_ident("source") {
                 let sspan = p.next().span;
                 let ep_name = p.named_ident(sspan)?;

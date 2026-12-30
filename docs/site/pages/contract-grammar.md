@@ -69,18 +69,31 @@ component App:
 
 ### Comments
 
-`//` starts a comment that runs to the end of the line. There is no block comment. A comment inside `${…}` is refused (`syntax-template-expr`).
+Use `//` to comment out the rest of a line. Inside `${…}`, a comment is an error (`syntax-template-expr`).
 
-`/-` removes the next item from the program and still parses it. It works before a declaration, a component member, an action statement, a view node, a list item, a `use { … }` name, an `app` capability, a `type` field, a `with { … }` update, an enum case, a `match` case, a `routes`/`source`/`api`/`assert` entry, a style row, a component call argument or an attribute in parentheses. It cannot stand before an operand (`syntax-slashdash-placement`).
+Put `/-` on the first line of a declaration, component member or view node to leave the whole item out. Exact still parses it and keeps it when you format. In this example, **Preview** should show `Preview 1: Meet at three`. There should be no **Share** button.
 
 ```contract
 component App:
-  /- state unused = 2
+  state draft = "Meet at three"
+  state previews = 0
+  action preview:
+    previews = previews + 1
+    // draft = ""
   view:
     column:
-      /- text("Not drawn")
-      text("Drawn")
+      button "Preview" press=preview
+      text(`Preview ${previews}: ${draft}`)
+      /- button "Share" press=?
 ```
+
+**Did your build stop at `/-`?** Older compilers could still use a marked row directly inside an action, a mutation’s `on failed` handler, an API, `chrome` or a `task`.
+
+- Should it stay on? Remove `/-`. Look for checks that guard a send and steps that clear a shared screen.
+- Want it off? Remove the whole item, including any `elif` or `else` that goes with it. To leave a task out, mark the task itself. If you still need an API, keep one `url` for the server you want.
+- Is `/-` on a line by itself? It could leave the next declaration on. Remove the marker to keep that behavior. Move it to the declaration’s first line only if you want that declaration off.
+
+You can also use `/-` on a list item or a name in `use { … }`. Using it before an operand, as in `1 + /- 2`, is an error.
 
 ### Names
 

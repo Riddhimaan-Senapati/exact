@@ -109,6 +109,22 @@ component A:
   view:
     text `${name?.length ?? 0}`
 ---
+== syntax-active-slashdash
+component App:
+  state label = "Finish"
+  action finish:
+    /- label = "Done"
+  view:
+    button label press=finish
+---
+== syntax-empty-slashdash
+fn preview(words: string) -> string = ""
+/-
+assert preview("My draft") === "My draft"
+component App:
+  view:
+    text(preview("My draft"))
+---
 == syntax-expression-depth
 component A:
   derive d = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))

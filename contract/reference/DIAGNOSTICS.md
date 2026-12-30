@@ -28,6 +28,21 @@ Choose a section by ID prefix.
 
 ## Syntax A to K
 
+### `syntax-active-slashdash`
+
+```contract
+component App:
+  state label = "Finish"
+  action finish:
+    /- label = "Done"
+  view:
+    button label press=finish
+```
+
+```text
+4:5 [syntax-active-slashdash] older compilers kept this item even with `/-`. Should it stay on? Remove `/-`. To turn it off, remove the whole item, including its body and any `elif` or `else`.
+```
+
 ### `syntax-app-unknown-root`
 
 ```text
@@ -487,6 +502,21 @@ component A:
 
 ```text
 a component needs a body
+```
+
+### `syntax-empty-slashdash`
+
+```contract
+fn preview(words: string) -> string = ""
+/-
+assert preview("My draft") === "My draft"
+component App:
+  view:
+    text(preview("My draft"))
+```
+
+```text
+2:1 [syntax-empty-slashdash] older compilers could ignore this `/-`. Remove it to keep what follows as is. To leave a declaration out, put `/-` at the start of its first line.
 ```
 
 ### `syntax-enum`
