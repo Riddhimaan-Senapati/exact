@@ -108,7 +108,7 @@ pub(crate) fn hidden(
     let mut all = membership.codes.clone();
     all.extend(membership.arms.values().flatten().copied());
     let print = |inputs| crate::shapes::inputs(plan, scope, inputs);
-    let full = print(deps.clone());
+    let mut full = print(deps.clone());
     let wide = membership.collection && local(all.clone());
     let partitioned = membership.collection
         && !membership.deeper
@@ -116,6 +116,7 @@ pub(crate) fn hidden(
         && !local(membership.codes.clone());
     let mut flags = ",m";
     let mut skip = 0;
+    let reuse = scope.flat && !plan.facts.development && !crate::leaf_updates::enabled(plan);
     let version = if !membership.collection {
         None
     } else if !partitioned && !wide {
@@ -158,7 +159,7 @@ pub(crate) fn hidden(
         deps.dedup();
         // Each arm moves its membership inputs to the end. Keep the longest
         // possible suffix, including the common inputs and lexical frame.
-        if scope.flat && !plan.facts.development && !crate::leaf_updates::enabled(plan) {
+        if reuse {
             let longest = groups
                 .iter()
                 .map(|(inputs, _)| inputs.len())
@@ -210,6 +211,20 @@ pub(crate) fn hidden(
         } else {
             format!("{choices}{}", pair(&[]))
         })
+    } else if reuse {
+        // Keep the entire covered version for unclassified local reads.
+        // A visible read can reuse a suffix only if the view already has
+        // every input, including the versions of owned slots.
+        let members = inputs(plan, all, scope)?;
+        let mut sorted = deps.clone();
+        sorted.sort_unstable();
+        if members.iter().all(|dep| sorted.binary_search(dep).is_ok()) {
+            deps.retain(|dep| members.binary_search(dep).is_err());
+            skip = deps.len();
+            deps.extend(members);
+            full = print(deps);
+        }
+        None
     } else {
         None
     };
