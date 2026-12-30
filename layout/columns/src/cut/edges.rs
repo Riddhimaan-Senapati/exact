@@ -1082,13 +1082,10 @@ impl Cutter<'_, '_> {
     ) -> Result<bool, LayoutRefusal> {
         let ctx = self.ctx;
         let edge = frag.padding.bottom + frag.border.bottom;
-        if limit == U::MAX || fit + edge > limit || !absolute_tail(ctx, frag.node) {
+        if limit == U::MAX || fit + edge > limit {
             return Ok(false);
         }
         let child = ctx.arena.borrow(id);
-        if !monolithic(ctx.tree, child.node) {
-            return Ok(false);
-        }
         if child.size.height <= self.end - self.start {
             return Ok(true);
         }
@@ -1115,23 +1112,25 @@ impl Cutter<'_, '_> {
     ) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
         let end = bottom(frag, top);
+        let style = ctx.tree.style(frag.node);
         let direct = ctx.tree.parent(frag.node) == Some(ctx.node);
         let whole = monolithic(ctx.tree, ctx.arena.borrow(id).node);
         // An oversized child can leave its static break inside the
         // enclosing maximum. A negative margin lifts the end padding
         // without moving the break to the next sibling.
         let edge = frag.padding.bottom + frag.border.bottom;
+        let whole_tail = whole && absolute_tail(ctx, frag.node);
+        let first_tail = whole_tail && self.candidates.is_empty();
+        let edge_start = end - edge;
         let lifted = !direct
-            && whole
+            && first_tail
             && limit != U::MAX
             && fit + edge <= limit
             && edge > Z
             && top == self.start
             && fit > self.end
-            && end < fit
-            && ctx.tree.style(frag.node).size[1].is_auto()
-            && self.candidates.is_empty()
-            && absolute_tail(ctx, frag.node);
+            && (end < fit || edge_start < fit && edge_start > self.end)
+            && style.size[1].is_auto();
         let whole_overflows = end <= self.end
             && fit > self.end
             && whole
@@ -1153,16 +1152,14 @@ impl Cutter<'_, '_> {
         // Without one the last child can leave the end decoration alone.
         // A single whole child can extend past the start of the
         // padding when the maximum is smaller than that child.
-        let overflows_edge = fit > end - edge
-            && frag.children.len() == 1
-            && !ctx.tree.style(frag.node).max_size[1].is_auto()
-            && whole;
+        let overflows_edge =
+            fit > edge_start && frag.children.len() == 1 && !style.max_size[1].is_auto() && whole;
         // A positive margin can separate the child from the padding.
         // Defer the padding alone only if the gap also fits here.
         let defer = frag.node != ctx.node
             && self.candidates.is_empty()
-            && (fit <= end - edge || overflows_edge)
-            && end - edge <= self.end
+            && (fit <= edge_start || overflows_edge)
+            && edge_start <= self.end
             && self
                 .open
                 .iter()
@@ -1171,32 +1168,37 @@ impl Cutter<'_, '_> {
                 .is_none_or(|r| self.start + r > self.end)
             && fit <= self.end
             && self.end < end
-            && ctx.tree.style(frag.node).display == Display::Block
-            && ctx.tree.style(frag.node).size[1].is_auto();
+            && style.display == Display::Block
+            && style.size[1].is_auto();
         // A whole child at the column start can overflow its maximum.
         // The next sibling uses the unbroken edge, but only the unused
         // part of the maximum counts when fitting the enclosing padding.
-        let capped = whole
-            && absolute_tail(ctx, frag.node)
-            && self.candidates.is_empty()
+        let capped = first_tail
             && (whole_overflows || fit > end && end == limit && top == self.start && edge == Z);
         let fits_max = capped
             || lifted
             || fit <= self.end
-            || self.fits_static_break(frag, id, fit, end, limit)?;
+            || whole_tail && self.fits_static_break(frag, id, fit, end, limit)?;
         // Keep the innermost break when several static positions share
         // an edge. It carries the remaining height under the maximum.
         if self.adjoining_tail(fit).is_none()
             && (defer || tail_fits(ctx, frag.node, fits_end && enclosed, fits_max))
             && self.break_after_piece(id, end) == ColumnBreak::Force
         {
+            let overflowing = whole_tail && fit > self.end;
             let (pos, extent) = if capped {
                 (end, end.min(limit))
-            } else if fit > self.end
-                && (lifted || edge == Z || end - edge == self.end)
-                && whole
-                && absolute_tail(ctx, frag.node)
+            } else if overflowing
+                && edge > Z
+                && edge_start > self.end
+                && limit == U::MAX
+                && style.size[1].is_auto()
+                && style.min_size[1].is_auto()
             {
+                // Resume at the deferred decoration. The child's end
+                // margin separates it from the unbroken border edge.
+                (edge_start, fit)
+            } else if overflowing && (lifted || edge == Z || edge_start == self.end) {
                 (
                     margins::lifted_end(ctx, frag, &ctx.arena.borrow(id), fit)?,
                     fit,

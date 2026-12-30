@@ -267,3 +267,65 @@ fn a_lifted_child_under_a_maximum_keeps_the_room_for_its_end_padding() {
         [(0, w, 0, w, 13 * 64), (1, 2 * w, 0, w, 7 * 64)]
     );
 }
+
+#[test]
+fn a_forced_break_before_a_static_position_discards_the_positive_end_margin() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+    let parent = tree.insert(Some(root), relative_block(None, 5.));
+    let mut first = contained(26.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    first.margin[2] = LengthValue::Px(3.);
+    tree.insert(Some(parent), first);
+    let position = tree.insert(Some(parent), at_static_position(5., 0.));
+    let mut next = contained(5.);
+    next.margin[0] = LengthValue::Px(2.);
+    let next = tree.insert(Some(root), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 26 * 64), (1, w, 0, w, 5 * 64)]
+    );
+    assert_eq!(geometry(&job, id, position), [(0, w, 0, 20 * 64, 5 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, w, 7 * 64, w, 5 * 64)]);
+}
+
+#[test]
+fn a_negative_end_margin_lifts_the_start_of_deferred_padding() {
+    for (height, margin, edge, first, following, next_margin, maximum) in [
+        (26, -10, 1, 16, 10, 0, LengthValue::Auto),
+        (25, -5, 8, 20, 15, -2, LengthValue::Px(48.)),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(15.), ColumnFill::Auto));
+        let mut wrapper = relative_block(None, 0.);
+        wrapper.max_size[1] = maximum;
+        let outer = tree.insert(Some(root), wrapper);
+        let middle = tree.insert(Some(outer), block(None));
+        let mut padded = block(None);
+        padded.padding[2] = LengthValue::Px(edge as f32);
+        let inner = tree.insert(Some(middle), padded);
+        let mut whole = contained(height as f32);
+        whole.margin[2] = LengthValue::Px(margin as f32);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let position = tree.insert(Some(inner), at_static_position(5., 0.));
+        let mut next = contained(following as f32);
+        next.margin[0] = LengthValue::Px(next_margin as f32);
+        let next = tree.insert(Some(root), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        for node in [inner, middle, outer] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [(0, 0, 0, w, first * 64), (1, w, 0, w, edge * 64)]
+            );
+        }
+        assert_eq!(geometry(&job, id, position), [(0, w, 0, 20 * 64, 5 * 64)]);
+        let (x, y) = if following == 15 { (2 * w, 0) } else { (w, 64) };
+        assert_eq!(geometry(&job, id, next), [(0, x, y, w, following * 64)]);
+    }
+}
