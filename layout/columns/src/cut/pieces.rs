@@ -362,7 +362,7 @@ impl Pieces<'_, '_> {
         if shared_static {
             // End padding traps the collapsed margin before the
             // break even when the child fills more than one column.
-            let margin = self.margin_before_break(frag, children, self.end - piece.start)?;
+            let margin = self.margin_before_break(frag, children, self.end - piece.start, false)?;
             return Ok((end.max(held) + margin).max(piece.start));
         }
         if self.forced_margin < Z && self.ctx.tree.style(frag.node).size[1].is_auto() {
@@ -903,6 +903,7 @@ impl Pieces<'_, '_> {
         frag: &Fragment,
         children: &[PlacedChild],
         room: U,
+        keep_edge: bool,
     ) -> Result<U, LayoutRefusal> {
         let edge = frag.padding.bottom + frag.border.bottom;
         if edge == Z {
@@ -917,7 +918,8 @@ impl Pieces<'_, '_> {
         let child = self.ctx.arena.borrow(c.fragment);
         let own = margins::end_margin(self.ctx, frag, child.node)?;
         let extent = room.max(c.offset.y + child.size.height);
-        Ok(margins::with_end_strut(own, &child)
+        let margin = margins::with_end_strut(own, &child);
+        Ok((margin + if keep_edge { edge } else { Z })
             .min(Z)
             .max(edge.min(room) - extent))
     }
@@ -959,6 +961,7 @@ impl Pieces<'_, '_> {
         };
         let maximum = self.remaining_max(&frag, open)?;
         let room = self.end - piece_top;
+        let mut spent_here = false;
         if self.purpose != CutPurpose::Measure
             && continues
             && !leaves_tail
@@ -967,9 +970,13 @@ impl Pieces<'_, '_> {
                 .is_some_and(|at| at.owner == frag.node && at.forced)
             && style.display == Display::Block
             && style.size[1].is_auto()
-            && maximum.is_none_or(|m| m > room)
         {
-            self.forced_margin = self.margin_before_break(&frag, &children, room)?;
+            // A negative margin can shorten a piece after the maximum
+            // has been spent. Keep its decoration here without giving
+            // the next child any of that height back.
+            let keep_edge = maximum.is_some_and(|m| m <= room);
+            self.forced_margin = self.margin_before_break(&frag, &children, room, keep_edge)?;
+            spent_here = keep_edge && self.forced_margin < Z;
         }
         let capped_end = if continues
             && style.size[1].is_auto()
@@ -1105,7 +1112,7 @@ impl Pieces<'_, '_> {
             && self
                 .stop_at
                 .is_some_and(|at| at.forced || at.ordinal == u32::MAX);
-        let ends_here = capped || matches!(tail, Some((BlockEnd::Placed, _)));
+        let ends_here = spent_here || capped || matches!(tail, Some((BlockEnd::Placed, _)));
         if empty_tail
             || band.map_or(continues && !ends_here, |b| {
                 b.exhausted || (continues && piece_bottom < b.border_end)
@@ -1117,7 +1124,13 @@ impl Pieces<'_, '_> {
             self.next.push(OpenBox {
                 node: frag.node,
                 index: index + 1,
-                remaining_max: maximum.map(|m| (m - size.height).max(Z)),
+                remaining_max: maximum.map(|m| {
+                    if spent_here {
+                        Z
+                    } else {
+                        (m - size.height).max(Z)
+                    }
+                }),
                 end: if let Some((state, _)) = tail {
                     state
                 } else if capped {

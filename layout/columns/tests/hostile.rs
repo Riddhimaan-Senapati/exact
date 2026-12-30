@@ -635,6 +635,69 @@ fn the_gap_before_a_whole_child_counts_even_when_a_divisible_sibling_follows() {
 }
 
 #[test]
+fn a_spent_maximum_keeps_the_padding_with_the_shortened_piece() {
+    for (height, margin, wrap, first) in [
+        (5., -5., false, 12),
+        (16., -5., true, 13),
+        (16., -16., true, 2),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        let mut style = block(None);
+        style.max_size[1] = LengthValue::Px(13.);
+        style.padding[2] = LengthValue::Px(2.);
+        let parent = tree.insert(Some(root), style);
+        let inner = if wrap {
+            tree.insert(Some(parent), block(None))
+        } else {
+            parent
+        };
+        let mut child = contained(height);
+        child.margin[2] = LengthValue::Px(margin);
+        child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), child);
+        let next = tree.insert(Some(parent), block(Some(1.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, first * 64), (1, w, 0, w, 0)]
+        );
+        assert_eq!(geometry(&job, id, next), [(0, w, 0, w, 64)]);
+    }
+}
+
+#[test]
+fn a_child_keeps_dividing_after_the_parent_spends_its_end_padding() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+    let mut capped = relative_block(None, 3.);
+    capped.max_size[1] = LengthValue::Px(7.);
+    let parent = tree.insert(Some(root), capped);
+    let mut inner = block(None);
+    inner.margin[2] = LengthValue::Px(-3.);
+    let inner = tree.insert(Some(parent), inner);
+    tree.insert(Some(inner), block(Some(10.)));
+    let mut child = contained(10.);
+    child.margin[2] = LengthValue::Px(-5.);
+    child.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), child);
+    let last = tree.insert(Some(parent), block(Some(33.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(
+        geometry(&job, id, last),
+        [(0, w, 0, w, 20 * 64), (1, 2 * w, 0, w, 13 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 0), (2, 2 * w, 0, w, 0)]
+    );
+}
+
+#[test]
 fn a_forced_sibling_break_keeps_the_maximum_through_enclosing_blocks() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
