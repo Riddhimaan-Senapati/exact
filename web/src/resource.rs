@@ -594,6 +594,13 @@ impl<'a> NodeContext<'a> {
                     if census.refusals.keys().any(|(owner, _, _)| owner == &site) {
                         return Ok(());
                     }
+                    // Attribute printers inspect literal strings before choosing a runtime helper.
+                    // Routed views can move to separate modules, where a shared label needs a getter.
+                    let value = if prop != PropId::Text || plan.router.is_some() {
+                        crate::expr::fns::shared_string(plan, &value).unwrap_or(value)
+                    } else {
+                        value
+                    };
                     if prop == PropId::NavigationDetent && split::limits_stops(plan, node_site) {
                         sheet_limit = format!(",{}", keep(census, value.clone())?);
                     }

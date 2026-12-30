@@ -1023,6 +1023,16 @@ pub(super) fn intern_const_table(plan: &Plan, literal_js: &str) -> String {
     unreachable!()
 }
 
+pub(crate) fn shared_string(plan: &Plan, name: &str) -> Option<String> {
+    if !name.starts_with("$ct_") {
+        return None;
+    }
+    let printed = plan.facts.printed_fns.borrow();
+    let (_, rhs) = printed.get(name)?.definition.split_once('=')?;
+    let literal = rhs.strip_suffix(';')?;
+    literal.starts_with('"').then(|| literal.to_owned())
+}
+
 /// Visit every `$ct_...` identifier token outside JS strings/comments/regexes in `script`.
 fn for_each_const_table_ident<'a>(script: &'a str, mut on_hit: impl FnMut(usize, &'a str)) {
     if !script.contains("$ct_") {
