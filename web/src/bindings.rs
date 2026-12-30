@@ -604,16 +604,15 @@ fn row_choice(
     arm: ArmsId,
     ops: &mut impl Iterator<Item = exact_plan::bytecode::Instruction>,
 ) -> Option<(String, String)> {
-    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadItem, LoadSlot};
+    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadIndex, LoadItem, LoadSlot, Ne};
     let (a, b, c) = (ops.next()?, ops.next()?, ops.next()?);
     let (item, field, read) = match (a.op, b.op, c.op) {
-        (LoadItem, Field, _) => (a, b, c),
-        (_, LoadItem, Field) => (b, c, a),
+        (LoadIndex, _, Eq | Ne) => (a, None, b),
+        (_, LoadIndex, Eq | Ne) => (b, None, a),
+        (LoadItem, Field, _) if matches!(ops.next()?.op, Eq | Ne) => (a, Some(b), c),
+        (_, LoadItem, Field) if matches!(ops.next()?.op, Eq | Ne) => (b, Some(c), a),
         _ => return None,
     };
-    if !matches!(ops.next()?.op, Eq | Opcode::Ne) {
-        return None;
-    }
     let owner = scope.owner(plan, Some(arm)).ok()?;
     if plan.region(owner.frame_region(item.args[0])?).kind != exact_plan::RegionKind::Each {
         return None;
@@ -648,8 +647,11 @@ fn row_choice(
     ) {
         return None;
     }
-    let row = owner.row_item(plan, item.args[0])?;
-    Some((format!("{row}[{}]", field.args[0]), value))
+    let row = match field {
+        Some(field) => format!("{}[{}]", owner.row_item(plan, item.args[0])?, field.args[0]),
+        None => owner.index(plan, item.args[0])?,
+    };
+    Some((row, value))
 }
 
 fn version_inputs(
