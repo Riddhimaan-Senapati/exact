@@ -1466,3 +1466,35 @@ assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
 "#,
     );
 }
+
+#[test]
+fn adjacent_labels_share_a_read_only_for_matching_expressions() {
+    use crate::component_factories::component_dom;
+    let (_dir, request) = crate::regressions_tests::fixture(
+        r#"component App:
+  state names: string[] = ["Closed"]
+  state large = false
+  action grow:
+    names = ["Now", "Open"]
+    large = true
+  view:
+    column:
+      button "Grow" press=grow
+      for i in range(2) key=i:
+        row aria-label=names.join(" ") title=names.join(" ") height=(large ? 48 : 32)
+        row aria-label=names.join(" ") title=names.join("-") height=(large ? 48 : 32)
+"#,
+    );
+    let html = crate::tests::publish(&request.app, &request.out);
+    let js = component_dom::extract_scripts(&html);
+    assert_eq!(js.matches("kept(\"binding:").count(), 3);
+    component_dom::run(
+        &js,
+        r#"
+buttons(root)[0].onclick(ev());
+const [,a,b]=root.firstElementChild.children;
+for(const row of [a,b])if(row.getAttribute('aria-label')!=='Now Open')throw Error('label');
+if(a.getAttribute('title')!=='Now Open'||b.getAttribute('title')!=='Now-Open')throw Error('title');
+"#,
+    );
+}

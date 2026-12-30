@@ -718,6 +718,12 @@ impl<'a> NodeContext<'a> {
                         )?;
                         if tag == "img" && prop == PropId::Loading {
                             attrs.insert(0, expr);
+                        } else if let Some(pair) = attrs
+                            .last()
+                            .and_then(|a| props::share_read(a, &expr, census.development))
+                        {
+                            attrs.pop();
+                            attrs.push(pair);
                         } else {
                             attrs.push(expr);
                         }

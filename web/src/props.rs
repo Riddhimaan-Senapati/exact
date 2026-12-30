@@ -739,6 +739,28 @@ fn expression(
     Ok(script_attribute(name, &value))
 }
 
+// Two adjacent text attributes can read the same retained expression.
+// Compare the complete call except for its binding number.
+pub(crate) fn share_read(first: &str, second: &str, development: bool) -> Option<String> {
+    fn retained(attr: &str) -> Option<(&str, &str, &str)> {
+        let (key, value) = attr.split_once(':')?;
+        if !matches!(
+            key,
+            "id" | "'data-testid'" | "'aria-label'" | "title" | "placeholder"
+        ) {
+            return None;
+        }
+        let (_, inputs) = value.strip_prefix("kept(\"binding:")?.split_once("\",")?;
+        Some((key, value, inputs))
+    }
+    if development {
+        return None;
+    }
+    let (a, value, left) = retained(first)?;
+    let (b, _, right) = retained(second)?;
+    (left == right && a != b).then(|| format!("...(v=>({{{a}:v,{b}:v}}))({value})"))
+}
+
 fn script_attribute(name: &str, value: &str) -> String {
     if name.contains('-') {
         format!("'{name}':{value}")
