@@ -473,3 +473,27 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn shared_readers_keep_their_own_calls_and_skip_inactive_ones() {
+    let mut view = ViewFunctions::default();
+    let label = "shade ".repeat(88);
+    for (first, second) in [(2, 8), (3, 9)] {
+        let body = format!("return ($0=>d{first}(k)?d{second}($0):'d2() {label}')(k)");
+        view.declare("_,k", &body);
+    }
+    view.share_reads();
+    let js = view.take();
+    assert_eq!(js.matches(&label).count(), 1);
+    crate::tests::run_js(&format!(
+        r#"
+const d2 = k => k === 0, d8 = k => k + 1;
+const d3 = k => k === 1, d9 = k => {{if (k !== 1) throw Error("inactive"); return k + 2;}};
+{js}
+const assert = require("node:assert/strict");
+assert.equal(j0(null,0),1);
+assert.equal(j1(null,1),3);
+assert.equal(j1(null,0),"d2() {label}");
+"#
+    ));
+}
