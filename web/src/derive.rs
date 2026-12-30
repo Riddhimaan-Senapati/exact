@@ -49,18 +49,25 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, false)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(
+        scoped,
+        journal,
+        root_only,
+        group_lists(plan),
+        plan.facts.wide_derive_inputs.get(),
+    )
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool, wide: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
             ("groups", groups),
+            ("wide", wide),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
@@ -723,7 +730,35 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let values = inputs(plan, d.body, &declared)?;
+                // A root read can occur in every visible row. Compare its plain
+                // inputs in place. A changed reference still gets the ordinary
+                // structural check. Calls can register owners or refuse, so keep
+                // them in the original order and evaluate them only once.
+                if d.owner.is_none()
+                    && !plan.facts.development
+                    && !plan.facts.test_hooks
+                    && !plan.facts.tx_split
+                    && !declared.flat
+                    && (16..=64).contains(&values.len())
+                    && values.iter().all(|v| !v.contains('('))
+                {
+                    plan.facts.wide_derive_inputs.set(true);
+                    let check = values
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| format!("Object.is(a[{i}],{v})"))
+                        .collect::<Vec<_>>()
+                        .join("&&");
+                    let list = values.join(",");
+                    definition.insert_str(
+                        0,
+                        &format!("function $di{id}(a){{return a&&{check}?a:[{list}]}}"),
+                    );
+                    format!("$di{id}")
+                } else {
+                    crate::shapes::inputs(plan, &declared, values)
+                }
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             let nested = if mapped_groups(plan, d) { ",1" } else { "" };

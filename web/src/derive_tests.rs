@@ -1103,3 +1103,45 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn wide_root_reads_keep_the_same_inputs_until_one_changes() {
+    let mut source = String::from("component App:\n");
+    let mut names = vec![];
+    for i in 0..20 {
+        names.push(format!("n{i}"));
+        source.push_str(&format!("  state n{i} = 0\n"));
+    }
+    source.push_str(&format!(
+        "  derive total = {}\n  view:\n    text total.toString()\n",
+        names.join(" + ")
+    ));
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    define(&plan, 0).unwrap();
+    let slots = (0..20)
+        .map(|i| format!("s{i}=0"))
+        .collect::<Vec<_>>()
+        .join(",");
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let {slots}, seen=[];
+function scopeUse(kind,key){{seen.push(kind+key)}}
+function read(){{return d0('')}}
+if(read()!==0)throw Error('initial');
+const inputs=deriveCache.get('0|').inputs;
+if(read()!==0||deriveCache.get('0|').inputs!==inputs)throw Error('new inputs on hit');
+s0=-0;
+if(read()!==0||!Object.is(deriveCache.get('0|').inputs[0],-0))throw Error('signed zero');
+s9=4;
+if(read()!==4||seen.join()!=='d0|,d0|,d0|,d0|')throw Error('last slot or registration');
+deriveCache.clear();
+s19=3;
+if(read()!==7)throw Error('retired');
+"#,
+        prelude(&plan),
+        for_page(&plan, true, false, false)
+    ));
+}
