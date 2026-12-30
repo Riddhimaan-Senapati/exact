@@ -252,8 +252,8 @@ fn a_static_break_leaves_nested_end_padding_whole() {
     }
 }
 
-fn two_floats(tree: &mut SimpleTree, parent: NodeKey) -> [NodeKey; 2] {
-    let mut first = left_float(5.);
+fn two_floats(tree: &mut SimpleTree, parent: NodeKey, height: f32) -> [NodeKey; 2] {
+    let mut first = left_float(height);
     first.size[0] = LengthValue::Px(40.);
     first.margin[0] = LengthValue::Px(-2.);
     let mut second = left_float(4.);
@@ -288,7 +288,7 @@ fn a_forced_break_before_trailing_floats_is_taken_once() {
         let mut first = block(Some(8.));
         first.size_containment_mut();
         let absolute = position_after(&mut tree, inner, first, 3.);
-        let [a, b] = two_floats(&mut tree, inner);
+        let [a, b] = two_floats(&mut tree, inner, 5.);
         let mut next = block(Some(6.));
         next.margin[0] = LengthValue::Px(margin);
         let next = tree.insert(Some(root), next);
@@ -308,6 +308,34 @@ fn a_forced_break_before_trailing_floats_is_taken_once() {
         }
         assert_eq!(geometry(&job, id, next), pieces);
     }
+}
+
+#[test]
+fn a_lifted_sibling_can_start_beside_oversized_end_padding() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(8.), ColumnFill::Auto));
+    let mut relative = block(None);
+    relative.position = Position::Relative;
+    relative.padding[2] = LengthValue::Px(9.);
+    let parent = tree.insert(Some(root), relative);
+    let mut first = block(Some(8.));
+    first.size_containment_mut();
+    position_after(&mut tree, parent, first, 3.);
+    two_floats(&mut tree, parent, 4.);
+    let mut next = block(Some(6.));
+    next.margin[0] = LengthValue::Px(-4.);
+    let next = tree.insert(Some(root), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 8 * 64), (1, w, 0, w, 9 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, next),
+        [(0, w, 5 * 64, w, 3 * 64), (1, 2 * w, 0, w, 3 * 64)]
+    );
 }
 
 #[test]

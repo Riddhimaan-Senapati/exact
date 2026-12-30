@@ -22,6 +22,17 @@ impl Cutter<'_, '_> {
     /// siblings that a negative margin lifts into the same column.
     pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
         let end = bottom(frag, top);
+        // A deferred edge that fills the column overflows in one piece.
+        // A negative margin can still lift the next sibling into this column.
+        if end > self.end
+            && end - frag.padding.bottom - frag.border.bottom <= self.start
+            && self
+                .open
+                .iter()
+                .any(|b| b.node == frag.node && b.end == BlockEnd::Deferred)
+        {
+            return self.end;
+        }
         // A forced break after a divisible child must wait for its last
         // piece, even when it overflows a definite containing block.
         let ctx = self.ctx;
