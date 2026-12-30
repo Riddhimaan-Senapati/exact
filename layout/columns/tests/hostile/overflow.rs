@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn a_sibling_follows_the_margin_after_a_deferred_inner_edge() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(15.), ColumnFill::Auto));
+    let outer = tree.insert(Some(root), relative_block(None, 0.));
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(10.);
+    inner.margin[2] = LengthValue::Px(-3.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), block(Some(5.)));
+    let mut whole = contained(20.);
+    whole.margin[2] = LengthValue::Px(-5.);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), whole);
+    let tail = tree.insert(Some(inner), at_static_position(5., 0.));
+    let sibling = tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(geometry(&job, id, sibling), [(0, 2 * w, 7 * 64, w, 5 * 64)]);
+    assert_eq!(geometry(&job, id, tail), [(0, 2 * w, 0, 20 * 64, 5 * 64)]);
+    for node in [outer, inner] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [
+                (0, 0, 0, w, 15 * 64),
+                (1, w, 0, w, 15 * 64),
+                (2, 2 * w, 0, w, 10 * 64)
+            ]
+        );
+    }
+}
+
+#[test]
+fn an_oversized_child_leaves_both_end_edges_after_the_forced_break() {
+    for limit in [LengthValue::Auto, LengthValue::Px(1000.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(15.), ColumnFill::Auto));
+        let parent = tree.insert(Some(root), relative_block(None, 3.));
+        let mut inner = block(None);
+        inner.max_size[1] = limit;
+        inner.padding[2] = LengthValue::Px(10.);
+        let inner = tree.insert(Some(parent), inner);
+        let mut whole = contained(20.);
+        whole.margin[2] = LengthValue::Px(-5.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        let child = tree.insert(Some(inner), whole);
+        let tail = tree.insert(Some(inner), at_static_position(5., 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        let first = (0, 0, 0, w, 15 * 64);
+        assert_eq!(geometry(&job, id, parent), [first, (1, w, 0, w, 13 * 64)]);
+        assert_eq!(geometry(&job, id, inner), [first, (1, w, 0, w, 10 * 64)]);
+        assert_eq!(geometry(&job, id, child), [(0, 0, 0, w, 20 * 64)]);
+        assert_eq!(geometry(&job, id, tail), [(0, w, 0, 20 * 64, 5 * 64)]);
+    }
+}
+
+#[test]
 fn a_negative_margin_cannot_hide_a_split_inside_a_decorated_or_nested_block() {
     for wrapped in [false, true] {
         let mut tree = SimpleTree::default();

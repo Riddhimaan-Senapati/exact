@@ -139,7 +139,8 @@ impl Cutter<'_, '_> {
         };
         // A negative margin can leave room for the enclosing padding.
         // Count it before the break only if this piece kept it.
-        let lifted = cut.pos < cut.fit && (margin.negative < Z || child_bottom <= self.end);
+        let lifted = cut.pos < cut.fit
+            && (child_bottom <= self.end || margin.negative < Z && cut.pos != self.end);
         let collapsed = cut.pos == cut.fit && margin.positive > Z;
         if !lifted && !collapsed {
             return Ok(());

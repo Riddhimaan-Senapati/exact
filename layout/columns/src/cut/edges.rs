@@ -1096,7 +1096,10 @@ impl Cutter<'_, '_> {
             .open
             .last()
             .map_or(edge > Z, |b| Some(b.node) != self.row.last);
-        Ok((margin >= Z || !separate) && (edge == Z || end - edge <= self.end))
+        // A lifted edge at the column end has a definite restart
+        // position even when another block follows the break.
+        let at_edge = edge > Z && fit + margin == self.end;
+        Ok((margin >= Z || !separate || at_edge) && (edge == Z || end - edge <= self.end))
     }
 
     pub(super) fn trailing_break(
@@ -1169,7 +1172,11 @@ impl Cutter<'_, '_> {
         {
             let (pos, extent) = if capped {
                 (end, end.min(limit))
-            } else if fit > self.end && edge == Z && whole && absolute_tail(ctx, frag.node) {
+            } else if fit > self.end
+                && (edge == Z || end - edge == self.end)
+                && whole
+                && absolute_tail(ctx, frag.node)
+            {
                 (
                     margins::lifted_end(ctx, frag, &ctx.arena.borrow(id), fit)?,
                     fit,
