@@ -492,6 +492,7 @@ fn version_runs_keep_their_positions_and_read_the_current_snapshot() {
         "$bv[13]", "k",
     ];
     let encoded = inputs(&plan, &scope, deps.map(String::from).into());
+    let members = version_inputs(&plan, &scope, deps.map(String::from).into(), true);
     let runtime = crate::bindings::scope_runtime(&plan, "", Some(14));
     assert!(!runtime.contains("$br"));
     assert!(encoded.len() < deps.join(",").len());
@@ -507,13 +508,20 @@ fn version_runs_keep_their_positions_and_read_the_current_snapshot() {
         format!("[{}]", short.join(","))
     );
     crate::tests::run_js(&format!(
-        r#"{runtime}
+        r#"{runtime}{}
         const s0=99,k="row",read=()=>{encoded};
         for (let shift of [1,2]) {{
             $bv=$bv.map((_,i)=>10*i+shift);
             const values=read(), expected=[{}];
-            if (JSON.stringify(values)!==JSON.stringify(expected)) throw Error(values);
+            if (values.length!==5 || !cacheEqual(values.flat(),expected)) throw Error(values);
+            if (!cacheEqual({members},expected)) throw Error("membership positions");
+            for(let i=0;i<$bv.length;i++) {{
+                $bv[i]++;
+                if (cacheEqual(values,read())!==[4,5,6,8,9].includes(i)) throw Error(i);
+                $bv[i]--;
+            }}
         }}"#,
+        crate::bindings::EQUALITY,
         deps.join(",")
     ));
 }

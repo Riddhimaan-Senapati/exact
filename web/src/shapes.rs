@@ -276,15 +276,24 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
     }
 }
 
-pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<String>) -> String {
+pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, deps: Vec<String>) -> String {
+    version_inputs(plan, scope, deps, false)
+}
+
+pub(crate) fn version_inputs(
+    plan: &Plan,
+    scope: &crate::expr::Scope,
+    mut deps: Vec<String>,
+    positional: bool,
+) -> String {
     if scope.flat {
         deps.extend(environment(plan, scope));
     }
     if deps.len() < 4 || !deps.iter().any(|dep| dep.starts_with("$bv[")) {
         return format!("[{}]", deps.join(","));
     }
-    // Membership reads can move versions to a suffix. Preserve that order and
-    // the lexical frame while replacing consecutive indices with a snapshot.
+    // Cache equality compares nested arrays by value. Keep each snapshot intact
+    // unless a covered region needs to match a suffix by position.
     fn index(dep: &str) -> Option<usize> {
         dep.strip_prefix("$bv[")?.strip_suffix(']')?.parse().ok()
     }
@@ -305,7 +314,8 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
                 return format!("$bv.slice({start},{end})");
             }
             inputs.push_if(inputs.len() > 1, ",");
-            let _ = write!(inputs, "...$bv.slice({start},{end})");
+            inputs.push_if(positional, "...");
+            let _ = write!(inputs, "$bv.slice({start},{end})");
         }
     }
     inputs + "]"

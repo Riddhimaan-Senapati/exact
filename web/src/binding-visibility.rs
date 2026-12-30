@@ -114,7 +114,7 @@ pub(crate) fn hidden(
     };
     let mut all = membership.codes.clone();
     all.extend(membership.arms.values().flatten().copied());
-    let print = |inputs| crate::shapes::inputs(plan, scope, inputs);
+    let print = |inputs| crate::shapes::version_inputs(plan, scope, inputs, membership.collection);
     let full = print(deps.clone());
     let wide = membership.collection && local(all.clone());
     let partitioned = membership.collection
