@@ -149,12 +149,13 @@ impl Sizes {
                 // its contents without increasing the child's reference count.
                 if out.nodes >= 64 && (through_option || Items::strong_count(xs) > 1) {
                     if self.largest.as_ref().is_none_or(|(held, old)| {
-                        // A one-field wrapper can be rebuilt around the same payload.
-                        // Keep that payload usable across such wrappers.
+                        // Prefer the more widely shared allocation when a wrapper
+                        // adds only one level around the measured value.
                         old.nodes < out.nodes
                             && !matches!(xs.as_slice(),
                                     [Value::List(item) | Value::Record(item)]
-                                        if Items::ptr_eq(item, held))
+                                        if Items::ptr_eq(item, held)
+                                            && Items::strong_count(item) > Items::strong_count(xs))
                     }) {
                         self.largest = Some((xs.clone(), out));
                     }
@@ -185,4 +186,11 @@ fn a_shared_wrapper_keeps_the_payload_measurement_and_counts_its_depth() {
         sizes.check(&Value::some(value), 2),
         Err(Trap::ValueTooDeep { pc: 2 })
     ));
+
+    let copies = alloc::vec![wrapper.clone(); 8];
+    let Value::Record(shell) = &wrapper else {
+        unreachable!()
+    };
+    sizes.check(&copies[0], 3).unwrap();
+    assert!(Items::ptr_eq(&sizes.largest.as_ref().unwrap().0, shell));
 }
