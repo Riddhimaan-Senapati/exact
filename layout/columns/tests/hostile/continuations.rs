@@ -96,6 +96,50 @@ fn a_gap_before_a_whole_child_counts_toward_the_definite_height() {
 }
 
 #[test]
+fn a_gap_before_a_whole_child_can_push_the_end_padding_into_another_column() {
+    let w = 200 * 64;
+    for height in [21, 26] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(10.));
+        let parent = tree.insert(Some(root), relative_block(Some(height as f32), 10.));
+        tree.insert(Some(parent), contained(5.));
+        let child = tree.insert(Some(parent), contained(15.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 10 * 64, w, 10 * 64),
+                (1, w, 0, w, (height - 10) * 64),
+                (2, 2 * w, 0, w, 10 * 64)
+            ]
+        );
+        assert_eq!(geometry(&job, id, child), [(0, w, 0, w, 15 * 64)]);
+    }
+}
+
+#[test]
+fn a_balanced_column_grows_to_fit_the_padding_after_a_soft_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(14.));
+    tree.insert(Some(root), contained(14.));
+    let parent = tree.insert(Some(root), relative_block(Some(29.), 10.));
+    tree.insert(Some(parent), contained(5.));
+    let child = tree.insert(Some(parent), contained(15.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 28 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, w, 0, w, 28 * 64), (1, 2 * w, 0, w, 11 * 64)]
+    );
+    assert_eq!(geometry(&job, id, child), [(0, w, 5 * 64, w, 15 * 64)]);
+}
+
+#[test]
 fn an_exhausted_block_leaves_no_piece_for_a_soft_break_gap() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(6, Some(16.), ColumnFill::Auto));

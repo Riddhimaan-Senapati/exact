@@ -162,8 +162,11 @@ impl Pieces<'_, '_> {
         }
         // The inner decoration can fit while the outer one still needs
         // another column. Stop at the cut between the two edges.
-        let following = open.is_some_and(|b| b.end == BlockEnd::Following);
-        let end = if (following || open.is_some_and(|b| b.end == BlockEnd::Deferred))
+        let divides = open.is_some_and(|b| {
+            b.end
+                .uses_remaining_height(self.ctx, frag, self.row_last, self.after)
+        });
+        let end = if (divides || open.is_some_and(|b| b.end == BlockEnd::Deferred))
             && self
                 .stop_at
                 .is_some_and(|at| at.owner == frag.node && at.ordinal == u32::MAX && !at.forced)
@@ -174,7 +177,7 @@ impl Pieces<'_, '_> {
         };
         // A definite block can finish before the sibling that follows
         // the break. Other pieces extend to hold an indivisible child.
-        if following {
+        if divides {
             return Ok(end.min(piece.end));
         }
         let held = children

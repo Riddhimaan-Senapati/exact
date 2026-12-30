@@ -104,11 +104,12 @@ impl Cutter<'_, '_> {
             return;
         }
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
-        let (end, following) = match self.remaining_end(frag) {
+        let (end, split_before_edge) = match self.remaining_end(frag) {
             Some((kind, end))
                 if kind.uses_remaining_height(self.ctx, frag, self.row_last, self.after) =>
             {
-                (end, kind == BlockEnd::Following)
+                // A pending forced break already carries the end decoration.
+                (end, kind == BlockEnd::Following || self.adjoining.is_none())
             }
             _ => (bottom(frag, top), false),
         };
@@ -174,10 +175,14 @@ impl Cutter<'_, '_> {
         }
         if content_end <= self.end && self.end < ceiling {
             self.push_division(frag.node, self.end, avoid);
-        } else if following && self.start < ceiling && content_end <= self.end && self.end < end {
-            // If the sibling reaches the padding there is no free space
-            // to cut. Try to fit the entire end edge before separating it.
-            if content_end >= ceiling {
+        } else if split_before_edge
+            && self.start < ceiling
+            && content_end <= self.end
+            && self.end < end
+        {
+            // Before separating the end edge, try to fit it with the
+            // child that moved or the sibling that reached the padding.
+            if open == Some(BlockEnd::InFlow) || content_end >= ceiling {
                 self.required_growth = Some(end - self.end);
             }
             self.push_division(frag.node, ceiling, avoid);
