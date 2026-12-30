@@ -710,26 +710,10 @@ impl Columns {
                 }
             }
         }
-        if child_style.position == Position::Relative {
-            if let Some(container) = self.flow_containers.get_mut(&fragment.node) {
-                if self.column > 0 && self.resume.forced_before_end(fragment.node) {
-                    if let Some(previous) = self.record.last() {
-                        let used = self.resume.start() - previous.start;
-                        container.deferred_after =
-                            Some((self.column - 1, (self.available_block - used).max(ZERO)));
-                    }
-                }
-                if let Some(insets) = container
-                    .bottom_insets
-                    .as_mut()
-                    .filter(|_| fragment.index > 0)
-                {
-                    insets.last_end = Some((self.column, child.offset.y + fragment.size.height));
-                }
-                self.placed_containers
-                    .push((self.children.len() - 1, self.column));
-                return;
-            }
+        if child_style.position == Position::Relative
+            && self.record_flow_piece(&fragment, child_style, child.offset.y)
+        {
+            return;
         }
         self.include_overflow(ctx, rect, offset);
     }

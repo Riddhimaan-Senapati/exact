@@ -30,12 +30,15 @@ impl Resume {
         self.after.is_some_and(|at| at.forced)
     }
 
-    pub(crate) fn forced_before_end(&self, node: NodeKey) -> bool {
-        self.forced()
-            && self
-                .open
-                .iter()
-                .any(|b| b.node == node && b.end == BlockEnd::Deferred)
+    pub(crate) fn forced_end(&self, node: NodeKey) -> Option<BlockEnd> {
+        if !self.forced() {
+            return None;
+        }
+        self.open
+            .iter()
+            .rev()
+            .find(|b| b.node == node)
+            .map(|b| b.end)
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {

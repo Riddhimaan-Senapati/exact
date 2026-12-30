@@ -399,12 +399,34 @@ impl Pieces<'_, '_> {
             open, continues, ..
         } = cut;
         let index = open.map_or(0, |b| b.index);
-        let bottom = bottom(&frag, top);
         let style = self.ctx.tree.style(frag.node);
+        let fixed = self.depth == 0
+            && self.band.is_none()
+            && self.purpose != CutPurpose::Measure
+            && style.position == Position::Relative
+            && style.float == FloatSide::None
+            && !style.size[1].is_auto();
+        let used = if fixed && open.is_some() {
+            self.used
+        } else {
+            Z
+        };
+        let unbroken_end = bottom(&frag, top);
+        let bottom = if fixed && tail_break && open.is_some() {
+            piece_top + (frag.size.height - used).max(Z)
+        } else {
+            unbroken_end
+        };
         // A negative margin can put the outer block's cut above the
         // bottom of a descendant that fits in this column.
         let ends_here =
             tail_break && (bottom <= self.end || self.stop.is_some_and(|end| end >= bottom));
+        // The child can force a break after earlier columns have already
+        // consumed the end padding. Resume the following sibling at the
+        // original border end so it shares the empty continuation.
+        if ends_here && unbroken_end > self.end && bottom < unbroken_end {
+            self.next_start = Some(unbroken_end);
+        }
         let mut baselines = Baselines::default();
         let records = frag.lines.map(|lines| {
             let (records, kept) = line_output::cut_lines_with_baselines(
@@ -466,6 +488,9 @@ impl Pieces<'_, '_> {
             width: frag.size.width,
             height: piece_bottom - piece_top,
         };
+        if fixed {
+            self.used = if continues { used + size.height } else { Z };
+        }
         let overflow = self.piece_overflow(
             size,
             records.as_deref().unwrap_or_default(),

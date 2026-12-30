@@ -534,6 +534,26 @@ pub(super) struct Sibling {
 }
 
 impl Cutter<'_, '_> {
+    pub(super) fn fits_before_tail(&self, frag: &Fragment, top: U) -> bool {
+        let mut end = bottom(frag, top);
+        // A soft break can leave unused space before the next child.
+        // It consumes the full piece of a definite containing block,
+        // but the child itself must still fit in the new column.
+        if self.used > Z
+            && self.band.is_none()
+            && !self.after.is_some_and(|at| at.forced)
+            && self.open.last().is_some_and(|b| b.node == frag.node)
+            && last_in_flow(self.ctx, frag).is_some_and(|c| {
+                top + c.offset.y + self.ctx.arena.borrow(c.fragment).size.height <= self.end
+            })
+        {
+            end = self.start + (frag.size.height - self.used).max(Z);
+        }
+        end <= self.end
+            || end - frag.padding.bottom - frag.border.bottom <= self.end
+                && can_defer_end(self.ctx, frag)
+    }
+
     fn adjoining_tail(&self, fit: U) -> Option<usize> {
         self.adjoining.filter(|&i| self.candidates[i].fit == fit)
     }

@@ -154,12 +154,8 @@ impl RowOverflow {
                 }
                 let end = c.offset.y + child.size.height;
                 height = height.max(end);
-                let block = container.get_or_insert(positioned_flow::FlowContainer {
-                    source,
-                    first_positioned: child.node,
-                    deferred_after: None,
-                    bottom_insets: None,
-                });
+                let block = container
+                    .get_or_insert_with(|| positioned_flow::FlowContainer::new(source, child.node));
                 if style.size[1].is_auto() && positioned_flow::from_bottom(child_style) {
                     let insets = block.bottom_insets.get_or_insert_default();
                     insets.overflow = insets.overflow.max(end - frag.size.height);

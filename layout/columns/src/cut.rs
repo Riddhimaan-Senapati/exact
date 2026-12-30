@@ -44,7 +44,8 @@ const PERFECT: u8 = 3;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resume {
     column: u32,
-    /// Block size consumed by earlier pieces of a constrained block.
+    /// Height used by the row's constrained block or by the continuing
+    /// top-level containing block with a definite height.
     used: U,
     start: U,
     after: Option<Break>,
@@ -61,7 +62,7 @@ struct OpenBox {
 /// A negative margin can leave a piece with no height even when it
 /// still has in-flow content. Remember what remains across the break.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BlockEnd {
+pub(super) enum BlockEnd {
     /// The block can continue from its leading margin or through its content.
     InFlow = 0,
     /// The end decoration travels with the trailing out-of-flow children.
@@ -195,6 +196,7 @@ pub const MAX_DEPTH: u32 = 64;
 struct Cutter<'a, 'b> {
     ctx: &'a StepContext<'b>,
     depth: u32,
+    used: U,
     start: U,
     end: U,
     candidates: Vec<Candidate>,
@@ -299,6 +301,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         let after = resume.and_then(|r| r.after);
         Self {
             depth: 0,
+            used: resume.map_or(Z, |r| r.used),
             candidates: Vec::with_capacity(cap),
             adjoining: None,
             band: None,
@@ -739,9 +742,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 let avoid = avoid || style.column_style().avoid_inside;
                 let fits = fits_end
                     && (frag.node == ctx.node || child_bottom <= bottom(frag, top))
-                    && (child_bottom <= self.end
-                        || child_bottom - child.padding.bottom - child.border.bottom <= self.end
-                            && edges::can_defer_end(ctx, &child));
+                    && self.fits_before_tail(&child, child_top);
                 // A float's parallel flow cannot consume a sibling break.
                 let adjoining = self.adjoining.take_if(|_| float);
                 let resume_tail = float && std::mem::take(&mut self.resume_tail);
@@ -825,6 +826,8 @@ struct ChildCut {
 }
 
 struct Pieces<'a, 'b> {
+    used: U,
+    next_start: Option<U>,
     single_row: bool,
     ctx: &'a StepContext<'b>,
     start: U,
@@ -997,6 +1000,8 @@ pub fn column_in(
         }
     });
     let mut pieces = Pieces {
+        used: resume.used,
+        next_start: None,
         single_row: segment.start == 0 && segment.end == content.children.len(),
         ctx,
         band,
@@ -1022,8 +1027,8 @@ pub fn column_in(
         tail_only: pieces.tail_only,
         next: chosen.map(|chosen| Resume {
             column: resume.column + 1,
-            used: band.map_or(Z, |b| resume.used + b.extent),
-            start: chosen.pos,
+            used: band.map_or(pieces.used, |b| resume.used + b.extent),
+            start: pieces.next_start.unwrap_or(chosen.pos),
             after: Some(chosen.at),
             open: std::mem::take(&mut pieces.next),
         }),

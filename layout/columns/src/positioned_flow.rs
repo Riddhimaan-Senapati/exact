@@ -68,23 +68,37 @@ impl StaticStart {
 pub(super) type FlowContainers = std::collections::HashMap<NodeKey, FlowContainer>;
 
 pub(super) struct FlowContainer {
-    pub source: PlacedChild,
-    pub first_positioned: NodeKey,
+    source: PlacedChild,
+    first_positioned: NodeKey,
+    /// An empty continuation for a static position leaves this end in place.
+    last_end: (u32, U),
     /// Column and unused height before a forced break that moves the end decoration.
-    pub deferred_after: Option<(u32, U)>,
+    deferred_after: Option<(u32, U)>,
     /// Automatic blocks need the final piece even when no child overflows.
     pub bottom_insets: Option<BottomInsets>,
 }
 
 impl FlowContainer {
-    // The first positioned child establishes the origin for all top
-    // insets. Only a start after this break includes its unused space.
-    fn top_shift(&self, starts: &StaticStarts) -> U {
+    pub(super) fn new(source: PlacedChild, first_positioned: NodeKey) -> Self {
+        Self {
+            source,
+            first_positioned,
+            last_end: (0, ZERO),
+            deferred_after: None,
+            bottom_insets: None,
+        }
+    }
+
+    // All specified insets share the first positioned child's origin.
+    // The last piece already includes the gap before a deferred edge.
+    fn inset_shift(&self, starts: &StaticStarts, from_last: bool) -> U {
         let Some((column, gap)) = self.deferred_after else {
             return ZERO;
         };
-        match starts.get(&self.first_positioned) {
-            Some(StaticStart::After(k)) if *k == column => gap,
+        let follows = matches!(starts.get(&self.first_positioned), Some(StaticStart::After(k)) if *k == column);
+        match (follows, from_last) {
+            (true, false) => gap,
+            (false, true) => ZERO - gap,
             _ => ZERO,
         }
     }
@@ -96,8 +110,6 @@ pub(super) struct BottomInsets {
     /// Each trial needs the offset from the block end and the child's
     /// height. A shorter child can supply the smallest shortage.
     pub children: Vec<(U, U)>,
-    /// Column and block-end offset of the last continuation.
-    pub last_end: Option<(u32, U)>,
 }
 
 pub(super) fn offset_from_end(parent: &Fragment, child: &PlacedChild) -> U {
@@ -354,6 +366,33 @@ impl Columns {
         (column, start, start + pitch)
     }
 
+    pub(super) fn record_flow_piece(&mut self, frag: &Fragment, style: &BoxStyle, y: U) -> bool {
+        let Some(container) = self.flow_containers.get_mut(&frag.node) else {
+            return false;
+        };
+        self.placed_containers
+            .push((self.children.len() - 1, self.column));
+        match self.resume.forced_end(frag.node) {
+            // A continuation just for the static position has no new bottom edge.
+            Some(cut::BlockEnd::Placed) => return true,
+            Some(cut::BlockEnd::Deferred) => {
+                let (column, end) = container.last_end;
+                // An automatic block follows the cut in the unbroken flow.
+                // A definite height can end before a child that overflows.
+                let end = match self.record.last() {
+                    Some(previous) if style.size[1].is_auto() => {
+                        self.resume.start() - previous.start
+                    }
+                    _ => end,
+                };
+                container.deferred_after = Some((column, (self.available_block - end).max(ZERO)));
+            }
+            _ => {}
+        }
+        container.last_end = (self.column, y + frag.size.height);
+        true
+    }
+
     pub(super) fn place_flow_child(
         &mut self,
         ctx: &StepContext<'_>,
@@ -406,9 +445,6 @@ impl Columns {
         let unbroken = container.source;
         let next = piece.next - frag.children.len();
         let source = if frag.index == 0 {
-            if next == 0 && piece.slice.is_none() {
-                piece.top_shift = container.top_shift(&row.starts);
-            }
             ctx.arena
                 .borrow(unbroken.fragment)
                 .children
@@ -455,21 +491,17 @@ impl Columns {
                             _budget.layout_work.column_position_probes += 1;
                         }
                         start.resolve(&self.record, unbroken.offset.y + child.offset.y)
-                    } else if let Some((column, end)) = container
-                        .bottom_insets
-                        .as_ref()
-                        .filter(|_| from_bottom(style))
-                        .and_then(|insets| insets.last_end)
+                    } else if from_bottom(style)
+                        && container.bottom_insets.is_some()
+                        && container.last_end.0 != original
                     {
+                        let (column, end) = container.last_end;
                         let source = ctx.arena.borrow(unbroken.fragment);
-                        (column, end + offset_from_end(&source, &child))
+                        let shift = container.inset_shift(&row.starts, true);
+                        (column, end + shift + offset_from_end(&source, &child))
                     } else {
-                        let extra = if style.inset[0].is_auto() {
-                            ZERO
-                        } else {
-                            piece.top_shift
-                        };
-                        (original, py + child.offset.y + extra)
+                        let shift = container.inset_shift(&row.starts, false);
+                        (original, py + child.offset.y + shift)
                     };
                 let top = offset + row.shift;
                 Slice {
@@ -672,7 +704,6 @@ impl Placement {
 #[derive(Default)]
 struct ParentPiece {
     next: usize,
-    top_shift: U,
     children: ChildList,
     changed: bool,
     bounds: LayoutRect,
