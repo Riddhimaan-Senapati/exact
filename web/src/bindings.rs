@@ -1359,6 +1359,22 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
             ("blur", facts.cache_journal.get() && facts.route_blur.get()),
         ],
     );
+    let groups = facts.viewport_versions.borrow();
+    let mut writes;
+    let instances = if groups.is_empty() {
+        instances
+    } else {
+        // Both ordinary and kept writes discard the snapshots before the next read.
+        writes = instances.replace("$bv[slot]++", "$bv[slot]++,$bv.v=null");
+        writes.push_str("function $pickVersions(slots){for(let i=0;i<slots.length;i++)slots[i]=$bv[slots[i]];return slots;}");
+        for (slots, id) in groups.iter() {
+            let slots = serde_json::to_string(slots).unwrap();
+            writes.push_str(&format!(
+                "function $versions{id}(){{return ($bv.v??=[])[{id}]??=$pickVersions({slots});}}"
+            ));
+        }
+        &writes
+    };
     match slots {
         Some(slots) => format!("{scopes}let $bv=Array({slots}).fill(0);{instances}"),
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),

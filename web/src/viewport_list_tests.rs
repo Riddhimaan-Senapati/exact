@@ -461,3 +461,55 @@ component App:
     plan.facts.flat_view.set(true);
     assert!(!enabled(&plan));
 }
+
+#[test]
+fn wide_lists_share_local_versions_until_a_write() {
+    let compiled = contained_plan();
+    let plan = Plan::new(&compiled);
+    let mut deps: Vec<_> = (0..128).step_by(2).map(|i| format!("$bv[{i}]")).collect();
+    let mut second = deps.clone();
+    second[0] = "$bv[1]".into();
+    share_versions(&plan, &mut second);
+    deps.push("other".into());
+    share_versions(&plan, &mut deps);
+    deps.extend(second);
+    let inputs = deps.join(",");
+    let mut source = crate::tests::form(
+        include_str!("route-instances.js"),
+        &[
+            "graph",
+            "route-locals",
+            "ordinary-local",
+            "owner-kept",
+            "mixed-kept",
+        ],
+    );
+    source.push_str(&crate::tests::form(
+        include_str!("route-kept.js"),
+        &["kept-bindings", "startup"],
+    ));
+    let runtime = crate::bindings::scope_runtime(&plan, &source, Some(128));
+    check_script(
+        &format!(
+            r#"
+const read=()=>[],routeOwn={{0:0}},routeDepth=[1],cacheEqual=Object.is;
+{runtime}
+let other=0;
+const sample=()=>[{inputs}];
+const [a,,b]=sample();
+other++;
+if(sample()[0]!==a||sample()[1]!==1||a===b||sample()[2]!==b)throw Error("miss");
+const saved=$bv.slice();
+routeWrite(126,"[]",1);
+if(sample()[0][63]!==1||a[63]!==0)throw Error("stale");
+$bv=saved;
+if(sample()[0][63]!==0)throw Error("rollback");
+$bv=$bv.map(v=>v+1);
+if(sample()[0][0]!==1)throw Error("account");
+routeWrite(0,"[[0,1]]",42);
+if(sample()[0][0]!==2||sample()[2][0]!==1)throw Error("kept");
+"#
+        ),
+        "",
+    );
+}

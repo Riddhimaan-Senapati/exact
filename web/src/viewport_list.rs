@@ -233,6 +233,27 @@ pub(crate) fn retain_events(plan: &Plan) -> bool {
 
 pub(crate) const TOP: &str = "row.group?row.top:row.attrs['data-route-top']===true";
 
+// A list can read the same sparse set of local versions for every row.
+// Keep that vector on the version table, which rollback and sign-out replace.
+fn share_versions(plan: &Plan, deps: &mut Vec<String>) {
+    if deps.len() < 64 {
+        return;
+    }
+    let mut slots: Vec<u32> = deps
+        .iter()
+        .map_while(|s| s.strip_prefix("$bv[")?.strip_suffix(']')?.parse().ok())
+        .collect();
+    let count = slots.len();
+    if count < 64 {
+        return;
+    }
+    slots.sort_unstable();
+    let mut groups = plan.facts.viewport_versions.borrow_mut();
+    let next = groups.len();
+    let group = *groups.entry(slots).or_insert(next);
+    deps.splice(..count, [format!("$versions{group}()")]);
+}
+
 pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc<str>>> {
     if !retained(plan, id) {
         return Ok(None);
@@ -249,6 +270,9 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
     let mut deps = crate::bindings::subtree_inputs(plan, codes, scope, navigation)?;
     if navigation {
         deps.extend(crate::bindings::split_revision(plan));
+    }
+    if plan.facts.release_single_session && !plan.facts.tx_split && !plan.facts.test_hooks {
+        share_versions(plan, &mut deps);
     }
     Ok(Some(crate::shapes::inputs(plan, scope, deps).into()))
 }
