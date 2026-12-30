@@ -396,7 +396,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         if let Some(fresh) = fresh_stacking {
                             sites.update_stacking_inputs(&mut next, &removed_slots, fresh);
                         } else {
-                            restack = Some(stand.then_some(removed_slots));
+                            restack = Some((last, stand.then_some(removed_slots)));
                         }
                         (next, numbers)
                     }
@@ -414,7 +414,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 if let Some(changed) = kept {
                     sites.update_stacking_inputs(&mut next, &[], changed);
                 } else {
-                    restack = Some(None);
+                    restack = Some((last, None));
                 }
                 (next, numbers)
             }
@@ -430,13 +430,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .filter_map(|&node| numbers.resolve(&reader, node as u32))
                 .collect::<alloc::collections::BTreeSet<_>>()
         });
-        if let Some(removed) = restack {
+        if let Some((last, removed)) = restack {
             // A coverage change requires a new layout and projection. Validate the staged
             // rows before changing the session, but rank only the scene we can publish.
             let discard = coverage
                 .as_ref()
                 .is_some_and(|set| set != &self.view.covered_headers);
-            sites.restack(core, &numbers, &mut projection, removed.as_deref(), discard)?;
+            let removed = removed.as_deref();
+            sites.restack(core, &numbers, last, &mut projection, removed, discard)?;
         }
         // A staged delta reads the held invocations. Rebuilding a dialog
         // can change the guard even if its button did not change.
@@ -786,6 +787,7 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
         &self,
         core: &exact_core_plan::paint::Reader<'_>,
         numbers: &exact_core::scene_names::NodeNumbers,
+        last: &Projection,
         next: &mut publication::Projection,
         removed: Option<&[SlotId]>,
         discard: bool,
@@ -797,11 +799,12 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
         if removed.is_none() {
             next.stacking_inputs = None;
         }
-        let retained = next.stacking_inputs.as_deref();
+        let retained = last.stacking_inputs.as_deref();
         for item in &next.tables.items {
             let node = item.node.node;
             let id = numbers.id(node).ok_or("missing stacking node")?;
-            if let Some(&inputs) = retained.and_then(|held| held.get(&id)) {
+            let held = retained.and_then(|map| map.get(&id));
+            if let (Some(_), Some(&inputs)) = (removed, held) {
                 if !discard {
                     order.visit(inputs);
                 }
@@ -813,7 +816,11 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
                 continue;
             }
             let inputs = self.stacking_inputs(core, &row, kind, site);
-            if stacking::can_change(&self.plan, site) {
+            // A live slot keeps its declaration even when its paint values change.
+            // Only newly mounted slots need their bindings classified.
+            if held.is_some()
+                || last.rows.index(id).is_none() && stacking::can_change(&self.plan, site)
+            {
                 fresh.push((id, inputs));
             }
             order.visit(inputs);
