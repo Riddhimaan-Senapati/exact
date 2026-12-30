@@ -759,17 +759,16 @@ component App:
             r#"{}{}
 const $work={{derives:{{}}}};
 let s0=[true,"Offline"];
-const item=(count,hidden)=>[[1,count,hidden,"Apple","P"]];
-const read=(count,hidden)=>d0('p',item(count,hidden));
-if(!read(1,false)||read(0,false)||read(1,true)) process.exit(1);
+const read=(d,count,hidden)=>d('p',[[1,count,hidden,"Apple","P"]],0);
+if(!read(d0,1,false)||read(d0,0,false)||read(d0,1,true)) process.exit(1);
 if(deriveCache.size!=={expected}) process.exit(2);
-if(!d1('p',item(1,false))||deriveCache.size!=={expected}+1) process.exit(3);
-if(d2('p',item(1,false))!=="Apple"||d2('p',item(1,true))!=="Hidden") process.exit(4);
+if(!read(d1,1,false)||deriveCache.size!=={expected}+1) process.exit(3);
+if(read(d2,1,false)!=="Apple"||read(d2,1,true)!=="Hidden") process.exit(4);
 s0=[false,"Closed"];
-if(d2('p',item(1,false))!=="Closed"||deriveCache.size!==2*{expected}+1) process.exit(5);
-if(!d4('p',item(1,false))||d4('p',item(1,true))) process.exit(6);
-if(!d5('p',item(1,false))||d5('p',item(0,false))) process.exit(7);
-if(!d8('p',item(1,false))||d8('p',item(1,true))) process.exit(8);
+if(read(d2,1,false)!=="Closed"||deriveCache.size!==2*{expected}+1) process.exit(5);
+if(!read(d4,1,false)||read(d4,1,true)) process.exit(6);
+if(!read(d5,1,false)||read(d5,0,false)) process.exit(7);
+if(!read(d8,1,false)||read(d8,1,true)) process.exit(8);
 if(deriveCache.size!=={expected}*6+3) process.exit(9);
 "#,
             prelude(&plan),
@@ -880,7 +879,7 @@ component Show(name: string, first: bool):
         plan.facts.indexed.set(true).unwrap();
         define(&plan, 2).unwrap();
         let args = if joined {
-            "[extra,,item,i]"
+            "[extra,,item,i],0"
         } else {
             "item,i,extra"
         };
@@ -949,6 +948,7 @@ const $work={{derives:{{}}}};
 let s1=[0,0];
 function check(item,line,extra,group,position,expected,other=0,fee=0) {{
     const items=[item,line,[1,[extra,other],"Goods"],undefined,[1,[group,fee],String(other)],position];
+    items.slice=()=>{{throw Error('copied the row frames')}};
     const k='row';
     if ({read} !== expected) throw Error("stale amount");
 }}
@@ -1009,8 +1009,8 @@ component App:
         r#"{}{}
 const $work={{derives:{{}}}};
 function check(prices,count,price){{
-    const items=[[1,prices]];
-    if(d0('row',items)!==count||d1('arm',items)!==price)throw Error(prices);
+    const items=[null,[1,prices]];
+    if(d0('row',items,1)!==count||d1('arm',items,1)!==price)throw Error(prices);
 }}
 check([2,3],2,2);
 check([2,4],2,2);
@@ -1092,9 +1092,9 @@ component Card(row: Row):
 let s0 = 1;
 function check(row) {{
     const items = [row];
-    if (d1("key", items) !== "Label " + row || d2("key", items) !== 1/s0)
+    if (d1("key", items, 0) !== "Label " + row || d2("key", items, 0) !== 1/s0)
         throw Error("stale projection");
-    if (d3("key", items) !== (row === "A") || d4("key", items) !== (row !== "B"))
+    if (d3("key", items, 0) !== (row === "A") || d4("key", items, 0) !== (row !== "B"))
         throw Error("stale comparison");
 }}
 check("A");
@@ -1102,9 +1102,9 @@ s0 = 2;
 check("B");
 if (deriveCache.size !== 1) throw Error("cached each field");
 s0 = 0;
-if (d1("key", ["A"]) !== "Label A" || !d3("key", ["A"])) throw Error("unread field");
+if (d1("key", ["A"], 0) !== "Label A" || !d3("key", ["A"], 0)) throw Error("unread field");
 let failure;
-try {{ d2("key", ["A"]); }} catch (e) {{ failure = e; }}
+try {{ d2("key", ["A"], 0); }} catch (e) {{ failure = e; }}
 if (!failure?.message.includes("NonFiniteValue")) throw Error("missing numeric check");
 s0 = 4;
 check("A");
@@ -1124,8 +1124,7 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
         entries.insert(
             id,
             DeriveEntry::Structured(std::sync::Arc::new(StructuredDerive {
-                params: "items".into(),
-                joined_frames: true,
+                params: "items,o".into(),
                 direct: false,
                 unsettled: false,
                 list_steps: false,
@@ -1133,8 +1132,8 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
                 development: true,
                 check_fn: Some("check"),
                 label: format!("\"field#{id}\"").into(),
-                deps_template: "[v,\x010\x01]".into(),
-                body_template: "\x000\x00(k)+v+\x010\x01".into(),
+                deps_template: "[items[o],\x010\x01]".into(),
+                body_template: "\x000\x00(k)+items[o]+\x010\x01".into(),
                 callees: Box::new([id + 20]),
                 route_slots: Box::new([id as usize]),
                 route_slot_decls: Box::new([0]),
@@ -1152,21 +1151,21 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
     drop(entries);
     let roots: String = (0..16).map(|id| format!("verify({id},d{id});")).collect();
     let js = emit_reachable_definitions(&plan, &[&roots]);
-    assert!(js.contains("$dt1_3") && js.len() < raw.len(), "{js}");
+    assert!(js.contains("$dt2_3") && js.len() < raw.len(), "{js}");
     let script = format!(
         r#"
         const $work={{derives:{{}}}}, routeLocal=i=>({{value:i*10}});
         function derived(id,k,deps,f){{return f()}}
         function check(value,label){{return [value,label]}}
         function verify(i,f){{
-            const [v,label]=f('',[3]);
+            const [v,label]=f('',[2,3],1);
             if(v!==11*i+3||label!=='field#'+i||$work.derives[i]!==1)throw Error(i);
         }}
         {}{js}{roots}"#,
         crate::expr::Helper::DeriveWork.source()
     );
     assert!(execute(&script));
-    let one = emit_reachable_definitions(&plan, &["d1('',[3]);obj.d2();$d3();"]);
+    let one = emit_reachable_definitions(&plan, &["d1('',[3],0);obj.d2();$d3();"]);
     assert!(one.contains("function d21("));
     assert_eq!(one.matches("function d").count(), 2);
 }

@@ -61,7 +61,7 @@ impl Scope {
             plan.facts.index_reads.borrow_mut().insert(row);
         }
         if self.uses_route_frames(plan) {
-            Some(format!("items[{}]", self.frame_offset(plan, depth) + 1))
+            Some(self.frame_value(self.frame_offset(plan, depth) + 1))
         } else {
             self.frame(depth)?.1.clone()
         }
@@ -104,6 +104,18 @@ impl Scope {
             .count();
         bound * if indexed(plan) { 2 } else { 1 }
     }
+    /// A joined reader receives the caller's array and the position of
+    /// its first item. Nested readers advance from that position.
+    pub(crate) fn frame_index(&self, offset: usize) -> String {
+        match (self.derive_callees.is_some(), offset) {
+            (false, _) => offset.to_string(),
+            (true, 0) => "o".into(),
+            (true, _) => format!("o+{offset}"),
+        }
+    }
+    pub(super) fn frame_value(&self, offset: usize) -> String {
+        format!("items[{}]", self.frame_index(offset))
+    }
     pub(crate) fn values(&self, plan: &Plan) -> Vec<String> {
         if !self.uses_route_frames(plan) {
             return self
@@ -115,7 +127,7 @@ impl Scope {
         let end = self.frame_offset(plan, self.visible_frames().len() as u64);
         (self.frame_offset(plan, 0)..end)
             .rev()
-            .map(|at| format!("items[{at}]"))
+            .map(|at| self.frame_value(at))
             .collect()
     }
     /// A flat key receives the row separately from its parent's array.

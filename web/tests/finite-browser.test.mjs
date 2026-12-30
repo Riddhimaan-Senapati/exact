@@ -195,8 +195,8 @@ test('routed item resources reconcile their arguments once before requests',asyn
   const openFailure=`(()=>{try{${open};return null;}catch(error){return error.message;}})()`;
   await load('wrong-gates',original.replace(prepare,';routeGates();'));
   expect(await evaluate(openFailure)).toContain('undefined');
-  await load('derive-frame',once(original,/const v=items\[0\];(?=return [^;]*\bderived\(1,k,)/,''));
-  expect(await evaluate(openFailure)).toBe('v is not defined');
+  await load('derive-frame',once(original,'function d1(k,items,o){','function d1(k,items){'));
+  expect(await evaluate(openFailure)).toBe('o is not defined');
   console.info('routed item sources: two initial effects and one remaining-member refresh, with real arguments');
  }finally{await browser?.close();server?.stop();rmSync(temp,{recursive:true,force:true});}
 },120000);

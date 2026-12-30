@@ -420,7 +420,7 @@ impl Scope {
     pub(crate) fn item(&self, plan: &Plan, depth: u64) -> Option<String> {
         if self.uses_route_frames(plan) && !self.fixed_fields {
             self.frame(depth)?.0.as_ref()?;
-            Some(format!("items[{}]", self.frame_offset(plan, depth)))
+            Some(self.frame_value(self.frame_offset(plan, depth)))
         } else {
             self.frame(depth)?.0.clone()
         }
