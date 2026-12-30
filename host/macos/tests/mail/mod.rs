@@ -8,14 +8,17 @@ mod double_click;
 mod exercise;
 mod file_drop;
 mod fonts;
+mod inspector;
 mod interrupted;
 mod kept;
 mod leaves;
+mod list_keys;
 mod live;
 mod load;
 mod network;
 mod placement;
 mod probe;
+mod restore_windows;
 mod retained;
 mod scroll_actions;
 mod selection;
@@ -32,6 +35,8 @@ use exact_engine_api::Reply;
 use exact_plan::Value;
 pub(super) use exercise::exercise_list_fixture;
 use exercise::exercise_mail;
+use inspector::exercise_inspector;
+use list_keys::exercise_keys;
 pub(super) use live::{live_bridge, live_entry, window_input};
 use scroll_actions::exercise_scroll_actions;
 
@@ -294,37 +299,6 @@ fn inspector_on_worker() {
     exercise_inspector(true);
 }
 
-fn exercise_inspector(worker: bool) {
-    // A hierarchy reader selects a different resize path from a plain window.
-    let source = include_str!("inspector.contract");
-    let plain = source
-        .lines()
-        .filter(|line| {
-            !line.contains("exactNativeChain(")
-                && !line.contains("exactGeometry(")
-                && !line.contains("firstTop(chain)")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let padded = source.replace(
-        r#"list id="info-list" padding-bottom=(spacing == 2 ? 84 : 0)"#,
-        r#"list id="info-list" padding-bottom="min(20px, var(--exact-safe-area-inset-bottom, 0px))""#,
-    );
-    for (contract, chain, pays) in [
-        (source, true, false),
-        (plain.as_str(), false, false),
-        (padded.as_str(), true, true),
-    ] {
-        let window = include_str!("InspectorWindow.swift");
-        exercise_list_fixture(
-            worker,
-            "Inspector",
-            contract,
-            &format!("private let checksChain = {chain}\nprivate let padded = {pays}\n{window}"),
-        );
-    }
-}
-
 #[test]
 #[ignore = "compares nested sheets with the immediate presenter and document"]
 fn nested_sheet_chain() {
@@ -407,6 +381,19 @@ fn zoomed_navigation_scroll() {
 }
 
 #[test]
+#[ignore = "compares nested rows with AppKit while moving and hiding a split"]
+fn container_margins() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Margins",
+            include_str!("margins.contract"),
+            include_str!("Margins.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "compares view, window and screen edges with AppKit"]
 fn window_content_and_screen_insets() {
     let source = include_str!("window-insets.contract");
@@ -480,74 +467,6 @@ fn list_keys_on_main() {
     exercise_keys(false);
 }
 
-fn exercise_keys(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Keys",
-        include_str!("keys.contract"),
-        include_str!("KeysWindow.swift"),
-    );
-    exercise_list_fixture(
-        worker,
-        "Tab",
-        include_str!("tab.contract"),
-        include_str!("TabWindow.swift"),
-    );
-    exercise_list_fixture(
-        worker,
-        "Release",
-        include_str!("release.contract"),
-        include_str!("ReleaseWindow.swift"),
-    );
-    exercise_list_fixture(
-        worker,
-        "Option",
-        include_str!("option.contract"),
-        include_str!("OptionWindow.swift"),
-    );
-    // A key handler can remove the focused editor without requesting focus or blur.
-    exercise_list_fixture(
-        worker,
-        "Dismiss",
-        r#"component App:
-  state rows = range(80)
-  state open = true
-  state query = ""
-  state keys = ""
-  state log = ""
-  state palette = false
-  action edit(k: string):
-    keys = keys + k
-    if k == "Escape":
-      open = false
-  action listKey(k: string):
-    if k == "p":
-      palette = true
-    else:
-      log = log + k
-  action paletteKey(k: string):
-    log = log + "P" + k
-    palette = false
-  view:
-    column:
-      if open:
-        input(bind=query, keydown=edit, testId="field", aria-label="Find", width=180, height=30)
-      if palette:
-        row keydown=paletteKey:
-          text "Choose"
-      column keydown=listKey:
-        text(log, testId="log")
-        text(query, testId="query")
-        text(keys, testId="keys")
-        list virtualized=true width=320 height=180:
-          for i in rows key=i:
-            row height=40:
-              text `Row ${i}`
-"#,
-        include_str!("DismissWindow.swift"),
-    );
-}
-
 #[test]
 #[ignore = "drag a narrow divider with a worker list open"]
 fn list_pointer_on_appkit() {
@@ -589,6 +508,28 @@ fn swipe_progress_and_a_new_knee_during_return() {
         "SwipeProgress",
         include_str!("swipe-progress.contract"),
         include_str!("SwipeProgress.swift"),
+    );
+}
+
+#[test]
+#[ignore = "changes the knee and direction in a background AppKit window"]
+fn held_swipe_retunes_with_cues() {
+    exercise_list_fixture(
+        false,
+        "SwipeCues",
+        &include_str!("swipe-retune.contract").replace("knee=40)", "knee=40, haptic=both)"),
+        include_str!("SwipeRetune.swift"),
+    );
+}
+
+#[test]
+#[ignore = "changes the knee and direction without trackpad feedback"]
+fn held_swipe_retunes_without_cues() {
+    exercise_list_fixture(
+        false,
+        "SwipeRetune",
+        include_str!("swipe-retune.contract"),
+        include_str!("SwipeRetune.swift"),
     );
 }
 
@@ -651,6 +592,19 @@ fn a_focused_list_answers_the_keys_of_a_table() {
 }
 
 #[test]
+#[ignore = "selects the destinations of a split's sidebar in an offscreen AppKit window"]
+fn a_split_sidebar_selects_its_destination() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Sidebar",
+            include_str!("sidebar-list.contract"),
+            include_str!("SidebarListWindow.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "deletes the selected rows of a list by key and by menu in an offscreen AppKit window"]
 fn a_focused_list_answers_the_delete_command() {
     for worker in [false, true] {
@@ -659,6 +613,19 @@ fn a_focused_list_answers_the_delete_command() {
             "Delete",
             include_str!("list-delete.contract"),
             include_str!("ListDeleteWindow.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "runs VoiceOver actions and answers native alerts in an AppKit window"]
+fn list_actions_return_to_the_surviving_row() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "ListActions",
+            include_str!("../../../../apple/tool/tests/gestures/list-menu/app.contract"),
+            include_str!("ListActionsWindow.swift"),
         );
     }
 }

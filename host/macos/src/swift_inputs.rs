@@ -101,6 +101,10 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
     }
     let live = |selected: bool| s.live_reads && selected;
     for (enabled, path) in [
+        (
+            s.form_controls && s.native_hints,
+            "apple/controls/SwitchWidth.swift",
+        ),
         (s.native_views, "apple/native-views/NativeViewHost.swift"),
         (s.worker_engine, "apple/worker/CoreTextMeasure.swift"),
         (s.tier2, "apple/selection/GlyphLayout.swift"),
@@ -121,6 +125,7 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
                 || s.audio
                 || s.drag_files
                 || s.archive_plan.mac_show_file
+                || s.archive_plan.share_files
                 || s.archive_plan.app_upload
                 || s.archive_plan.app_download,
             "apple/image-pipeline/ExactAppFiles.swift",
@@ -135,6 +140,7 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
             "apple/video/AudioLevel.swift",
         ),
         (s.video, "apple/video/VideoResolution.swift"),
+        (s.video_start, "apple/video/VideoStart.swift"),
         (s.video_poster, "apple/video/VideoPoster.swift"),
         (
             s.video_poster && s.video_controls,
@@ -175,8 +181,12 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
             sources.push(ws.join(path));
         }
     }
+    let ibex_http =
+        s.archive_plan.app_http && (s.archive_plan.ibex_carrier || !s.archive_plan.app_code);
+    let library_http = s.archive_plan.app_http && s.archive_plan.app_code;
     for (enabled, name) in [
-        (s.archive_plan.app_http, "HttpSender"),
+        (ibex_http, "HttpSender"),
+        (library_http, "LibraryHttp"),
         (s.archive_plan.app_upload, "HttpUpload"),
         (s.archive_plan.app_download, "HttpDownload"),
     ] {

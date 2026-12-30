@@ -304,6 +304,42 @@ component App:
 }
 
 #[test]
+fn notification_reads_and_requests_require_a_provider_on_the_target() {
+    let path = std::path::Path::new("tests/fixtures/standard_modules/reminders.contract");
+    for (imports, body, hosts) in [
+        (
+            "notificationStatus, NotificationStatus, requestNotificationPermission",
+            r#"  resource current = notificationStatus() as shape NotificationStatus
+  mutation answer as shape NotificationStatus
+  action ask:
+    send answer = requestNotificationPermission()
+  view:
+    button current.state press=ask"#,
+            &["ios", "macos", "android", "web"][..],
+        ),
+        (
+            "pushSubscription, PushSubscription",
+            r#"  resource current = pushSubscription() as shape PushSubscription?
+  view:
+    text current?.token ?? "none""#,
+            &["ios", "android", "web"][..],
+        ),
+    ] {
+        let source = format!(
+            r#"use {imports} from "@exact/notifications"
+component App:
+{body}
+"#
+        );
+        let (plan, map) = contract::compile_path_source_mapped(path, &source).unwrap();
+        for host in ["ios", "macos", "android", "linux", "web", "windows"] {
+            let result = contract::check_plan_target(&plan, host, Some(&map), path);
+            assert_eq!(result.is_ok(), hosts.contains(&host), "{host}: {result:?}");
+        }
+    }
+}
+
+#[test]
 fn routed_reminders_require_a_host_that_delivers_clicks() {
     let path = std::path::Path::new("tests/fixtures/standard_modules/reminders.contract");
     let source = r#"use scheduleLocal as post from "@exact/notifications"
@@ -314,13 +350,11 @@ component App:
     button "Remind" press=remind("/notes/1")
 "#;
     let (plan, map) = contract::compile_path_source_mapped(path, source).unwrap();
-    for host in ["ios", "macos", "android", "linux"] {
+    for host in ["ios", "macos", "android", "linux", "web"] {
         contract::check_plan_target(&plan, host, Some(&map), path).unwrap();
     }
-    for host in ["windows", "web"] {
-        let errors = contract::check_plan_target(&plan, host, Some(&map), path).unwrap_err();
-        assert!(errors[0].message.contains("tapUrl"), "{errors:?}");
-    }
+    let errors = contract::check_plan_target(&plan, "windows", Some(&map), path).unwrap_err();
+    assert!(errors[0].message.contains("tapUrl"), "{errors:?}");
 }
 
 #[test]
@@ -412,7 +446,7 @@ component App:
     let read = "fs.read app:/data";
     for host in ["ios", "macos"] {
         check(source, read, host).unwrap();
-        assert_eq!(check(&direct, read, host).unwrap_err().len(), 2);
+        check(&direct, read, host).unwrap();
         for other in [
             "fs.write app:/data",
             "fs.read app:/tmp",
@@ -435,6 +469,28 @@ component App:
         }
     }
     assert_eq!(check(&direct, read, "android").unwrap_err().len(), 2);
+    let preview = r#"type Page = { canShareFiles: bool, platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  action open:
+    showFile("app:/data/a.pdf")
+    if page.canShareFiles:
+      showFile("app:/cache/b.pdf")
+  view:
+    button "Open" press=open
+"#;
+    check(preview, read, "ios").unwrap();
+    let sharing = preview.replace(
+        r#"showFile("app:/data/a.pdf")"#,
+        r#"share(files=["app:/data/words.csv"])"#,
+    );
+    let web = sharing.replace(
+        "    share(",
+        "    if page.platform == \"web\":\n      share(",
+    );
+    check(&web, read, "ios").unwrap();
+    let errors = check(&sharing, read, "ios").unwrap_err();
+    assert_eq!(errors[0].id, "command.showFile");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -456,8 +512,12 @@ fn native_hosts_refuse_the_files_they_cannot_share_where_they_are_written() {
     let mut session = contract::CompileSession::new();
     session.set_contract_overlay(path, source);
     let paths = ["\"app:/data/", "\"app:/cache/", "`app:/data/"];
-    let words = ["cannot share files yet", "canShareFiles", "`text=`"];
     for host in ["ios", "macos", "android"] {
+        let words = if host == "android" {
+            ["cannot share files yet", "canShareFiles", "`text=`"]
+        } else {
+            ["fs.read app:/data", "app.json", "`text=`"]
+        };
         let errors = session
             .check_target(path, Some(host), &mut Default::default())
             .err()
@@ -485,7 +545,7 @@ fn native_hosts_refuse_the_files_they_cannot_share_where_they_are_written() {
             .check_target(path, Some(host), &mut Default::default())
             .unwrap();
     }
-    // Only the web shares a file by its path, so a guarded call is for the web alone.
+    // Without an app read grant the native hosts leave the file branch off.
     for host in ["ios", "macos", "android"] {
         for (test, admitted) in [
             ("page.canShareFiles", true),

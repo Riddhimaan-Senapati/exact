@@ -121,7 +121,7 @@ mod trim;
 pub struct Case {
     tree: SimpleTree,
     quirks_percentage_heights: bool,
-    buttons: BTreeMap<NodeKey, bool>,
+    buttons: BTreeSet<NodeKey>,
     pub lines: flow::LineChecks,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
@@ -314,7 +314,7 @@ pub fn convert_with_overrides(
     }
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
-    let mut buttons = BTreeMap::new();
+    let mut buttons = BTreeSet::new();
     let mut add = Build {
         doc,
         buttons: &mut buttons,
@@ -408,7 +408,7 @@ pub fn convert_with_overrides(
 
 struct Build<'a, 'doc, 'font> {
     doc: &'a Document<'doc>,
-    buttons: &'a mut BTreeMap<NodeKey, bool>,
+    buttons: &'a mut BTreeSet<NodeKey>,
     first_float: Option<usize>,
     checks_sticky_offset: bool,
     independent_text: BTreeSet<usize>,
@@ -454,11 +454,7 @@ impl Build<'_, '_, '_> {
         }
         let key = self.tree.insert(parent, outer);
         if computed.style.leaf_sizing == LeafSizing::Button {
-            let parent = parent.map(|p| self.tree.style(p).display);
-            self.buttons.insert(
-                key,
-                exact_layout_block::button_fits(&computed.style, parent),
-            );
+            self.buttons.insert(key);
         }
         self.nodes[index] = key;
         self.tree.set_text_style(key, computed.text.clone());

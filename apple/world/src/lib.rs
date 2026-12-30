@@ -370,6 +370,18 @@ impl Kept {
     }
 }
 
+impl Status {
+    fn mark_ready(&self, wake: &dyn Fn()) {
+        self.ready.store(true, Ordering::SeqCst);
+        // The view may already have drained construction wakes, before input was ready.
+        if self.wants_gamepad.load(Ordering::SeqCst)
+            || self.shake_generation.load(Ordering::SeqCst) % 2 == 1
+        {
+            wake();
+        }
+    }
+}
+
 /// Opens the mount on the frame thread and runs it until it retires. A
 /// construction refusal is stored and announced through the wake.
 fn run<D, H, M>(
@@ -387,11 +399,7 @@ fn run<D, H, M>(
 {
     match Mount::open(host, device, notices, launch) {
         Ok(Some(mut mount)) => {
-            status.ready.store(true, Ordering::SeqCst);
-            // The view may already have drained construction wakes, before input was ready.
-            if status.wants_gamepad.load(Ordering::SeqCst) {
-                wake();
-            }
+            status.mark_ready(wake);
             // A failed turn reaches the host as a refusal before the mount closes.
             if let Err(failed) = mount.run_with_draw_cancellation(REST_BOUND, cancel_draw) {
                 status.report_terminal_fault(&failed.why.0);
@@ -860,6 +868,27 @@ impl WorldSession {
             .is_ok()
     }
 
+    fn shake_generation(&self) -> u32 {
+        let generation = self.status.shake_generation.load(Ordering::SeqCst);
+        if generation % 2 == 1 && self.ready() && !self.ended() {
+            generation
+        } else {
+            0
+        }
+    }
+
+    fn shake(&self, generation: u32, timestamp_s: f64) -> bool {
+        generation != 0
+            && generation == self.shake_generation()
+            && self
+                .handle()
+                .input(Posted::Device {
+                    at: self.clocks.event_time(timestamp_s),
+                    event: AppleDeviceEvent::Shake(generation),
+                })
+                .is_ok()
+    }
+
     /// Enqueues a logical action press/release with its monotonic UIKit timestamp.
     pub fn action(&self, name: impl Into<String>, down: bool, timestamp_s: f64) -> bool {
         let time = self.clocks.event_time(timestamp_s);
@@ -928,6 +957,10 @@ impl WorldSession {
 
     /// Updates visibility from `didMoveToWindow`.
     pub fn set_visible(&self, visible: bool) -> bool {
+        #[cfg(feature = "surface")]
+        if !visible {
+            self.link.release_keys();
+        }
         if let Some(audio) = self.audio_output() {
             audio.set_pause_bit(exact_game_host::PAUSE_HIDDEN, !visible);
         }
@@ -938,6 +971,10 @@ impl WorldSession {
     /// Suspends or resumes simulation stepping on app lifecycle edges. A
     /// suspension saves (A14).
     pub fn set_suspended(&self, suspended: bool) -> bool {
+        #[cfg(feature = "surface")]
+        if suspended {
+            self.link.release_keys();
+        }
         if let Some(audio) = self.audio_output() {
             audio.set_pause_bit(exact_game_host::PAUSE_INTERRUPTED, suspended);
         }
@@ -952,6 +989,10 @@ impl WorldSession {
 
     /// Posts a scene or window focus change in device input order.
     pub fn set_focus(&self, focused: bool) -> bool {
+        #[cfg(feature = "surface")]
+        if !focused {
+            self.link.release_keys();
+        }
         let at = self.clocks.monotonic();
         let wall = self.clocks.wall();
         self.handle().focus(at, wall, focused).is_ok()

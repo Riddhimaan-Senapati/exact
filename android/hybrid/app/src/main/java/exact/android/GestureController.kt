@@ -109,7 +109,7 @@ class GestureController(
     internal val registrations = HashMap<Int, MotionBinding>(8)
     internal val transforms = HashMap<Int, TransformState>(8)
     private val handoffBounds = HashMap<Int, FloatArray>(4)
-    internal val sampled = DoubleArray(9)
+    internal val sampled = DoubleArray(if (KEYFRAMES && BOX_LISTS) 15 else 9)
     private val tmp2 = DoubleArray(2)
     private val tmp3 = DoubleArray(3)
     private val tmpNodes4 = LongArray(4)
@@ -356,9 +356,9 @@ class GestureController(
             val (id, registered) = it.next()
             val wanted = next[id]
             if (wanted != registered) {
-                // A swipe that only plays other cues keeps the finger it follows.
+                // The runtime checks whether the swipe still accepts the held direction.
                 val replacing = wanted != null && wanted.copy(spec = registered.spec) == registered
-                if (replacing && Native.gestureRetune(h, id.toLong(), registered.spec, wanted.spec)) {
+                if (replacing && Native.gestureRetune(h, id.toLong(), registered.spec, wanted.spec, registered.contactWidth.toDouble())) {
                     registered.spec = wanted.spec
                     continue
                 }
@@ -388,6 +388,7 @@ class GestureController(
             if (id !in styleIds || scene.nodes[id]?.generation != slot.generation) {
                 if (scene.nodes[id]?.generation == slot.generation) priorScales[id] = slot.sample.factors
                 Native.gestureUnregister(h, styleKey(id), false)
+                if (BOX_LISTS && KEYFRAMES) scene.transforms.list(id)?.sample(null)
                 slots.remove()
                 composedTransforms.remove(id)
                 onTransformsChanged()
@@ -444,7 +445,17 @@ class GestureController(
             if (old?.style == m && (!m.observesOpacity || old.opacity == node.opacity)) {
                 if (KEYFRAMES && old.still != null && !reducedMotion()) old.pending = true
                 // The resting fill can change after the last frame.
-                if (KEYFRAMES && m.keyframes != null) sampleFill(old, node)
+                if (KEYFRAMES && m.keyframes != null) {
+                    sampleFill(old, node)
+                    // A whole delta replaces the transform table while the player keeps its held pose.
+                    if (BOX_LISTS && !old.pending && !old.active && !old.follows) {
+                        val list = scene.transforms.list(id)
+                        if (list != null && !list.hasListSample) {
+                            Native.gestureSampleTransform(h, styleKey(id), now, sampled)
+                            list.sample(sampled)
+                        }
+                    }
+                }
                 continue
             }
             val start = priorScales[id] ?: if (old == null && node.mountedAt != scene.revision && m.timing != null) 1f to 1f else null
@@ -751,6 +762,7 @@ class GestureController(
     fun performReorderAction(handleNode: Int, kind: Int, targetListNode: Long): Boolean {
         val h = handle
         if (h == 0L) return false
+        syncReorderToNative(h)
         val ok = Native.gestureReorderStepAction(h, handleNode.toLong(), kind, targetListNode, nowSeconds())
         if (ok) deliverGestures()
         return ok
@@ -788,9 +800,9 @@ class GestureController(
                     val id = hitGestureChain[it]
                     registrations[id]?.let { binding ->
                         binding.contactSequence++
-                        // A knee in percent follows the width that the element has now.
-                        if ('%' in binding.spec) {
-                            Native.gestureMeasure(h, id.toLong(), (scene.nodes[id]?.width ?: 0f).toDouble())
+                        if ("swipe" in binding.spec) {
+                            binding.contactWidth = scene.nodes[id]?.width ?: 0f
+                            if ('%' in binding.spec) Native.gestureMeasure(h, id.toLong(), binding.contactWidth.toDouble())
                         }
                     }
                     id.toLong()
@@ -932,8 +944,8 @@ class GestureController(
                     }
                 }
                 if (!hasHandle) return null
-                // A page can have scrolled since the scene last changed, and a grid moves with it.
-                if (TILE_REORDER && scene.reorderLists.any { it.tiles }) syncReorderToNative(h)
+                // A scroll moves the rows, and does not always change the scene.
+                syncReorderToNative(h)
                 val pid = event.getPointerId(0)
                 val chain = LongArray(hitGestureChain.size) { hitGestureChain[it].toLong() }
                 val bits = Native.gestureReorderStepPointer(

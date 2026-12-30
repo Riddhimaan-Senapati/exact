@@ -14,23 +14,27 @@ name = "profile_call"
 test = true
 
 [features]
-test-zone = ["dep:tz-rs", "ibex-vm/host-time-zone"]
 default = []
+test-zone = ["dep:tz-rs", "ibex-vm/host-time-zone"]
 intl = ["dep:exact-js-intl-catalogue"]
-# `download::stage`, for a host that writes a reply to an app file.
-reply-files = ["dep:exact-fs"]
+# Direct functions (`exact:app`) and shared tables (`exact:table`) for compiled app code (LLP 1279 D1, D4).
+direct = ["dep:exact-library-abi", "dep:exact-library-carrier", "dep:exact-slab"]
 
 [dependencies]
 tz-rs = { version = "0.7.3", default-features = false, optional = true }
 base64 = "0.23"
 exact-data-crypto = { path = "../../data/crypto" }
 exact-engine-api = { path = "../../engine/api" }
-exact-fs = { path = "../../fs", optional = true }
 exact-grants = { path = "../../grants" }
 exact-js-api = { path = "../api" }
 exact-js-intl-catalogue = { path = "../intl", optional = true }
 exact-js-value = { path = "../value" }
+exact-library-abi = { path = "../../app-library/abi", optional = true }
+exact-library-carrier = { path = "../../app-library/carrier", optional = true }
+exact-slab = { path = "../../app-library/slab", optional = true }
 exact-plan = { path = "../../plan" }
+exact-service-authority = { path = "../../services/authority" }
+exact-service-http = { path = "../../services/http" }
 url = "2.5"
 ibex-bc.workspace = true
 ibex-heap.workspace = true
@@ -46,6 +50,7 @@ libc = "0.2"
 getrandom = "0.4"
 
 [dev-dependencies]
+exact-slab = { path = "../../app-library/slab", features = ["test-golden"] }
 ibex-compile.workspace = true
 ibex-inspect.workspace = true
 exact-js-admit = { path = "../admit" }

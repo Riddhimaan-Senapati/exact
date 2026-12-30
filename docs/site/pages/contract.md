@@ -113,8 +113,7 @@ To check another host, replace `web` with `ios`, `android`, `macos`, `linux` or 
 
 Without a host name, `exact check` checks the hosts that `app.json` names under `host`, and tells you which ones it left out. Name each host that the app is for, as in `"host": {"web": {}, "android": {}}`, and one command finds what any of them refuses.
 
-- iOS refuses a plain checkbox (`input(type="checkbox", ...)`), while accepting a switch (`input(type="checkbox", switch, ...)`) or `button(role="checkbox", aria-checked=...)`.
-- `exact check` accepts [translated text](#translated-text) with `t` on every host. Native apps and live standalone web pages support switching languages with `setLocale`.
+`exact check` accepts [translated text](#translated-text) with `t` on every host. Native apps and live standalone web pages support switching languages with `setLocale`.
 
 ## Files, indentation and literals
 
@@ -367,7 +366,7 @@ component App:
 
 ### match
 
-`match` chooses by an enum case, an option, a string or the state of a resource or mutation. As a statement or a view node, each case is a block. As an expression, write its cases in braces (`match s { case Small => "S", ... }`). When a `fn` or one of its `if` branches ends in a `match`, you can also indent the cases under `match s:`.
+`match` chooses by an enum case, an option, a string or the state of a resource or mutation. As a statement or a view node, each case is a block. As an expression, write its cases in braces (`match s { case Small => "S", ... }`). Where the `match` ends the line, as in `derive label = match s:`, you can also indent the cases below it (`Small: "S"`).
 
 ```contract
 enum Size = Small | Medium | Large
@@ -611,8 +610,6 @@ component App:
         text("No tasks yet")
 ```
 
-On iOS, `exact check ios` refuses a plain checkbox (`input(type="checkbox", ...)`); use a switch (`input(type="checkbox", switch, ...)`) or `button(role="checkbox", aria-checked=...)` when shipping to iOS.
-
 ### Events
 
 An event attribute names the action to call: `press=save` on a button, `input=edit` on a field. The values you write in the call come first, and the event's own value comes after them. In the example above, `change=toggle(t.id)` calls `toggle` with the task's ID and then the checkbox's new `checked` value, so `toggle` takes `(id: string, done: bool)`. A text field gives a `string`, a checkbox or a switch a `bool`, a range input a `number`, and `press` and `submit` give nothing. When the parameters do not match, the compiler says which ones the event passes (`analyze-handler-arity`).
@@ -761,6 +758,34 @@ component Section(title: string):
       children
 ```
 
+### Let a disclosure decide when to show its body
+
+An exported component in a private package with a design must place its unnamed `children` once, outside branches and other component calls. For content that opens and closes, declare a named view. The caller supplies the content once. The disclosure owns the condition.
+
+```contract
+component App:
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    Details():
+      @content:
+        button("Add", press=add)
+        text(`Count ${count}`)
+
+component Details(@content: view):
+  state open = false
+  action flip:
+    open = !open
+  view:
+    column:
+      button("Details", press=flip, aria-expanded=open)
+      if open:
+        @content
+```
+
+A wrapper can also put `@content` inside a named fill such as `@body:` on another component. Closing the disclosure removes the body. The count survives because it belongs to the caller.
+
 ### Let a group own the selection
 
 Use a `slot:` block when the caller arranges the items and the group keeps their state. The group lists the values and actions it shares. Each item asks for them by name in `inject:`. Two groups on the same screen keep separate selections.
@@ -835,7 +860,7 @@ component Recipe(name: string):
 
 - A route line is a name, a path and the component that draws it. A route indented under another is pushed on top of it. In an app without `tab` lines, every other route opens on top of the first route in the table, also when the app starts at its address. [To leave no way back](pitfalls.md#reset-still-shows-back), give the first route a guard. `:name` in a path is a parameter, which the route's component takes as a prop of the same name.
 - Two routes can match one address. The first in the table opens it, so write `newRecipe "/recipes/new"` before `recipe "/recipes/:name"`. See [overlapping routes](../../@main/web/REFERENCE.md#overlapping-routes) for the limits.
-- `outlet` in the root's view draws the current stack of screens. A pushed screen hides the screen below it. The hidden screen takes no room in the layout and keeps its state and scroll positions. `position="absolute"` and `inset=0` make a screen fill the box around the `outlet`.
+- `outlet` in the root's view draws the current stack of screens. A pushed screen hides the screen below it. The hidden screen takes no room in the layout and keeps its state and scroll positions. `position="absolute"` and `inset=0` make a screen fill the box around the `outlet`. The outlet also gives each screen its `navigationKey`, so write ``navigationKey=`${top(nav).id}` `` on the root element alone. `exact check` refuses it on a screen (`syntax-outlet-key`). Any other key, such as the name of a tab, has no effect there or on the root.
 - `when signedIn else redirect login` under a route shows it, and the routes indented under it, [only to signed-in people](sign-in.md#show-screens-only-to-signed-in-people).
 - Tab and a screen reader still reach a screen that you cover, for example with a lock drawn over the `outlet`. An `if` around the `outlet` resets the screens, and an element with `inert` cannot hold it, so [each screen turns itself off](sign-in.md#cover-the-screens-until-someone-signs-in).
 - Keep what a person types in the state of its screen, so that [a reload keeps it and the next person does not see it](forms.md).
@@ -854,7 +879,7 @@ A router is a value. An action moves to another screen by assigning a new router
 | --- | --- |
 | `push(nav, location)` | Adds a screen unless its URL is already on top. `push(nav, path(...), result=action)` names the action that receives a choice from `back(nav, result=value)`. |
 | `back(nav)` | Removes the top screen if there is a screen below it. `back(nav, result=value)` can also [return a choice](navigation.md#return-a-choice-from-a-sheet) to the screen that opened it. |
-| `replace(nav, location)` | Changes the top screen. A different route, path parameter or query value marked `identity` gives it a new visit ID. At the root, the location must match the root route. |
+| `replace(nav, location)` | Changes the top screen. A different route, path parameter or query value marked `identity` gives it a new visit ID. Another query value [keeps the visit](navigation.md#change-a-filter-or-section). At the root, the location must match the root route. |
 | `reset(nav, location)` | Replaces the whole stack with the screens that lead to `location`. Without tabs, the first of them is the first route in the table. |
 | `go(nav, location)` | Goes to an open screen, or else pushes one. Use it for links and `navigate`. |
 | `open(nav, location)` | Opens `location` in the tab that declares its route. |
@@ -1047,6 +1072,8 @@ Test `current(name)` before you use the answer for more than display: before an 
 
 Add `when cond` (for example `resource detail = store.item(id) when id != ""`) to skip asking while the condition is false. When the condition turns false, the request in flight is cancelled and the answer goes: `detail` reads as it did before the first answer, and `match` takes `Idle`. After a sign-out with `when token != ""`, the next person never reads the last one's answer. To keep an answer that a condition no longer asks for, copy it to a `state` first. The time and other built-in readings keep their last value. A `resource` calling a declared `source` or a built-in host source (`exactTime()`, `exactAccount()`) infers its type; an external source (such as one from `app.ts`) needs `as shape Type`.
 
+To count late screen updates in a shipped app, declare [`resource frames = exactFrames() as shape Frames`](../../@main/modules/BUILTINS.md#count-late-screen-updates). Run `refresh frames` in an action to read the counts again.
+
 `match` on a resource has four cases: `Ok(value)` for an answer, `Pending` while it is in flight, `Failed(e)` when it failed, and `Idle` for a resource whose `when` condition is false. A resource with no `when` is never `Idle`, so the compiler refuses that case for it (`type-match-unreachable`). Reading a resource directly without `match` (as in [The date](#the-date)) reads its current value, or the type's empty default until an answer arrives (`else empty()` sets an explicit placeholder).
 
 `Failed(e)` and `failure(items)` give a `Failure` record with `code`, `message` and `reason` strings (`failure(items)` returns `Failure?`). `pending(items)` and `failed(items)` read the same states as booleans, and `current(items)` is true when the answer is for the current arguments. When an argument changes and the new request fails, as it does offline, `failed(items)` is true and `items` still reads the answer for the old argument, so [check `current(items)`](#keep-what-loaded-when-a-request-fails) before you show a value beside an error. On the web, `current` cannot read a resource with `for`. `refresh items` in an action asks again.
@@ -1233,26 +1260,51 @@ source thumb(id: string, token: string) -> Image:
   header "Authorization" "Bearer {token}"
 
 component App:
+  state userId = "one"
   state token = "demo"
   state shown = ["a1", "a2", "a3"]
   resource pictures = thumb(id, token) for id in shown
+  action leave:
+    userId = ""
+    token = ""
+    shown = []
   view:
     column:
       for id, i in shown key=id:
         image (pictures.at(i)?.src ?? "") alt=id width=120 height=120
+      button "Sign out" press=leave
 ```
 
 - `Image` is a built-in record with `src`, `width` and `height`. The two numbers are the picture's own size in pixels, and 0 until it arrives. A `type Image` of your own takes its place, and its source answers JSON.
 - `src` is good only while the resource holds the picture. The memory is freed when the item leaves the list, the `when` turns false or another picture replaces it. Read `src` from the resource in the view, and do not copy it to a `state` or save it.
-- For a list, give the resource only the items on screen. Each one is one request, and a picture that comes back into the list is asked for again.
+- For a list, give the resource only the items on screen. By default each one makes a request, even when it comes back into the list.
 - The picture is decoded away from the thread that draws. On Windows and Linux it can be a PNG, a JPEG or a WebP without animation, and a HEIC or AVIF where the computer has a decoder.
 - A reply that is an SVG, or that the device cannot decode, fails the resource with the code `error`, and one over 16 MiB with `refused`. On Windows and Linux a HEIC or AVIF over 8 MiB also fails with `error`. `failed` and `refresh` work as for any resource.
 - If the app passes a token, clear it at sign-out and empty the list or turn off the resource with `when`.
 - On iOS and macOS, an app with an account partition can leave the token to the data layer. Declare `source thumb(id: string) -> Image`, use `header "Authorization" "Bearer {secret:auth.access_token}"` and call `thumb(id)` for the signed-in account. The data layer refreshes once on a 401. Signing out releases the pictures.
-- On Android, Windows and Linux, the app passes the token as a parameter, as in the example. When you replace the token, the resource asks again with the new one. Do not use `{secret:…}` in this source there. Windows and Linux refuse it. Android keeps no token to fill it with, so the request never leaves.
+- On [Android](sign-in.md#sign-in-on-android), the same bearer header works for the HTTPS origin of `auth.resource` while the activity is signed in. Sign in again when the token expires.
+- On Windows and Linux, pass the token as a parameter, as in the example. By default the resource asks again when you replace the token. These hosts refuse `{secret:…}` in a picture source.
 - On the web, your server must allow the page's origin and the header ([CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS)). Answer the browser's `OPTIONS` request with `Access-Control-Allow-Origin` and `Access-Control-Allow-Headers: Authorization`. Exact follows no redirect, so the header reaches no other server.
 - A page's script can read every header it sends, so `{secret:…}` is refused on the web, as in any source. If your site signs in with a cookie, a plain `image` with an address on your site already sends it.
 - The source takes no `pointer`, `graphql`, `live`, `next` or `socket` line. A `send` or a `keep` resource cannot use it.
+
+**Reuse pictures after a restart or a token change.** In a Linux or Windows app with a single window and declared GET sources, add this to `app.json`. Give the app its own `app.id`. Each setting applies only to the host that names it. Other hosts keep their usual behavior.
+
+```json
+{
+  "app": { "id": "org.example.photos", "name": "Photos" },
+  "host": {
+    "linux": { "pictureCache": { "account": "userId", "sources": ["thumb"] } },
+    "windows": { "pictureCache": { "account": "userId", "sources": ["thumb"] } }
+  }
+}
+```
+
+- Set `account` to the name of a string state on the root component. Supply the signed-in account's stable, unique ID at launch. The example uses `"one"`. An empty ID clears all saved pictures, even at launch. On sign-out clear the ID, the token and the list together, as in `leave`.
+- List only sources that answer `Image` and send the token in `Authorization` as above. A fixed `Accept` is the only other header allowed. Use a new URL when a picture changes. The key includes the account, source name and full URL. It leaves out the bearer header.
+- Use this only for pictures the account may read offline. The app saves the encoded files without encryption. A hit needs no server check. A `refresh` discards the saved copy and asks again. The app skips replies marked `no-store`, `no-cache` or `max-age=0`, and those that vary on anything except `Accept-Encoding`.
+- The app keeps up to 4,096 pictures or 128 MiB across accounts, whichever comes first. The oldest files go first. Development and installed apps have separate stores. On Linux only the first open copy of the app uses the store. Another copy asks the server for its pictures, and signing out in either copy empties the store.
+- Build the Linux runner with `cargo install --locked --path host/linux --features reads,picture-cache --bin exact-linux-picture-cache`. Add `wall-clock` to its features if the app has [translations](#translated-text), `exactTime()` or a countdown, and `event-streams` or `socket-streams` if it [follows a declared stream](../../@main/web/DATA.md#follow-a-declared-stream). On Windows install [the picture cache runner](platforms/windows.md). Run `exact check linux` or `exact check windows` to check the window and sources.
 
 [Answer a picture](testing.md#answer-a-picture) shows how a test gives the reply.
 
@@ -1578,7 +1630,7 @@ component DishRow(dish: Dish, busy: bool, problem: string, take: action(string))
 The clauses of a mutation go under it in this order: `queue` or `parallel`, `refreshes`, `then` and `on failed(e):`. The first line takes no `:`, and the actions of `on failed(e):` go on the lines below it, indented once more.
 
 - `refreshes items` asks the named resources again after a reply or a failure. It reaches only resources that the same component declares. See [Refresh a page from its sheet](#refresh-a-page-from-its-sheet).
-- `then act` calls an action after a reply with a 2xx status and the declared shape. If the reply says that the server did nothing, as in `{"kind":"Busy"}`, `then` still runs, so test the reply there. An action such as `action act(r: Reply):` receives that reply.
+- `then act` calls an action after a reply with a 2xx status and the declared shape. If the reply says that the server did nothing, as in `{"kind":"Busy"}`, `then` still runs, so test the reply there. A backend's refusal, such as "only the crew may do this", is also such a reply: `on failed` does not run, and no check warns you if no action reads it. An action such as `action act(r: Reply):` receives that reply.
 - Give each mutation its own action after `then` when the action has to know which of them answered, and put what they share in another action that both call. Each mutation keeps its last reply, so in one action with `if accepted(added)` and `elif accepted(removed)`, the first branch stays true after the first addition and later removals take it too (`lower-shared-then`).
 - `on failed(e):` runs its actions when the request fails, such as after a lost connection or a 503 status. `then` does not run. So say there that it failed, and set back what the action set before the send, such as a state that turns buttons off. A "could not" message in the action of `then` is not shown after a lost connection. In a chain, where each `then` sends the next request, every mutation needs its own `on failed`. `exact check` names the requests that a person starts and whose failure nothing reads (`lower-unheard-failure`).
 - A server that limits the bytes of a text refuses a longer one every time, so "Try again" does not help. `maxlength` counts UTF-16 code units, and one can take 3 bytes in UTF-8. Set `maxlength` to a third of the limit, or count the bytes of the text that you send.
@@ -1801,7 +1853,7 @@ A component in a tab panel can own a task when all of these are true:
 
 Its timers and requests do not wait for its tab to be selected, and they continue while another tab is selected.
 
-On native hosts a route's screen or a component it shows can own a task if it declares a `state`. Use `after`, `every`, `every(frame)` or `change` without scheduling options. Each visit gets its own timer. See [Pause while a page is covered](#pause-while-a-page-is-covered). The web refuses these tasks. A component in an optional `match` arm of the root cannot own a task (`syntax-child-request-place`).
+A route's screen or a component it shows can own a task if it declares a `state`. Use `after`, `every`, `every(frame)` or `change` without scheduling options. Each visit gets its own timer. See [Pause while a page is covered](#pause-while-a-page-is-covered). tvOS refuses these tasks. A component in an optional `match` arm of the root cannot own a task (`syntax-child-request-place`).
 
 When a component cannot own the task, declare the task and the state that it uses in the root. Pass them to a component in a panel or an arm as props, and to a screen with [`provide` and `inject`](#provide-and-inject). Here the root saves a note half a second after the last edit on its screen:
 
@@ -1886,7 +1938,7 @@ On iOS, macOS, Android and Windows, `performanceNow()` also counts the time that
 
 ### Pause while a page is covered
 
-A screen in the stack keeps its state, timers and requests while another screen covers it. To pause one timer or request, write `visitVisible()` in its `when`. It works on iOS, macOS, Android, Linux and Windows. The web refuses it.
+A screen in the stack keeps its state, timers and requests while another screen covers it. To pause one timer or request, write `visitVisible()` in its `when`. It works on iOS, macOS, Android, Linux, Windows and the web.
 
 ```contract
 routes nav:
@@ -1932,25 +1984,24 @@ component Note:
 - a narrow window or the person hides the page's pane of a [`split`](navigation.md)
 - another tab is selected
 
-A sheet leaves the page below it on screen, so the value stays true. While a person swipes back, the page below still counts as covered. If they cancel the swipe, nothing changes.
+A sheet leaves the page below it on screen, so the value stays true. In a browser, some sheets are drawn as whole pages and cover the page below: one that a person opens at its own address and every declared sheet of an [embedded app](../../@main/web/REFERENCE.md). While a person swipes back, the page below still counts as covered. If they cancel the swipe, nothing changes.
 
 The visit goes on while the page is covered. Its state, scroll position and the tasks and requests without `visitVisible()` continue. When the page is back, an `every` task starts a new interval and does not make up for missed calls. A request asks when the page is first on screen, and asks again each time the page is back.
 
 - Write the call in a component that a route shows, or in one that such a component uses. Elsewhere it is refused (`type-visit-visible`, `syntax-visit-visible`). Both tasks and requests can live on the screen itself. Popping the visit stops its timers and discards its local state.
 - If a child component owns the task, put a place-dependent `role` such as `timer` or `status` on an element around the call.
-- `visitVisible()` does not tell whether the window is on screen. To pause when the window is minimized too, read [`exactPage()`](../../@main/modules/BUILTINS.md) in the root, `provide` it, and write `when visitVisible() && page.visibilityState == "visible"`.
+- `visitVisible()` does not tell whether the window is on screen. In a browser, it stays true while the person looks at another browser tab. To pause when the window is minimized or the browser tab is hidden, read [`exactPage()`](../../@main/modules/BUILTINS.md) in the root, `provide` it, and write `when visitVisible() && page.visibilityState == "visible"`.
 - Each window decides for its own pages.
 - Android refuses it in an app with a `split` (`route-split-target`). Move the task or request to the root component and compare `top(nav).name` in its `when`. That follows only the page on top, so a list beside an open detail pauses too.
 - On iOS, the prebuilt host of `exact dev ios` and stamped apps runs it beside a `split`, unless the app also draws a `canvas`. If an older host pack lacks the split presenter, the build stops with `build.stamp-refused`. [Update the pack](platforms/ios.md#build-the-app).
-- On the web, keep the timer and its state in the root and compare the route, as in `task clock when top(nav).name == "reader"`.
 
 ### The date
 
-`exactTime()` is a built-in host fact filled at launch: `epochAtZero` is the time of the launch in milliseconds since 1970, and `utcOffset` is the offset of the person's time zone in minutes. Because it is built in and synchronous, `resource time = exactTime()` infers its type without `as shape`, and you can read `time.epochAtZero` and `time.utcOffset` directly without `match`. The current time is `epochAtZero + performanceNow()`, also after the device has slept: where `performanceNow()` stood still, `epochAtZero` moves forward when the app is back.
+`exactTime()` is a built-in host fact filled at launch: `epochAtZero` is the time of the launch in milliseconds since 1970, and `utcOffset` is the offset of the person's time zone in minutes. Because it is built in and synchronous, `resource time = exactTime()` infers its type without `as shape`, and you can read `time.epochAtZero` and `time.utcOffset` directly without `match`. Any component can declare it. On a route's screen or in a row of a `for`, write it without `when`. The current time is `epochAtZero + performanceNow()`, also after the device has slept: where `performanceNow()` stood still, `epochAtZero` moves forward when the app is back.
 
 `firstDayOfWeek` is the day that starts the person’s week, from 1 for Monday to 7 for Sunday, as in Temporal’s `dayOfWeek`. On iOS, macOS and Windows it follows the region and the person’s own choice in system settings. Android, Linux and the web follow `formatLocale` (7 in `en-US` and 1 in `de-DE`), and a browser that does not report week data gives 7. On Android 14 and later, `formatLocale` includes the person’s own choice.
 
-`formatLocale` is the locale for dates and numbers, such as `en-US`. On iOS, macOS and Android it includes `hc-h23` or `hc-h12` when the person chose 24- or 12-hour time and the locale has the other: `en-US-u-hc-h23` on a phone in the United States that is set to 24-hour time. Linux, Windows, the web and a macOS app with an account [collection](data.md) do not tell this choice.
+`formatLocale` is the locale for dates and numbers, such as `en-US`. On iOS, macOS, Android and Linux it includes `hc-h23` or `hc-h12` when the person chose 24- or 12-hour time and the locale has the other: `en-US-u-hc-h23` on a phone in the United States that is set to 24-hour time. On Linux the locale is that of `LC_TIME`, and the choice is GNOME’s time format setting. Windows and the web do not tell this choice. A macOS app with an account [collection](data.md) tells it only when the app has [translated text](#translated-text).
 
 `direction` is `"rtl"` while the app shows a [strings table](#translated-text) of a language that reads right to left, and `"ltr"` otherwise. Rows and text alignment mirror without it. Read it for what the layout cannot turn, such as an arrow: `text (time.direction == "rtl" ? "←" : "→")`.
 
@@ -2032,13 +2083,13 @@ On iOS and macOS, apps with a [collection](data.md) follow the same list, both b
 
 The iOS and macOS builds [declare the languages of the tables](../../@main/contract/reference/APP-JSON.md#languages-of-an-apple-app), so the system can offer them in the app’s settings and uses them for its own texts in the app. An Android build with two or more tables also declares their languages, so Android 13 and later can offer them in the app’s language setting.
 
-Call `setLocale("de")` in an action to choose German. A native app keeps the choice [where it keeps persisted state](data.md#save-a-small-value) and draws its first frame in German at the next launch. On Linux and Windows, `exact check` asks for an `app.id` first. Where the app cannot save persisted state, such as on iOS and macOS without an `app.id`, the choice lasts for the session. Call `setLocale("")` to follow the current system language again. Live labels, localized dates, times, numbers and `exactTime().resolvedLocale` change together, in every window of the app. The layout direction and the texts that the system draws, such as its share sheet, stay in the system language. On iOS, macOS and Android, an explicit 24-hour clock setting still applies when you switch to English. Text saved in a state initializer keeps its original language.
+Call `setLocale("de")` in an action to choose German. A native app keeps the choice [where it keeps persisted state](data.md#save-a-small-value) and draws its first frame in German at the next launch. On Linux and Windows, `exact check` asks for an `app.id` first. Where the app cannot save persisted state, such as on iOS and macOS without an `app.id`, the choice lasts for the session. Call `setLocale("")` to follow the current system language again. Live labels, localized dates, times, numbers and `exactTime().resolvedLocale` change together, in every window of the app. The layout direction and the texts that the system draws, such as its share sheet, stay in the system language. On iOS, macOS, Android and a GNOME desktop, a 12- or 24-hour choice that `exactTime().formatLocale` names still applies after you switch languages. Text saved in a state initializer keeps its original language.
 
 If no table matches or the chosen table lacks a key, Exact uses the base text. The base is `en` unless `app.json` names another with `"strings": { "base": "de" }`. The compiler checks each `t` call against the base table. It rejects translations that add an unknown key (`strings-unknown-key`) or placeholder (`strings-placeholder`).
 
 A web page carries the base table and shows its text first. If the selected table differs from the base, the page fetches `exact-texts/<locale>.json`. The labels, `exactTime().resolvedLocale` and the document’s `lang` change together when the page accepts the table. If any table reads right to left, `dir` follows the selected table. Use `t` in the view. A root state initializer cannot read the browser locale at startup.
 
-`formatDate`, `formatDateRange`, `formatDay`, `formatDuration`, `formatTime`, `formatNumber` and `relativeTime` write in the language of the selected table. With a `ja` table, `formatDate("2026-12-24", 0, "weekday")` gives `木曜日`. A table can be empty: `{}` in `strings/ja.json` is enough for the formats. On iOS, macOS and Android, times also follow the person’s 12- or 24-hour setting.
+`formatDate`, `formatDateRange`, `formatDay`, `formatDuration`, `formatTime`, `formatNumber` and `relativeTime` write in the language of the selected table. With a `ja` table, `formatDate("2026-12-24", 0, "weekday")` gives `木曜日`. A table can be empty: `{}` in `strings/ja.json` is enough for the formats. On iOS, macOS, Android and a GNOME desktop, times also follow the person’s 12- or 24-hour setting.
 
 If `strings/en.json` is the only table and the message has no placeholders, the compiler replaces a call such as `t("title")` with the text at build time.
 

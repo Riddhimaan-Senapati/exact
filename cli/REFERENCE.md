@@ -53,7 +53,7 @@ Verbs:
   test             Run Contract tests in fresh sessions.
   verify           Check hostless app facts and print a receipt.
   update           Move the app's toolchain pin to the qualified release.
-  dev              Preview the app with live reload and platform shortcuts.
+  dev              Reload the app on save.
   fmt              Format a Contract source file without changing literal spelling.
   lsp              Serve Contract editors over standard input and output.
   check            Check Contract and hosts or emit editor grammars.
@@ -1189,29 +1189,32 @@ Its result, when it passes:
 ### `dev`
 
 ```text
-exact dev: Preview the app with live reload and platform shortcuts.
+exact dev: Reload the app on save.
 
-Usage: exact dev [host] [--port <integer>] [--preview <string>] [--sim <string>] [--pick] [--no-interactive] [--once] [--agent-input] [--lan]
+Usage: exact dev [host] [--port <integer>] [--data-dir <string>] [--preview <string>] [--sim <string>] [--device <string>] [--sign-identity <string>] [--provisioning-profile <string>]... [--bundle-id <string>] [--pick] [--phone] [--no-interactive] [--once] [--agent-input] [--lan]
 
-Save to reload. Keys: w web (loopback), i iOS, I pick Simulator, m Mac,
-r rebuild, l logs, q quit. Linux and Windows restart on valid edits with
-separate development data.
-For show, inspect, requests, press and type, name ios or macos (required
-when both are shared). Press a to toggle input for the last Apple app
-opened. iOS also supports scroll, back, style, lookup and wait.
+w web, i Simulator, I pick, m Mac, r rebuild, l logs, a input, q quit.
+Linux and Windows relaunch on save.
+If both are shared, name ios or macos.
 
-Hosts: web, ios, macos, linux, windows; optional (with none, serves the app interactively).
+Hosts: web, ios, macos, android, linux, windows; optional (with none, serves web).
 Target: none.
 Arguments:
-  --port <integer>  optional. HTTP port (0 for ephemeral, default scans 8765–8864).
-  --preview <string>  optional. Open a named Contract preview on macOS or the iOS Simulator.
-  --sim <string>  optional. iOS Simulator UDID, exact name, or unambiguous iOS substring.
+  --port <integer>  optional. Web port, 0 for any.
+  --data-dir <string>  optional. Mac provider folder.
+  --preview <string>  optional. Mac or Simulator preview.
+  --sim <string>  optional. Simulator UDID or name.
+  --device <string>  optional. iPhone UDID.
+  --sign-identity <string>  optional. Certificate fingerprint.
+  --provisioning-profile <string>  optional. App profile.
+  --bundle-id <string>  optional. iOS app ID.
 Flags:
-  --pick            Pick an iOS Simulator.
-  --no-interactive  Disable keys and pickers.
-  --once            Build without launching (default web).
-  --agent-input     Allow input on ios or macos.
-  --lan             Share the web preview on a trusted private IPv4 network.
+  --pick            Pick Simulator.
+  --phone           Save to iPhone over LAN.
+  --no-interactive  No keys or picker.
+  --once            Build only.
+  --agent-input     Allow Apple input.
+  --lan             Share web on trusted LAN.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns, device.
 Progress: events. Cancellation: instant.
@@ -1231,6 +1234,7 @@ Its result, when it passes:
         "web",
         "ios",
         "macos",
+        "android",
         "linux",
         "windows",
         null
@@ -1305,32 +1309,33 @@ exact module: Manage modules.
 
 Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
 
-`new NAME` adds modules/NAME and updates app.json.
+`new NAME` adds modules/NAME and edits app.json.
+`test NAME` runs Swift tests in modules/NAME/tests on Mac.
 `install NAME`
-Apple camera, contacts, live-text, reminders, scanner, speech, window-resize
-iOS reading-editor, scenes
+Apple camera, contacts, fit-actions, live-text, reading-editor, reminders, scanner, speech, window-resize
+iOS scenes
 Android documents
 Web camera, maps
-Windows global-shortcuts, screen-capture
+Windows global-shortcuts, screen-capture, screenshots
 Mac/Linux process
-Mac desktop-accessibility, global-pointer, login-item, shortcut-holds, system-audio
-Mac/Windows desktop-window, window-capture
+Mac desktop-accessibility, shortcut-holds, system-audio
+Mac/Windows desktop-window, global-pointer, login-item, window-capture
 Apple/Android storage
-Apple/Android/web audio, microphone, speech-synthesis
+Apple/Android/web audio, kv-storage, microphone, speech-synthesis
 iOS/Android/web midi
 Apple/web gamepad, reading-text
 `inspect HOST` lists members and grants.
 
 Hosts: none; it takes no host.
-Target: <action>, required. Use new, install or inspect.
+Target: <action>, required. new, install, test or inspect.
 Arguments:
   <name>  required. Name or host (ios, android, macos, web).
   --receipt <string>  optional. New file for inspect's push candidate.
   --app <string>  optional. App directory.
 Global flags: --json, --strict, --help.
-Side effects: writes-files.
+Side effects: writes-files, spawns, network.
 Progress: none. Cancellation: instant.
-Refusals: check.finding, and the parser's.
+Refusals: check.finding, build.module-error, session.refused, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -1366,6 +1371,10 @@ Its result, when it passes:
     },
     "target": {
       "type": "string"
+    },
+    "tests": {
+      "minimum": 1,
+      "type": "integer"
     }
   },
   "required": [
@@ -1465,6 +1474,15 @@ Its result, when it passes:
 {
   "additionalProperties": false,
   "properties": {
+    "app_groups": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "type": "object"
+    },
     "errors": {
       "minimum": 0,
       "type": "integer"
@@ -4935,7 +4953,7 @@ Usage: exact test [host] [file]... [--target <string>]...
 
 iOS needs a Mac with Xcode.
 
-Hosts: web, ios; optional (with none, runs hostless).
+Hosts: web, ios, windows; optional (with none, runs hostless).
 Target: <file>, optional. Test or component files or folders (default app.test.contract).
 Arguments:
   --target <string>  optional. Hostless. Repeat for ios, macos, tvos, android, web, linux or windows.
@@ -5305,12 +5323,11 @@ Its result, when it passes:
 ```text
 exact build: Build an app.
 
-Usage: exact build [host] [--abis <string>] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-key <string>] [--notary-key-id <string>] [--notary-issuer <string>] [--notary-profile <string>] [--sign-identity <string>] [--provisioning-profile <string>] [--device <string>] [--release] [--plan] [--unsigned] [--link-resources] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
+Usage: exact build [host] [--abis <string>] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-key <string>] [--notary-key-id <string>] [--notary-issuer <string>] [--notary-profile <string>] [--sign-identity <string>] [--installer-identity <string>] [--provisioning-profile <string>]... [--device <string>] [--release] [--plan] [--unsigned] [--link-resources] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
 
-For play or app-store use --release, --store-input, --expect and a fresh --out.
---plan runs offline and exits zero even if blocked.
-Linux builds a portable GTK 4 app, Windows an x64 folder. Releases add an unsigned x86-64 .deb
-(with --version) or zip. For IPA or APK sharing use --profile app-drop.
+Mobile stores need --release, --store-input, --expect and a fresh --out.
+Linux builds a GTK 4 app, Windows an x64 folder. Releases add an unsigned
+.deb (with --version) or zip. Share IPAs and APKs with --profile app-drop.
 
 Hosts: web, ios, android, macos, windows, linux; optional (with none, builds for the web).
 Target: none.
@@ -5319,26 +5336,27 @@ Arguments:
   --store-input <string>  optional. Play module or App Store archive.
   --expect <string>  optional. Approved input.json SHA-256.
   --profile <string>  optional. app-store, play, enterprise, app-drop or direct.
-  --sdk <string>  optional. iOS device or simulator (default for dataActor).
+  --sdk <string>  optional. iOS device or simulator (dataActor default).
   --out <string>  optional. Output directory.
   --host-pack <string>  optional. Trusted native host pack.
   --bundle-id <string>  optional. CFBundleIdentifier.
   --version <string>  optional. Debian version or CFBundleShortVersionString.
   --build-number <string>  optional. Linux number or CFBundleVersion.
-  --notary-key <string>  optional. App Store Connect .p8 (EXACT_NOTARY_KEY). Without Developer ID, Exact skips environment defaults and refuses notarization flags.
+  --notary-key <string>  optional. Developer ID only. App Store Connect .p8 (EXACT_NOTARY_KEY).
   --notary-key-id <string>  optional. EXACT_NOTARY_KEY_ID.
   --notary-issuer <string>  optional. Team issuer UUID (EXACT_NOTARY_ISSUER).
   --notary-profile <string>  optional. Mac Keychain profile.
   --sign-identity <string>  optional. Mac identity or iOS certificate fingerprint.
-  --provisioning-profile <string>  optional. iOS development or Mac release profile.
+  --installer-identity <string>  optional. Mac App Store package signer.
+  --provisioning-profile <string>  optional. One per iOS bundle or one for a Mac release.
   --device <string>  optional. iPhone UDID.
 Flags:
   --release                   Release build.
-  --plan                      List blockers.
+  --plan                      Blockers and source errors.
   --unsigned                  Unsigned .app.
   --link-resources            Relink Android pack resources on Windows.
   --allow-unpinned-host-pack  Allow other iOS commits. Check ABI and digest.
-  --export-host-pack          Export the Mac Core archive and manifest.
+  --export-host-pack          Export Mac Core and manifest.
   --dmg                       Mac release disk image.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns.
@@ -5353,6 +5371,15 @@ Its result, when it passes:
 {
   "additionalProperties": false,
   "properties": {
+    "app_groups": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "type": "object"
+    },
     "archive": {
       "type": "string"
     },
@@ -5505,6 +5532,9 @@ Its result, when it passes:
     },
     "permits_native_code_ota": {
       "type": "boolean"
+    },
+    "pkg": {
+      "type": "string"
     },
     "plan_digest": {
       "type": [

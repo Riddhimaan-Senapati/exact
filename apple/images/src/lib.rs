@@ -6,7 +6,7 @@ use exact_apple_session::captured_session::{read, Session};
 use exact_apple_session::let_or_return;
 use exact_apple_session::{return_if, CoreEngine, Measure, ParkedInput, StyledMeasure};
 #[cfg(exact_native)]
-use exact_apple_session::{ExactReorderRow, ExactReorderRowEmit, SECTION_REORDER};
+use exact_apple_session::{ExactReorderRow, ExactReorderRowEmit, LIST_STRIP, SECTION_REORDER};
 pub use exact_core_scene::Target;
 use exact_engine_api::*;
 use exact_scene as scene;
@@ -34,6 +34,10 @@ mod scroll_clip {
 #[cfg(any(test, exact_hover_look))]
 mod hover_look {
     include!(concat!(env!("OUT_DIR"), "/hover_look.rs"));
+}
+#[cfg(exact_focus_look)]
+mod focus_look {
+    include!(concat!(env!("OUT_DIR"), "/focus_look.rs"));
 }
 #[cfg(any(test, exact_scroll_zoom))]
 mod scroll_zoom {
@@ -96,6 +100,8 @@ struct ImageSession {
     // Protect the live field until the host takes the revision containing its edit.
     unpublished_edits: BTreeSet<(Node, u32)>,
 }
+
+const _: () = assert!(core::mem::offset_of!(ImageSession, base) == 0);
 
 enum Pending {
     Engine(ParkedInput),

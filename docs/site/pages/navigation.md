@@ -91,7 +91,7 @@ component Search:
 
 The screens of a stack share the `outlet`. Here the outermost element of each one has `position="absolute"` and `inset=0`, so it fills the box around the `outlet`. A screen without them starts where the screen below it started, and is as tall as its content.
 
-The `column` around the `outlet` leaves room for the tab bar. In an app without tabs, put the `outlet` directly in `main` with `position="relative"` on `main`, as the example under [Grow a screen out of what was pressed](#grow-a-screen-out-of-what-was-pressed) does. `exact check` refuses a box between them (`lower-route-place`).
+The `column` around the `outlet` leaves room for the tab bar. On Android `Compose` opens in that column, with the tabs below it; `modal detents="large"` opens it as a sheet over them. In an app without tabs, put the `outlet` directly in `main` with `position="relative"` on `main`, as the example under [Grow a screen out of what was pressed](#grow-a-screen-out-of-what-was-pressed) does. `exact check` refuses a box between them (`lower-route-place`).
 
 This app passes `exact check` on the web, iOS, macOS, Android and Linux. For Windows, remove `empty=NoMessage`.
 
@@ -270,19 +270,26 @@ On iOS 16 and later, `button "Done" toolbarPlacement="pinned-trailing" press=don
 
 On iOS 27.1 or later, give a header or bottom toolbar button `-exact-bar-axis="horizontal-only"` to hide it when no horizontal bar is available, or `"vertical-preferred"` to favor the side bar. `"automatic"` restores the default.
 
-To let iOS collapse related header buttons into one menu when space is short, put them in a named group. The menu takes its title from the `aria-label`:
+In a route’s native header on iOS and macOS, put related buttons in a named row. When space is short, the system can replace the buttons with one menu named by the row’s `aria-label`.
 
 ```text
 header:
   h2 "Article"
   row role="group" aria-label="Text size":
-    button "Smaller" press=smaller
+    button "Smaller" disabled=(size <= 12) press=smaller
+    button "Reset" press=resetSize
     button "Larger" press=larger
 ```
 
+On macOS the buttons share a segmented control. Each press runs one action and leaves no segment selected. Smaller stays disabled at the minimum size, even in the toolbar’s overflow menu. AppKit uses the highest visibility priority among the buttons for the whole group.
+
 Add `toolbarPlacement="menu"` to the `row` to show the menu at every width. Write this value and the `aria-label` as literals. Put only action buttons directly in the group, without an `if` or `for` around them.
 
-The other hosts refuse `toolbarPlacement="menu"`. On macOS, Android, Linux and the web, use a button with a `popovertarget` that opens a menu. Windows refuses that menu too, so keep the buttons in the group without `toolbarPlacement` there.
+On macOS, the buttons stay separate if the row contains a link, a button with `contextPopover` or a button showing a `progress` spinner. To keep the group compact, move those items outside the row. Put a Return-default button directly in the header.
+
+Inside a native `role="menu"`, use the same named row without `toolbarPlacement` to [make a submenu](interactions.md#open-a-submenu).
+
+The other hosts refuse `toolbarPlacement="menu"`. On Android, Linux and the web, use a button with a `popovertarget` that opens a menu. Windows refuses that menu too, so keep the buttons in the group without `toolbarPlacement` there.
 
 On iOS, the buttons of a toolbar row at the end of the route become the platform's bottom toolbar. Put an `input type="search"` between them to choose where search goes:
 
@@ -319,7 +326,7 @@ The row must be the last child of the route's outer element, and the screen need
 
 ### Put controls beside the search field
 
-On iOS and macOS, one control can stand with the search field and choose what it searches. Write it next to the `input`, with `toolbarPlacement="search"` and the field's `id` in `aria-controls`. A `select` becomes a row of scopes. On iOS, [`select multiple`](controls.md#choose-several-values-on-the-web) puts a removable token in the field for each selected option. A `button` with `aria-pressed` turns one scope on and off, and shows its image if it has one.
+On iOS and macOS, one control can stand with the search field and choose what it searches. Write it next to the `input`, with `toolbarPlacement="search"` and the field's `id` in `aria-controls`. A `select` becomes a row of scopes. On both platforms, [`select multiple`](controls.md#choose-several-values-on-the-web) puts a removable token in the field for each selected option. A `button` with `aria-pressed` turns one scope on and off, and shows its image if it has one.
 
 ```contract
 routes nav:
@@ -389,7 +396,9 @@ The system's colour stays in these cases:
 - **Clock and battery, before iOS 26:** when the app's content area reaches the top of the window, as with `viewport-fit="cover"` on the root element.
 - **Clock and battery, on iOS 26:** when the content area reaches the top of the window and the screen's bar is `opaque`.
 
-`clear` and `opaque` change the iOS bar. Android, the web and macOS show your `header` as with `auto`, and Linux draws it without its background for `clear`.
+On macOS, `navigationBar="clear"` removes the separator and keeps the native toolbar transparent as you scroll. Give the route’s outer element a solid `background-color`, such as `light-dark(#fff2d0,#221f18)`, to extend the colour behind the window buttons. A sheet or a second window keeps its own appearance. Back restores the previous page’s toolbar. On macOS, `opaque` behaves like `auto`.
+
+Android and the web show your `header` as with `auto` for both values. Linux draws it without its background for `clear`.
 
 A `chrome` block in the route's component sets the same things in one place:
 
@@ -516,10 +525,55 @@ On the web, `scroll document` makes a screen's scroller the page itself: the win
 
 A "Next" button on a page can change the page in place. Both of these leave the list under the new page:
 
-- `nav = replace(nav, path("message", id))` changes the page on top. If the address is another one, the page is a new visit: its state starts anew, and it opens at its top. If the address is the same, nothing changes.
+- `nav = replace(nav, path("message", id))` changes the page on top. Another `id` makes the page a new visit: its state starts anew, and it opens at its top. If the address is the same, nothing changes. A change to only the query can [keep the visit](#change-a-filter-or-section).
 - `nav = go(back(nav), path("message", id))` takes the page away and opens another in one step. The page is a new visit even at the same address.
 
 Neither tells a screen reader that the page is a different one. On iOS, VoiceOver stays where the button was and says nothing. Say it in a [live region](accessibility.md#announce-a-result) of the root component, outside the `outlet`, because a region on the page itself is new too. Set its text in the action that steps, as in `heard = "Message 3 of 12"`.
+
+### Change a filter or section
+
+A filter or a segmented control can keep its choice in the page's query. `replace` then changes the address without adding a page. Here the text in the search field stays when the reader switches sections:
+
+```contract
+routes nav:
+  library "/" Library
+  book "/book/:id" ?section: string = "overview" Book
+
+component App:
+  view:
+    main width="100%" height="100%" position="relative":
+      outlet
+
+component Library:
+  view:
+    column position="absolute" inset=0:
+      h1 "Library"
+      link "Book 7" href=path("book", "7")
+
+component Book(id: string, section: string):
+  state query = ""
+  action show(next: string):
+    nav = replace(nav, path("book", id, section=next))
+  view:
+    column position="absolute" inset=0:
+      h1 `Book ${id}`
+      row role="group" aria-label="Section":
+        button "Overview" press=show("overview") aria-pressed=(section == "overview")
+        button "Notes" press=show("notes") aria-pressed=(section == "notes")
+      input type="search" bind=query aria-label=`Search ${section}`
+```
+
+To start each section with an empty search field, mark the parameter with `identity`: `?section: string = "overview" identity`. A change of its value is then a new visit.
+
+From `/book/7?section=overview`, `replace` does this:
+
+| New address | `section` | Visit ID and the page's state |
+| --- | --- | --- |
+| `/book/7?section=notes` | Ordinary | Kept |
+| `/book/7?section=notes` | Marked `identity` | New |
+| `/book/8?section=overview` | Either | New |
+
+The visit ID is `top(nav).id`. State or an element that you key by it lasts as long as the visit.
 
 ## Tabs
 
@@ -537,6 +591,7 @@ A tab bar is native on iOS and on macOS, but each asks for different content:
 
 So the example has a native tab bar on iOS and a drawn row on the Mac. Without the images it is the other way around.
 
+- From iOS 26 the tab bar floats, and by default each page ends above it. For lists that show through under the bar, write `viewport-fit="cover"` on the root. Then also set `navigationScroll` on each `modal` page to the `id` of its `scroll`, or the sheet can open with its first lines under its header.
 - On iOS, a tab's icon can be [a photo at an `https://` address](../../@main/contract/reference/docs/recipes/tabs.md) in a [standalone app](platforms/ios.md#build-a-standalone-simulator-app), in `exact dev ios` and in a Simulator app that `exact build ios` stamps. For the last two, the app must not link the [module SDK](platforms/ios.md#build-the-app), as an app with its own native module does.
 - A photo leaves the bar as you wrote it in a stamped device app, and in an app with a canvas, a collection or a declared game world.
 - Text inside a box in a tab, such as `row: text "3"`, is its badge on iOS.
@@ -544,7 +599,7 @@ So the example has a native tab bar on iOS and a drawn row on the Mac. Without t
 - `inert` on a tab, or on the `tablist`, keeps it in the bar and in the sidebar, but VoiceOver and the keyboard pass it. The screens in the tab stay.
 - `rel="search"` marks one tab as the search tab on iOS 18 and later. On the web, Linux and Windows, which draw the row as you wrote it, that tab looks and works like the others. On iOS, to let Cancel in the search field go back to the tab that the search was opened from, see [Return from a search tab](../../@main/contract/reference/docs/recipes/tabs.md#return-from-a-search-tab).
 - iOS 26 sets the search tab apart from the others. iOS 27 keeps it among them. Write `tabPlacement="separate"` on the tab to set it apart there too. Before iOS 26 there is no such look. The other hosts refuse the word, and so does a tab without `rel="search"`.
-- `appearance="none"` on the `tablist` keeps your own drawing on iOS.
+- `appearance="none"` on the `tablist` keeps your own drawing on iOS. There or on a `tab`, it also removes the line that Android draws under the selected tab, as a border of your own does.
 - iOS does not show a row between the pages and its tab bar, such as "No connection" or a player. The bar covers the row, and its space stays empty. Write `navigationTabAccessory=true` on the row, and iOS 26 and later show it in a capsule above the tabs. For an earlier iOS, put the row inside each page.
 - To adapt a player in a standalone UIKit app without Canvas, give the accessory row `id="player"` and declare `type Bars = { tabAccessoryEnvironment: string? }`. Inside the component, read `resource bars = exactGeometry("player") as shape Bars`. Keep Play in the row and hide secondary text when `(bars.tabAccessoryEnvironment ?? "regular") == "inline"`. UIKit reports `"regular"` when the accessory has its own row. Before iOS 26 or outside an active accessory, the value is `none`. To test both placements, override the accessory trait on the mounted UIKit strip. In the iOS 27 simulator probe, programmatic scrolling kept the strip regular at both text sizes. Explicit trait overrides changed the reading to inline and back while Play kept focus.
 - `toolbarPlacement="sidebar-adaptable"` on the `tablist` asks for a sidebar. On iOS 18 and later a person can turn the tab bar of a wide iPad window into one and back. iPadOS picks the one that shows first. The selected tab and the screens in it stay, also if other tabs come, go or change their names. A narrow window and an iPhone keep the ordinary bar.
@@ -558,7 +613,7 @@ On macOS, `toolbarPlacement="sidebar-adaptable"` moves a tab bar whose tabs each
 
 On a Mac, if any tab has an `https://` photo, the whole bar stays in the page.
 
-On iOS 18 and later, the sidebar of a wide iPad window can also list links below the tabs, such as favorites. After the `tablist` with `toolbarPlacement="sidebar-adaptable"`, add one `column toolbarPlacement="sidebar"` in the same parent. Name each section with `aria-label`:
+On macOS and in a wide iPad window on iPadOS 18 or later, the sidebar can list links below the tabs, such as favorites. After the `tablist` with `toolbarPlacement="sidebar-adaptable"`, add one `column toolbarPlacement="sidebar"` in the same parent. Name each section with `aria-label`:
 
 ```text
 column toolbarPlacement="sidebar":
@@ -569,11 +624,12 @@ column toolbarPlacement="sidebar":
 ```
 
 - Put each `link` and `button` directly in the section. A `link` becomes a row, and a `button` becomes an action of the section.
-- `sidebar-collapsed` starts the section closed on iOS 26.1 and later.
+- `sidebar-collapsed` starts the section closed on macOS and iPadOS 26.1 or later. Give each section a stable, unique `id` so a Mac window remembers whether you left it open.
+- On Mac, click the disclosure triangle or use Up and Down to reach the heading. Right opens it and Left closes it. From a link, Left moves to the heading. Hover over the heading to show its buttons, or press Return on the heading for the first action. Opening a sheet keeps the deck selected.
 - These rows appear only in the sidebar. Repeat important links in a page for an iPhone and for windows that show the tab bar.
-- The web, Android, macOS, Linux and Windows refuse `sidebar` and `sidebar-collapsed`. In a shared app, write the column under `if page.platform == "ios":`, with `page` from [`exactPage()`](../../@main/modules/BUILTINS.md), and show ordinary links in the page on the other hosts.
+- The web, Android, Linux and Windows refuse `sidebar` and `sidebar-collapsed`. In a shared app, write the column under `if page.platform == "ios" || page.platform == "macos":`, with `page` from [`exactPage()`](../../@main/modules/BUILTINS.md), and show ordinary links in the page on the other hosts.
 
-On iOS 18 and later, the same sidebar column can also hold one `header`, one `footer` and one toolbar with your own content. Put each one directly in the column:
+On iPadOS 18 and later only, the same sidebar column can also hold one `header`, one `footer` and one toolbar with your own content. Put each one directly in the column:
 
 ```text
 column toolbarPlacement="sidebar":
@@ -610,7 +666,7 @@ component Library:
 ```
 
 - On iOS, `tabBarPlacement` is `"top"`, `"bottom"`, `"leading"`, `"trailing"` or `"sidebar"`. On macOS it is `"sidebar"` while the sidebar of the window shows the tabs.
-- `isTabBarShowingSections` is true while an iPad sidebar shows sections, also if a section is closed. For any other visible bar or sidebar it is false. A Mac sidebar has no sections.
+- `isTabBarShowingSections` is true while a Mac or iPad sidebar shows sections, even when they are closed. For any other visible bar or sidebar it is false.
 - Both are `none` before iOS 18, while the native bar or sidebar is hidden, and for an element outside the page of the selected tab. On macOS they are also `none` while the tabs stay in the page.
 
 The web, Android, Linux and Windows refuse these two fields. So do an iOS app with a `canvas` and a UIKit app of your own that embeds an Exact session. For an app that also runs on the other hosts, put this `Library` in `library.ios.contract` and one that always shows the link in `library.contract`, and [choose the file by platform](contract.md#use-another-file-on-one-platform).
@@ -630,7 +686,50 @@ tab mail "/" split width=320 minWidth=700 empty=NoMessage Mail:
 | `width` | The list's width | 320 |
 | `minWidth` | The window width at which the split opens | 600 |
 | `minPane`, `maxPane` | The smallest and largest list widths. Set both to allow resizing. | |
-| `empty` | A component for the detail side while nothing is open. It can have no state. | Blank |
+| `empty` | A component for the detail side while nothing is open. It can keep local state. | Blank |
+| `default` | A child route whose view fills the detail while the list is open. Choose either `default` or `empty`. | Blank |
+
+To show All Decks beside the library, name its route on the split.
+
+```text
+routes nav:
+  library "/" split Library width=240 minWidth=600 default=all:
+    all "/all" Decks
+    deck "/deck" Deck
+```
+
+At `/`, a wide window shows the library and All Decks. Put the [header](#what-a-header-becomes) first in the outer column of `Decks`. The [iPad example](../../@main/apple/tool/tests/navigation/panes/decks.contract) uses this header above a scrolling list.
+
+```text
+header:
+  button "Settings" press=settings
+  h2 "All Decks"
+  button "Add" press=add
+  input type="search" aria-label="Find decks" value=query input=search aria-controls="matches" searchResultsPlacement="detail"
+if query != "":
+  column id="matches":
+    text `Matches for ${query}` height=44
+```
+
+On iPad, the detail's navigation bar shows the title, buttons and search field without a Back button. Search results appear over the list in the same column. When you dismiss the Settings sheet, the list keeps its scroll position.
+
+On macOS the toolbar uses the All Decks header, with no Back button. The Mac toolbar keeps a [wordmark](#what-a-header-becomes) centered over the detail and gives the buttons priority when space runs short.
+
+A narrow window shows the library and its header first. Opening `/deck` replaces the default view. The deck stays open as the window narrows or widens. Back returns to `/` in one step. Opening `/all` explicitly gives All Decks its own visit even in a narrow window.
+
+The default leaves the URL and `top(nav)` at the library. In `Library`, mark the row for the current page using the split width and the route together.
+
+```text
+derive selected = top(nav).name == "all" || (top(nav).name == "library" && !splitCollapsed(nav, "library"))
+view:
+  link "All Decks" href="/all" aria-current=(selected ? "page" : "false")
+```
+
+Use an `outlet` and a direct child page without parameters, a guard, a presentation or another split. For a child declared in a route fragment, use its local name, such as `default=all` for `library.all`. Only one direct child can have that name.
+
+The component must work without route props, resources, mutations or values supplied by the list. Provide shared values from the app root. A guard on the split also protects its default. The default and an explicit visit have separate state.
+
+On the web the default shows its header and actions in the page. Windows refuses the empty pane. Android refuses the `splitCollapsed` call in this example.
 
 For example, `library "/" split Library width=440 minPane=390 maxPane=610 empty=Empty:` starts the list at 440 points. Drag its edge to give the list between 390 and 610 points. The article wraps to fit the remaining space. Opening another article keeps the chosen width. A smaller window can temporarily narrow the list.
 
@@ -638,7 +737,7 @@ For example, `library "/" split Library width=440 minPane=390 maxPane=610 empty=
 | --- | --- |
 | Web | Drag the divider. |
 | iPadOS 26 or later | Drag the edge between two columns in a regular-width window. |
-| macOS | Drag the divider or use Tab to focus it and press Left or Right. Double-click to return to `width`. |
+| macOS | Drag the divider or use Tab to focus it and press Left or Right. Double-click to return to `width`. The main window and each named window remember the width for each split across launches. |
 | Earlier iPadOS, Android, Linux and Windows | The declared width stays fixed where the host shows a split. |
 
 On iPad, `exact dev ios` and apps stamped by `exact build ios` show both columns when the window is wide enough. Dragging the edge between columns on iPad requires a [standalone build](platforms/ios.md#link-the-whole-app-from-a-checkout). If Exact warns that an older host lacks the split presenter, [update the host pack](platforms/ios.md#build-the-app).
@@ -668,6 +767,62 @@ The columns move at once, and the URL stays the same. Each visit to the list has
 
 `navigationSplit="split"` on the first pane of a hand-written stack means the same as the route line. Without a split route, `navigationSplit=320`, with a number, splits only the published web page, from 900 pixels. iOS, macOS and Android ignore it, and Linux and Windows refuse it. Linux takes `"none"` there.
 
+### Show the list as a sidebar
+
+On an iPad or a Mac, use `listStyle="sidebar"` for the destinations of a split. The selected row shows which deck is open.
+
+```contract
+routes nav:
+  library "/" split Library width=240 minWidth=600 empty=NoDeck:
+    deck "/deck/:name" Deck
+    compose "/compose" modal Compose
+
+component App:
+  action follow(url: string):
+    nav = top(nav).name == "deck" && url.startsWith("/deck/") ? replace(nav, url) : go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%":
+      outlet
+
+component Library:
+  action compose:
+    nav = push(nav, "/compose")
+  view:
+    column navigationScroll="decks" height="100%":
+      list id="decks" listStyle="sidebar" flex=1 min-height=0:
+        section:
+          header:
+            text "Decks"
+          link "Birds" href="/deck/birds"
+          link "Trees" href="/deck/trees"
+        section:
+          button "New Deck" press=compose
+
+component NoDeck:
+  view:
+    text "Choose a deck"
+
+component Deck(name: string):
+  view:
+    text name
+
+component Compose:
+  action done:
+    nav = back(nav)
+  view:
+    button "Done" press=done
+```
+
+- Give the list an `id` and name it in `navigationScroll` on the split’s primary page. Keep the two names in sync if you compute them. The compiler refuses the style outside a split.
+- A row is selected when its `href` is the whole address of the first page in the next column. If two rows link there, or none does, no row is selected. A sheet or a page pushed by the detail leaves the selection and scroll position in place.
+- `follow` replaces the open deck. Without it, each row opens a page over the last one, and the row of the first page stays selected.
+- On macOS 26 or later, when the split fills the window, the system draws the sidebar behind the window controls and down to the bottom edge. Leave the primary page’s background clear. To use your own colour, set `background-color` on the `column` with `navigationScroll`. Give it `height="100%"` to fill the pane even with one row.
+- On a Mac, click a destination to give the list the keyboard. Up and Down open the link above or below. Option-Up and Option-Down go to the first and last links. Tab stops once for the destinations. Use a `button` for a sheet so that it has its own Tab stop and the arrow keys skip it.
+- On a Mac the list can also be the middle column of a nested split. The rows have the medium size, whatever “Sidebar icon size” says in System Settings. Typing a name does not select a row.
+- While the window shows one screen at a time, no row is selected and the links push. An iPhone and a narrow iPad window then show inset cards.
+- The sidebar appearance on iPad requires iOS 26 or later and an app that [links the whole of Exact](platforms/ios.md#link-the-whole-app-from-a-checkout).
+- The web, Android, Linux and Windows refuse `"sidebar"`. Use `"inset-grouped"` there, and [choose the file by platform](contract.md#use-another-file-on-one-platform).
+
 ### Hide the list
 
 On an iPad and a Mac, a person can hide the list to read at the full width of the window. Give them a button, or let the system's own controls do it:
@@ -689,9 +844,9 @@ component Article:
 - Hiding the list is no navigation. The address, Back, and the article's scroll position and state stay as they are. The hidden list keeps its own scroll position and state.
 - The choice does not depend on the width of the window. While the app shows one screen at a time, `splitCollapsed` is true, `paneHidden` keeps its value, and `showPane` and `hidePane` set what happens when there is room for both again.
 - On iPadOS 26 or later the bar has the system's sidebar button. An app that uses one of the three calls keeps the two side by side in portrait too. Where the system has no room for both, it shows the list over the article, and `paneHidden` is false while the list is on screen.
-- On macOS an app that uses one of the three calls also has **View > Hide Sidebar** and Control-Command-S. They act on the key window. Your own command with the same shortcut wins, and the menu item then has no shortcut.
+- On macOS a split gets the standard sidebar button, **View > Hide Sidebar** and Control-Command-S automatically. The button stays available while the sidebar is hidden and disappears in a single column. The detail’s title and actions follow the divider. The menu and shortcut act on the key window. Your own command with the same shortcut wins, and the menu item then has no shortcut.
 - `navigationSplit="collapsed"`, with which a page hides its own column, does not change `paneHidden`. The list is on screen only while neither hides it.
-- Only the first column can hide. Each window has its own choice, and a new launch starts with the list shown.
+- Only the first column can hide. On macOS, the main window and each named window remember the View menu choice for each split across launches. If your app calls `hidePane` or `showPane`, it must save that choice itself to keep it across launches. A window without a name starts with the list shown, as does each window on iPadOS.
 - The component in `empty` can ask `paneHidden(nav, "library")` and call `showPane`. It reads `nav` but cannot assign it.
 - On iOS, run `exact dev ios` with a CLI built from an Exact checkout, which [links the whole app](platforms/ios.md#link-the-whole-app-from-a-checkout), or build [a standalone `core` app](platforms/ios.md#build-the-app). The `exact dev ios` of an installed toolchain and stamped `exact build ios` builds refuse the three calls. Every iOS build refuses them in an app that draws a canvas or declares `surfaces` or `worlds`.
 - Android, Linux, Windows and the web refuse the three calls (`route-split-target`).
@@ -700,7 +855,7 @@ A covered or hidden page keeps its timers and requests running. To pause one of 
 
 ## Sheets
 
-Write `modal` on the route to open a sheet on the web, iOS, macOS and Android. Give the sheet a heading, as in `Compose` above. To choose the opening height on the web, iOS and Android, put it first in `detents`.
+Write `modal` on the route to open a sheet on the web, iOS, macOS and Android. Give the sheet a heading, as in `Compose` above. To choose the opening height on the web, iOS and Android, put it first in `detents`. On Android only a route with `detents` opens as a sheet.
 
 ```text
 settings "/settings" modal detents="medium,large" Settings
@@ -762,7 +917,7 @@ column navigationKey=`${e.id}` navigationDetent=(editing ? "medium large" : "120
 - A `navigationSelectedDetent` that is not offered is ignored.
 - The page stays open and keeps its text and scroll position.
 - In a browser at least 840 pixels wide the sheet is a centered card, and the list changes nothing.
-- In a browser, a page that computes `navigationPresentation`, or sets it on a `modal-on-compact` route, has no Resize handle. If its list starts with `medium` or `fit-content`, it has that height. Otherwise it is as tall as `large`.
+- In a browser, a page that computes `navigationPresentation` has no Resize handle. If its list starts with `medium` or `fit-content`, it has that height. Otherwise it is as tall as `large`.
 
 On Android a sheet ends at the status bar and the navigation bar, also with `viewport-fit="cover"`, so `var(--exact-safe-area-inset-top)` is 0 on its pages.
 
@@ -778,11 +933,11 @@ column navigationKey=`${e.id}` navigationFullSizeContent="true" background-color
 - The first page of the sheet decides for the pages pushed inside it. The value can be computed.
 - iOS, macOS and the web accept the attribute on a sheet, and it changes nothing there.
 
-On Android a modal route without `detents` covers the whole window, and so does one that shows a `video`. With `viewport-fit="cover"` such a page starts under the status bar. Add `padding-top="var(--exact-safe-area-inset-top)"` to its outer element. On Android a page’s `navigationDetent` can only choose among the `detents` of its route. On macOS, Linux and Windows a page cannot set it.
+On Android a modal route without `detents` opens as a page in the box that holds the `outlet`, and so does one that shows a `video`. It covers the window only where that box does: a tab bar outside the box stays in view and can be pressed. To cover the bar, give the route `detents="large"`, which opens a sheet up to the status bar, or hide the bar with [`tab-bar = false`](#hide-the-bar-or-make-it-clear) in the page's `chrome`. With `viewport-fit="cover"` a page at the top of the window starts under the status bar. Add `padding-top="var(--exact-safe-area-inset-top)"` to its outer element. On Android a page’s `navigationDetent` can only choose among the `detents` of its route. On macOS, Linux and Windows a page cannot set it.
 
 Three other route options change the presentation.
 
-- `fullscreen` covers the whole window.
+- `fullscreen` covers the whole window. On Android it opens in the box that holds the `outlet`, as a modal route without `detents` does.
 - `modal-on-compact` is a sheet below 600 pixels and an ordinary pushed screen above that.
 - `inspector` is a column at the trailing edge, beside the page it belongs to. macOS and iOS 26 or later show the column when that page is the second column of a `split` and the window has room. Everywhere else the route is a sheet, as with `modal`. Nest it under the route of that page.
 
@@ -804,7 +959,7 @@ main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="1
 - With an empty value, a page whose route line has no `modal` opens as an ordinary pushed screen.
 - On iOS, macOS and Android, a computed value works only inside a navigation root: put `navigationKey` on the app's outer root element, or `navigationBack` on an enclosing element. Outside one, the page opens in place.
 - The value can read state or `exactViewport()`. An open page then changes its presentation when the value changes.
-- On Android the page covers the whole window, as a `modal` route without `detents` does. For a sheet with heights there, write `modal` and `detents` on the route line.
+- On Android the page opens in the box that holds the `outlet`, as a `modal` route without `detents` does. For a sheet with heights there, write `modal` and `detents` on the route line.
 - In a browser, a computed `"modal"` makes the page a modal dialog with the size that you give it, not a sheet. The page below stays visible behind it, so set a `background-color`. For a sheet in the browser, write `modal` on the route line and leave out `navigationPresentation`.
 - Linux and Windows refuse the attribute.
 

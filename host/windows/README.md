@@ -26,7 +26,7 @@ canvas surface=meter(level=level) message=heard error=failed width=320 height=48
 
 Build on Windows x64 with Cargo, the Windows SDK and the C++ build tools. For shaders put
 `spirv-val` from SPIRV-Tools 2025.1 or later on the path or set `EXACT_SPIRV_VAL` to its location.
-Ship `surface.dll` with the program and `app.exact`. Each canvas draws on a Vulkan device,
+Ship `surface.dll` with the program and `app.exact`, or use `--release --out Meter.exe` to embed both files. Each canvas draws on a Vulkan device,
 including when the window uses software painting. Use `error=` to show the reason if the
 device cannot open. A press puts the keyboard on that canvas. Wheel turns go to it unless
 its `touch-action` leaves that direction to the page.
@@ -3396,7 +3396,7 @@ every permitted restart against every reachable grapheme state.
 ```powershell
 cargo test --release -p exact-windows-editor --test document single_character_replacement_cost -- --ignored --nocapture
 cargo test --release -p exact-windows-editor --test document long_paragraph_navigation_cost -- --ignored --nocapture
-cargo test --release -p exact-text --test unicode_conformance all_grapheme_restarts -- --ignored --nocapture
+cargo test --release -p exact-text --test all unicode_conformance::all_grapheme_restarts -- --ignored --nocapture
 ```
 
 On Windows, measure single-character replacement through local paint.

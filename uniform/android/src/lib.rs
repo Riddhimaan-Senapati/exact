@@ -5,7 +5,11 @@ mod bitmap;
 #[cfg(target_os = "android")]
 mod calls;
 #[cfg(any(target_os = "android", test))]
+mod driver;
+#[cfg(any(target_os = "android", test))]
 mod letters;
+#[cfg(any(target_os = "android", test))]
+mod pace;
 #[cfg(target_os = "android")]
 mod screen;
 #[cfg(target_os = "android")]

@@ -159,7 +159,7 @@ fn the_choice_guides_checklist_passes_the_ios_check() {
     assert!(refused.is_empty(), "{refused:?}");
     let plain = "component App:\n  state on = false\n  action set(v: bool):\n    on = v\n  view:\n    input type=\"checkbox\" checked=on change=set aria-label=\"Milk\"\n";
     let out = run("exact check ios", &[("app.contract", plain.as_bytes())]).0;
-    assert_ne!(out.exit_code, 0);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
 }
 
 #[test]
@@ -520,6 +520,109 @@ component App:
         assert_eq!(found.expected.as_deref(), Some(&*repair), "{found:?}");
     }
     assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+}
+
+#[test]
+fn a_package_beside_a_collection_is_marked_where_it_is_used() {
+    let plain = r#"{"app": {"id": "org.example.notes", "name": "Notes"}}"#;
+    let signed_in = include_str!("../../../contract/tests/fixtures/account/app.json");
+    let map = "      map center=MapCenter(latitude=1, longitude=2) zoom=12 width=100 height=100\n";
+    let pencil = "      pencil-interaction width=1 height=1\n";
+    let chart = "      bar-chart width=100 height=20\n";
+    for (manifest, partition, account) in [
+        (plain, "", ""),
+        (
+            signed_in,
+            "  partition account keep-sealed\n",
+            "  resource account = exactAccount() as shape Account\n",
+        ),
+    ] {
+        let mut manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+        manifest["packages"] = serde_json::json!(["@exact/maps", "@exact/pencil", "local/chart"]);
+        let source = format!(
+            r#"use Map, MapCenter from "@exact/maps"
+use pencil-interaction from "@exact/pencil"
+use bar-chart from "local/chart"
+type Note = {{ id: string, title: string }}
+type Account = {{ state: string, subject: string, error: string }}
+collection notes: Note key id origin:
+  order (title)
+{partition}component App:
+{account}  view:
+    column:
+{map}{pencil}{chart}      list virtualized=true height=384 estimated-item-height=48:
+        for n in notes:
+          row height=48:
+            text n.title
+"#
+        );
+        // An account app answers calls of `local/storage` alone, and refuses others first.
+        let call = if partition.is_empty() {
+            "  async ping() -> string\n"
+        } else {
+            ""
+        };
+        let module = format!("module:\n{call}  view bar-chart:\n    event tapped()\n");
+        let check = |command: &str, manifest: &serde_json::Value, uses: &[&str]| {
+            let manifest = manifest.to_string();
+            let mut source = source.clone();
+            for line in [map, pencil, chart] {
+                if !uses.contains(&line) {
+                    source = source.replace(line, "");
+                }
+            }
+            let files: Files<'_> = &[
+                ("app.json", manifest.as_bytes()),
+                ("app.contract", source.as_bytes()),
+                ("modules/chart/module.contract", module.as_bytes()),
+                ("modules/chart/ios/Chart.swift", b""),
+            ];
+            (run(command, files).0, source)
+        };
+        let (none, _) = check("exact check ios", &manifest, &[]);
+        assert_eq!(none.exit_code, 0, "{partition}: {:?}", none.findings);
+        // The plan of an app without a sign-in describes the build and checks nothing.
+        let plan = (!partition.is_empty()).then_some("exact build ios --plan --sdk simulator");
+        for command in ["exact check ios"].into_iter().chain(plan) {
+            let (out, source) = check(command, &manifest, &[map, pencil, chart]);
+            assert_eq!(
+                out.exit_code, 1,
+                "{command} {partition}: {:?}",
+                out.findings
+            );
+            let views: Vec<_> = out
+                .findings
+                .iter()
+                .filter(|f| f.actual.as_deref() == Some("host.ios.native-views"))
+                .collect();
+            assert_eq!(views.len(), 3, "{command} {partition}: {:?}", out.findings);
+            for (line, what, package) in [
+                (map, "the `map` view", "@exact/maps"),
+                (pencil, "the `pencil-interaction` view", "@exact/pencil"),
+                (chart, "the `bar-chart` view", "local/chart"),
+            ] {
+                let at = source[..source.find(line).unwrap()].lines().count() + 1;
+                let named =
+                    format!("{what} from `{package}` cannot run in an iOS app with a collection.");
+                let found = views.iter().find(|f| f.message == named);
+                let found = found.unwrap_or_else(|| panic!("{named}: {views:?}"));
+                assert_eq!(found.range.as_ref().unwrap().line, at, "{found:?}");
+                let repair = format!("Remove {what} or the collection.");
+                assert_eq!(found.expected.as_deref(), Some(&*repair));
+            }
+        }
+        // `link` puts a package into the app before a use.
+        manifest["link"] = serde_json::json!(["local/chart"]);
+        let (out, _) = check("exact check ios", &manifest, &[]);
+        assert_eq!(out.exit_code, 1, "{partition}: {:?}", out.findings);
+        let found = finding(&out, "host.ios.native-views").unwrap();
+        let repair = found.expected.as_deref().unwrap();
+        assert!(
+            repair.starts_with("Remove `local/chart` from `link`"),
+            "{repair}"
+        );
+        assert_eq!(finding(&out, "modules.send").is_some(), !call.is_empty());
+    }
 }
 
 #[test]
@@ -1274,27 +1377,16 @@ component App:
 "#;
     let manifest = serde_json::json!({"app":{"id":"test.app","name":"Example"}}).to_string();
     let files: &[(&str, &[u8])] = &[("app.contract", source), ("app.json", manifest.as_bytes())];
-    for host in ["android", "linux", "ios"] {
+    for host in ["android", "linux", "ios", "macos"] {
         let (out, _) = run(&format!("exact check {host}"), files);
         assert_eq!(out.exit_code, 0, "{host} {:?}", out.findings);
     }
-    let (mac, _) = run("exact check macos", files);
-    assert_ne!(mac.exit_code, 0);
-    assert!(
-        mac.findings.iter().any(|finding| {
-            ["refusedReason", "refusedSeq", "buildNumber"]
-                .iter()
-                .all(|name| finding.message.contains(name))
-        }),
-        "{:?}",
-        mac.findings
-    );
     let (web, _) = run("exact check web", files);
     assert_ne!(web.exit_code, 0);
 }
 
 #[test]
-fn apple_collections_refuse_page_scroll_without_command_delivery() {
+fn apple_collections_scroll_the_open_page() {
     let local = r#"type Note = { id: string, title: string }
 collection notes: Note key id origin:
   order (id)
@@ -1327,13 +1419,7 @@ component App:
         let files = [("app.contract", source.as_bytes()), ("app.json", manifest)];
         for host in ["ios", "macos"] {
             let (out, _) = run(&format!("exact check {host}"), &files);
-            assert!(
-                out.findings
-                    .iter()
-                    .any(|f| f.message.contains("scrollBy(x, y)")),
-                "{host}: {:?}",
-                out.findings
-            );
+            assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
         }
     }
 }

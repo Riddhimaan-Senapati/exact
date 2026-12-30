@@ -2,7 +2,7 @@
 use super::*;
 use exact_core::scene_delta::columns::Set;
 
-type Columns<'a> = Option<&'a dyn Set>;
+pub(super) type Columns<'a> = Option<&'a dyn Set>;
 
 pub(super) fn text(columns: Columns<'_>, key: PropId) -> Option<String> {
     carried::column_text(columns?, key)?.try_string().ok()
@@ -295,6 +295,8 @@ pub struct TerminalNodeMeta {
     pub hears_selection: bool,
     pub sticky: bool,
     pub has_key: bool,
+    /// A `keydown`, `keycapture` or `keyup` action, which turns off the keys of the group around it.
+    pub supplies_keys: bool,
     pub has_submit: bool,
     #[cfg(feature = "contact-input")]
     pub has_select: bool,
@@ -337,6 +339,8 @@ pub struct PointerHandlers {
     pub cancel: bool,
     /// `touch-action="none"`: a finger on the element scrolls nothing.
     pub keeps_touch: bool,
+    /// Its `hover` action takes a `PointerEvent`.
+    pub crosses: bool,
 }
 
 #[cfg(feature = "pointer-events")]
@@ -372,6 +376,9 @@ pub struct DesktopCommand<K> {
     pub checked: bool,
     /// The shortcuts this owner can actually use, in declaration order.
     pub keys: Vec<K>,
+    /// Its shortcuts that an earlier command owns. It can answer them while keyframes hide that
+    /// one, which only the presenter knows.
+    pub shared: Vec<K>,
 }
 
 impl TerminalNodeMeta {
@@ -419,6 +426,7 @@ pub enum AudioEvent {
 pub struct MarkdownText {
     source: String,
     transform: u8,
+    hyphens: exact_schema::Hyphens,
 }
 
 #[cfg(feature = "markdown-pieces")]
@@ -427,12 +435,18 @@ impl MarkdownText {
         Self {
             source: row.text.with_str(|text| text.into()),
             transform: style.text_transform(),
+            hyphens: viewport::paragraph_hyphens(style.typography().hyphens),
         }
     }
 
     /// The styled runs that the text shows.
     pub fn pieces(&self) -> Vec<exact_markdown::Piece> {
-        carried::markdown_pieces(&self.source, self.transform)
+        let mut pieces = carried::markdown_pieces(&self.source, self.transform);
+        for piece in &mut pieces {
+            let text = std::mem::take(&mut piece.text);
+            piece.text = self.hyphens.shown(text.into()).into_owned();
+        }
+        pieces
     }
 
     /// The runs in a text of this face, as [`measure_points`](crate::viewport) measures them.
@@ -533,9 +547,14 @@ pub struct TerminalCompanion {
     /// Requested speed for elements with an explicit playbackRate.
     #[cfg(feature = "desktop-audio")]
     pub audio_rate: BTreeMap<u32, f64>,
+    /// What the app asks of the player of each video.
+    #[cfg(feature = "gtk-video")]
+    pub videos: BTreeMap<u32, super::VideoFacts>,
     /// Each Markdown text. Its `Text` row holds the words it shows without their looks.
     #[cfg(feature = "markdown-pieces")]
     pub markdown: BTreeMap<u32, MarkdownText>,
+    /// The top, right, bottom and left distances from a box to its text. A field that has none
+    /// gets the host's own margins.
     pub insets: BTreeMap<u32, [f32; 4]>,
     pub scopes: Option<Box<BTreeMap<u32, exact_core_plan::paint::ColourScope>>>,
 }
@@ -556,6 +575,14 @@ impl TerminalCompanion {
 
     pub fn node(&self, id: u32) -> Option<&TerminalNodeMeta> {
         self.nodes.get(&id).map(Arc::as_ref)
+    }
+
+    /// The dialog with this `id`. Another element can have the same `id` or `testId`.
+    pub fn dialog(&self, id: &str) -> Option<u32> {
+        self.nodes.iter().find_map(|(&node, m)| {
+            let dialog = m.semantic_tag.as_deref() == Some("dialog");
+            (dialog && m.id.as_deref() == Some(id)).then_some(node)
+        })
     }
 
     #[cfg(not(any(target_os = "ios", target_os = "android", exact_no_scene_colours)))]

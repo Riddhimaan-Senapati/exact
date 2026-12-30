@@ -46,20 +46,28 @@ pub fn test_sources_build(app: &Path, plan: &exact_plan::Plan, map: &contract::S
             // Local imports have already been checked against their generated interfaces.
             module.local_imports
                 || matches!(
-                    app_data::types::check(&root, plan, map, &inputs, None),
+                    app_data::types::check(&root, plan, map, &inputs, None, None),
                     Ok(None)
                 )
         }
         Ok(Some(Input::AppCode {
             ts_inputs,
             ts_sources,
+            direct,
             module,
             ..
         })) => {
             ts_inputs.is_empty()
                 || module.local_imports
                 || matches!(
-                    app_data::types::check(&root, plan, map, &ts_inputs, Some(&ts_sources)),
+                    app_data::types::check(
+                        &root,
+                        plan,
+                        map,
+                        &ts_inputs,
+                        Some(&ts_sources),
+                        direct.as_ref(),
+                    ),
                     Ok(None)
                 )
         }
@@ -109,6 +117,18 @@ pub fn check_session_with_jobs(
     findings
 }
 
+/// The findings of a build with these options, without its output. The steps that a check skips,
+/// such as whether each route in `web_routes.separate` loads alone, are left to the build.
+pub fn check_options(options: &crate::Build) -> Vec<Diagnostic> {
+    let mut census = crate::census::Census::default();
+    census.check_only = true;
+    census.offline = true;
+    match crate::prepare_checked(options, &mut census, None) {
+        Ok(prepared) => prepared.warnings,
+        Err(errors) => errors,
+    }
+}
+
 fn check_build(
     entry: &Path,
     session: &mut contract::CompileSession,
@@ -153,10 +173,19 @@ fn check_build(
                     || w.id == crate::diagnostic::MOTION_IGNORED.name
                     || w.id == crate::diagnostic::REPEATED_SHEET.name
                     || w.id == crate::diagnostic::CANVAS_KEYBOARD.name
+                    || w.id == crate::diagnostic::BUTTON_STYLE.name
+                    || w.id == crate::diagnostic::SHAKE_OFF.name
                     || w.id == crate::diagnostic::KEPT_OFF.name
             })
             .collect(),
     };
+    if exact_core_plan::host_facts::reads_frames(&compiled.0) {
+        let note = Diagnostic::new(
+            exact_diag::ids::CHECK_WARNING,
+            contract::frame_counts_note("web"),
+        );
+        findings.push(note.actual(exact_plan::FRAMES));
+    }
     let manifest = compiled.1.admitted_manifest();
     if manifest.is_some_and(|(manifest, _)| manifest.json["multiTouchWorlds"].get(0).is_some()) {
         let message = "`multiTouchWorlds` in app.json has no effect on web. Set `multiTouch: true` in the game's page.mjs for the web.";

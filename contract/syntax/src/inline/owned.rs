@@ -483,7 +483,8 @@ pub(super) fn lift(
     value_names: &BTreeSet<String>,
     span: crate::Span,
     routed: bool,
-    state_owner: Owner,
+    // A task keeps the state at the root, but not the mutations.
+    (state_owner, request_owner): (Owner, Owner),
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let name = &c.name;
@@ -534,7 +535,7 @@ pub(super) fn lift(
         framed.extend(c.states.iter().map(|s| lifted(&s.name, n)));
     }
     framed.extend(arm_mutations(&ctx.extra_mutations, &ctx.requests).cloned());
-    if matches!(state_owner, Owner::Arm { .. }) {
+    if matches!(request_owner, Owner::Arm { .. }) {
         framed.extend(c.mutations.iter().map(|m| owned[&m.name].clone()));
     }
     let mut renamed = Subst::new(subst, ctx.records).with_value_only(value_names);
@@ -600,7 +601,7 @@ pub(super) fn lift(
     let mut wrappers = Vec::new();
     for m in &c.mutations {
         if routed
-            || (matches!(state_owner, Owner::Arm { .. })
+            || (matches!(request_owner, Owner::Arm { .. })
                 && ctx.gates.iter().any(|g| !matches!(g, Gate::Shown(_))))
         {
             ctx.instance_mutations.insert(owned[&m.name].clone());
@@ -770,13 +771,11 @@ pub(super) fn lift_tasks(
             };
             format!(" Or{hosts} declare a `state` in `{name}`, even one that nothing reads: each {each} then keeps its own tasks.")
         };
-        ctx.refuse(
-            "syntax-child-request-place",
-            format!(
-                "`{name}` owns task `{task}`. A root timer cannot reach state in a `for` row, an optional `match` arm, a repeated or conditional tab panel or a route screen. Declare the task and the state that it uses in the root, and pass them to `{name}` as props. A route screen takes them with `inject` (`contract vocab task`).{frame}"
-            ),
-            span,
-        );
+        let rule = match page {
+            true => format!("`{name}` owns task `{task}`, which cannot run on this route screen. Move the task and the state that it uses to the root component, `provide` them there and take them in `{name}` with `inject` (`contract vocab task`)."),
+            false => format!("`{name}` owns task `{task}`. A root timer cannot reach state in a `for` row, an optional `match` arm, a repeated or conditional tab panel or a route screen. Declare the task and the state that it uses in the root, and pass them to `{name}` as props. A route screen takes them with `inject` (`contract vocab task`)."),
+        };
+        ctx.refuse("syntax-child-request-place", rule + &frame, span);
         return None;
     };
     let mut wrappers = Vec::new();

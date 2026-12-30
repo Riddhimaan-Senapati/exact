@@ -97,6 +97,51 @@ Collections, canvas drawers, game trials and signed updates use separate runners
 
 An app with [a canvas that its own Rust and shaders draw](../../../../contract/reference/docs/recipes/gpu-module.md#build-for-linux) needs presenters with the `surfaces` feature. `exact build linux` then writes `surface.so` beside `app`; keep the two together.
 
+## Play a video
+
+A window plays the `.mp4`, `.m4v`, `.mov` and `.webm` files of the app. This one keeps two moves of a character in one file. Press Wave, and the wave starts on the frame after the last one of the waiting move:
+
+```contract
+component App:
+  state from = 0
+  state to = 2.5
+  state repeats = true
+  action idle:
+    from = 0
+    to = 2.5
+    repeats = true
+  action wave:
+    from = 2.5
+    to = 5
+    repeats = false
+  view:
+    column:
+      video "assets/character.mp4" muted=true autoplay=true startTime=from endTime=to loop=repeats ended=idle width=240 height=320
+      button "Wave" press=wave
+```
+
+[Play video and audio](../../../@main/modules/BUILTINS.md#play-video-and-audio) explains the parts of a file. On Linux:
+
+- Write `src` as a literal or a choice of literals below `assets/`. `exact build linux` copies the files beside `app`, so keep them together.
+- `exact check linux` refuses a web address, `controls`, `poster` and `playbackRate`. Put Play and Pause on buttons that change `paused`.
+- A video hears `play`, `playing`, `pause`, `ended`, `error`, `timeupdate` and `durationchange`. `fastSeek` and `currentTime` move it.
+- An app with a collection, an account, native modules, live activities, signed updates, server regions or a game plays no video.
+
+The app needs presenters with the `videos` feature, which need the development files of GStreamer. Install the core presenters again with it:
+
+```sh
+sudo apt install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+cargo install --locked --profile linux --path host/linux --features local,sends,commands,script-http,videos,wayland-desktop --bins
+```
+
+Every app that you build with these presenters then needs the GStreamer libraries, and its `.deb` installs them. The `.deb` of an app with a video also installs what plays H.264 and VP9. `exact build linux --release --plan` does not run the presenters, so its `debian_depends` leaves out the libraries that only they link. The result of the build itself has the whole list. To run the app in another way, install these packages:
+
+```sh
+sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+```
+
+Without `gstreamer1.0-libav`, GStreamer can choose OpenH264, which leaves out the last frame of a part. `ended` then comes half a second late.
+
 ## Put an icon in the panel
 
 Write `-exact-menu="status"` on a button to show it as an icon in the desktop's panel instead of in the page:
@@ -172,11 +217,12 @@ component App:
       button "Load again" press=again
 ```
 
-- A document of the app needs `sandbox=""`, or `sandbox="allow-scripts"` with a `message` action. Without a `height`, the `iframe` is as tall as its document. The document loads nothing from the web. All HTML files together can have 4 MB.
+- A document of the app needs `sandbox=""`, or `sandbox="allow-scripts"` with a `message` or `navigate` action. Without a `height`, the `iframe` is as tall as its document. The document loads nothing from the web. All HTML files together can have 4 MB.
 - A document sends a text to the app with `parent.postMessage(text, "*")`. A text from `postMessage` in the app arrives as a `message` event in the document. `close` runs once, when the document calls `window.close()` or its process ends, and no message follows it. The limits are those [on Windows](windows.md#exchange-messages-with-a-document).
 - A page of the web needs an `https://` address. It runs scripts only with `allow-scripts`. Give the `iframe` a `height`.
 - `load` runs once each time the page has loaded. It does not run for a page that the server answers with an error, such as 404.
-- A page of the web stays on its own site, which is the first one that answers, until the app takes it to another one. Its server can send the `iframe` on to another `https://` address, and not to an `http://` one. A link that the person presses and that leads elsewhere opens in their browser, also from a document of the app. A page saves no file and reads no file of the computer.
+- A page of the web stays on its own site, which is the first one that answers, until the app takes it to another one. Its server can send the `iframe` on to another `https://` address, and not to an `http://` one. A link that the person presses and that leads elsewhere opens in their browser, also from a document of the app. With `navigate=` on a document of the app, the action gets the link instead, and [decides what it does](../contract-grammar.md#frames-and-canvases). A page saves no file and reads no file of the computer.
+- `openURL(url)` opens a web, `mailto:` or `tel:` address outside the app. Call it in an action that a press, Enter in a field, a choice or a link with `navigate=` runs. From any other action it does nothing. It also works in an app without an `iframe`, except one with a collection, an account, reminders, live activities, signed updates, server regions or a game, or with Rust queries and neither a native module nor `copyText`. The check refuses it there. Use a link with `href`, which opens the browser. Without an `iframe`, the call needs presenters with the `web-links` feature: add it to the features in the command below, in place of `reader`. An app with a native module or `copyText` needs no other presenter, because `exact build` compiles its window.
 - A page of the web sends a form only with `allow-forms` in its `sandbox`, and only to its own site. With `allow-popups`, a link with `target="_blank"` and a `window.open` that the person asked for open in their browser. The page gets no access to that window.
 - All pages of the app share one private session, which ends with the app. To keep the cookies and storage of a web page, add `allow-same-origin` to its `sandbox` and set `app.id` in `app.json`.
 - Tab goes to each link and field of the page and then out of it, also with `sandbox=""`. Enter opens a link. The wheel scrolls the app while the pointer is over a document that shows in full.
@@ -187,7 +233,7 @@ An app can move a page of the web and follow where it goes, as the page of a bro
 - `traverseHistory("status", -1)` goes back a page and `1` goes forward, if there is one. `stopLoading("status")` stops a page that is on its way. A new `src` starts with an empty history.
 - `currententrychange`, `navigatesuccess`, `navigateerror` and `navigate` tell the app where the page is, its title, whether it can go back or forward, why it failed and which link the person follows. [Frames and canvases](../contract-grammar.md#frames-and-canvases) has an example. The page cannot tell that the app listens. The app gets each address whole, with what its query carries.
 
-The check refuses these commands and events in an app whose `iframe` elements show only its own documents. An app with a collection, an account, Rust packages or queries, live activities, `exactDelivery()`, signed updates, server regions or a game cannot have an `iframe` on Linux.
+The check refuses these commands in an app whose `iframe` elements show only its own documents, and refuses these events, except `navigate`, on such a document. An app with a collection, an account, Rust packages or queries, live activities, `exactDelivery()`, signed updates, server regions or a game cannot have an `iframe` on Linux.
 
 An app with an `iframe` needs presenters with the `reader` feature. Install the core presenters again with it:
 

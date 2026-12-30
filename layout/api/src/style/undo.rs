@@ -107,7 +107,7 @@ impl BoxStyle {
             && self.grid_item == other.grid_item
             && self.block == other.block
             && self.absolute_clearance == other.absolute_clearance
-            && self.inset_credit == other.inset_credit
+            && self.positioned_flags == other.positioned_flags
             && self.resolved_deps == other.resolved_deps
     }
 
@@ -168,8 +168,7 @@ fn self_only_style_change(
     prev_size: Option<LayoutSize>,
     calc: &CalcTable,
 ) -> bool {
-    if old_s.leaf_sizing == crate::LeafSizing::Button
-        || old_s.aspect_ratio.is_some()
+    if old_s.aspect_ratio.is_some()
         // A fieldset reads the legend's alignment when placing it.
         || (old_s.part == Some(BoxPart::RenderedLegend)
             && old_s.grid_container.legacy_text_align != new_s.grid_container.legacy_text_align)
@@ -334,7 +333,7 @@ impl SimpleTree {
                 Display::Block | Display::Flex | Display::Grid | Display::GridLanes
             )
             && match old_s.position {
-                Position::Relative => true,
+                Position::Relative | Position::Sticky => true,
                 Position::Absolute => {
                     ps.position != Position::Static
                         && old_s.aspect_ratio.is_none()
@@ -368,7 +367,7 @@ impl SimpleTree {
         new: SubtreeDeps,
         old_h: SubtreeHints,
         new_h: SubtreeHints,
-        on_crossed: &mut impl FnMut(NodeKey),
+        on_crossed: &mut dyn FnMut(NodeKey),
     ) {
         let mask = |d: &SubtreeDeps, h: &SubtreeHints| -> u16 {
             u16::from(d.percentage[0] != 0)
@@ -592,7 +591,7 @@ impl SimpleTree {
     pub(super) fn detach_parent(
         &mut self,
         k: NodeKey,
-        mut crossed: Option<&mut impl FnMut(NodeKey)>,
+        mut crossed: Option<&mut (dyn FnMut(NodeKey) + '_)>,
     ) {
         let Some(p) = self.parent(k) else {
             return;
@@ -610,7 +609,7 @@ impl SimpleTree {
             SubtreeDeps::default(),
             self.node(k).hints,
             SubtreeHints::default(),
-            crossed,
+            crossed.map(|crossed| move |above| crossed(above)).as_mut(),
         );
         self.touch_mode(p, local);
         self.set_parent(k, None);
@@ -691,6 +690,7 @@ impl SimpleTree {
             deps,
             hints,
             has_leaf: false,
+            has_old_baselines: Default::default(),
         };
         let index = self.free.pop().unwrap_or_else(|| {
             let i = self.slots.len().try_into().expect("node table exhausted");
@@ -1000,7 +1000,7 @@ impl SimpleTree {
             return;
         }
         let given_heights = self.given_heights(k);
-        self.detach_parent(k, crossed.as_deref_mut());
+        self.detach_parent(k, crossed.as_deref_mut().map(|crossed| crossed as _));
         self.set_parent(k, Some(p));
         self.insert_at(p, index, k, None);
         self.adjust_unsupported(Some(p), 0, self.unsupported_boxes(k));
@@ -1203,7 +1203,7 @@ impl SimpleTree {
         text_style: &TextStyle,
         calc: &CalcTable,
         box_deps: &SubtreeDeps,
-    ) -> u8 {
+    ) -> u32 {
         let own_inline_bases = box_deps.percentage[0] + box_deps.calc[0];
         let summarized = matches!(s.display, Display::Block | Display::Flex | Display::Grid)
             && s.position != Position::Sticky
@@ -1237,14 +1237,18 @@ impl SimpleTree {
             && !s.uses_stretch(1)
             && box_deps.percentage[1] == 0
             && box_deps.calc[1] == 0;
-        (u8::from(no_own_inline_basis) * SubtreeHints::NODE_NO_OWN_INLINE_BASIS)
-            | (u8::from(fixed_px_inline) * SubtreeHints::NODE_FIXED_PX_INLINE)
-            | (u8::from(no_own_block_basis) * SubtreeHints::NODE_NO_OWN_BLOCK_BASIS)
-            | (u8::from(only_width_reads_basis) * SubtreeHints::NODE_ONLY_WIDTH_READS_BASIS)
-            | (u8::from(matches!(s.display, Display::Flex | Display::InlineFlex))
+        let flags = (u32::from(no_own_inline_basis) * SubtreeHints::NODE_NO_OWN_INLINE_BASIS)
+            | (u32::from(fixed_px_inline) * SubtreeHints::NODE_PX_INLINE)
+            | (u32::from(no_own_block_basis) * SubtreeHints::NODE_NO_OWN_BLOCK_BASIS)
+            | (u32::from(only_width_reads_basis) * SubtreeHints::NODE_ONLY_WIDTH_READS_BASIS)
+            | (u32::from(matches!(s.display, Display::Flex | Display::InlineFlex))
                 * SubtreeHints::NODE_NO_OWN_BLOCK_OFFER)
-            | (u8::from(s.is_wrapper()) * SubtreeHints::NODE_WRAPPER)
-            | s.cold_flex_flags()
+            | (u32::from(s.is_wrapper()) * SubtreeHints::NODE_WRAPPER)
+            | s.cold_flex_flags();
+        if s.max_size[0].is_nonneg_finite_px() {
+            return flags | s.held_width(calc, flags).map_or(0, SubtreeHints::hold);
+        }
+        flags
     }
 
     /// Read before a style edit, while the subtree totals still describe the old box.

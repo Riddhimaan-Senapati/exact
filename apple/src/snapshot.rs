@@ -465,6 +465,16 @@ pub unsafe extern "C" fn exact_snapshot_scroll_extent_inset(
         let mut max_y = 0.0f32;
         for &id in ids {
             let Some(item) = scene.item(id) else { continue };
+            // A share template and its descendants belong to a detached view.
+            // Only inert boxes can be templates. Bit 8 reserves the scale bits for swipe actions.
+            #[cfg(exact_native)]
+            if item.node.flags & exact_scene::flag::AUTHOREDINERT != 0
+                && scene.row::<exact_scene::Site>(id).is_some_and(|(site, _)| {
+                    site.grouped_edges & 256 == 0 && site.grouped_edges & (3 << 14) != 0
+                })
+            {
+                continue;
+            }
             // UIKit mounts a commanded dialog in its own controller or storage, outside this scroll view.
             #[cfg(exact_native)]
             if scene
@@ -778,6 +788,9 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
             Table::Hatch => read::<exact_scene::Hatch>(scene, node),
             Table::TabBarItem => read::<exact_scene::TabBarItem>(scene, node),
             Table::BoxShadow => read::<exact_scene::BoxShadow>(scene, node),
+            Table::Transform if exact_scene::Transform::HAS_TEXT => {
+                read::<exact_scene::Transform>(scene, node)
+            }
             Table::KeyframeAnim => read::<exact_scene::KeyframeAnim>(scene, node),
             Table::Shortcut => read::<exact_scene::Shortcut>(scene, node),
             _ => None,
@@ -814,14 +827,35 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
             let Some(item) = scene.item(row.row_node) else {
                 continue;
             };
-            let (mut y, mut node) = (item.node.y, row.row_node);
-            if SECTION_REORDER && row.flags != 0 {
-                while let Some(parent) = scene.parent(node).filter(|p| *p != row.parent_list) {
-                    y += scene.item(parent).expect("mounted ancestor").node.y;
-                    node = parent;
+            let flags = if LIST_STRIP {
+                scene
+                    .row::<exact_scene::Reorder>(row.parent_list)
+                    .map_or(0, |(list, _)| list.flags)
+            } else {
+                0
+            };
+            if flags & 8 != 0 {
+                let mut start = item.node.x;
+                if flags & 16 != 0 {
+                    let width = scene
+                        .row::<exact_scene::ScrollExtent>(row.parent_list)
+                        .map_or(0., |(e, _)| e.width);
+                    let port = scene
+                        .item(row.parent_list)
+                        .map_or(0., |list| list.node.width);
+                    start = width.max(port) - start - item.node.width;
                 }
+                (start, item.node.width)
+            } else {
+                let (mut y, mut node) = (item.node.y, row.row_node);
+                if SECTION_REORDER && row.flags != 0 {
+                    while let Some(parent) = scene.parent(node).filter(|p| *p != row.parent_list) {
+                        y += scene.item(parent).expect("mounted ancestor").node.y;
+                        node = parent;
+                    }
+                }
+                (y, item.node.height)
             }
-            (y, item.node.height)
         } else {
             (row.first_y, 0.0)
         };

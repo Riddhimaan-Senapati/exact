@@ -600,6 +600,26 @@ fn a_computed_source_keeps_every_icon_and_the_runner_resolves_it() {
     );
 }
 
+/// A `match` of literals keeps the icons its arms name, and warns of an SF Symbol in an arm.
+#[test]
+fn a_match_of_literals_keeps_only_the_icons_it_names() {
+    let design = "  icon.reply = icon(sf \"bubble.left\", svg \"icons/reply.svg\")\n  icon.unused = icon(sf \"star\", svg \"icons/two.svg\")\n";
+    let view = "component App\n  state name = some(\"x\")\n  view\n    image (match name { case some(_) => \"symbol:icon.reply\", case none => \"symbol:sf/flag.checkered\" }) alt=\"\"\n";
+    let path = app("match", "\"ios\": {}", design, view);
+    let plan = contract::compile_path(&path).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(plan.icons.len(), 1);
+    let path = app(
+        "match-web",
+        "\"ios\": {}, \"web\": {}",
+        "",
+        &view.replace("icon.reply", "add"),
+    );
+    let (plan, warnings) = contract::compile_path_all_warned(&path, false);
+    plan.unwrap_or_else(|e| panic!("{e:?}"));
+    let said: Vec<_> = warnings.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(said, ["lower-symbol-platform"]);
+}
+
 /// a native button takes an icon token; a template that starts with other text keeps no icon;
 /// `deploy.binaries` ships a target; the source graph names each icon's SVG, so a watcher
 /// rebuilds on its edit.
@@ -1184,5 +1204,42 @@ fn atom_faces_keep_every_icon_they_can_name() {
     );
     let plan = contract::compile_path(&path).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(plan.icons.len(), 1);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// `app.json` need not list a host that a check or a build names.
+#[test]
+fn a_build_that_names_android_refuses_an_icon_drawn_with_strokes() {
+    let design = "  icon.boat = icon(sf \"sailboat\", svg \"icons/boat.svg\")\n";
+    let path = app(
+        "named",
+        "\"ios\": {}",
+        design,
+        &view("symbol:icon.boat\" alt=\""),
+    );
+    let compile = |host| contract::compile_path_ported_for_target(&path, host);
+    let write = |drawing: &str| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{drawing}</svg>"#
+        );
+        std::fs::write(path.with_file_name("assets/icons/boat.svg"), svg).unwrap();
+    };
+    write(r#"<path d="M4 18h16" fill="none" stroke="currentColor"/>"#);
+    for host in ["ios", "macos", "web", "linux"] {
+        compile(host).unwrap_or_else(|e| panic!("{host}: {e:?}"));
+    }
+    let errors = compile("android").err().expect("Android draws no stroke");
+    assert_eq!(errors[0].id, "forma-icon-svg", "{errors:?}");
+    for part in [
+        "assets/icons/boat.svg",
+        "it has a stroke",
+        "ships android",
+        "outline the stroke into a filled path",
+    ] {
+        assert!(errors[0].message.contains(part), "{part}: {errors:?}");
+    }
+    assert!(!errors[0].message.contains("app.json"), "{errors:?}");
+    write(r#"<path d="M4 18h16v2H4Z"/>"#);
+    compile("android").unwrap_or_else(|e| panic!("{e:?}"));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

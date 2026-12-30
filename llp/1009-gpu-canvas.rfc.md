@@ -20,6 +20,7 @@
 | `1009/android-edits` | A tap on an Android canvas with `inputmode="text"` starts an editor for that mount. It sends drafts, commits and deletions only while the mount owns the focus (D14). | `cargo test -p exact-android --test jvm_regressions app_surface:: -- --include-ignored` | holds |
 | `1009/keys-in-order` | A held key repeats its press and has one release, which finds room in a busy frame. Wheel steps with other modifiers stay apart (D14). | `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-surface --test input` | holds |
 | `1009/android-keys` | On Android a surface with the focus hears each hardware key with its layout text and modifiers. Back, the volume keys and chords with Meta stay with Android, and Control+Tab leaves the canvas (D14). | `cargo test -p exact-android --test jvm_regressions app_surface:: -- --include-ignored` | holds |
+| `1009/desktop-keys` | On Linux, Windows and the web a key has its layout text and modifiers in the cases of `1009/android-keys`, a wheel step its modifiers, and a pointer its kind (D14). | `CHROME_NO_SANDBOX=1 bun test gpu/surface/web/tests/surface-browser.test.mjs`, `cargo test -p exact-windows --lib --features canvas-capture surfaces`, and that of `1009/linux-canvas` | holds |
 | `1009/loss-redraws` | After a device loss `device` runs again and the picture is the same (D3). | `cargo test --manifest-path game/Cargo.toml -p exact-apple-world --test metal_surface` | holds |
 | `1009/canvases-apart` | Canvases of one name each get their own arguments and send their own messages, removing one leaves the others, and a fifth is refused by name (D18, D19). | `cargo test -p exact-macos --test surface_panes` | holds |
 | `1009/cells-upload-changes` | A grid uploads its changed rows and no others (D12). | `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-cells --test grid` | holds |
@@ -27,7 +28,7 @@
 | `1009/touch-rows` | On iOS each visible row is an element that stays the same when its text changes, and the rows with the cursor or the selection are marked (D15). | `cargo test --manifest-path game/Cargo.toml -p exact-apple-world --test touch_rows` | holds |
 | `1009/cells-keep-their-glyphs` | No cell shows the glyph of another, however many characters pass (D13). | `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-cells --test grid` | holds |
 | `1009/glyphs-by-name` | A surface draws in the font that it names: the system's monospaced one, whose ASCII characters are all as wide as its metrics say, or one that the Contract declares (D11). | `cargo test --manifest-path game/Cargo.toml -p exact-game-os-text apple_glyphs` | holds |
-| `1009/linux-canvas` | On Linux a surface draws in the size and place of its canvas, hears the wheel, a press, a key and a message, and answers through `message=` and `error=`. In ten seconds at rest it draws nothing and the window gets no picture. Four terminals run beside a live Rust query, each with its own lines, size and rest, and a fifth says why it does not (D3, D16, D18). | `xvfb-run -a -s "-screen 0 1280x1024x24" dbus-run-session -- python3 host/linux/trials/gtk/surface_test.py "$EXACT"` | holds |
+| `1009/linux-canvas` | On Linux a surface draws in the size and place of its canvas, hears the wheel, a press, keys with their text and a message, and answers through `message=` and `error=`. In ten seconds at rest it draws nothing and the window gets no picture. Four terminals run beside a live Rust query, each with its own lines, size and rest, and a fifth says why it does not (D3, D16, D18). | `xvfb-run -a -s "-screen 0 1280x1024x24" dbus-run-session -- python3 host/linux/trials/gtk/surface_test.py "$EXACT"` | holds |
 | `1009/linux-canvas-wayland` | On Wayland, at scales of 1, 1.25, 1.5 and 2, a surface has the monitor's pixels, each drawn in one pixel of the monitor, and hears a press in the pixel under the pointer. After a change of scale or of its place it is right again. At rest and without opacity it draws nothing and asks for no frame. In a minimised window it draws only the single frames that the shell asks for (D3, D16). | `python3 host/linux/trials/gtk/surface_wayland_test.py "$EXACT"` | holds |
 | `1009/web-rests` | In a browser a surface at rest asks for no animation frame, and one without WebGPU tells `error=` once (D17). | `bun test gpu/surface/web/tests/surface-browser.test.mjs` | holds |
 
@@ -49,6 +50,12 @@ game's world has, so `game/mount` paces, sleeps, recovers and presents for both.
 would repeat the hardest code (P11). `surfaces` and `worlds` share one generated table on iOS and
 macOS, and an app can have both there. The adapter links no game session. `toolchain/surfaces` reads
 `app.json`, checks the canvases and bakes the shaders for every host, as Metal or as SPIR-V.
+
+On macOS and iOS an app can drive a `World` offscreen with `SharedWorld` in
+`game/surface`. The app supplies the clock and owns the readers. The Metal target
+(LLP 1187 D4.2) supplies completed pictures and bounds their number. A turn with
+commands alone still submits them and hands out no picture. Heat lowers the rate and
+does not shrink the picture, since the pool has one size.
 
 **D3. Each method has one time to run.**
 
@@ -117,12 +124,14 @@ keeps the scrollback. Contract passes settings in and hears events.
   `color-scheme` and `setScheme` count, and a changed result is a changed argument. On iOS and macOS the
   surface view supplies its appearance and system colours when the session reads the arguments.
   The host compares the resolved bytes before waking the drawer. On Android the
-  engine's scene gives the scheme and the palette gives the roles. On the web each colour is a
+  engine's scene gives the scheme and the palette gives the roles. On Linux both come from the
+  palette that paints a box in the canvas's place. On the web each colour is a
   registered custom property in the style of the canvas. The browser resolves it, and its transition
   tells the page of a new value. `AccentColor` is the nearest `accent-color`, else the design's colour
-  for it, else the system's. An Android box whose design sets `AccentColor` does not follow the nearest
-  `accent-color` yet, so there the canvas can differ from it. A colour is no value of Contract, so it cannot travel through state as
-  text. A token that follows a mode or a dial is refused, as is every colour on Linux and Windows.
+  for it, else the system's. On Linux a surface and a box take the
+  desktop's accent only inside `accent-color: auto`, and elsewhere show the fallback blue. An Android or Linux box whose design sets `AccentColor` does not follow the
+  nearest `accent-color` yet, so there the canvas can differ from it. A colour is no value of Contract, so it cannot travel through state as
+  text. A token that follows a mode or a dial is refused, as is every colour on Windows.
 - **Out:** `cx.send(text)` runs the action of `message=` for each text, in order. The queue holds 64
   messages and 64 KiB; a full one answers `Err(Full)`, since a frame thread that waited for the app
   would hold up its own drawing. `cx.publish(json)` keeps only the newest object, which
@@ -164,8 +173,23 @@ dialog or sheet over the canvas cancel the contacts too. During a predictive bac
 no new touch. When the surface loses the focus, its held keys are released once. The frame thread
 takes up to 256 queued contact samples, reserving the last 16 slots for releases.
 
-A key has the `code` and the `key` of a `KeyboardEvent`. Only Android fills `key` and the
-modifiers. `repeat` comes from the keys that the surface already holds, on every host. On Android
+`Pointer.kind` distinguishes a finger, mouse and pen even on contact zero. Android reports
+`Unknown`. Cancellation preserves the device of the last sample.
+
+A key has the `code` and the `key` of a `KeyboardEvent`. Every host fills `key`
+and the key and wheel modifiers. On Apple hosts the layout supplies text, including composed
+characters. An accepted touch on an interactive iOS canvas asks for keyboard focus.
+A shader takes no keys. Losing first responder releases held keys in typing order
+without ending active contacts. Hiding, suspension and window focus loss also clear
+the host's held keys so a later release passes on. Control and Command keep
+their flags and use the shortcut letter. Named keys and Apple function-key characters
+give no text. A refused press stays with the responder chain. Option drops out
+when it selects a character. AppKit keeps Shift in the comparison string. UIKit
+removes it, so the comparison uses uppercase letters and US shifted symbols. An empty layout result on a printable press gives `Dead`.
+Check `a_canvas_hears_text_and_shortcuts`.
+
+`repeat`, and the `key` of a release, come from the keys that the surface already holds, on every
+host. On Android
 the keys wait beside the mount's queue in one order with the edits, so a character from a
 hardware keyboard and one from the software keyboard keep their places. A press takes one of 63
 places, and the release of a press that was taken always has room. A press that arrives before the
@@ -173,6 +197,16 @@ surface hears of its focus or its window waits for them, but not past the next l
 When Alt chose the character, as AltGr does, the key has no `alt`. An accent joins the next
 character that the surface takes, and never a chord. The surface hears Tab, and Control+Tab
 moves the focus.
+
+On Linux `GtkIMContextSimple` joins accents and the sequences of the Compose key, and hears no
+chord. A key without a character, such as Escape, takes the accent back. On Windows the text is what
+`TranslateMessage` made of the press. A chord makes none, so `ToUnicode` answers the letter that the
+layout has without Control and Alt. Windows sends AltGr as Control and Alt, and a key that typed
+something with both has neither, on its press and its release. A browser gives the `key` itself, and
+Option on a Mac counts as AltGr there. None of the three passes on the drafts of an input method.
+
+On Linux GDK names the pointer's device, and Windows signs the mouse messages that it makes from a
+finger or a pen.
 
 On Android, a tap on a surface with `inputmode="text"` opens the software keyboard. The page
 makes room as it does for a field. While the keyboard moves, the page scales the last buffer
@@ -293,6 +327,30 @@ program (LLP 1271.008). The program verifies the library before opening the wind
 canvas has its own thread and device. In both the software and Direct3D paths the painter places
 its latest picture in document order, clipped as an image. The program of an app without these
 canvases links neither the worker nor the library.
+
+On the Windows frame thread, `Cx::open_granted_file` takes an `app:/data/` address.
+The window opens the file under the app’s data folder with the same `fs.read` grants
+as the file viewer. The Windows V2 open entry gives the drawer a callback that transfers
+one read-only handle per successful call. It returns `INVALID_HANDLE_VALUE` for a missing
+grant and null for other failures, including an empty name. A drawer test can supply
+its own opener with `Stage::set_file_opener` before passing arguments.
+A capture stays on disk until the module and
+all readers close their handles (LLP 1271.008 D10).
+
+On Windows only a plan that calls `captureScreenshot` links `canvas-capture` and keeps a
+second copy of the surface pixels. The host binds the canvas node and generation when it
+takes the command from the displayed revision. Before asking for pixels, the host checks
+the app write grant and compares the clip with the layout size. It queues the read after the turn sends
+its arguments. A draw answers only the reads queued when it took its inputs.
+At rest the worker shares the last RGBA picture of the same pixel size. Suspension and
+unmount cancel pending reads. Off the window thread, the writer converts premultiplied
+pixels to straight alpha and atomically replaces a file under `fs.write`. The writer opens
+the destination folder before waiting for pixels and scales a clip from layout units to
+the physical drawing. A refused grant reports `NotAllowedError`. A missing folder or a
+failed write reports `UnknownError` with the cause. The app supplies any subfolders below
+the three app roots. The writer wakes the window for each result in order. Only the requesting generation receives
+`FrameCapture`, including on failure. A failed draw cancels reads even when the window
+has no room for another message.
 
 A press focuses the canvas. Windows accepts `inputmode="text"` and `inputmode="none"` on a
 surface. Neither hint opens a software keyboard. The drawer hears physical keys, including Tab.

@@ -1,4 +1,14 @@
 //! Windows presentation trial (LLP 1197 D1 and D4). One engine per window.
+#[cfg(feature = "login-item")]
+pub const LOGIN_ARGUMENT: &str = "--exact-login";
+
+#[cfg(feature = "login-item")]
+pub fn launched_at_login() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == LOGIN_ARGUMENT)
+}
+
 #[cfg(feature = "pointers")]
 pub use display::host::Button;
 use display::host::ExactApp;
@@ -9,6 +19,8 @@ pub use display::paint::{self, Effect, Quad};
 pub use display::place;
 #[cfg(feature = "modules")]
 pub use display::providers as modules;
+#[cfg(feature = "picture-cache")]
+pub use display::reads::Reads;
 /// What an embedding gives a window that writes or keeps values.
 #[cfg(feature = "storage")]
 pub use display::{
@@ -20,6 +32,8 @@ pub use display::{
 pub use display::{Answer, Calls, Frame, Held};
 #[cfg(feature = "player")]
 pub use display::{AudioEvent, AudioTrack};
+#[cfg(all(windows, feature = "own-pictures"))]
+pub use exact_fs::copy_screenshot;
 /// An off-thread interpreter for packaged TypeScript functions.
 #[cfg(feature = "script")]
 pub type Script<S = ()> = display::worker::Worker<false, S>;
@@ -68,10 +82,14 @@ mod playlist;
 pub use playlist::PlaylistNames;
 #[cfg(feature = "dialog-blur")]
 mod backdrop;
+#[cfg(feature = "canvas-capture")]
+mod canvas_capture;
 #[cfg(feature = "modules")]
 pub mod shape;
 #[cfg(feature = "surfaces")]
 mod surfaces;
+#[cfg(feature = "canvas-capture")]
+pub use canvas_capture::CanvasRead;
 mod turns;
 pub use turns::{dispatch, dispatch_composed, dispatch_layers, dispatch_reusing};
 use turns::{dispatch_frame, position};
@@ -137,6 +155,8 @@ mod reads;
 mod sources;
 pub use reads::Host;
 pub use sources::Sources;
+#[cfg(feature = "surfaces")]
+pub use sources::SurfaceLibrary;
 #[cfg(feature = "web-pictures")]
 mod detail;
 #[cfg(all(test, feature = "web-pictures"))]
@@ -635,7 +655,8 @@ impl Program {
         exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
             ("focus" | "setLocale", 1)
             | ("preventDefault" | "stopPropagation", 0)
-            | ("scrollIntoView", 4) => false,
+            | ("scrollIntoView", 4)
+            | ("scrollBy", 2 | 3) => false,
             #[cfg(feature = "before-unload")]
             ("close", 0) => false,
             #[cfg(feature = "resident")]
@@ -660,6 +681,8 @@ impl Program {
             ("postMessage", 3) | ("navigate" | "traverseHistory", 2) | ("stopLoading", 1) => false,
             #[cfg(feature = "surfaces")]
             ("postMessage", 2) if !plan.surfaces.is_empty() => false,
+            #[cfg(feature = "canvas-capture")]
+            ("captureScreenshot", 3) if !plan.surfaces.is_empty() => false,
             // It does nothing in an app without an `iframe`.
             ("reload", 2) => false,
             _ => {
@@ -749,7 +772,10 @@ pub enum Input {
     Wheel(i32, i32, f32),
     Stroke(&'static str, Held, bool),
     #[cfg(feature = "surfaces")]
-    Physical(&'static str, bool),
+    Physical(display::surface_worker::Key),
+    /// What points from now on and the modifiers with it, in the flags of a surface's point.
+    #[cfg(feature = "surfaces")]
+    Pointing(u8),
     #[cfg(feature = "surfaces")]
     BlurCanvas,
     /// A key that types a character, outside a field.
@@ -864,7 +890,7 @@ struct Viewport {
     #[cfg(feature = "shell")]
     generations: Vec<u32>,
     sampled: bool,
-    /// The page has a `scale`, so each frame asks for the poses of its boxes.
+    /// The page has a transform, so each frame asks for the poses of its boxes.
     #[cfg(feature = "scales")]
     scales: bool,
     pending: Vec<Quad>,
@@ -1000,18 +1026,16 @@ impl<C: Sources> Display<C> {
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = display::font::platform(program.app.plan())?;
         #[cfg(feature = "scales")]
-        let scales = {
-            use exact_core_plan::{vocab::StyleId, BindingKey};
-            let mut bindings = program.app.plan().bindings.iter();
-            bindings.any(|b| b.is_style(StyleId::Scale))
-        };
+        let scales = program
+            .app
+            .plan()
+            .bindings
+            .iter()
+            .any(|b| exact_core_plan::presentation::transform_binding(&b));
         #[cfg(feature = "surfaces")]
         let wake = Arc::new(wake);
         #[cfg(feature = "surfaces")]
-        let surfaces = Box::new(surfaces::Canvases::new(
-            wake.clone(),
-            calls.surface_library(),
-        ));
+        let surfaces = Box::new(surfaces::Canvases::new(wake.clone(), &calls));
         #[cfg(feature = "surfaces")]
         let wake = move || wake();
         let host = if !program.needs_wake {

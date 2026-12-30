@@ -4,6 +4,8 @@ use exact_plan::{ActionsId, Plan};
 const EACH: &str = include_str!("fixtures/each.contract");
 const WHEN: &str = include_str!("fixtures/when.contract");
 
+#[path = "regions/computed_heights.rs"]
+mod computed_heights;
 #[path = "regions/keyed_width.rs"]
 mod keyed_width;
 
@@ -291,6 +293,68 @@ fn when_publishes_just_the_selected_arm() {
     let cold = compile(&WHEN.replace("state visible = false", "state visible = true"));
     let expected = boot(&cold, 2, Default::default(), Column::Web).unwrap();
     assert_eq!(visible(&s), visible(&expected));
+}
+
+#[test]
+fn each_host_windows_the_strips_that_it_presents() {
+    let source = r#"component App:
+  state moved = ""
+  action drop(item: string, before: string?):
+    moved = item
+  view:
+    column:
+      list id="clips" virtualized=true height=72 display="flex" reorderdrop=drop:
+        for clip in ["A", "B"] key=clip:
+          box width=90 height=72 reorderFor="clips" touch-action="none"
+      list virtualized=true height=72 display="flex" estimated-item-width=90:
+        for i in range(2000) key=i:
+          text `${i}` width=90
+"#;
+    let plan = contract::compile(source).unwrap();
+    for (host, column, expected) in [
+        // GTK windows the strip without a drop handler.
+        (Host::Gtk, Column::Web, Some(1)),
+        (Host::Portable, Column::Web, Some(2)),
+    ] {
+        let gaps = exact_core_link::DYNAMIC
+            .in_column(column)
+            .admit_on(host, &plan, |_, _| {})
+            .unwrap()
+            .missing;
+        assert_eq!(gaps.get("list.window-axis").copied(), expected, "{gaps:?}");
+        assert!(!gaps.contains_key("list.window-policy"));
+    }
+    for (source, expected) in [
+        (source.to_owned(), None),
+        (
+            source.replace("column:", r#"column direction="rtl":"#),
+            Some(1),
+        ),
+    ] {
+        let plan = contract::compile(&source).unwrap();
+        for (host, column) in [(Host::AppKit, Column::Mac), (Host::UIKit, Column::Ios)] {
+            let gaps = exact_core_link::DYNAMIC
+                .in_column(column)
+                .admit_on(host, &plan, |_, _| {})
+                .unwrap()
+                .missing;
+            assert_eq!(gaps.get("list.window-axis").copied(), expected, "{gaps:?}");
+            if expected.is_none() {
+                assert!(!gaps.contains_key("list.window-policy"));
+            }
+        }
+    }
+    let strip = |view: &str| {
+        let source = format!("component App:\n  view:\n    column{view}:\n      list virtualized=true height=72 display=\"flex\" gap=8 estimated-item-width=90:\n        for i in range(2000) key=i:\n          text `${{i}}` width=90\n");
+        let admission = exact_core_link::DYNAMIC.in_column(Column::Web).admit_on(
+            Host::Gtk,
+            &contract::compile(&source).unwrap(),
+            |_, _| {},
+        );
+        admission.unwrap().missing
+    };
+    assert!(!strip("").contains_key("list.window-axis"));
+    assert!(strip(" direction=\"rtl\"").contains_key("list.window-axis"));
 }
 
 #[test]

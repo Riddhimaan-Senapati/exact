@@ -150,6 +150,12 @@ pub struct ColourScope {
 }
 
 impl PaintInputs<'_> {
+    #[cfg(any(not(exact_core_product), exact_box_transforms))]
+    pub fn matrix(&self) -> Option<[f32; 6]> {
+        self.transform_list
+            .map(|list| list.matrix.map(f32::from_bits))
+    }
+
     pub fn colour_scope(&self) -> Option<ColourScope> {
         let dark = match self.color_scheme {
             Some(1) => Some(false),
@@ -185,7 +191,7 @@ pub use accents::{AccentPairs, AccentUse};
 #[path = "paint/concentric.rs"]
 mod concentric;
 mod display;
-pub use concentric::{Concentric, Corners, Declared, Following};
+pub use concentric::{Concentric, Corners, Declared, Following, WindowCorners};
 pub use display::DisplayRadius;
 mod offset;
 pub use offset::{Calculation, Offset, OffsetReader};
@@ -193,6 +199,7 @@ pub use offset::{Calculation, Offset, OffsetReader};
 mod gradients;
 #[cfg(any(
     exact_hover_look,
+    exact_focus_look,
     not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
 ))]
 pub mod hover;
@@ -229,6 +236,7 @@ pub struct PaintInputs<'a> {
     pub popover_side: u32,
     pub foreground_blur: Option<f32>,
     pub symbol_rendering: u32,
+    pub symbol_scale: u32,
     /// One plus the binary32 bits, so an absent declaration differs from zero.
     pub symbol_value: u32,
     pub symbol_replace: bool,
@@ -262,11 +270,9 @@ pub struct PaintInputs<'a> {
     pub transition: Option<&'a crate::presentation::CssList>,
     /// The duration a mount's layout choice selects, in seconds.
     pub layout_duration: Option<f32>,
-    /// The text of a `transform` list, for a host that draws one on a box.
+    /// The parsed transform and its text, borrowed from the selected declaration.
     #[cfg(any(not(exact_core_product), exact_box_transforms))]
-    pub transform_list: Option<&'a str>,
-    #[cfg(exact_box_transforms)]
-    pub matrix: Option<[f32; 6]>,
+    pub transform_list: Option<&'a BoxList>,
     pub scale_origin: Option<ScaleOrigin>,
     pub color_scheme: Option<u8>,
     pub accent_color: Option<ScopeColor>,
@@ -301,7 +307,9 @@ impl PaintInputs<'_> {
             .flatten()
             .unwrap_or_default();
         // ImageStyle reserves the low two bits for the kernel rendering mode.
-        let flags = self.symbol_rendering | (u32::from(self.symbol_replace) << 2);
+        let flags = self.symbol_rendering
+            | (u32::from(self.symbol_replace) << 2)
+            | (self.symbol_scale << 3);
         (flags, self.symbol_value, palette)
     }
 }
@@ -967,13 +975,7 @@ fn read<'a, const BOUND: bool, const DYNAMIC: bool>(
             Op::Gradient(g) => out.gradient = g.clone(),
             Op::Shadows(s) => (s.read)(s, &mut out),
             #[cfg(any(not(exact_core_product), exact_box_transforms))]
-            Op::TransformList(list) => {
-                out.transform_list = Some(&list.text);
-                #[cfg(exact_box_transforms)]
-                {
-                    out.matrix = Some(list.matrix.map(f32::from_bits));
-                }
-            }
+            Op::TransformList(list) => out.transform_list = Some(list),
             #[cfg(not(exact_core_no_std))]
             Op::Transition(list) => out.transition = Some(list),
             Op::Timeline(t) => t.apply(&mut out.timeline),

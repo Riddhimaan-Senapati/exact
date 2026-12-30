@@ -30,7 +30,7 @@ pub fn browser_provider(
 }
 
 /// Whether the plan's `call`, `writeHtml` or `writePng`, runs in a linked provider, which calls the
-/// native sanitizer. `writeImage` ends in `writePng`.
+/// native sanitizer. Apple also asks for the sanitizer on a paste.
 pub fn sanitizes_clipboard(plan: &exact_plan::Plan, call: &str) -> bool {
     plan.modules.iter().any(|m| {
         let id = plan.str(m.package);
@@ -52,6 +52,7 @@ const CLIPBOARD_FILES: [(&str, &[&str]); 6] = [
             clipboard::WRITE_HTML,
             clipboard::WRITE_PNG,
             clipboard::WRITE_IMAGE,
+            clipboard::READ_IMAGE,
         ],
     ),
     ("swift/WritePng.swift", &[clipboard::WRITE_PNG]),
@@ -62,6 +63,7 @@ const CLIPBOARD_FILES: [(&str, &[&str]); 6] = [
             clipboard::WRITE_HTML,
             clipboard::WRITE_URL,
             clipboard::WRITE_ITEMS,
+            clipboard::WRITE_PNG,
             clipboard::WRITE_IMAGE,
         ],
     ),
@@ -88,6 +90,7 @@ pub fn clipboard_provider(
         (KINDS, CHANGES),
         (DETECT, HAS_WEB_URL),
         (IMAGE, WRITE_IMAGE),
+        (PASTE, READ_IMAGE),
     ];
     let rows = || plan.modules.iter().filter(|m| plan.str(m.package) == id);
     let called = |slice| -> Vec<&str> {
@@ -111,6 +114,7 @@ pub fn clipboard_provider(
             (KINDS, &kinds),
             (DETECT, &detect),
             (IMAGE, &called(IMAGE)),
+            (PASTE, &called(PASTE)),
         ],
         include_bytes!("../../../registry/declarations/clipboard.json"),
     )?;
@@ -243,15 +247,19 @@ pub fn sign_in_provider(
     schema: ModuleSchema,
     target: Target,
 ) -> Result<ModuleSchema, String> {
-    let calls: (&str, &[&str]) = match target {
-        Target::Android => ("google", &["signInWithGoogle"]),
-        _ => ("apple", &["signInWithApple", "getAppleCredentialState"]),
-    };
+    let calls: &[(&str, &[&str])] = &[
+        ("google", &["signInWithGoogle"]),
+        ("apple", &["signInWithApple", "getAppleCredentialState"]),
+    ];
     linked_slice(
         plan,
         id,
         schema,
-        &[calls],
+        if target == Target::Android {
+            &calls[..1]
+        } else {
+            calls
+        },
         include_bytes!("../../../registry/declarations/sign-in.json"),
     )
 }
@@ -339,7 +347,9 @@ pub fn reminder_provider(
             ("dismiss", &[CANCEL]),
             BADGE,
             ("settings", &[NOTIFICATION_SETTINGS]),
-            ("push", &[SUBSCRIBE, UNSUBSCRIBE]),
+            ("status", &[STATUS]),
+            ("permission", &[REQUEST_PERMISSION]),
+            ("push", &[SUBSCRIBE, UNSUBSCRIBE, PUSH_SUBSCRIPTION]),
             ("events", &[PUSH_EVENTS]),
         ],
         include_bytes!("../../../registry/declarations/notifications.json"),
@@ -355,7 +365,7 @@ pub fn recording_schema(
     let mut allowed: Vec<(&str, &[&str])> =
         vec![(media::AUDIO, &[media::START, media::STOP, media::LEVEL])];
     match target {
-        Target::Ios => allowed.push((media::VIDEO, media::VIDEO_CALLS)),
+        Target::Ios | Target::Macos => allowed.push((media::VIDEO, media::VIDEO_CALLS)),
         Target::Android => {
             allowed.push((media::VIDEO, &[media::START_VIDEO, media::STOP_VIDEO]));
             allowed.push((media::STILL, &[media::STILL_PHOTO]));

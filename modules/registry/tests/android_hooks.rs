@@ -132,6 +132,20 @@ const SLICES: &[(&str, &str, Android)] = &[
     ),
     (
         "@exact/notifications",
+        "status",
+        Called("ReminderProvider.kt", &[], &[]),
+    ),
+    (
+        "@exact/notifications",
+        "permission",
+        Called(
+            "ReminderProvider.kt",
+            &["android.permission.POST_NOTIFICATIONS"],
+            &["requestNotificationPermission"],
+        ),
+    ),
+    (
+        "@exact/notifications",
         "settings",
         Called("ReminderProvider.kt", &[], &[]),
     ),
@@ -222,6 +236,11 @@ const SLICES: &[(&str, &str, Android)] = &[
         "@exact/clipboard",
         "image",
         Called("WriteImage.kt", &[], &[]),
+    ),
+    (
+        "@exact/clipboard",
+        "paste",
+        Called("ReadImage.kt", &[], &["readImage"]),
     ),
     ("@exact/keyboard", "core", Served("ExactKeyboard.kt", &[])),
     (

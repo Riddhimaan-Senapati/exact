@@ -34,6 +34,7 @@ pub(crate) struct Features {
     pinch: bool,
     pointer_events: bool,
     key_routes: bool,
+    focus_groups: bool,
     focus_stops: bool,
     key_shortcuts: bool,
     tap_positions: bool,
@@ -81,6 +82,7 @@ pub(crate) struct Features {
     image_blur: bool,
     hit_slop: bool,
     hit_test: bool,
+    box_lists: bool,
     transforms: bool,
     clock: bool,
     keyframes: bool,
@@ -188,6 +190,8 @@ impl Features {
         flags.extend(keyframes.then_some("--cfg=exact_android_keyframes"));
         let drags = link::plan_uses_drag_timelines(plan);
         flags.extend(drags.then_some("--cfg=exact_android_drag_timelines"));
+        let box_lists = link::plan_uses_box_lists(plan);
+        flags.extend(box_lists.then_some("--cfg=exact_box_transforms"));
         let transforms = link::plan_uses_android_transforms(plan);
         flags.extend(transforms.then_some("--cfg=exact_transforms"));
         // A sound has a time on the session's clock.
@@ -211,6 +215,8 @@ impl Features {
         flags.extend(pinch.then_some("--cfg=exact_pinch"));
         let pointer_events = exact_core_plan::pointer_events(plan);
         flags.extend(pointer_events.then_some("--cfg=exact_pointer_events"));
+        let focus_groups = link::plan_uses_focus_groups(plan);
+        flags.extend(focus_groups.then_some("--cfg=exact_focus_groups"));
         let key_routes = exact_core_plan::routes_keys(plan);
         flags.extend(key_routes.then_some("--cfg=exact_key_routes"));
         let field_sizing = link::plan_uses_growing_textarea(plan);
@@ -232,6 +238,7 @@ impl Features {
             snap_changes,
             pinch,
             pointer_events,
+            focus_groups,
             key_routes,
             focus_stops: exact_core_plan::has_focus_stops(plan),
             key_shortcuts: exact_core_plan::key_shortcuts(plan),
@@ -284,6 +291,7 @@ impl Features {
             hit_slop: link::plan_uses_hit_slop(plan),
             // This development host always has the gesture controller, which moves boxes.
             hit_test: true,
+            box_lists,
             transforms,
             clock,
             keyframes,
@@ -366,6 +374,9 @@ impl Features {
         }
         if self.set_scheme {
             map.push_str(" Java_exact_android_SchemeNative_take;");
+        }
+        if self.focus_groups {
+            map.push_str(" Java_exact_android_FocusNative_order;");
         }
         if self.key_routes {
             map.push_str(" Java_exact_android_KeyNative_send;");
@@ -489,6 +500,7 @@ impl Features {
             (self.image_data, "images", "ImageData"),
             (self.images && self.image_sizes, "images", "ImageSizes"),
             (self.hit_test, "geometry", "VirtualHitTest"),
+            (self.box_lists, "transforms", "BoxLists"),
             (self.transforms, "transforms", "ExactTransforms"),
             (self.dials, "text", "DialPaints"),
             (self.decoration, "text", "TextDecoration"),
@@ -501,6 +513,7 @@ impl Features {
             (self.keyboard, "keyboard", "KeyboardMotion"),
             (self.keyboard_dismissal, "keyboard", "KeyboardDismissal"),
             (self.key_routes, "keyboard", "KeySurface"),
+            (self.focus_groups, "keyboard", "FocusGroups"),
             (self.focus_stops, "keyboard", "FocusStops"),
             (self.key_shortcuts, "keyboard", "Shortcuts"),
             (

@@ -705,7 +705,45 @@ component App:
     'app.ts': 'export async function* batch() { yield { token: null } }',
   }));
   expect(out.ok).toBe(false);
-  expect(out.text).toContain('Check `batch`. Only a web dataActor resource without pages');
+  expect(out.text).toContain('Check `batch`. Only dataActor sources used exclusively for resources without pages or `each`');
+});
+
+test('an actor answers each keyed member once', () => {
+  const out = build(app('iterator-each', {
+    dataActor: { scope: 'session-reset', sources: ['item'] },
+  }, {
+    'app.contract': `component App:
+  resource parts = item(part) for part in ["a", "b"] key=part as shape string
+  view:
+    text parts.join(",")
+`,
+    'app.ts': 'export async function* item(part: string) { yield part }',
+  }));
+  expect(out.ok).toBe(false);
+  expect(out.text).toContain('Check `item`. Only dataActor sources used exclusively for resources without pages or `each`');
+});
+
+test('an iterator in the screen of a route is sent to the root component', () => {
+  const out = build(app('iterator-screen', {
+    dataActor: { scope: 'session-reset', sources: ['item'] },
+  }, {
+    'app.contract': `routes nav:
+  home "/" Home
+
+component App:
+  view:
+    main:
+      outlet
+
+component Home:
+  resource row = item("a") as shape string else empty()
+  view:
+    text row
+`,
+    'app.ts': 'export async function* item(part: string) { yield part }',
+  }));
+  expect(out.ok).toBe(false);
+  expect(out.text).toContain('A resource in the screen of a route counts as `each`, so declare it in the root component.');
 });
 
 test('an iterator must answer an actor resource with its declared shape', () => {
@@ -753,3 +791,45 @@ test('a rejected read ends its subscription and a completed one keeps the last v
     expect(errors).toEqual([]);
   });
 });
+
+test('a mutation ends after the values that were ready before it', async () => {
+  site = published(app('iterator-order', { dataActor: { scope: 'session-reset', sources: ['list', 'add'] } }, {
+    'app.contract': `component App:
+  state saw = ""
+  resource items = list() as shape string else empty()
+  mutation saved as shape string then look
+  action save(kind: string):
+    send saved = add(kind)
+  action look:
+    saw = saw + items + ";"
+  view:
+    column:
+      text items testId="items"
+      text saw testId="saw"
+      button "Now" press=save("now")
+      button "Soon" press=save("soon")
+`,
+    'app.ts': `const ready: string[] = []
+let wake = () => {}, count = 0
+export async function* list(): AsyncGenerator<string> {
+  for (;;) {
+    while (!ready.length) await new Promise<void>(resolve => { wake = resolve })
+    yield ready.shift()!
+  }
+}
+function put() { for (let i = 0; i < 3; i++) ready.push("row" + ++count); wake() }
+export function add(kind: string): string | Promise<string> {
+  if (kind === "now") { put(); return kind }
+  return new Promise(resolve => setTimeout(() => { resolve(kind); put() }, 10))
+}
+`,
+  }));
+  await open(async ({ page, press }) => {
+    const saw = page.getByTestId('saw');
+    await press('Now');
+    await saw.filter({ hasText: ';' }).waitFor();
+    await press('Soon');
+    await saw.filter({ hasText: /;.*;/ }).waitFor();
+    expect(await saw.textContent()).toBe('row3;row6;');
+  });
+}, 15000);

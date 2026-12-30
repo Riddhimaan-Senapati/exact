@@ -455,6 +455,8 @@ mod checks {
       Detail(label="second", hide=false)
       Summary(id="short", hide=true)
       Summary(id="long", hide=false)
+      Counted(id="one", count=1)
+      Counted(id="two", count=2)
 component Detail(label: string, hide: bool):
   view:
     row aria-hidden=hide:
@@ -464,6 +466,11 @@ component Summary(id: string, hide: bool):
     column a11y-merge=true testId=id:
       text "shown"
       text "optional" aria-hidden=hide
+component Counted(id: string, count: number):
+  view:
+    column a11y-merge=true testId=id:
+      text "shown"
+      text "optional" aria-hidden=(count > 1)
 "#,
         );
         for plan in [&inline, &compiled] {
@@ -472,6 +479,8 @@ component Summary(id: string, hide: bool):
                 ("summary", "shown"),
                 ("short", "shown"),
                 ("long", "shown, optional"),
+                ("one", "shown, optional"),
+                ("two", "shown"),
             ] {
                 let view = find_by_test_id(&runner, id).unwrap();
                 let node = runner.kernel().node(view).unwrap();
@@ -482,7 +491,11 @@ component Summary(id: string, hide: bool):
                 );
             }
         }
-        assert_eq!(compiled.component_uses.len(), 2, "the two unmerged details");
+        assert_eq!(
+            compiled.component_uses.len(),
+            4,
+            "the two unmerged details and the two counted labels"
+        );
     }
 
     #[test]
@@ -632,7 +645,16 @@ component Editor(key: string, submit: action()):
     button "Save" testId=key press=save aria-pressed=opened
 "#;
         let (compiled, inline) = accepted(source);
-        assert_eq!(compiled.component_defs.len(), 1, "the badges share a body");
+        let defs: Vec<_> = compiled
+            .component_defs
+            .iter()
+            .map(|d| compiled.str(d.name))
+            .collect();
+        assert_eq!(
+            defs,
+            ["Badge", "Editor"],
+            "Badge and Editor each share a body"
+        );
         for plan in [compiled, inline] {
             let mut runner = boot(plan.redecode().unwrap()).unwrap();
             for (id, expected) in [
@@ -701,11 +723,27 @@ component Editor(key: string, submit: action()):
         assert_eq!(plan.component_defs.len(), 1);
         assert_eq!(targets(&plan), ["Badge", "Badge"]);
 
-        for parent in ["column a11y-merge=true", "button"] {
-            let mixed = src.replace("column popover=\"manual\"", parent);
-            let plan = contract::compile_at_tier(&mixed, contract::ComponentTier::Frames).unwrap();
-            assert!(plan.component_uses.is_empty(), "{parent}");
-        }
+        // `a11y-merge=true` conflicts with plain `Badge` at the same `(span, popover_child)`
+        // key and keeps all uses inline.
+        let merged = src.replace("column popover=\"manual\"", "column a11y-merge=true");
+        let merged_plan =
+            contract::compile_at_tier(&merged, contract::ComponentTier::Frames).unwrap();
+        assert!(
+            merged_plan.component_uses.is_empty(),
+            "column a11y-merge=true"
+        );
+
+        // Under a native `button`, exact interned call-chain filtering (`CallChainInterner`)
+        // keeps only the tainted `Pair` uses inside `button` inline while still sharing
+        // the 2 clean `Badge` uses outside `button`, with exact runtime parity.
+        let under_button = src.replace("column popover=\"manual\"", "button");
+        let btn_plan =
+            contract::compile_at_tier(&under_button, contract::ComponentTier::Frames).unwrap();
+        assert_eq!(targets(&btn_plan), ["Badge", "Badge"], "button");
+        let btn_inline = contract::compile_inline(&under_button).unwrap();
+        let tests = contract_syntax::parse(&under_button).unwrap().tests;
+        let outcomes = (Outcome::Accepted(btn_plan), Outcome::Accepted(btn_inline));
+        compare("one-use under button", outcomes, &tests).unwrap();
     }
 
     #[test]

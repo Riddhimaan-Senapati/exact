@@ -314,6 +314,24 @@ fn finish_use(
                 }
             }
         }
+        if super::routes::keys_by_visit(ctx.file) {
+            super::routes::drop_keys(&mut body);
+        }
+        // Every visit stays mounted, so a key that names the open one is on all of them at once.
+        let open = Node::walk(&body)
+            .filter_map(|node| match node {
+                Node::Element { attrs, .. } => attrs.iter().find(|a| a.name == "navigationKey"),
+                _ => None,
+            })
+            .filter(|a| (a.value.walk()).any(|e| matches!(e, Expr::Call(f, ..) if f == "top")))
+            .map(|a| a.span);
+        for span in open.collect::<Vec<_>>() {
+            ctx.refuse(
+                "syntax-outlet-key",
+                "Remove `navigationKey` from this screen. `outlet` gives each screen the ID of its own visit. `top(nav).id` is the ID of the open screen, so every screen would claim to be open, and a tab could show another tab's screen. Write it on the root element alone.",
+                span,
+            );
+        }
     }
     body
 }
@@ -1011,6 +1029,7 @@ fn prepare_use<'a>(
     let mutations = ctx.extra_mutations.len();
     let mut callbacks = Vec::new();
     if !owned.is_empty() {
+        let request_owner = if panel_work { Owner::Instance } else { owner };
         callbacks = super::owned::lift(
             c,
             n,
@@ -1019,10 +1038,9 @@ fn prepare_use<'a>(
             &value_names,
             *span,
             routed,
-            state_owner,
+            (state_owner, request_owner),
             ctx,
         )?;
-        let request_owner = if panel_work { Owner::Instance } else { owner };
         ctx.requests.extend(
             owned
                 .values()
