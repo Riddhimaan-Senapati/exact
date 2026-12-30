@@ -130,9 +130,9 @@ A terminal can also keep a key for itself, such as Command+S for its own menu. G
 | Flag | What it does |
 | --- | --- |
 | `--mode inline` | Draws below the prompt instead of filling the screen |
-| `--profile <auto\|cli\|crypto\|net>` | Selects the stub capability profile (`auto` defaults to `net` in dev so adding network calls does not require restarting the stub) |
-| `--target <name>` | Target name (such as `linux-x64` or `macos-arm64`) used to locate a prebuilt stub folder |
-| `--bundler <auto\|native\|bun>` | Selects the TypeScript bundler (`auto` uses the built-in resolver and falls back to Bun for bare `node_modules` or cyclic imports; `native` never runs Bun; `bun` always uses `Bun.build`) |
+| `--profile <auto\|cli\|crypto\|net>` | Selects the runner by what it supports. `auto`, the default, means `net` here, so you can add network calls without a restart |
+| `--target <name>` | Looks for the runner in the folder of this name, such as `linux-x64` or `macos-arm64` |
+| `--bundler <auto\|native\|bun>` | Selects the TypeScript bundler (`auto` uses the built-in one, also for `node_modules`, and falls back to Bun for imports it cannot resolve and for cyclic imports; `native` never runs Bun; `bun` always uses `Bun.build`) |
 | `--stub <path>` | Uses this copy of `exact-tui-stub` as the runner |
 | `--reload manual` | Holds each edit until you press Ctrl+Alt+R |
 | `--debounce-ms <ms>` | Waits this many milliseconds after a file change before recompiling (default `80`) |
@@ -140,11 +140,13 @@ A terminal can also keep a key for itself, such as Command+S for its own menu. G
 | `--overlay off` | Hides all automatic overlays, including error banners (`Ctrl+Alt+D` still opens them) |
 | `--emit-dts <file>` | Writes the types that `terminal.contract` expects from `app.ts` |
 | `--watch <path>` | Also reloads when this file or directory changes (repeatable) |
-| `--kernel <name>=<path.ibx.ts>` | Watches a `.ibx.ts` file and hot-reloads it as a sandboxed override for the named host kernel (`dev` only; repeatable; cannot be combined with `--no-watch`) |
+| `--kernel <name>=<path.ibx.ts>` | Replaces a part of the terminal renderer with this file and reloads it on each change. The only name is `raster`, which draws pixels as characters. Cannot be combined with `--no-watch` |
 | `--no-watch` | Runs the app without watching its files |
 | `-- <arguments>` | Passes the rest of the line to the app |
 
 If a new version fails as it starts, the last working one returns and shows the error. Ctrl+Alt+D shows the details, and Ctrl+Alt+Z goes back one version.
+
+The [terminal harness](../terminal-harness.md) is a larger terminal app. It edits its own files while it runs and keeps TypeScript values across reloads with `tui.hot.state`.
 
 ## Package files and types
 
@@ -154,16 +156,16 @@ If a new version fails as it starts, the last working one returns and shows the 
 | --- | --- |
 | `-o <path>`, `--outfile <path>` | Required output path for the packaged executable |
 | `--mode inline` | Makes the built app draw below the prompt |
-| `--profile <auto\|cli\|crypto\|net>` | Selects the stub capability profile (`auto` picks `net` when `app.ts` uses `tui.serve` or network or SQLite APIs, and `crypto` otherwise; `cli` and `crypto` use `exact-tui-stub`, `net` uses `exact-tui-stub-net`) |
-| `--target <name>` | Target name (such as `linux-x64` or `macos-arm64`) used to locate a prebuilt stub under `$EXACT_TUI_STUBS_DIR/<target>/`, `$HOME/.ibex/stubs/<target>/`, or `target/release-size/<target>/` |
-| `--bundler <auto\|native\|bun>` | Selects the TypeScript bundler (`auto` by default, `native` without Bun, or `bun` via `Bun.build`) |
+| `--profile <auto\|cli\|crypto\|net>` | Selects the runner by what it supports. `auto`, the default, picks `net` when the app uses `tui.serve`, network or SQLite APIs, and `crypto` otherwise. `net` looks for `exact-tui-stub-net` first and the others for `exact-tui-stub`; each falls back to the other runner |
+| `--target <name>` | Builds for another system, such as `linux-x64` or `macos-arm64`, from a runner you put in `$EXACT_TUI_STUBS_DIR/<name>/` or `~/.ibex/stubs/<name>/` |
+| `--bundler <auto\|native\|bun>` | Selects the TypeScript bundler, as for [`exact tui dev`](#control-reloads) |
 | `--embed <path>` | Adds a file or directory to the executable. Use `--embed <path>=<mount>` to pick its mount path, and repeat for more |
 | `--emit-dts <file>` | Writes the types that `terminal.contract` expects from `app.ts` |
 | `--stub <path>` | Uses this copy of `exact-tui-stub` as the runner |
-| `--snapshot` | Runs module initialization at build time and embeds an `IBS0` heap snapshot with the module namespace instead of raw bytecode |
-| `--no-gzip` | Stores the payload and embedded files uncompressed instead of gzip-compressed |
-| `--no-minify` | Disables minification when bundling with Bun (`build` minifies by default) |
-| `--no-lockdown` | Disables runtime intrinsic lockdown in the packaged executable |
+| `--snapshot` | Runs the top-level code of `app.ts` at build time and stores the result, so the app does not run it at launch |
+| `--no-gzip` | Stores the app and its embedded files uncompressed |
+| `--no-minify` | Turns off minification when Bun bundles the app |
+| `--no-lockdown` | Lets code change built-in objects such as `Array.prototype`, which some packages need |
 
 `app.ts` reads an added file under `/$ibex/`, by the file's own name. For example, after `--embed note.txt`:
 
@@ -179,8 +181,6 @@ export function readNote(): string {
 
 | Variable | What it sets |
 | --- | --- |
-| `EXACT_TUI_BUILD` | Path to the `exact-tui-build` binary that `exact tui` launches (checked before looking beside `exact`, in `target/release`, `target/debug`, `host/tui-stub/target/release`, or on `PATH`). |
-| `EXACT_TUI_STUB` | Path to the `exact-tui-stub` binary (checked after `--stub` and before stub directory searches). |
-| `EXACT_TUI_STUBS_DIR` | Directory searched for prebuilt stubs (`<dir>/<target>/` when `--target` is set, then `<dir>/`). Falls back to `IBEX_STUBS_DIR` if unset. |
-
-The [terminal harness](../terminal-harness.md) is a larger terminal app. It edits its own files while it runs and keeps TypeScript values across reloads with `tui.hot.state`.
+| `EXACT_TUI_BUILD` | The `exact-tui-build` that `exact tui` runs. Without it, `exact tui` looks beside `exact`, in the build folders of an Exact checkout and on `PATH` |
+| `EXACT_TUI_STUB` | The runner to use when `--stub` is not given |
+| `EXACT_TUI_STUBS_DIR` | The first folder to search for a runner: its `<name>` folder with `--target <name>`, then the folder itself. `IBEX_STUBS_DIR` is used when this is not set |

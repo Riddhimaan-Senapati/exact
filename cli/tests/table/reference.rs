@@ -99,13 +99,10 @@ fn page() -> String {
         ids(&exact_cli::help::parser_refusals())
     ));
     out.push_str(
-        "\n### Build for the web\n\nRun `exact --static-web build APP --out DIRECTORY` to publish a site \
-         (release by default). Pass `--dev` for a development build, `--json` for the JSON envelope \
-         (with `--closure` or `--map`), `--previous <dir>` to diff inputs and check URL continuity, \
-         `--fragment <id>` for an HTML fragment, `--embed` (with `--history <document|memory|hash>` \
-         and `--element <tag-name>`) for an ES module, `--agent-manifest` to write \
-         `.well-known/exact-agent.json`, or `--dev --test-hooks` for browser tests. See the \
-         [website guide](../web/AUTHORING.md) and the [static web build flags](../web/REFERENCE.md#build-flags).\n\n",
+        "\n### Build for the web\n\nRun `exact --static-web build APP --out DIRECTORY` to publish a site. \
+         Add `--dev` for a development build, `--embed` for an ES module that another page mounts, or \
+         `--fragment ID` for HTML to insert in an existing page. See the [website guide](../web/AUTHORING.md) \
+         and [all build flags](../web/REFERENCE.md#build-flags).\n\n",
     );
     out.push_str(TERMINAL_AND_COMPILER);
     out.push_str("\n### Verbs by section\n\n");
@@ -138,19 +135,18 @@ fn page() -> String {
 const TERMINAL_AND_COMPILER: &str = "\
 ### Agent preflight
 
-`exact dev-preflight [workspace_root]` starts the local stdio MCP server (`exact-agent-mcp dev-preflight`) \
-scoped to `workspace_root` (default `.`). It checks `EXACT_AGENT_MCP` first, then looks beside `exact`, \
-in `target/release` and `target/debug`, and on `PATH`. See \
+`exact dev-preflight [workspace_root]` starts `exact-agent-mcp`, the local MCP server that checks Contract, on \
+a directory (the current one by default). See \
 [Check Contract over MCP](../docs/site/pages/agents.md#check-contract-over-mcp).
 
 ### Terminal apps
 
 `exact tui dev terminal.contract app.ts` runs a terminal app with live reload, and \
 `exact tui build terminal.contract app.ts -o my-app` writes it as one executable. Follow the \
-[terminal guide](../docs/site/pages/platforms/terminal.md) to install `exact-tui-build`, configure \
-[`exact tui dev`](../docs/site/pages/platforms/terminal.md#control-reloads) and \
-[`exact tui build`](../docs/site/pages/platforms/terminal.md#package-files-and-types) flags, or set \
-[`EXACT_TUI_BUILD`, `EXACT_TUI_STUB`, and `EXACT_TUI_STUBS_DIR`](../docs/site/pages/platforms/terminal.md#environment-variables).
+[terminal guide](../docs/site/pages/platforms/terminal.md) to install `exact-tui-build`, the runner for `exact tui`. \
+It lists the flags of [`exact tui dev`](../docs/site/pages/platforms/terminal.md#control-reloads) and \
+[`exact tui build`](../docs/site/pages/platforms/terminal.md#package-files-and-types), and the \
+[environment variables](../docs/site/pages/platforms/terminal.md#environment-variables).
 
 ### The Contract compiler
 
@@ -301,6 +297,25 @@ fn migrate_labels_a_converted_position_without_claiming_a_source_range() {
         ),
         "{error:?}"
     );
+}
+
+#[test]
+fn module_help_lists_every_provider_once() {
+    let module = OPERATIONS.iter().find(|op| op.verb == "module").unwrap();
+    let (_, listed) = module.description.split_once("`install NAME`\n").unwrap();
+    let (listed, _) = listed.split_once("\n`").unwrap();
+    let mut listed: Vec<_> = listed
+        .lines()
+        .flat_map(|line| line.split_once(' ').unwrap().1.split(", "))
+        .collect();
+    listed.sort_unstable();
+    let refusal = exact_module_schema::local::install::files("").unwrap_err();
+    let names = refusal
+        .strip_prefix("Choose ")
+        .unwrap()
+        .trim_end_matches('.');
+    let names = names.replace(" or ", ", ");
+    assert_eq!(listed, names.split(", ").collect::<Vec<_>>());
 }
 
 #[test]
