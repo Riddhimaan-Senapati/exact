@@ -639,6 +639,7 @@ fn version_inputs(
     let mut choices = Vec::new();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
+    let mut last_instance = None;
     let mut seen = BTreeSet::new();
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
@@ -704,11 +705,13 @@ fn version_inputs(
                 {
                     continue;
                 }
+                Opcode::LoadSlot if last_instance == Some(id) => continue,
                 Opcode::LoadSlot => {
                     let index = crate::resource::slots(plan)
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
+                        last_instance = Some(id);
                         format!("$bv[{index}]")
                     } else if let Some(presence) =
                         count.filter(|_| plan.slots[id as usize].owner.is_none())
