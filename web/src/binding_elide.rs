@@ -50,13 +50,27 @@ pub(crate) fn is_proven_o1_scalar_leaf(plan: &Plan, code: Code) -> bool {
     scalar_leaf(plan, code, false).is_some()
 }
 
-fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
+fn scalar_leaf(plan: &Plan, code: Code, cached_derive: bool) -> Option<()> {
     let ops = crate::plan::decode(plan, code).ok()?;
     (1..=MAX_LEAF_OPS).contains(&ops.len()).then_some(())?;
+    use Opcode as Op;
+    // Each row already caches its own derived string. A fixed prefix or
+    // suffix adds no input. Keep the binding for a shared root value.
+    if let [a, b, join, end] = ops.as_slice() {
+        let (value, literal) = if a.op == Op::Str { (b, a) } else { (a, b) };
+        if cached_derive
+            && join.op == Op::Concat
+            && end.op == Op::Return
+            && literal.op == Op::Str
+            && value.op == Op::LoadDerive
+            && plan.derives[value.args[0] as usize].owner.is_some()
+        {
+            return Some(());
+        }
+    }
     // A flat row already reads the cached condition. Neither literal adds
     // another input, so the choice needs no cache entry of its own.
-    if cached_condition && ops[0].op == Opcode::LoadDerive {
-        use Opcode as Op;
+    if cached_derive && ops[0].op == Op::LoadDerive {
         let literal = |op| matches!(op, Op::Bool | Op::Number | Op::Str | Op::None);
         let (end, body) = ops[1..].split_last()?;
         let choice = match body {
