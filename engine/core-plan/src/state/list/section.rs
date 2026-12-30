@@ -683,6 +683,30 @@ impl List {
         }
     }
 
+    fn fill_band(&self, row: usize) -> Band {
+        let band = self.band(row, 1.);
+        let Some((port, ..)) = self.port else {
+            return band;
+        };
+        // A fixed jump reports again on the next movement. Mount the minimum
+        // that section_stands requires. Within one viewport of an edge keep
+        // the full lead so a last step to the edge can use the same rows.
+        if matches!(self.jump_buffer, Some(feedback::JumpBuffer::Fixed))
+            && !self.placement.revealed
+            && self.placement.goal.is_none()
+            && self.placement.shown.is_none()
+            && band.from > port
+            && self
+                .index
+                .borrow()
+                .height(row)
+                .is_some_and(|h| band.to + port < h)
+        {
+            return self.band(row, 0.5);
+        }
+        band
+    }
+
     pub(super) fn slice<'a>(
         &'a self,
         row: usize,
@@ -695,7 +719,7 @@ impl List {
             item: &self.row(row).item,
             known: self.section(row),
             estimate: self.sections.estimate(),
-            band: self.band(row, 1.),
+            band: self.fill_band(row),
             keys_only: false,
             built: None,
             taken: 0,

@@ -1016,3 +1016,30 @@ fn a_change_of_every_row_builds_no_more_of_a_tall_section() {
     show(&mut s, &data);
     assert!(!known(&s));
 }
+
+#[cfg(not(exact_host_appkit))]
+#[test]
+fn a_jump_inside_a_long_section_mounts_only_the_landing_band() {
+    let rows = "      for r in g.rows key=r\n        view height=44 testId=`r${r}`\n";
+    let (mut s, id) = boot_in(rows, "plain", false, 1040.);
+    show(&mut s, &groups(&[400]));
+    settle(&mut s, id, 0.);
+    let first = boxes(&s, id)["r0"][0];
+    for row in [240, 80] {
+        let top = first + f64::from(row) * 52.;
+        settle(&mut s, id, top);
+        let seen = boxes(&s, id);
+        let count = seen.keys().filter(|name| is_row(name)).count();
+        assert!(count <= 28, "mounted {count} rows for 20 visible");
+        for i in -2..23 {
+            assert_eq!(
+                seen[&format!("r{}", row + i)],
+                [top + f64::from(i) * 52., 52.]
+            );
+        }
+    }
+
+    // A jump near the bottom keeps the full lead for a final short step.
+    settle(&mut s, id, first + 371. * 52.);
+    assert!(boxes(&s, id).contains_key("r397"));
+}
