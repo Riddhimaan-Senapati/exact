@@ -165,6 +165,29 @@ pub(crate) struct BindingInputs {
     pub separate_frame: bool,
 }
 
+// A literal at entry cannot be the fallback of a short circuit. Keep the
+// jump after a selected first arm so projection stops at the same boundary.
+fn prune_fixed_choice(ops: &mut Vec<Instruction>) {
+    let mut code = ops.iter().peekable();
+    let Some(test) = code.next_if(|i| i.op == Opcode::Bool) else {
+        return;
+    };
+    let mut yes = test.args[0] != 0;
+    while code.next_if(|i| i.op == Opcode::Not).is_some() {
+        yes = !yes;
+    }
+    let Some(branch) = code.next_if(|i| i.op == Opcode::JumpIfFalse) else {
+        return;
+    };
+    let other = ops.partition_point(|i| i.pc < branch.args[0] as usize);
+    if !yes {
+        ops.drain(..other);
+    } else if ops[other - 1].op == Opcode::Jump {
+        let join = ops[other - 1].args[0] as usize;
+        ops.drain(other..ops.partition_point(|i| i.pc < join));
+    }
+}
+
 pub(crate) fn binding_inputs(
     plan: &Plan,
     code: Code,
@@ -183,13 +206,14 @@ pub(crate) fn binding_inputs(
         if !seen.insert((code.offset, code.len, offset)) {
             continue;
         }
-        let ops = instructions(plan.code(code))
+        let mut ops = instructions(plan.code(code))
             .map(Result::unwrap)
             .collect::<Vec<_>>();
         // A call following a callback consumes the map or filter result.
         let direct = !ops
             .iter()
             .any(|i| matches!(i.op, Opcode::Map | Opcode::Filter));
+        prune_fixed_choice(&mut ops);
         for (at, i) in ops.iter().enumerate() {
             let id = i.args[0] as u32;
             let depth = || i.args[0] + u64::from(offset);

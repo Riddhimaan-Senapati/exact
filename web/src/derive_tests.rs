@@ -1089,3 +1089,48 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_fixed_choice_ignores_edits_to_its_other_arm() {
+    let compiled = contract::compile(
+        r#"component App:
+  state regular = 5
+  state offer = 11
+  state show = false
+  state fee = 1
+  derive rate = !true ? offer : regular
+  derive price = (true ? rate : offer) + fee
+  derive label = show && offer > 0 ? offer : price
+  view:
+    text label.toString()
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    define(&plan, 2).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const $work={{derives:{{}}}};
+let s0=5, s1=11, s2=false, s3=1;
+function check(value, rates, prices = rates) {{
+    if (d2('') !== value) throw Error("stale price");
+    if ($work.derives[0] !== rates || $work.derives[1] !== prices)
+        throw Error(JSON.stringify($work));
+}}
+check(6, 1);
+s1++;
+check(6, 1);
+s2=true;
+check(12, 1);
+s1=0;
+s0+=2;
+check(8, 2);
+s3++;
+check(9, 2, 3);
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
