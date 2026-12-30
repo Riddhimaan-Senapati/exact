@@ -181,14 +181,11 @@ impl Pieces<'_, '_> {
         }
         // The inner decoration can fit while the outer one still needs
         // another column. Stop at the cut between the two edges.
-        let divides = open.is_some_and(|b| {
-            b.end
-                .uses_remaining_height(self.ctx, frag, self.row_last, self.after, self.used)
-        });
+        let divides = open.is_some_and(|b| self.row.uses_remaining_height(b.node, b.end));
         // The cut already checked whether the gap before the end edge
         // can divide. Only a chosen division of this block sets its end.
         let fresh = open.is_none()
-            && self.row_last == Some(frag.node)
+            && self.row.last == Some(frag.node)
             && definite_container(self.ctx.tree.style(frag.node));
         let end = if (fresh || divides || open.is_some_and(|b| b.end == BlockEnd::Deferred))
             && self
@@ -538,16 +535,7 @@ impl Pieces<'_, '_> {
         };
         let unbroken_end = bottom(&frag, top);
         let resumed = fixed
-            && open.is_some_and(|b| {
-                leaves_tail
-                    || b.end.uses_remaining_height(
-                        self.ctx,
-                        &frag,
-                        self.row_last,
-                        self.after,
-                        self.used,
-                    )
-            });
+            && open.is_some_and(|b| leaves_tail || self.row.uses_remaining_height(b.node, b.end));
         let bottom = if resumed {
             piece_top + (frag.size.height - used).max(Z)
         } else {

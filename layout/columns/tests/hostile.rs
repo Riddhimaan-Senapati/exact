@@ -787,6 +787,55 @@ fn a_whole_float_can_overflow_only_from_its_own_column_start_or_a_fitting_margin
 }
 
 #[test]
+fn the_gap_before_a_whole_child_counts_even_when_a_divisible_sibling_follows() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let parent = tree.insert(Some(root), relative_block(Some(15.), 0.));
+    tree.insert(Some(parent), block(Some(4.)));
+    let whole = tree.insert(Some(parent), contained(10.));
+    let last = tree.insert(Some(parent), block(Some(14.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 14 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 14 * 64), (1, w, 0, w, 64)]
+    );
+    assert_eq!(geometry(&job, id, whole), [(0, 0, 4 * 64, w, 10 * 64)]);
+    assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 14 * 64)]);
+}
+
+#[test]
+fn a_whole_child_taller_than_the_column_keeps_its_overflow_after_a_gap() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(10.), ColumnFill::Auto));
+    let parent = tree.insert(Some(root), relative_block(Some(19.), 5.));
+    tree.insert(Some(parent), block(Some(7.)));
+    let position = tree.insert(Some(parent), from_top(5., 0., 0.));
+    let whole = tree.insert(Some(parent), contained(14.));
+    let last = tree.insert(Some(parent), block(Some(14.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, parent),
+        [
+            (0, 0, 0, w, 10 * 64),
+            (1, w, 0, w, 14 * 64),
+            (2, 2 * w, 0, w, 0),
+            (3, 3 * w, 0, w, 0)
+        ]
+    );
+    assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 14 * 64)]);
+    assert_eq!(geometry(&job, id, position), [(0, 0, 0, 20 * 64, 5 * 64)]);
+    assert_eq!(
+        geometry(&job, id, last),
+        [(0, 2 * w, 0, w, 10 * 64), (1, 3 * w, 0, w, 4 * 64)]
+    );
+}
+
+#[test]
 fn the_shortage_after_a_sibling_break_counts_the_gap_already_used() {
     let w = 200 * 64;
     for (lead, height, first, last, trailing, column, start, split) in [

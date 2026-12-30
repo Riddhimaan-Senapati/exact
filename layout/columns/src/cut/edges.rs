@@ -61,7 +61,7 @@ impl Cutter<'_, '_> {
     pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
         // The discarded margin can lift the empty leaf above the
         // unbroken block end. Only the leaf has to fit in this piece.
-        if self.row_last == Some(frag.node) {
+        if self.row.last == Some(frag.node) {
             if let Some(last) = self.after.and_then(|at| final_empty(self.ctx, frag, at)) {
                 return (top + last.offset.y).max(self.start);
             }
@@ -72,13 +72,7 @@ impl Cutter<'_, '_> {
         if let Some((_, end)) = self.remaining_end(frag).filter(|(kind, _)| {
             *kind == BlockEnd::Following
                 || self.after.is_some_and(|at| at.owner == frag.node)
-                    && kind.uses_remaining_height(
-                        self.ctx,
-                        frag,
-                        self.row_last,
-                        self.after,
-                        self.used,
-                    )
+                    && self.row.uses_remaining_height(frag.node, *kind)
                     && !has_out_of_flow_tail(self.ctx, frag.node, true)
         }) {
             // The last sibling may still need a cut after the containing
@@ -153,15 +147,7 @@ impl Cutter<'_, '_> {
         }
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
         let (end, resumed_split) = match self.remaining_end(frag) {
-            Some((kind, end))
-                if kind.uses_remaining_height(
-                    self.ctx,
-                    frag,
-                    self.row_last,
-                    self.after,
-                    self.used,
-                ) =>
-            {
+            Some((kind, end)) if self.row.uses_remaining_height(frag.node, kind) => {
                 // A pending forced break already carries the end decoration.
                 (
                     end,
@@ -176,7 +162,7 @@ impl Cutter<'_, '_> {
         let fresh_gap = open.is_none()
             && content_end < ceiling
             && self.pending_tail.is_none()
-            && self.row_last == Some(frag.node)
+            && self.row.last == Some(frag.node)
             && definite_container(self.ctx.tree.style(frag.node))
             && last_in_flow(self.ctx, frag).is_some();
         // With an earlier cut available, try to reach the end of the
@@ -191,7 +177,7 @@ impl Cutter<'_, '_> {
                 let child = self.ctx.arena.borrow(c.fragment);
                 self.ctx.tree.style(child.node).size_containment().is_some()
                     || indivisible_contents(self.ctx, &child)
-                    || self.row_last == Some(frag.node)
+                    || self.row.last == Some(frag.node)
                         && ceiling == end
                         && last_whole_start(self.ctx, &child).is_some()
             })
@@ -259,7 +245,7 @@ impl Cutter<'_, '_> {
                     // In the last block an oversized inner edge can
                     // overflow alone, leaving the outer edge for later.
                     && (ceiling < self.end
-                        || self.open.last().is_some_and(|b| Some(b.node) == self.row_last))
+                        || self.open.last().is_some_and(|b| Some(b.node) == self.row.last))
                     && self.end < end
                 || top == self.start
                     && content_end > self.end
@@ -709,30 +695,47 @@ pub(super) struct Sibling {
     pub float_end: Option<U>,
 }
 
-impl BlockEnd {
-    /// A soft break before a whole child can leave a gap that counts
-    /// toward the definite height. A following box still needs the
-    /// unbroken edge for its margins.
-    pub(super) fn uses_remaining_height(
-        self,
-        ctx: &StepContext<'_>,
-        frag: &Fragment,
-        row_last: Option<NodeKey>,
-        after: Option<Break>,
-        used: U,
-    ) -> bool {
-        if self != Self::InFlow || row_last != Some(frag.node) {
-            return self == Self::Following;
+impl Resume {
+    /// The outermost open box owns the height spent in earlier columns.
+    /// Both fitting and placement must deduct the same gap after a soft break.
+    pub(super) fn divides_last(&self, ctx: &StepContext<'_>, frag: &Fragment, limit: U) -> bool {
+        if !self
+            .open
+            .last()
+            .is_some_and(|b| b.node == frag.node && b.end == BlockEnd::InFlow)
+        {
+            return false;
         }
         // A previous piece can already include part of the end decoration.
-        if used > Z && used >= frag.size.height - frag.padding.bottom - frag.border.bottom {
+        if self.used > Z && self.used >= frag.size.height - frag.padding.bottom - frag.border.bottom
+        {
             return true;
         }
-        after.is_some_and(|b| !b.forced)
-            && last_in_flow(ctx, frag).is_some_and(|c| {
-                let child = ctx.arena.borrow(c.fragment);
-                monolithic(ctx.tree, child.node) || last_whole_start(ctx, &child).is_some()
-            })
+        let Some(at) = self.after.filter(|at| !at.forced) else {
+            return false;
+        };
+        if last_in_flow(ctx, frag).is_some_and(|c| {
+            let child = ctx.arena.borrow(c.fragment);
+            monolithic(ctx.tree, child.node) || last_whole_start(ctx, &child).is_some()
+        }) {
+            return true;
+        }
+        // A whole child can exhaust the remaining height before a
+        // divisible sibling. A child taller than a column overflows whole.
+        if at.owner != frag.node || frag.lines.is_some() {
+            return false;
+        }
+        let Some(c) = frag.children.get(at.ordinal as usize) else {
+            return false;
+        };
+        let child = ctx.arena.borrow(c.fragment);
+        c.offset.y < self.used
+            && child.size.height <= limit
+            && child.size.height >= frag.size.height - self.used
+            && in_flow(ctx, c.fragment)
+            && (monolithic(ctx.tree, child.node)
+                || indivisible_contents(ctx, &child)
+                || last_whole_start(ctx, &child).is_some())
     }
 }
 
@@ -799,7 +802,7 @@ impl Cutter<'_, '_> {
         // When the last whole box straddles its parent's end, a finite
         // column can leave an earlier sibling behind. The balance floor
         // and unbounded measurement runs have no such cut.
-        self.row_last == Some(parent.node)
+        self.row.last == Some(parent.node)
             && self.end != U::MAX
             && end <= self.end
             && last_whole_start(self.ctx, child).is_some_and(|start| {
@@ -843,7 +846,7 @@ impl Cutter<'_, '_> {
         // A forced break can divide the space before the end padding.
         // A following sibling needs a column that can hold the whole edge.
         let can_divide =
-            self.row_last == Some(frag.node) || edge > Z && edge <= self.end - self.start;
+            self.row.last == Some(frag.node) || edge > Z && edge <= self.end - self.start;
         definite_container(self.ctx.tree.style(frag.node))
             && self.ctx.tree.parent(frag.node) == Some(self.ctx.node)
             && last_in_flow(self.ctx, frag).is_some_and(|c| {
@@ -935,7 +938,7 @@ impl Cutter<'_, '_> {
                 let cut = &mut self.candidates[i];
                 if rest <= self.end {
                     cut.pos = end;
-                } else if self.row_last != Some(frag.node)
+                } else if self.row.last != Some(frag.node)
                     && cut.fit <= self.end
                     && edge <= self.end - self.start
                 {
@@ -956,7 +959,7 @@ impl Cutter<'_, '_> {
             // by the preceding columns has to fit in this one.
             cut.pos = end;
             cut.fit = end.min(self.end);
-        } else if edge == Z && rest.is_some() && self.row_last != Some(frag.node)
+        } else if edge == Z && rest.is_some() && self.row.last != Some(frag.node)
             || edge > Z
                 && remaining - edge > self.end
                 && definite_container(ctx.tree.style(frag.node))
@@ -1156,7 +1159,7 @@ impl Cutter<'_, '_> {
         if !forced
             && fit == self.end
             && next.top == fit
-            && self.row_last == Some(parent.node)
+            && self.row.last == Some(parent.node)
             && ctx.arena.borrow(id).size.height == Z
             && self
                 .candidates

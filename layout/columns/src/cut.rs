@@ -216,6 +216,21 @@ impl Column {
 /// name, so no tree, however deep, exhausts the native stack.
 pub const MAX_DEPTH: u32 = 64;
 
+/// The last top-level box between spanners, including floats. An earlier
+/// box can still need its unbroken edge to position the following sibling.
+#[derive(Clone, Copy, Default)]
+struct RowEnd {
+    last: Option<NodeKey>,
+    split: bool,
+}
+
+impl RowEnd {
+    fn uses_remaining_height(self, node: NodeKey, kind: BlockEnd) -> bool {
+        kind == BlockEnd::Following
+            || kind == BlockEnd::InFlow && self.split && self.last == Some(node)
+    }
+}
+
 struct Cutter<'a, 'b> {
     ctx: &'a StepContext<'b>,
     depth: u32,
@@ -249,9 +264,7 @@ struct Cutter<'a, 'b> {
     /// The content's top-level children this cut may take: the run between
     /// two column spanners.
     segment: std::ops::Range<usize>,
-    /// The last top-level box between spanners, including floats.
-    /// A following box can still need its predecessor's unbroken edge.
-    row_last: Option<NodeKey>,
+    row: RowEnd,
 }
 
 fn refuse(reason: &'static str) -> LayoutRefusal {
@@ -327,11 +340,18 @@ impl<'a, 'b> Cutter<'a, 'b> {
     ) -> Self {
         let after = resume.and_then(|r| r.after);
         let cap = resume.map_or(0, |_| segment.len().min(128));
-        let row_last = segment
+        let row = segment
             .clone()
             .next_back()
             .and_then(|i| content.children.get(i))
-            .map(|c| ctx.arena.borrow(c.fragment).node);
+            .map(|c| {
+                let last = ctx.arena.borrow(c.fragment);
+                RowEnd {
+                    last: Some(last.node),
+                    split: resume.is_some_and(|r| r.divides_last(ctx, &last, end - start)),
+                }
+            })
+            .unwrap_or_default();
         Self {
             depth: 0,
             used: resume.map_or(Z, |r| r.used),
@@ -339,7 +359,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             pending_tail: None,
             band: None,
             segment,
-            row_last,
+            row,
             ctx,
             start,
             end,
@@ -886,7 +906,7 @@ struct ChildCut {
 
 struct Pieces<'a, 'b> {
     used: U,
-    row_last: Option<NodeKey>,
+    row: RowEnd,
     single_row: bool,
     ctx: &'a StepContext<'b>,
     start: U,
@@ -938,7 +958,7 @@ impl Cutter<'_, '_> {
     /// without extending the block's own height or moving a sibling.
     fn whole_child_end(&self, frag: &Fragment, top: U) -> Option<U> {
         if !self.open.is_empty()
-            || self.row_last != Some(frag.node)
+            || self.row.last != Some(frag.node)
             || !definite_container(self.ctx.tree.style(frag.node))
         {
             return None;
@@ -1091,7 +1111,7 @@ pub fn column_in(
     });
     let mut pieces = Pieces {
         used: resume.used,
-        row_last: cutter.row_last,
+        row: cutter.row,
         single_row: segment.start == 0 && segment.end == content.children.len(),
         ctx,
         band,
