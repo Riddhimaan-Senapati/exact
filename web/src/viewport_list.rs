@@ -251,7 +251,22 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
         deps.extend(crate::bindings::split_revision(plan));
         deps.extend(crate::bindings::presented(plan));
     }
+    order_inputs(&mut deps);
     Ok(Some(crate::shapes::inputs(plan, scope, deps).into()))
+}
+
+// A reply can change a list while thousands of local versions stay equal.
+// Leave as many versions first as we move other inputs forward. A local
+// edit then checks at most twice as many inputs before it rejects a row.
+fn order_inputs(deps: &mut [String]) {
+    let versions = deps
+        .iter()
+        .take_while(|dep| dep.starts_with("$bv["))
+        .count();
+    let other = deps.len() - versions;
+    if versions >= 32 && versions > other {
+        deps[other..].rotate_right(other);
+    }
 }
 
 pub(crate) fn region(

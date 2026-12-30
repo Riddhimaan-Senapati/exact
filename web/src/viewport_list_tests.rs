@@ -461,3 +461,14 @@ component App:
     plan.facts.flat_view.set(true);
     assert!(!enabled(&plan));
 }
+
+#[test]
+fn wide_list_checks_replies_early_and_keeps_every_version() {
+    let versions: Vec<_> = (0..32).map(|i| format!("$bv[{i}]")).collect();
+    let mut deps = versions.clone();
+    deps.extend(["nav".into(), "s1".into()]);
+    order_inputs(&mut deps);
+    assert_eq!(deps[..2], versions[..2]);
+    assert_eq!(deps[2..4], ["nav", "s1"]);
+    assert_eq!(deps[4..], versions[2..]);
+}
