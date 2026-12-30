@@ -309,6 +309,7 @@ const DOM_HOOKS:&[(&str,&str)]=&[
         ("for(const row of rows){", "for(const row of rows){if(row.group){let unit=old.get(row.key);const fresh=!unit;old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);next.set(row.key,unit);patch(unit,row.children);if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"),
         ("let node=old.get(row.key);", "let node=old.get(row.key);if(node)next.set(row.key,node);"),
         ("node.dataset.k=row.key;}", "node.dataset.k=row.key;}next.set(row.key,node);"),
+        crate::resource::range_rows::WRITE_KEY,
     ];
 pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<String> {
     if !enabled(plan) {
@@ -381,13 +382,12 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
     }
     runtime.push_if(moved, "function viewportHolds(start,node){return node&&start.compareDocumentPosition(node)&4&&start._viewportEdge.compareDocumentPosition(node)&2;}\n");
     if !plan.facts.compared_rows.borrow().is_empty() {
-        use crate::resource::range_rows::{ATTRIBUTE_KEYS, PRESS, WRITE_KEY};
+        use crate::resource::range_rows::{ATTRIBUTE_KEYS, PRESS};
         source.patch_all(&[
             (
                 ATTRIBUTE_KEYS.0,
                 crate::resource::range_rows::OWN_ATTRIBUTES,
             ),
-            WRITE_KEY,
             (
                 "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
                 "if((fresh&&!row.control)||node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
@@ -867,6 +867,8 @@ function viewportShorter(unit,cursor){
   return false;
 }
 "#;
+// A control can hide dataset on a form. A form from another document need not inherit
+// this window's HTMLFormElement. Skip overrides of getAttribute on custom elements.
 const RUNTIME: &str = r#"
 const viewportRegions=new Map(),viewportJournals=[];
 function viewportBegin(){viewportJournals.push(new Map());}
@@ -877,7 +879,8 @@ function viewportForget(identity){viewportRemember(identity);viewportRegions.del
 function viewportList(id,key,inputs,compute){const identity='viewport-list:'+id+'|'+key,old=viewportRegions.get(identity);if(old&&bindingCache.get(identity)!==old&&inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i])))bindingCache.set(identity,old);const value=kept('viewport-list:'+id,key,inputs,compute),entry=bindingCache.get(identity);if(entry!==old){viewportRemember(identity);viewportRegions.set(identity,entry);}return value;}
 
 function viewportFlatten(rows){/*viewport.flatten*/return rows.flatMap(row=>row.group?viewportFlatten(row.children):[row]);}
-function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewportEdge&&!node.dataset?.k){/*viewport.foreign*/node=node.nextSibling;}return node===parent.end?null:node;}
+function viewportKey(node){return node instanceof HTMLElement&&!(node instanceof HTMLFormElement)||node instanceof SVGElement?Element.prototype.getAttribute.call(node,'data-k'):node.dataset?.k;}
+function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewportEdge&&!viewportKey(node)){/*viewport.foreign*/node=node.nextSibling;}return node===parent.end?null:node;}
 function viewportUnkeyedRow(node){return node.dataset.routeSplitRail===undefined&&!node._blockHandle&&!['script','style','link','template'].includes(node.localName);}
 function viewportOld(parent){if(parent._slots)return parent._slots;const old=new Map();for(const node of parent.children){/*viewport.scan*/const key=node.dataset.k;if(key||viewportUnkeyedRow(node))old.set(key&&!old.has(key)?key:Symbol(),node);}return old;}
 function viewportMove(parent,unit,cursor){viewportNodes(unit,node=>parent.insertBefore(node,cursor));}

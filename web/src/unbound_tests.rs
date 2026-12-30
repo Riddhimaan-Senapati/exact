@@ -6,12 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 const BROWSER: &str =
     "AbortController AbortSignal Array ArrayBuffer BigInt BigUint64Array Blob Boolean \
     BroadcastChannel CSS CustomEvent DOMException DataView Date DecompressionStream Element Error \
-    ErrorEvent Event File Float32Array Float64Array FontFace Function HTMLAnchorElement HTMLDialogElement HTMLElement \
+    ErrorEvent Event File Float32Array Float64Array FontFace Function HTMLAnchorElement HTMLDialogElement HTMLElement HTMLFormElement \
     HTMLImageElement HTMLVideoElement Headers IDBKeyRange Image Infinity InputEvent Int32Array Int8Array \
     IntersectionObserver Intl JSON Map Math MediaMetadata \
     MessageChannel MessageEvent MouseEvent MutationObserver NaN Node Number Object \
     OffscreenCanvas Promise RangeError ReadableStream Reflect RegExp Request ResizeObserver \
-    Response Set ShadowRoot String Symbol TextDecoder TextEncoder TypeError URL URLSearchParams \
+    Response Set ShadowRoot String SVGElement Symbol TextDecoder TextEncoder TypeError URL URLSearchParams \
     Uint16Array Uint32Array Uint8Array Uint8ClampedArray WeakMap WeakSet WebAssembly WebSocket \
     WheelEvent Worker WritableStream \
     addEventListener arguments atob btoa caches cancelAnimationFrame clearInterval clearTimeout \

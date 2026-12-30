@@ -438,7 +438,7 @@ test('displayed dimensions compare actual sizes and never paint baked numbers',a
  });}finally{streaming=false;}
 },60000);
 test('using a foreign sibling as the range cursor fails the same scalar and crossing check',async()=>{
- await refuses(leafAcceptance,s=>once(s,'while(node&&node!==parent.end&&!node._viewportEdge&&!node.dataset?.k)','while(false)'));
+ await refuses(leafAcceptance,s=>once(s,'while(node&&node!==parent.end&&!node._viewportEdge&&!viewportKey(node))','while(false)'));
 },60000);
 
 async function rowAdoptionAcceptance(seed=s=>s,focus=false,nested=false,foreignTag='aside'){

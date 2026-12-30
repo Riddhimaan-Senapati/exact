@@ -152,8 +152,8 @@ pub(crate) fn wire(
             .replace("patch(unit,row.children", "patchHeld(unit,row.children")
             .replace("patch(edge,added", "patchHeld(edge,added");
         dom.patch(
-            "node!==parent.end&&!node._viewportEdge&&!node.dataset?.k",
-            "node!==parent.end&&(gone.has(node)||!node._viewportEdge&&!node.dataset?.k)",
+            "node!==parent.end&&!node._viewportEdge&&!viewportKey(node)",
+            "node!==parent.end&&(gone.has(node)||!node._viewportEdge&&!viewportKey(node))",
         )?;
         // A range that adopts markup walks over its neighbours to find its two ends.
         for next in ["first.previousSibling", "last.nextSibling"] {
