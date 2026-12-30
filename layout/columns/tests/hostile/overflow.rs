@@ -255,6 +255,67 @@ fn a_whole_sibling_moves_with_the_enclosing_end_padding() {
 }
 
 #[test]
+fn a_placed_block_keeps_its_sibling_at_the_lifted_edge_of_a_static_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(15.), ColumnFill::Auto));
+    let outer = tree.insert(Some(root), relative_block(None, 0.));
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(2.);
+    let inner = tree.insert(Some(outer), padded);
+    let mut whole = contained(16.);
+    whole.margin[2] = LengthValue::Px(-10.);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), whole);
+    let tail = tree.insert(Some(inner), at_static_position(5., 0.));
+    let next = tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(
+        geometry(&job, id, outer),
+        [(0, 0, 0, w, 8 * 64), (1, w, 0, w, 0)]
+    );
+    assert_eq!(geometry(&job, id, tail), [(0, w, 0, 20 * 64, 5 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, w, 0, w, 5 * 64)]);
+}
+
+#[test]
+fn a_placed_block_leaves_inner_padding_with_the_static_position() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(20.));
+    let mut capped = relative_block(None, 0.);
+    capped.max_size[1] = LengthValue::Px(41.);
+    let outer = tree.insert(Some(root), capped);
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(1.);
+    let inner = tree.insert(Some(outer), padded);
+    tree.insert(Some(inner), block(Some(10.)));
+    let mut whole = contained(30.);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), whole);
+    let tail = tree.insert(Some(inner), at_static_position(5., 0.));
+    let mut next = contained(5.);
+    next.margin[0] = LengthValue::Px(-2.);
+    let next = tree.insert(Some(root), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    let first = (0, 0, 20 * 64, w, 10 * 64 + 32);
+    let second = (1, w, 0, w, 30 * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [first, second, (2, 2 * w, 0, w, 0)]
+    );
+    assert_eq!(
+        geometry(&job, id, inner),
+        [first, second, (2, 2 * w, 0, w, 64)]
+    );
+    assert_eq!(geometry(&job, id, tail), [(0, 2 * w, 0, 20 * 64, 5 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, 2 * w, -2 * 64, w, 5 * 64)]);
+}
+
+#[test]
 fn a_static_break_keeps_only_the_unspent_height_before_the_next_sibling() {
     let w = 200 * 64;
     for (limit, middle, end) in [(45., 30, 0), (30., 15, 0), (46., 30, 1), (49., 30, 4)] {

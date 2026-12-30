@@ -29,9 +29,6 @@ impl Pieces<'_, '_> {
         let (Some(at), Some(open)) = (self.stop_at, self.next.last()) else {
             return;
         };
-        let Some(remaining) = open.remaining_max else {
-            return;
-        };
         let ctx = self.ctx;
         if at.leaves_tail() {
             if parent.node == ctx.node
@@ -39,17 +36,27 @@ impl Pieces<'_, '_> {
                 && open.node != at.owner
                 && edges::absolute_tail(ctx, at.owner)
             {
-                // Nested padding stays with the static position. Only the
-                // enclosing block's unspent height separates its sibling.
-                match open.end {
-                    BlockEnd::Placed if remaining == Z => self.next_start = end,
-                    BlockEnd::Deferred => self.next_start = self.next_start.max(end - remaining),
+                // Once the outer edge is placed, neither the inner padding
+                // nor an overflowing child separates the next sibling.
+                // A different resume offset already accounts for margins.
+                let at_cut = self.stop == Some(self.next_start);
+                match (open.end, open.remaining_max) {
+                    (BlockEnd::Placed, Some(Z)) => self.next_start = end,
+                    (BlockEnd::Placed, limit)
+                        if at_cut && (limit.is_some() || self.next_start > end) =>
+                    {
+                        self.next_start = end;
+                    }
+                    (BlockEnd::Deferred, Some(remaining)) => {
+                        self.next_start = self.next_start.max(end - remaining);
+                    }
                     _ => {}
                 }
             }
             return;
         }
-        let Some(sibling) = parent.children.get(i + 1) else {
+        let (Some(remaining), Some(sibling)) = (open.remaining_max, parent.children.get(i + 1))
+        else {
             return;
         };
         let block = parent.children.get(i).unwrap();
