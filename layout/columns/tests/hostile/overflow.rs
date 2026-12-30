@@ -969,6 +969,47 @@ fn a_direct_static_position_keeps_the_margin_before_a_lifted_sibling() {
 }
 
 #[test]
+fn a_negative_margin_before_a_moved_child_can_shorten_the_piece_under_a_limit() {
+    for (margin, height, padding) in [(-4., 16., 2.), (-4., 9., 0.), (0., 9., 2.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(4.));
+        let mut padded = block(None);
+        padded.max_size[1] = LengthValue::Px(28.);
+        padded.padding[2] = LengthValue::Px(padding);
+        let parent = tree.insert(Some(root), padded);
+        let mut first = contained(13.);
+        first.margin[2] = LengthValue::Px(margin);
+        tree.insert(Some(parent), first);
+        let whole = tree.insert(Some(parent), contained(height));
+        let mut next = contained(8.);
+        next.margin[0] = LengthValue::Px(3.);
+        let next = tree.insert(Some(root), next);
+        tree.insert(Some(root), contained(8.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if margin < 0. && padding > 0. {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "a negative margin before a moved child in a padded column block"
+                ))
+            );
+        } else {
+            let id = result.unwrap();
+            let w = 150 * 64;
+            let end = (9 + padding as i32) * 64;
+            assert_eq!(
+                geometry(&job, id, parent),
+                [(0, w, 0, w, 15 * 64), (1, 2 * w, 0, w, end)]
+            );
+            assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 9 * 64)]);
+            assert_eq!(geometry(&job, id, next), [(0, 3 * w, 0, w, 8 * 64)]);
+        }
+    }
+}
+
+#[test]
 fn a_piece_with_only_end_padding_can_require_a_taller_final_column() {
     for maximum in [
         LengthValue::Auto,

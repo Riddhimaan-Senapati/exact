@@ -1368,6 +1368,20 @@ impl Pieces<'_, '_> {
                 maximum,
             )?;
         }
+        // A trapped negative margin shortens this piece, leaving more
+        // of the maximum for the moved child and its enclosing padding.
+        if self.purpose == CutPurpose::Place(ColumnPlacement::DefiniteSequential)
+            && continues
+            && maximum.is_some_and(|m| m > size.height)
+            && self
+                .stop_at
+                .is_some_and(|at| at.moved_child(self.ctx, &frag).is_some())
+            && self.margin_before_break(&frag, &children, room, false)? < Z
+        {
+            return Err(refuse(
+                "a negative margin before a moved child in a padded column block",
+            ));
+        }
         if fixed {
             self.used = if continues { used + size.height } else { Z };
         }
