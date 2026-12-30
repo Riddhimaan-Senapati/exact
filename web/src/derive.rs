@@ -689,6 +689,33 @@ fn row_field(plan: &Plan, body: Code) -> bool {
     direct && ops.next().is_none() && !effects(plan, body).instance
 }
 
+// Inputs are sorted. Keep each projection at its original position, but
+// evaluate the common call once. Five reads pay for the local even for d0.
+fn share_input(inputs: &mut [String], body: &mut String) -> bool {
+    for i in 0..inputs.len().saturating_sub(4) {
+        let (prefix, rest) = inputs.split_at_mut(i + 1);
+        let Some((call, _)) = prefix[i].split_once("?.") else {
+            continue;
+        };
+        if !call.starts_with(CALLEE_MARK) || !call.ends_with("('')") || !rest[3].starts_with(call) {
+            continue;
+        }
+        // The marker cannot occur in a quoted string. A cache miss
+        // can use the same value in the body.
+        if body.contains(call) {
+            *body = body.replace(call, "$z");
+        }
+        let first = format!("($z={call})");
+        let len = call.len();
+        for next in rest.iter_mut().take_while(|next| next.starts_with(call)) {
+            next.replace_range(..len, "$z");
+        }
+        prefix[i].replace_range(..len, &first);
+        return true;
+    }
+    false
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -732,7 +759,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             route_slots: Vec::new(),
         }));
         declared.derive_callees = Some(callee_cap.clone());
-        let body_template = crate::expr::lower(plan, d.body, &declared)?;
+        let mut body_template = crate::expr::lower(plan, d.body, &declared)?;
         // A literal has no input that could change it. Development still counts its evaluation.
         let literal = !plan.facts.development
             && !d.unsettled
@@ -797,10 +824,16 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             entry.insert(DeriveEntry::Raw(definition.into()));
             continue;
         }
+        let mut shared_input = false;
         let deps_template = if direct {
             "[$input]".to_owned()
         } else {
-            crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+            let mut deps = inputs(plan, d.body, &declared)?;
+            shared_input = !plan.facts.development
+                && !plan.facts.test_hooks
+                && !callee_cap.borrow().ambiguous
+                && share_input(&mut deps, &mut body_template);
+            crate::shapes::inputs(plan, &declared, deps)
         };
         let list_steps = crate::expr::Helper::ListSteps.needed(plan);
         let nested = mapped_groups(plan, d);
@@ -816,6 +849,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 StructuredDerive {
                     params: params.into_boxed_str(),
                     joined_frames: joined && frames,
+                    shared_input,
                     direct,
                     unsettled: d.unsettled,
                     list_steps,

@@ -1126,6 +1126,7 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
             DeriveEntry::Structured(std::sync::Arc::new(StructuredDerive {
                 params: "items".into(),
                 joined_frames: true,
+                shared_input: false,
                 direct: false,
                 unsettled: false,
                 list_steps: false,
@@ -1241,4 +1242,26 @@ fn development_counts_a_refused_derive_before_its_check() {
             runtime(false, false, false)
         ));
     }
+}
+
+#[test]
+fn five_field_checks_read_the_same_record_once() {
+    let compiled = contract::compile(
+        r#"type Scores = { a: number, b: number, c: number, d: number, e: number }
+component App:
+  state score = 1
+  derive scores = Scores(a=score, b=2, c=3, d=4, e=5)
+  derive total = scores.a + scores.b + scores.c + scores.d + scores.e
+  view:
+    text `${total}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    define(&plan, 1).unwrap();
+    let raw = plan.facts.derive_functions.borrow()[&1].render_raw(1);
+    let (guards, _) = raw.split_once(",()=>").unwrap();
+    assert_eq!(raw.matches("d0('')").count(), 1, "{raw}");
+    assert_eq!(guards.matches("?.[").count(), 5, "{guards}");
 }
