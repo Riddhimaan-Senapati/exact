@@ -160,13 +160,16 @@ impl Cutter<'_, '_> {
         let adjoining = previous.is_some_and(|(_, fit, _)| fit == child.start);
         let overlap = self.after.is_none()
             && self.row.kind.balances()
-            && child.start > top.max(self.start)
+            && child.start >= top.max(self.start)
             && limit != U::MAX
             && limit > self.end.max(bottom(parent, top))
             && previous.is_some_and(|(id, fit, _)| {
+                let leaf = self.ctx.arena.borrow(id);
+                let whole = self.row.last == Some(parent.node)
+                    && self.ctx.tree.style(leaf.node).size_containment().is_some();
                 fit > child.start
                     && fit <= self.end
-                    && leading::divisible(self.ctx, &self.ctx.arena.borrow(id))
+                    && (whole || leading::divisible(self.ctx, &leaf))
             });
         if child.end <= self.end && !overlap
             || !self.can_defer_decoration(parent, top, adjoining || overlap)

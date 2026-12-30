@@ -492,3 +492,36 @@ fn an_absolute_child_before_a_whole_leaf_keeps_the_break_in_flow_order() {
         }
     }
 }
+
+#[test]
+fn the_first_whole_child_keeps_its_negative_end_margin_at_a_balanced_break() {
+    for (height, pad, maximum, first, margin, last, before, after) in [
+        (None, 2., 15., 4., -2., 3., 3, 5),
+        (Some(30.), 4., 7., 5., -5., 4., 4, 7),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, height, ColumnFill::Balance));
+        let mut parent = relative_block(None, pad);
+        parent.max_size[1] = LengthValue::Px(maximum);
+        let parent = tree.insert(Some(root), parent);
+        let mut absolute = from_top(2., 0., 0.);
+        absolute.size[0] = LengthValue::Px(10.);
+        tree.insert(Some(parent), absolute);
+        let mut leaf = contained(first);
+        leaf.margin[2] = LengthValue::Px(margin);
+        let earlier = tree.insert(Some(parent), leaf);
+        let later = tree.insert(Some(parent), contained(last));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, before * 64), (1, w, 0, w, after * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, earlier),
+            [(0, 0, 0, w, first as i32 * 64)]
+        );
+        assert_eq!(geometry(&job, id, later), [(0, w, 0, w, last as i32 * 64)]);
+    }
+}
