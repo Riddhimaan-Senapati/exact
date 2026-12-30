@@ -842,3 +842,29 @@ s0.push(1);
 expect(double, 'IterationLimit', []);"#
     ));
 }
+
+#[test]
+fn nested_list_callbacks_keep_the_callers_values() {
+    let compiled = contract::compile(
+        r#"component Ranking
+  state rows = [4, 1, 2]
+  derive ranks = rows.map(x => rows.filter(y => y > x).length).concat(rows.map(x => rows.filter(y => x > y).length))
+  view
+    text ranks.length.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.page = true;
+    let js = crate::expr::lower(&plan, plan.derives[0].body, &scope).unwrap();
+    // The inner result can share a name with its caller's result. The two
+    // outer results must stay distinct until the concatenation reads them.
+    assert_eq!(js.matches("var l0=").count(), 2, "{js}");
+    assert_eq!(js.matches("var l1=").count(), 2, "{js}");
+    crate::tests::run_js(&format!(
+        r#"const s0=[4,1,2], pageSteps=30, pageSize=()=>0, pageValue=x=>x;
+const ranks={js};
+if (ranks.join()!=='0,2,1,2,0,1') throw Error(ranks);"#
+    ));
+}

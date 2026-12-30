@@ -45,7 +45,7 @@ pub(super) fn lower_ops(
     let mut joins: Vec<Join> = vec![];
     let mut found_at = None;
     // Open callbacks remember the caller's stack and the start of their statements.
-    let mut callbacks: Vec<(usize, Slots, String, usize, bool)> = vec![];
+    let mut callbacks: Vec<(usize, Slots, String, usize, bool, usize)> = vec![];
     // Deciding whether a page needs transactions can itself lower a derive
     // that calls this pure body.
     let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
@@ -246,7 +246,9 @@ pub(super) fn lower_ops(
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                     check.take(); // A callback owns its own checks.
-                    let (_, caller, call, start, filter) = callbacks.pop().unwrap();
+                    let (_, caller, call, start, filter, first) = callbacks.pop().unwrap();
+                    // Callback temporaries are local to the arrow function.
+                    next.set(first);
                     let body = pop(&mut stack)?;
                     let at = locals.len() - 2;
                     reject_if(!stack.is_empty(), "callback result")?;
@@ -266,7 +268,7 @@ pub(super) fn lower_ops(
                             format!("(a{at},a{})=>{{{effects}return {};}}", at + 1, body.js);
                         let call = format!("{call}{callback})");
                         // An effectful callback runs once even if its result is discarded.
-                        let result = format!("callback{}", i.pc);
+                        let result = temporary();
                         statements.push_str(&format!("var {result}={call};"));
                         result
                     };
@@ -506,6 +508,7 @@ pub(super) fn lower_ops(
                         call,
                         statements.len(),
                         i.op == Opcode::Filter,
+                        next.get(),
                     ));
                     None
                 }
