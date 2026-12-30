@@ -66,6 +66,25 @@ pub(super) fn lower_ops(
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
+    let scalar_store = |id: u32| {
+        let slot = &plan.slots[id as usize];
+        slot.owner.is_none()
+            && !slot.persist
+            && matches!(
+                plan.type_(slot.ty).kind,
+                TypeKind::Bool | TypeKind::String | TypeKind::Number
+            )
+    };
+    // Ten scalar writes pay for the shared replay loop.
+    let packed = defer_writes
+        && !straight_stores
+        && transactional
+        && ops
+            .iter()
+            .filter(|i| i.op == Opcode::StoreSlot && scalar_store(i.args[0] as u32))
+            .nth(9)
+            .is_some();
+    let mut labels = false;
     let mut deferred_stores: Vec<String> = Vec::new();
     // Both arms can use the same function-scoped variables. At a join reserve
     // the larger range so later assignments cannot overwrite a captured value.
@@ -1059,11 +1078,25 @@ pub(super) fn lower_ops(
                 }
                 Opcode::StoreSlot => {
                     let slot = &plan.slots[id as usize];
+                    let site = finite_writes::Site::Store(code, i.pc);
+                    let check = finite_writes::store_check(plan, slot.ty, site);
+                    if packed && scalar_store(id) {
+                        // The queue holds slot and value. A leading string is a number's
+                        // diagnostic label. Validate on replay, in order with the closures.
+                        let label = if check.is_some() {
+                            labels = true;
+                            format!("{},", quote(plan.str(slot.name)))
+                        } else {
+                            String::new()
+                        };
+                        let value = pop(&mut stack)?.js;
+                        statements.push_str(&format!("$stores.push({label}{},{value});", state()?));
+                        return Ok(None);
+                    }
                     let value = store_input(&mut stack, &mut statements)?;
                     let value =
                         crate::list_maximum::write(plan, slot.ty, value.js, plan.str(slot.name));
-                    let site = finite_writes::Site::Store(code, i.pc);
-                    let value = match finite_writes::store_check(plan, slot.ty, site) {
+                    let value = match check {
                         Some(check) => format!("{check}({value},{})", quote(plan.str(slot.name))),
                         None => value,
                     };
@@ -1241,6 +1274,21 @@ pub(super) fn lower_ops(
             (false, 0) if straight_stores => {
                 statements.push_str(&deferred_stores.concat());
                 Ok(entry(statements, false))
+            }
+            (false, 0) if packed => {
+                let checked = pick(
+                    labels,
+                    "else if(typeof n==='string')write($stores[i++],finite($stores[i++],n));",
+                );
+                Ok(entry(
+                    format!(
+                        "const $stores=[];{statements}for(let i=0;i<$stores.length;){{\
+                         const n=$stores[i++];\
+                         if(typeof n==='number')write(n,$stores[i++]);\
+                         {checked}else n();}}"
+                    ),
+                    false,
+                ))
             }
             (false, 0) if defer_writes => Ok(entry(
                 format!("const $stores=[];{statements}for(const $store of $stores)$store();"),

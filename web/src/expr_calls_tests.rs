@@ -822,3 +822,51 @@ s0.push(1);
 expect(double, 'IterationLimit', []);"#
     ));
 }
+
+#[test]
+fn queued_numbers_validate_in_write_order_after_the_inputs() {
+    let source = r#"component App
+  state price = 1
+  state label = ""
+  action update(d: number)
+    let was = price
+    if was > 0
+      price = was + 1
+      label = "new"
+      price = was / d
+      label = "old"
+      price = was + 2
+      label = "next"
+      price = was + 3
+      label = "last"
+      price = was + 4
+      label = "final"
+    label = "price " + `${d}`
+  view
+    main
+      button press=update(1)
+        text label
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let scope = Scope {
+        turns: true,
+        ..Scope::default()
+    };
+    let action = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert!(!action.contains("()=>{write("), "{action}");
+    crate::tests::run_js(&format!(
+        r#"
+let s0=1, s1='', log=[];
+function write(i,v){{log.push([i,v]);}}
+function finite(v,label){{if(!Number.isFinite(v))throw Error(label);return v;}}
+function $concat(a,b){{log.push("read");return a+b;}}
+function update(p0){{{action}}}
+let error;
+try{{update(0)}}catch(e){{error=e.message}}
+if(error!=='price'||JSON.stringify(log)!=='["read",[0,2],[1,"new"]]')throw Error(JSON.stringify(log));
+log=[];update(2);
+if(log.length!==12||log[3][1]!==0.5||log.at(-1)[1]!=="price 2")throw Error(JSON.stringify(log));
+"#
+    ));
+}
