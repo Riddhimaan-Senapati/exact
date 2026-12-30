@@ -463,11 +463,7 @@ impl StructuredDerive {
         out: &mut String,
     ) {
         use std::fmt::Write;
-        let _ = write!(out, "function $df{tpl_idx}($id,k");
-        if !self.params.is_empty() {
-            out.push(',');
-            out.push_str(&self.params);
-        }
+        let _ = write!(out, "function $df{tpl_idx}($id");
         if self.check_fn.is_some() {
             out.push_str(",$lbl");
         }
@@ -476,6 +472,11 @@ impl StructuredDerive {
         }
         for i in 0..self.route_slots.len() {
             let _ = write!(out, ",$s{i}");
+        }
+        out.push_str(",k");
+        if !self.params.is_empty() {
+            out.push(',');
+            out.push_str(&self.params);
         }
         out.push_str("){");
         if self.joined_frames {
@@ -600,13 +601,9 @@ impl StructuredDerive {
         let comma = if self.params.is_empty() { "" } else { "," };
         let _ = write!(
             out,
-            "function d{id}(k{comma}{}){{return $df{tpl_idx}({id},k",
+            "function d{id}(k{comma}{}){{return $df{tpl_idx}({id}",
             self.params
         );
-        if !self.params.is_empty() {
-            out.push(',');
-            out.push_str(&self.params);
-        }
         if self.check_fn.is_some() {
             out.push(',');
             out.push_str(self.label_arg(label_prefix));
@@ -617,7 +614,7 @@ impl StructuredDerive {
         for &s in self.route_slots.iter() {
             let _ = write!(out, ",{s}");
         }
-        out.push_str(");}");
+        let _ = write!(out, ",k{comma}{});}}", self.params);
     }
 
     /// Fixed-arity extra-arg count passed through `$dt` flat table (excluding `$id` and `k,<params>`).
@@ -649,36 +646,23 @@ impl DeriveEntry {
     }
 }
 
-/// Emit a specialized, zero-spread, zero-row-array flat-stride table factory `$dt{p}_{e}`.
-/// `param_arity`: number of user params after `k` (0 for `(k)`, 1 for `(k,items)`, etc.).
-/// `extra_arity`: number of per-instance metadata args after `id` (label + callees + route_slots).
-fn write_dt_helper(param_arity: usize, extra_arity: usize, out: &mut String) {
+// Bind the per-reader metadata once. The caller supplies the key and row frames.
+fn write_dt_helper(extra_arity: usize, out: &mut String) {
     use std::fmt::Write;
     let stride = 1 + extra_arity;
     let _ = write!(
         out,
-        "function $dt{param_arity}_{extra_arity}(f,r){{const o=[];for(let i=0;i<r.length;i+={stride}){{const x0=r[i]"
+        "function $dt{extra_arity}(f,r){{const o=[];for(let i=0;i<r.length;i+={stride})o.push($D[r[i]]=f.bind(null,r[i]"
     );
     for j in 1..stride {
-        let _ = write!(out, ",x{j}=r[i+{j}]");
+        let _ = write!(out, ",r[i+{j}]");
     }
-    out.push_str(";o.push($D[x0]=(k");
-    for p in 0..param_arity {
-        let _ = write!(out, ",p{p}");
-    }
-    out.push_str(")=>f(x0,k");
-    for p in 0..param_arity {
-        let _ = write!(out, ",p{p}");
-    }
-    for j in 1..stride {
-        let _ = write!(out, ",x{j}");
-    }
-    out.push_str("));}return o;}");
+    out.push_str("));return o;}");
 }
 
-fn dt_helper_len(param_arity: usize, extra_arity: usize) -> usize {
+fn dt_helper_len(extra_arity: usize) -> usize {
     let mut s = String::new();
-    write_dt_helper(param_arity, extra_arity, &mut s);
+    write_dt_helper(extra_arity, &mut s);
     s.len()
 }
 
@@ -797,17 +781,10 @@ fn wrappers_len(rows: usize, count: usize, tpl_idx: usize, params: &str) -> usiz
 }
 
 // A table has two comma-separated lists, one for the dN names and one for the arguments.
-fn table_len(
-    rows: usize,
-    count: usize,
-    tpl_idx: usize,
-    param_arity: usize,
-    extra_arity: usize,
-) -> usize {
+fn table_len(rows: usize, count: usize, tpl_idx: usize, extra_arity: usize) -> usize {
     rows + count * "d".len()
         + 2 * (count - 1)
-        + "var []=$dt_($df,[]);".len()
-        + digits_len(param_arity)
+        + "var []=$dt($df,[]);".len()
         + digits_len(extra_arity)
         + digits_len(tpl_idx)
 }
@@ -898,7 +875,6 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         emitted_bytes: usize,
         label_prefix: Option<&'a str>,
         use_table: bool,
-        param_arity: usize,
         extra_arity: usize,
         callee_modes: Vec<CalleeMode>,
     }
@@ -920,19 +896,13 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         for &(id, t) in &members {
             row_bytes += t.row_len(id, label_prefix);
         }
-        let param_arity = if first.params.is_empty() {
-            0
-        } else {
-            first.params.split(',').count()
-        };
         let extra_arity = first.extra_arg_count();
-        let can_table = param_arity <= 2 && extra_arity <= 6;
         let ti = selected.len();
         let raw_modes = vec![CalleeMode::AllRaw; first.callees.len()];
         let tpl_bytes = first.template_len(ti, label_prefix, &raw_modes);
         let wrap_bytes = wrappers_len(row_bytes, members.len(), ti, &first.params);
-        let dt_bytes = if can_table {
-            table_len(row_bytes, members.len(), ti, param_arity, extra_arity)
+        let dt_bytes = if extra_arity <= 6 {
+            table_len(row_bytes, members.len(), ti, extra_arity)
         } else {
             usize::MAX
         };
@@ -947,7 +917,6 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             emitted_bytes: 0,
             label_prefix,
             use_table: dt_bytes < wrap_bytes,
-            param_arity,
             extra_arity,
             callee_modes: raw_modes,
         });
@@ -966,7 +935,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             }
         }
         let mut changed = false;
-        let mut save_by_arity: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut save_by_arity: HashMap<usize, usize> = HashMap::new();
         for g in &mut selected {
             let (_, first) = g.members[0];
             let (modes, numeric) =
@@ -978,13 +947,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             let wrap_bytes = wrappers_len(rows, g.members.len(), g.tpl_idx, &first.params);
             g.emitted_bytes = template + wrap_bytes;
             if g.use_table {
-                let dt_bytes = table_len(
-                    rows,
-                    g.members.len(),
-                    g.tpl_idx,
-                    g.param_arity,
-                    g.extra_arity,
-                );
+                let dt_bytes = table_len(rows, g.members.len(), g.tpl_idx, g.extra_arity);
                 if dt_bytes >= wrap_bytes {
                     g.use_table = false;
                     changed = true;
@@ -993,22 +956,20 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                     // helpers only against savings that beat both alternatives.
                     g.emitted_bytes = template + dt_bytes;
                     let alternative = wrap_bytes.min(g.raw_bytes.saturating_sub(template));
-                    *save_by_arity
-                        .entry((g.param_arity, g.extra_arity))
-                        .or_insert(0) += alternative.saturating_sub(dt_bytes);
+                    *save_by_arity.entry(g.extra_arity).or_insert(0) +=
+                        alternative.saturating_sub(dt_bytes);
                 }
             }
         }
         let mut net_after_helpers = 0usize;
-        save_by_arity.retain(|&(pa, ea), saved| {
-            let h = dt_helper_len(pa, ea);
+        save_by_arity.retain(|&arity, saved| {
+            let h = dt_helper_len(arity);
             net_after_helpers += saved.saturating_sub(h);
             *saved > h
         });
         let disable_all_tables = net_after_helpers <= "const $D={};".len();
         for g in &mut selected {
-            let arity = (g.param_arity, g.extra_arity);
-            if g.use_table && (disable_all_tables || !save_by_arity.contains_key(&arity)) {
+            if g.use_table && (disable_all_tables || !save_by_arity.contains_key(&g.extra_arity)) {
                 g.use_table = false;
                 changed = true;
             }
@@ -1023,13 +984,13 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         }
     }
 
-    let mut needed_helpers: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut needed_helpers: BTreeSet<usize> = BTreeSet::new();
     let wrapper_count = selected.iter().map(|g| g.members.len()).sum();
     let mut wrapper_lookup = HashMap::with_capacity(wrapper_count);
     for (gi, g) in selected.iter().enumerate() {
         predicted_len -= g.raw_bytes - g.emitted_bytes;
         if g.use_table {
-            needed_helpers.insert((g.param_arity, g.extra_arity));
+            needed_helpers.insert(g.extra_arity);
         }
         for &(id, _) in &g.members {
             wrapper_lookup.insert(id, gi);
@@ -1040,15 +1001,16 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         predicted_len += "const $D={};".len()
             + needed_helpers
                 .iter()
-                .map(|&(pa, ea)| dt_helper_len(pa, ea))
+                .copied()
+                .map(dt_helper_len)
                 .sum::<usize>();
     }
 
     let mut out = String::with_capacity(predicted_len);
     if !needed_helpers.is_empty() {
         out.push_str("const $D={};");
-        for &(pa, ea) in &needed_helpers {
-            write_dt_helper(pa, ea, &mut out);
+        for &arity in &needed_helpers {
+            write_dt_helper(arity, &mut out);
         }
     }
     for (&id, entry) in entries.iter() {
@@ -1070,11 +1032,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                         }
                         let _ = write!(out, "d{mid}");
                     }
-                    let _ = write!(
-                        out,
-                        "]=$dt{}_{}($df{},[",
-                        g.param_arity, g.extra_arity, g.tpl_idx
-                    );
+                    let _ = write!(out, "]=$dt{}($df{},[", g.extra_arity, g.tpl_idx);
                     for (idx, &(mid, mt)) in g.members.iter().enumerate() {
                         if idx > 0 {
                             out.push(',');
