@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn a_static_break_keeps_only_the_unspent_height_before_the_next_sibling() {
+    let w = 200 * 64;
+    for (limit, middle, end) in [(45., 30, 0), (30., 15, 0), (46., 30, 1), (49., 30, 4)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(12.));
+        let mut capped = relative_block(None, 3.);
+        capped.max_size[1] = LengthValue::Px(limit);
+        let parent = tree.insert(Some(root), capped);
+        let mut inner = block(None);
+        inner.padding[2] = LengthValue::Px(1.);
+        let inner = tree.insert(Some(parent), inner);
+        tree.insert(Some(inner), block(Some(10.)));
+        let mut whole = contained(30.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let tail = tree.insert(Some(inner), at_static_position(5., 0.));
+        let sibling = tree.insert(Some(root), contained(5.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let first = (0, 0, 12 * 64, w, 18 * 64);
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, 2 * w, end * 64, w, 5 * 64)]
+        );
+        assert_eq!(geometry(&job, id, tail), [(0, 2 * w, 0, 20 * 64, 5 * 64)]);
+        assert_eq!(
+            geometry(&job, id, inner),
+            [first, (1, w, 0, w, 30 * 64), (2, 2 * w, 0, w, 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, parent),
+            [first, (1, w, 0, w, middle * 64), (2, 2 * w, 0, w, end * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_sibling_follows_the_margin_after_a_deferred_inner_edge() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(15.), ColumnFill::Auto));

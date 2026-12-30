@@ -1342,7 +1342,7 @@ pub fn column_in(
         next: chosen.map(|chosen| Resume {
             column: resume.column + 1,
             used: band.map_or(pieces.used, |b| resume.used + b.extent),
-            start: chosen.pos,
+            start: pieces.resume_origin(content, chosen),
             after: Some(chosen.at),
             open: std::mem::take(&mut pieces.next),
         }),

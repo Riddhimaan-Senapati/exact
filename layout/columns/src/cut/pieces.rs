@@ -14,6 +14,35 @@ impl Pieces<'_, '_> {
             .any(|b| b.node == node && b.end == BlockEnd::Deferred)
     }
 
+    // A break before a nested static position can leave less room
+    // for padding than the unbroken offsets suggest. The next sibling
+    // follows only the part still owed by the enclosing block.
+    pub(super) fn resume_origin(&self, content: &Fragment, cut: Candidate) -> U {
+        let Some(outer) = self.next.last() else {
+            return cut.pos;
+        };
+        let Some(remaining) = outer.remaining_max else {
+            return cut.pos;
+        };
+        if !cut.at.leaves_tail()
+            || self.row.last == Some(outer.node)
+            || outer.node == cut.at.owner
+            || !edges::absolute_tail(self.ctx, cut.at.owner)
+        {
+            return cut.pos;
+        }
+        let Some(Boundary::Inside(i)) = cut.at.boundary(self.ctx, content) else {
+            return cut.pos;
+        };
+        let child = content.children.get(i).unwrap();
+        let end = bottom(&self.ctx.arena.borrow(child.fragment), child.offset.y);
+        match outer.end {
+            BlockEnd::Placed if remaining == Z => end,
+            BlockEnd::Deferred => cut.pos.max(end - remaining),
+            _ => cut.pos,
+        }
+    }
+
     fn spent_maximum(&self, piece: &Fragment) -> bool {
         // Moving a sibling whole can spend more height than its
         // unbroken offset. A later piece can use the rest of the limit.
