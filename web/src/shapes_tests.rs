@@ -564,3 +564,42 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn wide_inputs_recheck_both_a_list_length_and_a_nested_edit() {
+    let check = |choices: &[&str]| {
+        let runtime = form(crate::bindings::RUNTIME, choices);
+        let program = r#"
+let reads=0;
+const a=Array(96).fill(0),b=a.slice();
+Object.defineProperty(a,1,{get(){reads++;return 0}});
+a[48]=Array(64).fill(NaN);
+b[48]=a[48].slice();
+a[82]=[1];
+b[82]=[];
+if(cacheEqual(a,b))throw Error('length');
+b[82]=[1];
+a[48][7]=0;
+b[48][7]=-0;
+if(cacheEqual(a,b))throw Error('nested edit');
+reads=0;
+b[48][7]=0;
+b[82]=[];
+if(cacheEqual(a,b)||reads)throw Error('lost length hint');
+b[82]=[1];
+b[48][7]=-0;
+if(cacheEqual(a,b)||reads)throw Error('lost nested hint');
+b[48][7]=0;
+if(!cacheEqual(a,b)||!reads)throw Error('stale hint');
+b[4]=2;
+if(cacheEqual(a,b))throw Error('missed an earlier edit');
+"#;
+        crate::tests::bun::run(&format!(
+            "{runtime}const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));{program}"
+        ))
+        .status
+        .success()
+    };
+    assert!(check(&["shaped", "hints"]));
+    assert!(!check(&["shaped"]));
+}

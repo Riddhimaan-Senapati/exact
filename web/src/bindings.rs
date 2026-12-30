@@ -1229,6 +1229,15 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            // A row can see both a list changing length and an edit in a child record.
+            // Remember their positions separately. A hint can only prove a difference
+            // by reading the current values, so a collision needs no invalidation.
+            (
+                "hints",
+                viewport
+                    && facts.flat_view.get()
+                    && plan.types.iter().any(|ty| ty.fields.len >= 64),
+            ),
             ("shaped", shaped),
             (
                 "frame",
