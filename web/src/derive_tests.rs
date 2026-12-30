@@ -1089,3 +1089,45 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn only_complete_row_projections_use_the_item_as_an_input() {
+    let compiled = contract::compile(
+        r#"type Entry = { a: number, b: number, c: number, d: number, e: number, f: number, g: number }
+component App:
+  state entries = [Entry(a=1,b=2,c=3,d=4,e=5,f=6,g=7)]
+  view:
+    column:
+      for row in entries key=row.a:
+        let sum = row.a + row.b + row.c + row.d + row.e + row.f + row.g
+        let difference = row.a - row.b - row.c - row.d - row.e - row.f - row.g
+        let partial = row.a + row.g
+        text partial.toString()
+        text sum.toString()
+        text difference.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    define(&plan, 0).unwrap();
+    define(&plan, 1).unwrap();
+    define(&plan, 2).unwrap();
+    let script = prelude(&plan);
+    assert_eq!(script.matches(",k,[items[0]],").count(), 2, "{script}");
+    assert_eq!(script.matches("items[0]?.[6]").count(), 1, "{script}");
+    crate::tests::run_js(&format!(
+        r#"{script}{}
+function check(key,last) {{
+    const items = [[1,2,3,4,5,6,last]];
+    if(d0(key,items)!==21+last || d1(key,items)!==-19-last || d2(key,items)!==1+last) throw Error("stale row");
+}}
+check("a",7);
+check("b",8);
+check("a",9);
+if(deriveCache.size!==6) throw Error("shared cache entry");
+"#,
+        runtime(false, false, false)
+    ));
+}

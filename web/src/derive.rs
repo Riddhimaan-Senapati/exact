@@ -165,6 +165,23 @@ pub(crate) struct BindingInputs {
     pub separate_frame: bool,
 }
 
+fn item_width(plan: &Plan, scope: &Scope, depth: u64) -> Option<u32> {
+    let region = plan.region(scope.frame_region(depth)?);
+    if region.kind != exact_plan::RegionKind::Each {
+        return None;
+    }
+    let read = crate::plan::direct(plan, region.subject)?;
+    let id = read.args[0] as usize;
+    let list = match read.op {
+        Opcode::LoadSlot => plan.slots[id].ty,
+        Opcode::LoadDerive => plan.derives[id].ty,
+        Opcode::LoadResource => plan.resources[id].ty,
+        _ => return None,
+    };
+    let item = plan.type_(plan.type_(list).elem?);
+    (item.kind == TypeKind::Record && item.fields.len > 1).then_some(item.fields.len)
+}
+
 pub(crate) fn binding_inputs(
     plan: &Plan,
     code: Code,
@@ -173,6 +190,7 @@ pub(crate) fn binding_inputs(
     let mut inputs = BTreeSet::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
+    let mut records = BTreeMap::new();
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
@@ -196,7 +214,17 @@ pub(crate) fn binding_inputs(
             let value = match i.op {
                 Opcode::LoadIndex if rows => scope.index(plan, depth()).ok_or("derive index")?,
                 Opcode::LoadItem | Opcode::LoadBound if rows => {
-                    scope.item(plan, depth()).ok_or("derive item")?
+                    let row = scope.item(plan, depth()).ok_or("derive item")?;
+                    if i.op == Opcode::LoadItem
+                        && ops
+                            .get(at + 1)
+                            .is_some_and(|op| op.op == Opcode::Field && op.args[0] == 0)
+                    {
+                        if let Some(width) = item_width(plan, scope, depth()) {
+                            records.insert(row.clone(), width);
+                        }
+                    }
+                    row
                 }
                 Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
                     lexical = true;
@@ -252,6 +280,17 @@ pub(crate) fn binding_inputs(
                     Opcode::LoadSlot | Opcode::LoadDerive | Opcode::LoadItem | Opcode::LoadBound
                 );
             inputs.insert(projected(&ops[at + 1..], value, collection));
+        }
+    }
+    // A complete set of direct fields has the same structural equality as
+    // the immutable row. Keep partial and deeper reads field-sensitive.
+    for (row, width) in records {
+        let field = |i| format!("{row}?.[{i}]");
+        if width as usize <= inputs.len() && (0..width).all(|i| inputs.contains(&field(i))) {
+            for i in 0..width {
+                inputs.remove(&field(i));
+            }
+            inputs.insert(row);
         }
     }
     // A direct reader outside a cached derive needs the whole frame.
