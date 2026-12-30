@@ -1193,6 +1193,12 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
     let one = emit_reachable_definitions(&plan, &["d1('',[3]);obj.d2();$d3();"]);
     assert!(one.contains("function d20(") && one.contains("function d21("));
     assert_eq!(one.matches("function d").count(), 3);
+    for key in ["1", "'1|row'", r#""1|row""#] {
+        let cached = format!("deriveCache.get({key})");
+        let roots = ["d4294967295();d21();", &cached];
+        assert_eq!(emit_reachable_definitions(&plan, &roots), one);
+    }
+    assert_eq!(emit_definitions(&plan), js);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Share repeated derive bodies only when the emitted page shrinks.
-use super::{BTreeMap, BTreeSet, Plan, VecDeque};
-use std::collections::HashMap;
+use super::{BTreeMap, BTreeSet, Plan};
+use std::collections::{HashMap, HashSet};
 
 pub(super) const CALLEE_MARK: char = '\0';
 const SLOT_MARK: char = '\x01';
@@ -706,85 +706,58 @@ pub(super) fn derive_refs(script: &str) -> impl Iterator<Item = (u32, bool)> + '
     })
 }
 
-fn scan_derive_refs(script: &str, entries: &BTreeMap<u32, DeriveEntry>, out: &mut BTreeSet<u32>) {
-    out.extend(
-        derive_refs(script)
-            .map(|(id, _)| id)
-            .filter(|id| entries.contains_key(id)),
-    );
-    let bytes = script.as_bytes();
+fn script_derives(script: &str) -> impl Iterator<Item = u32> + '_ {
     let needle = "deriveCache.get(";
-    let mut pos = 0;
-    while let Some(rel) = script[pos..].find(needle) {
-        let mut k = pos + rel + needle.len();
-        if matches!(bytes.get(k), Some(b'\'' | b'"')) {
-            k += 1;
-        }
-        let start = k;
-        while k < bytes.len() && bytes[k].is_ascii_digit() {
-            k += 1;
-        }
-        if k > start {
-            if let Ok(id) = script[start..k].parse::<u32>() {
-                if entries.contains_key(&id) {
-                    out.insert(id);
-                }
-            }
-        }
-        pos = k;
-    }
+    let cached = script.match_indices(needle).filter_map(move |(offset, _)| {
+        let key = &script[offset + needle.len()..];
+        let key = key.strip_prefix(['\'', '"']).unwrap_or(key);
+        let end = key.bytes().take_while(u8::is_ascii_digit).count();
+        key[..end].parse().ok()
+    });
+    derive_refs(script).map(|(id, _)| id).chain(cached)
 }
 
-fn reachable_derives(entries: &BTreeMap<u32, DeriveEntry>, root_scripts: &[&str]) -> BTreeSet<u32> {
-    let mut live = BTreeSet::new();
-    for &s in root_scripts {
-        scan_derive_refs(s, entries, &mut live);
+// A retained list doubles as the work queue. Keep only real definitions
+// so missing IDs cannot terminate the walk or reserve space for sparse keys.
+// None means every entry is live and the original map is already in order.
+fn reachable_derives<'a>(
+    entries: &'a BTreeMap<u32, DeriveEntry>,
+    root_scripts: &[&str],
+) -> Option<Vec<(&'a u32, &'a DeriveEntry)>> {
+    let mut seen = HashSet::new();
+    let mut visit = |id| {
+        if seen.contains(&id) {
+            return None;
+        }
+        let entry = entries.get_key_value(&id)?;
+        seen.insert(id);
+        Some(entry)
+    };
+    let mut live = Vec::new();
+    for script in root_scripts {
+        if live.len() == entries.len() {
+            break;
+        }
+        live.extend(script_derives(script).filter_map(&mut visit));
     }
-    let mut queue: VecDeque<u32> = live.iter().copied().collect();
-    while let Some(id) = queue.pop_front() {
-        let Some(entry) = entries.get(&id) else {
-            continue;
-        };
+    let mut next = 0;
+    while next < live.len() && live.len() < entries.len() {
+        let (_, entry) = live[next];
+        next += 1;
         match entry {
             DeriveEntry::Structured(t) => {
-                for &c in t.callees.iter() {
-                    if entries.contains_key(&c) && live.insert(c) {
-                        queue.push_back(c);
-                    }
-                }
-                let mut found = BTreeSet::new();
-                scan_derive_refs(&t.body_template, entries, &mut found);
-                scan_derive_refs(&t.deps_template, entries, &mut found);
-                for c in found {
-                    if c != id && live.insert(c) {
-                        queue.push_back(c);
-                    }
-                }
+                live.extend(t.callees.iter().copied().filter_map(&mut visit));
+                live.extend(script_derives(&t.body_template).filter_map(&mut visit));
+                live.extend(script_derives(&t.deps_template).filter_map(&mut visit));
             }
-            DeriveEntry::Raw(s) => {
-                let mut found = BTreeSet::new();
-                scan_derive_refs(s, entries, &mut found);
-                for c in found {
-                    if c != id && live.insert(c) {
-                        queue.push_back(c);
-                    }
-                }
-            }
+            DeriveEntry::Raw(s) => live.extend(script_derives(s).filter_map(&mut visit)),
         }
     }
-    live
-}
-
-pub(crate) fn emit_definitions(plan: &Plan) -> String {
-    emit_definitions_filtered(plan, None)
-}
-
-pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> String {
-    if root_scripts.is_empty() || plan.facts.tx_split {
-        return emit_definitions_filtered(plan, None);
+    if live.len() == entries.len() {
+        return None;
     }
-    let live = reachable_derives(&plan.facts.derive_functions.borrow(), root_scripts);
-    emit_definitions_filtered(plan, Some(&live))
+    live.sort_unstable_by_key(|&(&id, _)| id);
+    Some(live)
 }
 
 fn wrappers_len(rows: usize, count: usize, tpl_idx: usize, params: &str) -> usize {
@@ -842,16 +815,28 @@ fn compute_callee_modes(
     (modes, numeric)
 }
 
-fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> String {
+pub(crate) fn emit_definitions(plan: &Plan) -> String {
+    emit_reachable_definitions(plan, &[])
+}
+
+pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> String {
     use std::fmt::Write;
     let entries = plan.facts.derive_functions.borrow();
+    let retained = if root_scripts.is_empty() || plan.facts.tx_split {
+        None
+    } else {
+        reachable_derives(&entries, root_scripts)
+    };
+    let all = retained.is_none().then_some(&*entries);
+    let definitions = all
+        .into_iter()
+        .flatten()
+        .chain(retained.iter().flatten().copied());
     // Start with the unshared size and subtract only the savings that survive selection.
     let mut predicted_len = 0;
-    let mut groups: HashMap<_, (u32, Vec<u32>, usize)> = HashMap::with_capacity(entries.len() / 4);
-    for (&id, entry) in entries.iter() {
-        if live.is_some_and(|set| !set.contains(&id)) {
-            continue;
-        }
+    let mut groups: HashMap<_, (u32, Vec<u32>, usize)> =
+        HashMap::with_capacity(retained.as_ref().map_or(entries.len(), Vec::len) / 4);
+    for (&id, entry) in definitions.clone() {
         let len = entry.raw_len(id);
         predicted_len += len;
         if let DeriveEntry::Structured(t) = entry {
@@ -1052,10 +1037,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             write_dt_helper(pa, ea, &mut out);
         }
     }
-    for (&id, entry) in entries.iter() {
-        if live.is_some_and(|set| !set.contains(&id)) {
-            continue;
-        }
+    for (&id, entry) in definitions {
         if let Some(&(gi, is_first)) = wrapper_lookup.get(&id) {
             let g = &selected[gi];
             let DeriveEntry::Structured(t) = entry else {
