@@ -118,7 +118,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             && crate::routes::joined(plan)
             && (crate::routes::split::selected(plan) || !crate::regions::eligible(plan))
             && crate::routes::multiple_roots(plan)
-            && !scroll_kinds(plan).is_empty()
+            && !boxes(plan).0.is_empty()
             && (0..plan.regions.len()).any(|i| entries(plan, RegionsId(i as u32), true).is_some())
     })
 }
@@ -276,33 +276,30 @@ pub(crate) fn admit(plan: &Plan, census: &mut crate::census::Census) {
 
 /// Whether the view has a box that scrolls.
 pub(crate) fn scrolls(plan: &Plan) -> bool {
-    let mut nodes = plan.nodes.iter().enumerate();
-    nodes.any(|(site, node)| is_scroller(plan, site, &node))
+    plan.view_nodes()
+        .any(|(site, node)| is_scroller(plan, site, &node))
 }
 
 /// Whether a session saves and places the window and the scroll boxes. Without boxes it leaves the
 /// window to the browser, which places it as soon as it steps back. A fade shows the page after
 /// that, and the page that leaves can be too short for the offset.
 pub(crate) fn places(plan: &Plan) -> bool {
-    plan.facts.route_options.page_fade || !scroll_kinds(plan).is_empty()
+    plan.facts.route_options.page_fade || !boxes(plan).0.is_empty()
 }
 
 /// The scroll boxes that a session saves and places.
 pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
-    boxes(plan, false)
+    boxes(plan).0.clone()
 }
 
-/// The scroll boxes that the app places itself, or the others.
-fn boxes(plan: &Plan, manual: bool) -> Vec<usize> {
-    let id = exact_kernel_style::PropId::ScrollRestoration;
-    let word = |site| crate::projection::props::direct(plan, site, id);
-    let nodes = plan.nodes.iter().enumerate();
-    nodes
-        .filter(|(site, node)| {
-            (word(*site) == Some("manual")) == manual && is_scroller(plan, *site, node)
-        })
-        .map(|(site, _)| site)
-        .collect()
+/// A view fixes which boxes the session places and which the app places.
+fn boxes<'a>(plan: &'a Plan) -> &'a (Vec<usize>, Vec<usize>) {
+    plan.facts.view.scroll_boxes.get_or_init(|| {
+        let id = exact_kernel_style::PropId::ScrollRestoration;
+        plan.view_nodes()
+            .filter_map(|(site, node)| is_scroller(plan, site, &node).then_some(site))
+            .partition(|&site| crate::projection::props::direct(plan, site, id) != Some("manual"))
+    })
 }
 
 pub(crate) fn is_scroller(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
@@ -372,7 +369,7 @@ pub(crate) fn path_sites(plan: &Plan) -> std::collections::BTreeSet<u32> {
     use crate::mode::{ancestry, parent};
     let quiet = |id: NodesId| plan.node(id).handlers.is_empty();
     let unkeyed = |id: &NodesId| parent(plan, &plan.node(*id)).is_some_and(quiet);
-    let boxes = scroll_kinds(plan).into_iter().map(|i| NodesId(i as u32));
+    let boxes = boxes(plan).0.iter().map(|&i| NodesId(i as u32));
     let single = boxes.filter(|id| !plan.repeated(plan.node(*id).arm));
     let paths = single.flat_map(|id| ancestry(plan, Some(id)).take_while(unkeyed));
     paths.map(|id| id.0).collect()
@@ -630,9 +627,9 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     let shared = shared_paths(plan, (&places, shown));
     let indexed = retained && (split || shown > 1) || shared;
     // A gesture on a box that the app places leaves the others to their restore.
-    let own = boxes(plan, true);
+    let own = &boxes(plan).1;
     let more = optional(!own.is_empty(), || {
-        format!("+',{}'", scroll_selector(plan, &own, !split && !retained))
+        format!("+',{}'", scroll_selector(plan, own, !split && !retained))
     });
     let source = source.replace("/*own-boxes*/", &more);
     let peers = shown > 1 || shared || !own.is_empty();
