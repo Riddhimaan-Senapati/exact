@@ -375,6 +375,7 @@ pub(crate) struct Facts {
     pub(crate) binding_only: Cell<bool>,
     pub(crate) member_collection: Cell<bool>,
     pub(crate) member_version: Cell<bool>,
+    pub(crate) list_versions: RefCell<Option<Vec<Vec<usize>>>>,
     pub(crate) visit_resource_inputs: Cell<bool>,
     pub(crate) binding_instances: OnceCell<bool>,
     /// Whether a view of a split keeps binding scopes of its own accord.
@@ -1172,6 +1173,14 @@ impl<'p> Plan<'p> {
                 .map(|(i, m)| (m.slot.0, i))
                 .collect()
         })
+    }
+
+    pub(crate) fn grouped_lists(&self) -> bool {
+        self.facts
+            .list_versions
+            .borrow()
+            .as_ref()
+            .is_some_and(|g| !g.is_empty())
     }
 
     // An arm owns the observer. The mutation table already supplies the single

@@ -515,7 +515,16 @@ pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec
     subtree_inputs(plan, codes, scope, false)
 }
 
-pub(crate) fn subtree_inputs(
+pub(crate) fn list_inputs(
+    plan: &Plan,
+    codes: Vec<Code>,
+    scope: &Scope,
+    navigation: bool,
+) -> Result<Vec<String>, String> {
+    Ok(version_inputs(plan, codes, scope, Version::List, navigation)?.values)
+}
+
+fn subtree_inputs(
     plan: &Plan,
     codes: Vec<Code>,
     scope: &Scope,
@@ -527,6 +536,7 @@ pub(crate) fn subtree_inputs(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Version<'a> {
     Full,
+    List,
     Text,
     Membership(&'a [String]),
     Resource,
@@ -534,7 +544,7 @@ enum Version<'a> {
 
 impl Version<'_> {
     fn is_view(self) -> bool {
-        matches!(self, Self::Full | Self::Text)
+        matches!(self, Self::Full | Self::List | Self::Text)
     }
 }
 
@@ -630,6 +640,7 @@ fn version_inputs(
     }
     let mut router = navigation && plan.router.is_some();
     let mut counts = BTreeMap::new();
+    let mut local_versions = BTreeSet::new();
     // One exact count anywhere in the view needs the full length.
     let mut record_count = |value, presence| *counts.entry(value).or_insert(true) &= presence;
     let mut slots = BTreeMap::new();
@@ -709,6 +720,10 @@ fn version_inputs(
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
+                        if kind == Version::List {
+                            local_versions.insert(index);
+                            continue;
+                        }
                         format!("$bv[{index}]")
                     } else if let Some(presence) = count.filter(|_| {
                         plan.slots[id as usize].owner.is_none()
@@ -745,6 +760,14 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    if !local_versions.is_empty() {
+        let slots: Vec<_> = local_versions.into_iter().collect();
+        if let Some(index) = crate::viewport_list::list_version(plan, &slots) {
+            values.insert(format!("$bv[{index}]"));
+        } else {
+            values.extend(slots.into_iter().map(|i| format!("$bv[{i}]")));
+        }
+    }
     for (index, fields) in slots {
         let slot = format!("s{index}");
         if let Some(fields) = fields {
@@ -757,7 +780,7 @@ fn version_inputs(
                     .enclosing_kept
                     .as_deref()
                     .is_some_and(|parent| narrow.clone().all(|field| parent.contains(&field))),
-                Version::Full | Version::Resource => true,
+                Version::Full | Version::List | Version::Resource => true,
             };
             if project {
                 values.extend(narrow);
@@ -1324,7 +1347,13 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
-        Some(slots) => format!("{scopes}let $bv=Array({slots}).fill(0);{instances}"),
+        Some(slots) => {
+            let versions = facts.list_versions.borrow();
+            let groups = versions.as_deref().unwrap_or_default();
+            let watches = crate::viewport_list::watches(groups, slots);
+            let width = slots + groups.len();
+            format!("{scopes}let $bv=Array({width}).fill(0);{watches}{instances}")
+        }
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }
 }

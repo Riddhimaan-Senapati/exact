@@ -229,6 +229,61 @@ pub(crate) fn retain_events(plan: &Plan) -> bool {
     plan.facts.visit_resource_inputs.get() || !plan.facts.compared_rows.borrow().is_empty()
 }
 
+// One bit identifies a complete set of local slots read by a list. A gap in the
+// set must never invalidate the list. Leave sparse and overflow sets scalar.
+pub(crate) fn list_version(plan: &Plan, slots: &[usize]) -> Option<usize> {
+    if slots.len() < 64 || slots.chunk_by(|a, b| *a + 1 == *b).count() * 4 > slots.len() {
+        return None;
+    }
+    let mut versions = plan.facts.list_versions.borrow_mut();
+    let groups = versions.as_mut()?;
+    let id = groups
+        .iter()
+        .position(|group| group == slots)
+        .unwrap_or(groups.len());
+    if id == u32::BITS as usize {
+        return None;
+    }
+    if id == groups.len() {
+        groups.push(slots.to_vec());
+    }
+    Some(crate::resource::slots(plan).len() + id)
+}
+
+pub(crate) fn watches(groups: &[Vec<usize>], slots: usize) -> String {
+    use std::fmt::Write;
+    if groups.is_empty() {
+        return String::new();
+    }
+    let mut masks = vec![0u32; slots];
+    for (id, group) in groups.iter().enumerate() {
+        for &slot in group {
+            masks[slot] |= 1 << id;
+        }
+    }
+    let mut js = format!("const $watch=new Uint32Array({slots})");
+    let mut start = 0;
+    for run in masks.chunk_by(|a, b| a == b) {
+        let end = start + run.len();
+        if run[0] != 0 {
+            write!(js, ".fill({},{start},{end})", run[0]).unwrap();
+        }
+        start = end;
+    }
+    // Rollback restores $bv but leaves the clock running. A write to another
+    // slot of the same list must never reuse the stamp of a refused write.
+    write!(
+        js,
+        ";let $sequence=0;
+function $mark(slot){{
+  $bv[slot]=++$sequence;
+  for(let m=$watch[slot];m;m&=m-1)$bv[{slots}+31-Math.clz32(m&-m)]=$sequence;
+}}"
+    )
+    .unwrap();
+    js
+}
+
 pub(crate) const TOP: &str = "row.group?row.top:row.attrs['data-route-top']===true";
 
 pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc<str>>> {
@@ -244,7 +299,7 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
         navigation |= pane;
     }
     // A tab stack can change the pane even when the captured visit stays equal.
-    let mut deps = crate::bindings::subtree_inputs(plan, codes, scope, navigation)?;
+    let mut deps = crate::bindings::list_inputs(plan, codes, scope, navigation)?;
     if navigation {
         deps.extend(crate::bindings::split_revision(plan));
     }

@@ -441,3 +441,47 @@ component App:
         assert_eq!(scripts.contains("viewportList(1,"), extra);
     }
 }
+
+#[test]
+fn wide_lists_observe_only_their_slots_even_after_rollback() {
+    let compiled = contained_plan();
+    let plan = Plan::new(&compiled);
+    *plan.facts.list_versions.borrow_mut() = Some(vec![]);
+    assert!(list_version(&plan, &(0..63).collect::<Vec<_>>()).is_none());
+    assert!(list_version(&plan, &(0..128).step_by(2).collect::<Vec<_>>()).is_none());
+    let first = crate::resource::slots(&plan).len();
+    for i in 0..=32 {
+        let ids: Vec<_> = (i..i + 64).collect();
+        assert_eq!(list_version(&plan, &ids), (i < 32).then_some(first + i));
+    }
+    assert_eq!(
+        list_version(&plan, &(0..64).collect::<Vec<_>>()),
+        Some(first)
+    );
+    let versions = plan.facts.list_versions.borrow();
+    let runtime = watches(versions.as_ref().unwrap(), 96);
+    let check = r#"
+let $bv=Array(128).fill(0);
+const original=$bv.slice();
+for(let i=0;i<96;i++){
+  $bv=original.slice();
+  $mark(i);
+  for(let j=0;j<32;j++)
+    if(!!$bv[96+j] !== (j<=i && i<j+64))throw Error('membership');
+}
+$bv=original.slice();
+$mark(32);
+const rejected=$bv[96];
+$bv=original.slice();
+$mark(33);
+if($bv[96]===rejected)throw Error('rollback');
+"#;
+    check_edits(
+        &runtime,
+        |body| format!("{body}{check}"),
+        &[
+            ("membership", "m&=m-1", "m=0"),
+            ("rollback", "++$sequence", "$sequence=1"),
+        ],
+    );
+}

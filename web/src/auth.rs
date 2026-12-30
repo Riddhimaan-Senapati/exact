@@ -202,6 +202,9 @@ pub(crate) fn runtime(
     let fetch =
         |name| sources::fetch_index(plan, name).map_or_else(|| "-1".into(), |i| i.to_string());
     let mut script = account_script(!plan.resource_pages.is_empty())?;
+    if plan.grouped_lists() {
+        script.patch("$bv=$bv.map(v=>v+1)", "$bv=$bv.slice().fill(++$sequence)")?;
+    }
     let settings = crate::web_persist::has_persisted_slots(plan);
     let host = plan.facts.modules.app_sources;
     let handlers = !plan.mutation_failures.is_empty();

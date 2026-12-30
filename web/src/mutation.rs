@@ -458,6 +458,16 @@ pub(crate) fn script(
     f.fixed_buttons.set(None);
     f.compared_rows.borrow_mut().clear();
     f.display_rows.borrow_mut().clear();
+    // Only a self-contained view knows all readers of the same instance table.
+    *f.list_versions.borrow_mut() = (!development
+        && !cold
+        && instances
+        && f.binding_graph.get()
+        && !f.tx_split
+        && !census.split_regions
+        && !census.region_template
+        && !detached)
+        .then(Vec::new);
     let head_helpers = f.expr_helpers.take();
     census.mode_children = false;
     census.list_windows = Default::default();
