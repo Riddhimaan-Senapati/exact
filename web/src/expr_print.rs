@@ -11,9 +11,12 @@ use exact_plan::bytecode::{
 };
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, Value};
 
-/// `form` with `{0}`, `{1}` and `{2}` replaced by the arguments, in one pass.
+/// Substitute numbered arguments in a single pass over `form`.
 pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
-    let mut out = String::new();
+    // Most forms use each argument once with a three-byte placeholder like {0}.
+    let literal = form.len().saturating_sub(3 * args.len());
+    let operands: usize = args.iter().map(|arg| arg.as_ref().len()).sum();
+    let mut out = String::with_capacity(literal + operands);
     let mut rest = form;
     while let Some(at) = rest.find('{') {
         out.push_str(&rest[..at]);
