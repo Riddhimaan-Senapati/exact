@@ -49,8 +49,8 @@ impl Pieces<'_, '_> {
         let discarded = if extent > Z {
             Z
         } else {
-            let margin = edges::end_margin(self.ctx, frag, child.node)?;
-            edges::with_end_strut(margin, &child)
+            let margin = margins::end_margin(self.ctx, frag, child.node)?;
+            margins::with_end_strut(margin, &child)
         };
         let end = bottom(&child, last.offset.y) + discarded;
         Ok(Some(piece_top + extent - end))
@@ -494,7 +494,7 @@ impl Pieces<'_, '_> {
         }
         let tree = self.ctx.tree;
         let node = self.ctx.arena.borrow(last.fragment).node;
-        let end = edges::end_margin(self.ctx, frag, node)?;
+        let end = margins::end_margin(self.ctx, frag, node)?;
         // Chromium collapses the preserved start margin through an
         // auto-height leaf. An explicit zero height separates the two.
         let top = if tree.style(node).size[1].is_auto() {

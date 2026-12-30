@@ -272,7 +272,7 @@ impl Pieces<'_, '_> {
     ) -> Result<(), LayoutRefusal> {
         let margin = sides(
             style.margin,
-            Some(edges::content_width(parent)),
+            Some(margins::content_width(parent)),
             self.ctx.tree.calc_table(),
         )
         .map_err(|_| refuse("margin across a break"))?;

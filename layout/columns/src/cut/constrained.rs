@@ -150,7 +150,7 @@ impl ConstrainedBlock {
         let (Some(first), Some((ordinal, node))) = (first, last) else {
             return Ok(None);
         };
-        let after = edges::end_margin(ctx, &block, node)?;
+        let after = margins::end_margin(ctx, &block, node)?;
         if after < Z {
             return Ok(None);
         }
