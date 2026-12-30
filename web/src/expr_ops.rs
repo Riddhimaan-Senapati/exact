@@ -546,6 +546,11 @@ pub(super) fn lower_ops(
                 {
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
+                    if let Some(record) =
+                        scope.row_record(plan, id, crate::derive::next_field(&ops[at + 1..]))
+                    {
+                        return Ok(Some(entry(record, false)));
+                    }
                     let mut read = crate::derive::call(plan, id, scope)?;
                     // A callback changes its arguments but keeps the enclosing
                     // row. Read lazily so an empty list or skipped branch cannot
@@ -698,10 +703,7 @@ pub(super) fn lower_ops(
                     "resources[{id}].failure"
                 ))),
                 Opcode::LoadItem => {
-                    let field = ops
-                        .get(at + 1)
-                        .filter(|next| next.op == Opcode::Field)
-                        .map(|next| next.args[0]);
+                    let field = crate::derive::next_field(&ops[at + 1..]).map(u64::from);
                     scope.record_outer_item_read(plan, i.args[0], field);
                     let js = scope.item(plan, i.args[0]).ok_or_else(unlowered)?;
                     let scalar = crate::derive::scalar_page_item(plan, scope, i.args[0]);

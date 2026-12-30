@@ -165,12 +165,17 @@ pub(crate) struct BindingInputs {
     pub separate_frame: bool,
 }
 
+pub(crate) fn next_field(ops: &[Instruction]) -> Option<u32> {
+    let field = ops.first().filter(|op| op.op == Opcode::Field)?;
+    Some(field.args[0] as u32)
+}
+
 // Several conditional bindings can reach the same derive in different rows.
 // Keep the projection next to its read. Resolve frames, instance keys and
 // component arguments in the caller.
 struct InputBody {
     conditional: bool,
-    reads: Vec<(Opcode, u64, String)>,
+    reads: Vec<(Opcode, u64, String, Option<u32>)>,
 }
 
 impl InputBody {
@@ -197,7 +202,7 @@ impl InputBody {
                 if nav { "nav".into() } else { String::new() },
                 direct && collection,
             );
-            reads.push((i.op, i.args[0], suffix));
+            reads.push((i.op, i.args[0], suffix, next_field(&ops[at + 1..])));
         }
         Self { conditional, reads }
     }
@@ -220,7 +225,7 @@ pub(crate) fn binding_inputs(
         if !seen.insert((code.offset, code.len, offset)) {
             continue;
         }
-        for &(op, operand, ref suffix) in &body.reads {
+        for &(op, operand, ref suffix, field) in &body.reads {
             let id = operand as u32;
             let depth = || operand + u64::from(offset);
             let mut value = match op {
@@ -273,7 +278,10 @@ pub(crate) fn binding_inputs(
                         pending.push((body, offset, reads));
                         continue;
                     }
-                    call(plan, id, scope)?
+                    match scope.row_record(plan, id, field) {
+                        Some(record) => record,
+                        None => call(plan, id, scope)?,
+                    }
                 }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,

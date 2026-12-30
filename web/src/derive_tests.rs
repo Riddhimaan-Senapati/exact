@@ -1103,3 +1103,39 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_nested_label_reads_the_enclosing_items_record() {
+    let compiled = contract::compile(
+        r#"type Product = { name: string, price: number }
+type Line = { id: string, product: Product }
+component App:
+  state lines = [Line(id="a", product=Product(name="Apple", price=2))]
+  view:
+    column:
+      for line in lines key=line.id:
+        let product = line.product
+        for label in ["Sale", "Today"] key=label:
+          let title = product.name
+          text title
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let title = &plan.derives[1];
+    let scope = Scope::at_arm(&plan, title.owner);
+    let inputs = inputs(&plan, title.body, &scope).unwrap();
+    assert_eq!(inputs, ["items[1][1]?.[0]"]);
+    define(&plan, 1).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const read=name=>d1("a",["Sale",["a",[name,2]]]);
+if(read("Apple")!=="Apple"||read("Pear")!=="Pear")throw Error("stale title");
+if(deriveCache.size)throw Error("cached the record to read one field");
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}

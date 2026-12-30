@@ -1,7 +1,7 @@
 use super::{lower_checked, Entry, Scope};
 use crate::plan::Plan;
 use crate::visit_writes::finite_writes;
-use exact_plan::{ArmsId, Code, Opcode, RegionKind, RegionsId, Value};
+use exact_plan::{ArmsId, Code, Opcode, RegionKind, RegionsId, TypeKind, Value};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -381,6 +381,37 @@ impl Scope {
                 reads.entry((parent, child)).or_default().insert(None);
             }
         }
+    }
+
+    // Reading a scalar through a row alias needs neither a new frame nor
+    // the cached record. Keep the reader when it must check the whole record.
+    pub(crate) fn row_record(&self, plan: &Plan, id: u32, field: Option<u32>) -> Option<String> {
+        let field = field?;
+        let d = &plan.derives[id as usize];
+        if plan.facts.development
+            || plan.facts.test_hooks
+            || self.fixed_fields
+            || !self.uses_route_frames(plan)
+            || d.owner.is_none()
+        {
+            return None;
+        }
+        let [item, source] = crate::plan::pair(plan, d.body)?;
+        let ty = plan.field_type(d.ty, field as usize)?;
+        if item.op != Opcode::LoadItem
+            || source.op != Opcode::Field
+            || !matches!(
+                plan.type_(ty).kind,
+                TypeKind::String | TypeKind::Bool | TypeKind::Number
+            )
+            || finite_writes::checks_parts(plan, id)
+        {
+            return None;
+        }
+        let depth = item.args[0] + u64::from(self.owner_offset(plan, d.owner).ok()?);
+        let row = self.item(plan, depth)?;
+        self.record_outer_item_read(plan, depth, Some(source.args[0]));
+        Some(format!("{row}[{}]", source.args[0]))
     }
 
     pub(super) fn record_outer_item_read(&self, plan: &Plan, depth: u64, field: Option<u64>) {
