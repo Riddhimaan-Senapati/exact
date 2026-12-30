@@ -1,5 +1,5 @@
 use super::{has_prop, Plan, PropId};
-use crate::control_emission::pick;
+use crate::control_emission::{pick, select_template};
 use crate::expr::{self, Scope};
 use crate::projection::escape;
 use crate::resource::quote;
@@ -395,8 +395,16 @@ pub(super) fn live(
     ))
 }
 
+pub(crate) fn mask_retry(plan: &Plan) -> String {
+    select_template(
+        include_str!("retry-masks.js"),
+        "templates",
+        !plan.facts.templates.is_empty(),
+    )
+}
+
 // The image can fail before the first input starts the session.
-pub(crate) fn emit_mask_retry(html: &mut Vec<u8>, fragment: Option<&str>) {
+pub(crate) fn emit_mask_retry(plan: &Plan, html: &mut Vec<u8>, fragment: Option<&str>) {
     html.extend_from_slice(b"<script>(()=>{");
     if let Some(id) = fragment {
         let root = crate::embed_build::fragment_root(id);
@@ -405,7 +413,7 @@ pub(crate) fn emit_mask_retry(html: &mut Vec<u8>, fragment: Option<&str>) {
         html.extend_from_slice(b"const r=document.body;");
     }
     html.extend_from_slice(b"document.currentScript?.remove();");
-    html.extend_from_slice(include_bytes!("retry-masks.js"));
+    html.extend_from_slice(mask_retry(plan).as_bytes());
     html.extend_from_slice(b"})();</script>");
 }
 

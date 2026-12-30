@@ -1144,7 +1144,7 @@ fn prepare_inner(
     for file in &document_files {
         let bytes = files.get_mut(file).expect("a published document exists");
         if mask_retries.contains(file) && !split.stripped.contains(file) {
-            projection::props::artwork::emit_mask_retry(bytes, options.fragment.as_deref());
+            projection::props::artwork::emit_mask_retry(&plan, bytes, options.fragment.as_deref());
         }
         if let Some(script) = tabs_by_document.remove(file) {
             tab_scripted.insert(file.clone());

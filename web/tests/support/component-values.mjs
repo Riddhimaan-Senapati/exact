@@ -656,13 +656,27 @@ icons
       button "Choose" press=choose
 `, false, files);
   expect(choice.result.exitCode, choice.result.stdout.toString()).toBe(0);
+  let offline = true;
+  const stamp = /\/assets\/stamp\.[a-f0-9]{12}\.svg$/;
   await visit(readFileSync(join(choice.out, 'index.html'), 'utf8'), async (page, url) => {
     await page.goto(url.href);
-    const shown = () => page.getByRole('img', {name: 'Badge'}).locator('image').getAttribute('href');
-    expect(await shown()).toMatch(/stamp/);
+    const badge = page.getByRole('img', {name: 'Badge'});
+    const original = badge.locator('image');
+    expect(await original.getAttribute('href')).toMatch(stamp);
+    expect(await original.evaluate(image => image.decode().then(() => true, () => false))).toBe(false);
+    offline = false;
+    const retry = page.waitForEvent('requestfinished', {
+      predicate: request => stamp.test(request.url()), timeout: 3000
+    });
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    await retry;
+    await original.evaluate(image => image.decode());
+    const {data, width} = decodePng(await badge.screenshot());
+    const inside = 4 * (8 * width + 3);
+    expect(Array.from(data.subarray(inside, inside + 3))).toEqual([255, 0, 0]);
     await page.getByRole('button', {name: 'Choose'}).click();
-    expect(await shown()).toMatch(/seal/);
-  }, path => file(choice.out, path));
+    expect(await original.getAttribute('href')).toMatch(/seal/);
+  }, path => offline && stamp.test(path) ? new Response(null, {status: 503}) : file(choice.out, path));
 }
 
 export function templateImageTests(build, visit, suiteBrowser) {

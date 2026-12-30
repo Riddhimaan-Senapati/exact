@@ -312,7 +312,9 @@ pub(crate) fn bundle_module(
 
     let mut raw_body = std::borrow::Cow::Borrowed(unwrap_script(&page.activation));
     if page.retry_masks() {
-        raw_body.to_mut().push_str(include_str!("retry-masks.js"));
+        raw_body
+            .to_mut()
+            .push_str(&crate::projection::props::artwork::mask_retry(plan));
     }
     let [page_port, page_bar] = crate::page_scroll::embed_scripts(plan);
     raw_body.to_mut().push_str(&page_bar);
