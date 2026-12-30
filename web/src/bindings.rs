@@ -1368,10 +1368,36 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
+        Some(slots) if facts.viewport_versions.get() => {
+            let instances = instances.replace("$bv[slot]++;", "bumpVersion(slot);");
+            format!("{scopes}let $bv=Array({slots}).fill(0);{VERSION_RUNS}{instances}")
+        }
         Some(slots) => format!("{scopes}let $bv=Array({slots}).fill(0);{instances}"),
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }
 }
+
+// The run table belongs to this version vector. Restore and reset replace the
+// vector with a numeric copy, so neither carries snapshots across a rollback.
+// Only install between free endpoints. This can replace whole runs but
+// cannot split one. Each write then invalidates at most one snapshot.
+const VERSION_RUNS: &str = r#"
+function viewportVersions(start,end){
+  const runs=$bv.runs??=Array($bv.length).fill(null);
+  let run=runs[start];
+  if(!run&&!runs[end-1]){
+    run={start,end};
+    runs.fill(run,start,end);
+  }
+  if(run?.start!==start||run.end!==end)return $bv.slice(start,end);
+  return run.values??=$bv.slice(start,end);
+}
+function bumpVersion(slot){
+  $bv[slot]++;
+  const run=$bv.runs?.[slot];
+  if(run)run.values=null;
+}
+"#;
 
 pub(crate) fn scope_wire(
     plan: &Plan,

@@ -564,3 +564,42 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn viewport_snapshots_share_only_unchanged_versions() {
+    let compiled = exact_plan::Plan::default();
+    let plan = Plan::new(&compiled);
+    let scope = crate::expr::Scope::default();
+    let inputs = |start, end| {
+        let mut deps: Vec<_> = (start..end).map(|i| format!("$bv[{i}]")).collect();
+        deps.sort_unstable();
+        deps.push("frame".into());
+        version_inputs(&plan, &scope, deps, true)
+    };
+    let ordinary = inputs(0, 15);
+    assert!(!plan.facts.viewport_versions.get());
+    let left = inputs(0, 32);
+    let right = inputs(32, 64);
+    let overlap = inputs(16, 48);
+    let longer = inputs(32, 65);
+    let locals = form(
+        include_str!("route-instances.js"),
+        &["graph", "route-locals", "ordinary-local"],
+    );
+    let runtime = crate::bindings::scope_runtime(&plan, &locals, Some(65));
+    crate::tests::run_js(&format!(
+        r#"{runtime}{}
+const read=()=>[], routeDepth=[],frame={{}},list=()=>{left},other=()=>{right};
+const [a,f]=list(),[b]=other(), saved=$bv.slice();
+if(a.length!==32||f!==frame||a!==list()[0]||{ordinary}.length!==16)throw Error("frame");
+routeWrite(31,'[]',1);
+if(a[31]!==0||list()[0][31]!==1||other()[0]!==b)throw Error("invalidation");
+if({overlap}[0][15]!==1||{longer}[0].length!==33)throw Error("overlap");
+$bv=saved;
+if(list()[0][31]!==0)throw Error("rollback");
+$bv=$bv.map(v=>v+1);
+if(other()[0][0]!==1)throw Error("reset");
+"#,
+        crate::bindings::EQUALITY
+    ));
+}

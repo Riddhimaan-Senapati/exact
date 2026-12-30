@@ -276,7 +276,16 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
     }
 }
 
-pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<String>) -> String {
+pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, deps: Vec<String>) -> String {
+    version_inputs(plan, scope, deps, false)
+}
+
+pub(crate) fn version_inputs(
+    plan: &Plan,
+    scope: &crate::expr::Scope,
+    mut deps: Vec<String>,
+    viewport: bool,
+) -> String {
     if scope.flat {
         deps.extend(environment(plan, scope));
     }
@@ -287,6 +296,15 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
     // the lexical frame while replacing consecutive indices with a snapshot.
     fn index(dep: &str) -> Option<usize> {
         dep.strip_prefix("$bv[")?.strip_suffix(']')?.parse().ok()
+    }
+    // The dependency set sorts names as strings. In a list the counters
+    // are compared together, so slot 10 can follow slot 9 instead of 100.
+    if viewport {
+        for span in deps.chunk_by_mut(|a, b| index(a).is_some() && index(b).is_some()) {
+            if span.len() >= 16 {
+                span.sort_unstable_by_key(|s| index(s));
+            }
+        }
     }
     use std::fmt::Write;
     let mut inputs = String::from("[");
@@ -301,6 +319,14 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
         } else {
             let start = index(&run[0]).unwrap();
             let end = start + run.len();
+            // A list compares the whole guard and reads its frame from the end.
+            // Other readers can address individual inputs by position.
+            if viewport && run.len() >= 16 {
+                plan.facts.viewport_versions.set(true);
+                inputs.push_if(inputs.len() > 1, ",");
+                let _ = write!(inputs, "viewportVersions({start},{end})");
+                continue;
+            }
             if run.len() == deps.len() {
                 return format!("$bv.slice({start},{end})");
             }
