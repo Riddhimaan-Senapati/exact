@@ -283,7 +283,42 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
     if scope.flat {
         deps.extend(environment(plan, scope));
     }
-    format!("[{}]", deps.join(","))
+    // Reuse a cached root read within one list. Assign it at its first field
+    // so a failure in an earlier input still wins.
+    fn root<'a>(plan: &Plan, dep: &'a str) -> Option<&'a str> {
+        let (call, index) = dep.split_once("?.[")?;
+        let id = call
+            .strip_prefix('d')?
+            .strip_suffix("('')")?
+            .parse::<usize>()
+            .ok()?;
+        index.strip_suffix(']')?.parse::<u32>().ok()?;
+        crate::derive::settled_root(plan, id).then_some(call)
+    }
+    // Four fields cover the wrapper even for a one-digit reader.
+    let mut shared = false;
+    if deps.len() >= 4 && !plan.facts.development && !plan.facts.test_hooks {
+        for group in
+            deps.chunk_by_mut(|a, b| root(plan, a).is_some_and(|r| root(plan, b) == Some(r)))
+        {
+            if group.len() < 4 {
+                continue;
+            }
+            let width = root(plan, &group[0]).unwrap().len();
+            let first = format!("($={})", &group[0][..width]);
+            group[0].replace_range(..width, &first);
+            for field in &mut group[1..] {
+                field.replace_range(..width, "$");
+            }
+            shared = true;
+        }
+    }
+    let array = format!("[{}]", deps.join(","));
+    if shared {
+        format!("($=>{array})()")
+    } else {
+        array
+    }
 }
 
 pub(crate) fn capture(plan: &Plan, scope: &crate::expr::Scope) -> String {

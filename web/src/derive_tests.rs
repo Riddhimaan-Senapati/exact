@@ -1089,3 +1089,39 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn adjacent_fields_pull_the_record_once_per_input_list() {
+    let raw = contract::compile(
+        r#"type Edges = { top: number, left: number, right: number, bottom: number }
+component Card:
+  state width = 8
+  derive edges = Edges(top=4, left=width, right=width, bottom=6)
+  derive extent = edges.left + edges.right + edges.top + edges.bottom
+  view:
+    text extent.toString()
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&raw);
+    plan.facts.derive_cache.set(true);
+    let scope = Scope::default();
+    let fields = inputs(&plan, plan.derives[1].body, &scope).unwrap();
+    let mut with_prefix = vec!["prefix()".into()];
+    with_prefix.extend(fields.clone());
+    let values = crate::shapes::inputs(&plan, &scope, with_prefix);
+    crate::tests::run_js(&format!(
+        r#"let calls=0, stop=true;
+        function prefix(){{ if(stop)throw 1;return 0; }}
+        function d0(){{ ++calls;return [4,calls,calls,6]; }}
+        function read(){{return {values};}}
+        try {{ read();throw Error("missing refusal"); }}
+        catch(e) {{ if(e!==1||calls)throw Error("read out of order"); }}
+        stop=false;
+        if(String(read())!=="0,4,1,1,6" || String(read())!=="0,4,2,2,6" || calls!==2)
+            throw Error("record pulled again or its fields went stale");"#
+    ));
+    plan.facts.development = true;
+    let metered = crate::shapes::inputs(&plan, &scope, fields);
+    assert_eq!(metered.matches("d0(").count(), 4);
+}
