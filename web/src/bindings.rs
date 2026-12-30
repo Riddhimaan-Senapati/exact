@@ -505,6 +505,10 @@ fn prepare_value(
         return Ok(ValueBinding::plain(value));
     }
     let inputs = crate::derive::binding_inputs(plan, code, scope)?;
+    // Even a cache hit would evaluate the entire value to build the key.
+    if !census.development && inputs.values == [value.as_str()] {
+        return Ok(ValueBinding::plain(value));
+    }
     Ok(ValueBinding {
         js: value,
         cache: Some((id, inputs)),

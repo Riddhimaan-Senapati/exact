@@ -1353,12 +1353,18 @@ component App:
         if binding.kind == exact_plan::BindingKind::Prop
             && binding.id == exact_kernel_style::PropId::Text as u16
         {
+            let id = BindingsId(i as u32);
+            if reads.is_empty() {
+                let label = census.expression(&plan, binding.expr, &scope, "label");
+                let direct = value(&plan, binding.expr, &scope, id, label.clone(), &mut census);
+                assert_eq!(direct.unwrap(), label);
+            }
             reads.push(
                 value(
                     &plan,
                     binding.expr,
                     &scope,
-                    BindingsId(i as u32),
+                    id,
                     if reads.len() == 2 {
                         "unit()".into()
                     } else {

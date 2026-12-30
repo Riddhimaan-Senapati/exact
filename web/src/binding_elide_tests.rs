@@ -121,15 +121,15 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
     let (row, inner) = enter_row(&plan, 0, false, &column, false).unwrap();
     assert!(row.is_none() && inner.is_none());
 
-    // Both releases retain the derive. In the smaller page no enclosing entry
-    // covers the viewport or list comparison, so those two also keep their own entries.
+    // The derive is its own binding input. Only the smaller page needs
+    // separate entries for the viewport and the list comparison.
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("app.json"),
         r#"{"name":"Elide","app":{"id":"test.elide","name":"Elide"}}"#,
     )
     .unwrap();
-    for (source, count) in [(&src, 1), (&src.replace(&pad, ""), 3)] {
+    for (source, count) in [(&src, 0), (&src.replace(&pad, ""), 2)] {
         std::fs::write(dir.path().join("app.contract"), source).unwrap();
         let html = crate::tests::publish(dir.path(), &dir.path().join(format!("out{count}")));
         assert_eq!(html.matches("kept(\"binding:").count(), count);
