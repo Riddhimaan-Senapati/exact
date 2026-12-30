@@ -28,7 +28,7 @@ fn publish(out: &Path, development: bool) -> serde_json::Value {
 }
 
 #[test]
-fn continuation_shares_equality_and_omits_unneeded_requests() {
+fn continuation_compares_route_ids_directly_and_omits_unneeded_requests() {
     let temporary = tempfile::tempdir().unwrap();
     let site = temporary.path().join("site");
     let result = publish(&site, false);
@@ -37,8 +37,9 @@ fn continuation_shares_equality_and_omits_unneeded_requests() {
     let docs = result["regions"]["templates"]["docs"].as_str().unwrap();
     let template = std::fs::read_to_string(site.join(docs.trim_start_matches('/'))).unwrap();
     let (bound, _) = exact_static_web::chunk_api::session_names(&script).unwrap();
-    assert!(bound.contains("equal"));
-    assert!(template.contains("equal("));
+    assert!(!bound.contains("equal"));
+    assert!(template.contains("[0]!=="));
+    assert!(!template.contains("equal("));
     assert!(!template.contains("const equal="));
     assert!(
         exact_static_web::chunk_api::missing_session_helpers(&template, &["equal"])

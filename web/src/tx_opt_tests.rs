@@ -841,7 +841,7 @@ component Detail(line: Entry, previous: Entry?):
     column:
       match previous:
         some(old):
-          if old.name != line.name:
+          if old != line && old.name != line.name:
             text `${old.name} → ${line.name}`
           for entry, index in [old, line] key=entry.name:
             text `${index + 1} ${entry.name}`
@@ -853,7 +853,8 @@ component Detail(line: Entry, previous: Entry?):
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let (_, js) = doc_script(dir.path(), "index.html");
     assert!(js.contains("function _c0(k,$p)"));
-    assert!(js.contains("equal(v1[0],$p[0][0])"));
+    assert!(js.contains("equal(v1,$p[0])"));
+    assert!(js.contains("v1[0]!==$p[0][0]"));
     assert_eq!(js.matches(crate::derive::equality()).count(), 1);
     assert!(js.contains("const $p=env.at(-2);const v1=env.at(-1);"));
     // Only the inner item and index are read. Keep their offsets in the full frame.
