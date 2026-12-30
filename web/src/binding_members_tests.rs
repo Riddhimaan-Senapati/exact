@@ -63,6 +63,15 @@ for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
 check(4,1);
 const first=routeSeen;
 scopeRetire(null,first);
+const old=new Set(['b|extra','b|row']);
+const next=new Set(['b|row']);
+let lookups=0;
+old.has=k=>{lookups++;return Set.prototype.has.call(old,k)};
+const before={entries:old},after={entries:next};
+scopeRetire(null,before);
+scopeRetire(before,after);
+if(lookups!==(fast?0:1)||cacheRefs.has('b|extra')||cacheRefs.get('b|row')!==3)throw Error('retained entries');
+scopeRetire(after,null);
 const more={children:new Map(first.children)};
 more.children.set('third',first.children.get('child0'));
 writes=0;
