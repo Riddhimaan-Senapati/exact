@@ -664,11 +664,18 @@ impl Frame {
             let start = (y - rect.y) * rect.w + x - rect.x;
             for (pixel, &word) in row.iter_mut().zip(&words[start as usize..]) {
                 let rest = 255 - (word >> 24);
-                let channel = |shift: u32| {
-                    let under = (*pixel >> shift & 255) * rest + 127;
-                    ((word >> shift & 255) + under / 255).min(255) << shift
+                // Two 16-bit lanes. For a product up to 255², adding 128 and
+                // then the high byte rounds division by 255 exactly.
+                const MASK: u32 = 0x00ff_00ff;
+                let pair = |under: u32, over: u32| {
+                    let t = (under & MASK) * rest + 0x0080_0080;
+                    let faded = (t + ((t >> 8) & MASK)) >> 8;
+                    let sum = (over & MASK) + (faded & MASK);
+                    // Saturate each channel independently at 255.
+                    let carry = (sum >> 8) & 0x0001_0001;
+                    (sum | carry * 255) & MASK
                 };
-                *pixel = channel(24) | channel(16) | channel(8) | channel(0);
+                *pixel = pair(*pixel, word) | (pair(*pixel >> 8, word >> 8) << 8);
             }
         });
     }
