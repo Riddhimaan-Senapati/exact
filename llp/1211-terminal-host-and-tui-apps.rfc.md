@@ -90,7 +90,11 @@ Both the complete and sparse companions resolve each repeated declaration and it
 
 The companion maps each node number to an `Arc<TerminalNodeMeta>`.
 Repeated occurrences of a declaration share their metadata only when all
-its fields agree. A height owner takes a private copy before its flag changes.
+its fields agree. If the last occurrence differs, compare the fresh metadata
+with that of the same node number in the previous companion. Share only
+on equality because the host can recycle numbers. The test
+`a_new_window_reads_each_repeated_declaration_once` checks reuse and a
+changed test name. A height owner takes a private copy before its flag changes.
 Check sharing, unequal opacity and height ownership with
 `repeated_display_labels_share_equal_metadata_only` and
 `only_the_height_owner_detaches_from_shared_metadata`.

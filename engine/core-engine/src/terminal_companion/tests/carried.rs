@@ -272,11 +272,24 @@ fn a_new_window_reads_each_repeated_declaration_once() {
     };
     assert!(has(&first, "accept-0") && !has(&next, "accept-0"));
     assert!(has(&next, "accept-100") && !has(&first, "accept-100"));
+    let (&id, original) = next
+        .nodes
+        .iter()
+        .find(|(_, m)| m.test_id.as_deref() == Some("accept-100"))
+        .unwrap();
+    let replay = engine.extract_terminal_companion::<true>(next.revision, Some(&next));
+    assert!(Arc::ptr_eq(&replay.nodes[&id], original));
+    let mut stale = next.clone();
+    Arc::make_mut(stale.nodes.get_mut(&id).unwrap()).test_id = None;
+    assert_eq!(
+        engine.extract_terminal_companion::<true>(next.revision, Some(&stale)),
+        next
+    );
     #[cfg(debug_assertions)]
     {
         let core = engine.session.as_ref().unwrap().core();
         let before = core.counters().reader_row_reads;
-        let replay = engine.extract_terminal_companion::<true>(next.revision);
+        let replay = engine.extract_terminal_companion::<true>(next.revision, None);
         let reads = core.counters().reader_row_reads - before;
         assert_eq!(replay, next);
         let items = engine.view.last.as_ref().unwrap().tables.items.len();

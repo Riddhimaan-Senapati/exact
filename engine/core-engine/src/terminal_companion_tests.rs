@@ -437,9 +437,9 @@ component App
         for sparse in [false, true] {
             let before: Vec<_> = sources.iter().map(|c| c.row_reads()).collect();
             let display = if sparse {
-                engine.extract_terminal_companion::<true>(comp.revision)
+                engine.extract_terminal_companion::<true>(comp.revision, None)
             } else {
-                engine.extract_terminal_companion::<false>(comp.revision)
+                engine.extract_terminal_companion::<false>(comp.revision, None)
             };
             for (source, start) in sources.iter().zip(before) {
                 assert_eq!(source.row_reads() - start, source.iter().count() as u64);
