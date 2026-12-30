@@ -330,3 +330,41 @@ fn numeric_box_lengths_match_the_row_setter() {
         }
     }
 }
+
+#[test]
+fn hex_colours_match_rows_in_both_appearances() {
+    use exact_kernel_style::StyleCodec;
+    use exact_plan::{builder::PlanBuilder, BindingKind, Code};
+
+    let bare = PlanBuilder::new(0, 0).finish().unwrap();
+    let mut builder = PlanBuilder::new(0, 0);
+    builder.theme_token("paper", "", "#ffffee", 0, &[]);
+    let themed = builder.finish().unwrap();
+    for id in StyleId::ALL {
+        if !matches!(
+            id.codec(),
+            StyleCodec::ColorValue | StyleCodec::KeywordColor
+        ) {
+            continue;
+        }
+        let binding = BindingsRow {
+            kind: BindingKind::Style,
+            id: id as u16,
+            expr: Code { offset: 0, len: 0 },
+            written: true,
+        };
+        for css in [
+            "#a2e",
+            "#fb3e20af",
+            "light-dark(#128, #ffaaee01)",
+            "light-dark(#ab, #fff)",
+        ] {
+            let v = Value::str(css);
+            assert_eq!(
+                parse(&bare, &binding, &v),
+                parse(&themed, &binding, &v),
+                "{id:?} {css}"
+            );
+        }
+    }
+}

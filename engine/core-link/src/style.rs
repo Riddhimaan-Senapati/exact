@@ -380,6 +380,25 @@ fn set(
     };
     use exact_kernel_style::{style::relative::Unit, RowValue, StyleId as K};
     let id = K::from_bit(u32::from(binding.id))?;
+    // A theme can name a whole light-dark expression. Without one the
+    // scalar reader can lower hex colours without constructing a style row.
+    use exact_kernel_style::StyleCodec;
+    if matches!(
+        id.codec(),
+        StyleCodec::ColorValue | StyleCodec::KeywordColor
+    ) && plan.theme.is_empty()
+        && value.as_str().is_some_and(|s| {
+            s.starts_with('#')
+                || s.strip_prefix("light-dark(#")
+                    .and_then(|s| s.split_once(','))
+                    .is_some_and(|(_, dark)| dark.trim_start().starts_with('#'))
+        })
+        && !exact_kernel_style::style::theme::bound()
+    {
+        if let Some(declaration) = super::parse_scalar_open(plan, binding, value) {
+            return Some(declaration);
+        }
+    }
     if id == K::RotateAxis {
         return None;
     }
