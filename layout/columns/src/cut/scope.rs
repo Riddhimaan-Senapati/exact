@@ -255,8 +255,31 @@ impl Pieces<'_, '_> {
         Ok(())
     }
 
+    pub(super) fn check_whole_float(
+        &self,
+        parent: &Fragment,
+        child: &Fragment,
+        style: &BoxStyle,
+        y: U,
+    ) -> Result<(), LayoutRefusal> {
+        let margin = sides(
+            style.margin,
+            Some(edges::content_width(parent)),
+            self.ctx.tree.calc_table(),
+        )
+        .map_err(|_| refuse("margin across a break"))?;
+        // A whole float can overflow if its margin box starts the
+        // column. Farther down, Chromium reserves a positive top
+        // margin beyond the bottom margin edge when testing fit.
+        let end = bottom(child, y) + margin.bottom + margin.top.max(Z);
+        if y - margin.top > self.start && end > self.end {
+            return Err(refuse("nested float across a column end"));
+        }
+        Ok(())
+    }
+
     // An uncut block bypasses child placement. A nested float can still
-    // need a separate continuation alongside the forced break.
+    // need a separate continuation past a soft or forced break.
     pub(super) fn check_nested_floats(
         &self,
         frag: &Fragment,
@@ -282,19 +305,7 @@ impl Pieces<'_, '_> {
             let y = top + p.offset.y;
             let whole = monolithic(self.ctx.tree, child.node);
             if style.float != FloatSide::None && whole {
-                let margin = sides(
-                    style.margin,
-                    Some(edges::content_width(frag)),
-                    self.ctx.tree.calc_table(),
-                )
-                .map_err(|_| refuse("margin across a break"))?;
-                // A whole float can overflow if its margin box starts the
-                // column. Farther down, Chromium reserves a positive top
-                // margin beyond the bottom margin edge when testing fit.
-                let end = bottom(&child, y) + margin.bottom + margin.top.max(Z);
-                if y - margin.top > self.start && end > self.end {
-                    return Err(refuse("nested float across a column end"));
-                }
+                self.check_whole_float(frag, &child, style, y)?;
             } else if style.float != FloatSide::None && bottom(&child, y) > self.end {
                 return Err(refuse("nested float across a column end"));
             }

@@ -103,9 +103,7 @@ impl Pieces<'_, '_> {
             {
                 break;
             }
-            if let Some(placed) =
-                self.child(c, (frag.node, i as u32), y, piece_top, [start, stop])?
-            {
+            if let Some(placed) = self.child(c, (frag, i as u32), y, piece_top, [start, stop])? {
                 children.push(placed);
             }
         }
@@ -215,13 +213,14 @@ impl Pieces<'_, '_> {
     fn child(
         &mut self,
         c: &PlacedChild,
-        (parent, index): (NodeKey, u32),
+        (container, index): (&Fragment, u32),
         top: U,
         parent_top: U,
         [start, stop]: [Option<Boundary>; 2],
     ) -> Result<Option<PlacedChild>, LayoutRefusal> {
         let frag = self.ctx.arena.borrow(c.fragment);
         let style = self.ctx.tree.style(frag.node);
+        let parent = container.node;
         let absolute = positioned(style);
         if absolute
             && (parent == self.ctx.node
@@ -331,8 +330,11 @@ impl Pieces<'_, '_> {
             self.check_column_end(&frag, style, (parent, index), top, cut)?;
         }
         if !before_start && (whole || !continues) && open.is_none() {
+            if self.purpose.placing() && whole && style.float != FloatSide::None {
+                self.check_whole_float(container, &frag, style, top)?;
+            }
             if self.purpose.placing()
-                && self.stop_forced
+                && self.end != U::MAX
                 && !whole
                 && !absolute
                 && style.float == FloatSide::None

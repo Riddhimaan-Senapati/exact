@@ -396,39 +396,58 @@ fn a_whole_float_can_overflow_only_from_its_own_column_start_or_a_fitting_margin
         (20., 3., -4., 24., false),
         (20., 0., 0., 50., false),
     ] {
-        let mut tree = SimpleTree::default();
-        let root = tree.insert(None, container(2, Some(45.), ColumnFill::Auto));
-        let parent = tree.insert(Some(root), relative_block(None, 0.));
-        let wrapper = tree.insert(Some(parent), block(None));
-        let host = tree.insert(Some(wrapper), block(None));
-        if lead > 0. {
-            tree.insert(Some(host), block(Some(lead)));
-        }
-        let mut float = contained(height);
-        float.float = FloatSide::Left;
-        float.size[0] = LengthValue::Px(10.);
-        float.margin[0] = LengthValue::Px(before);
-        float.margin[2] = LengthValue::Px(after);
-        let child = tree.insert(Some(host), float);
-        let mut breaker = contained(5.);
-        breaker.column_style_mut().breaks[1] = ColumnBreak::Force;
-        tree.insert(Some(parent), breaker);
-        tree.insert(Some(parent), block(Some(10.)));
-        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-        let result = run(&mut job, root).0;
-        if stays {
-            let y = (lead + before) as i32 * 64;
-            assert_eq!(
-                geometry(&job, result.unwrap(), child),
-                [(0, 0, y, 10 * 64, height as i32 * 64)]
-            );
-        } else {
-            assert_eq!(
-                result,
-                Err(LayoutRefusal::UnsupportedFragmentation(
-                    "nested float across a column end"
-                ))
-            );
+        for (depth, forced) in [(3, true), (3, false), (1, true), (0, false)] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, container(2, Some(45.), ColumnFill::Auto));
+            let parent = if depth == 0 {
+                root
+            } else {
+                tree.insert(Some(root), relative_block(None, 0.))
+            };
+            let mut host = parent;
+            for _ in 1..depth {
+                host = tree.insert(Some(host), block(None));
+            }
+            if lead > 0. {
+                tree.insert(Some(host), block(Some(lead)));
+            }
+            let mut float = contained(height);
+            float.float = FloatSide::Left;
+            float.size[0] = LengthValue::Px(10.);
+            float.margin[0] = LengthValue::Px(before);
+            float.margin[2] = LengthValue::Px(after);
+            let child = tree.insert(Some(host), float);
+            if forced {
+                let mut breaker = contained(5.);
+                breaker.column_style_mut().breaks[1] = ColumnBreak::Force;
+                tree.insert(Some(parent), breaker);
+                tree.insert(Some(parent), block(Some(10.)));
+            } else {
+                tree.insert(Some(parent), block(Some(45.)));
+            }
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let result = run(&mut job, root).0;
+            if depth <= 1 && lead + before + height > 45. {
+                assert_eq!(
+                    result,
+                    Err(LayoutRefusal::UnsupportedFragmentation(
+                        "a float across a column boundary"
+                    ))
+                );
+            } else if stays {
+                let y = (lead + before) as i32 * 64;
+                assert_eq!(
+                    geometry(&job, result.unwrap(), child),
+                    [(0, 0, y, 10 * 64, height as i32 * 64)]
+                );
+            } else {
+                assert_eq!(
+                    result,
+                    Err(LayoutRefusal::UnsupportedFragmentation(
+                        "nested float across a column end"
+                    ))
+                );
+            }
         }
     }
 }
