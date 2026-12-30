@@ -373,14 +373,13 @@ fn seeded_short_repeat_in_a_holder_document_is_refused() {
     let html = fs::read_to_string(out.join("index.html")).unwrap();
     assert_eq!(html.matches(HOLDER).count(), 1);
     check_inline(&html).unwrap();
-    let keys = "const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[";
+    let keys = "const k=(parentKey?.length>2?parentKey.slice(0,-1)+',':'[')+'[";
+    let suffix = ",'+JSON.stringify(key)+']]';";
     // The outer board repeat is printed after the view functions it calls.
     let (_, rest) = html.rsplit_once(keys).expect("qualified enclosing repeat");
-    let (region, _) = rest
-        .split_once(",key]]);")
-        .expect("qualified repeat callback");
+    let (region, _) = rest.split_once(suffix).expect("qualified repeat callback");
     assert!(region.parse::<u32>().is_ok(), "{region}");
-    let anchor = format!("{keys}{region},key]]);");
+    let anchor = format!("{keys}{region}{suffix}");
     assert_eq!(html.matches(&anchor).count(), 1);
     let short_key = format!("const k='r{region}:'+key;");
     let quoted = serde_json::to_string(&short_key).unwrap();

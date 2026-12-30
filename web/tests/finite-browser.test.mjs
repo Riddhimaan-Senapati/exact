@@ -178,7 +178,7 @@ test('routed item resources reconcile their arguments once before requests',asyn
    await reply(3);
    await fixtureReady({evaluate},'seeded bound row',`${nodeText('direct-0')}!==undefined`);
    expect(await evaluate(nodeText('direct-0'))).toBe('x');
-   const identity="const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[1,key]]);";expect(document.split(identity).length-1).toBe(1);
+   const identity="const k=(parentKey?.length>2?parentKey.slice(0,-1)+',':'[')+'[1,'+JSON.stringify(key)+']]';";expect(document.split(identity).length-1).toBe(1);
    await load(mode+' wrong-identity',document.replace(identity,"const k=parentKey||'[]';"),development);
    if(development)expect(await evaluate(open)).toEqual({Ok:'/'});
    await reply(3);
