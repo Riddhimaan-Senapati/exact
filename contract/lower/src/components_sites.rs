@@ -88,5 +88,3 @@ fn a_stalled_site_filter_inlines_only_the_uncovered_component() {
         }
     );
 }
-
-pub(super) type Selection = (contract_syntax::Expanded, Vec<Component>);

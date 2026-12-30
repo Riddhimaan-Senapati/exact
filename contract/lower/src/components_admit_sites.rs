@@ -195,6 +195,8 @@ pub(crate) fn propagate_dimension_props(
     }
 }
 
+pub(crate) type Selection = (contract_syntax::Expanded, Vec<Component>);
+
 /// A removed element tree adds no calls, declarations or region tags. Keep the
 /// expanded calls and their argument substitutions, then check their contexts again.
 pub(crate) fn prune_elements(
