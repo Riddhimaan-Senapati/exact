@@ -297,7 +297,7 @@ pub(super) fn lower_ops(
         };
         let unlowered = || format!("resource {:?} lowering", i.op);
         let frame = scope.frame(i.args[0]);
-        let is_option = |ty| plan.type_(ty).kind == TypeKind::Option;
+        let derive_read = |js| declared_read(plan, scope, js, plan.derives[id as usize].ty);
         let next = (|| -> Checked<Option<Entry>> {
             let length =
                 crate::derive::length_input(plan, &ops[at..], callbacks.last().map(|c| c.0));
@@ -515,10 +515,7 @@ pub(super) fn lower_ops(
                     if scope.visit.is_some() && plan.derives[id as usize].owner.is_some() =>
                 {
                     let read = format!("visitDerives[{id}]([,{}])", scope.visit.unwrap());
-                    Some(Entry {
-                        option: is_option(plan.derives[id as usize].ty),
-                        ..entry(read, false)
-                    })
+                    Some(derive_read(read))
                 }
                 Opcode::LoadDerive
                     if scope
@@ -527,11 +524,7 @@ pub(super) fn lower_ops(
                 {
                     let (_, start, _, _) = scope.component_def.unwrap();
                     let prop_idx = id - start;
-                    let ty = plan.derives[id as usize].ty;
-                    Some(Entry {
-                        option: is_option(ty),
-                        ..entry(format!("$p[{prop_idx}]"), false)
-                    })
+                    Some(derive_read(format!("$p[{prop_idx}]")))
                 }
                 _ if length.is_some() => length.map(|js| entry(js, false)),
                 Opcode::LoadDerive
@@ -541,34 +534,27 @@ pub(super) fn lower_ops(
                         && !capture_thunk(plan, &plan.derives[id as usize]) =>
                 {
                     let d = &plan.derives[id as usize];
-                    let option = is_option(d.ty);
-                    let mut read = crate::derive::call(plan, id, scope)?;
+                    let mut read = derive_read(crate::derive::call(plan, id, scope)?);
                     // A callback changes its arguments but keeps the enclosing
                     // row. Read lazily so an empty list or skipped branch cannot
                     // refuse. Development charges each read of a row's list steps.
                     if scope.pending_derives.is_some()
                         && !callbacks.is_empty()
                         && (d.owner.is_none() || !plan.facts.development)
-                        && !option
+                        && !read.option
                     {
                         let name = format!("$d{id}");
-                        read = format!("({name}??={read})");
+                        read.js = format!("({name}??={})", read.js);
                         callback_reads.insert(name);
                     } else if let Some(reads) = &scope.range_reads {
-                        if d.owner.is_none() && !option {
+                        if d.owner.is_none() && !read.option {
                             reads.borrow_mut().insert(id);
-                            read = format!("($d{id}??={read})");
+                            read.js = format!("($d{id}??={})", read.js);
                         }
                     }
-                    Some(Entry {
-                        option,
-                        ..entry(read, false)
-                    })
+                    Some(read)
                 }
-                Opcode::LoadDerive => {
-                    let option = is_option(plan.derives[id as usize].ty);
-                    finite_eval::lazy_derive_entry(plan, id, scope, traps, option)?
-                }
+                Opcode::LoadDerive => finite_eval::lazy_derive_entry(plan, id, scope, traps)?,
                 Opcode::None => Some(Entry {
                     option: true,
                     option_tag: Some(false),

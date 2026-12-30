@@ -163,6 +163,7 @@ struct Entry {
     condition_key: Option<String>,
     condition_taken: Option<bool>,
     subject: Option<std::rc::Rc<printer::Subject>>,
+    record: Option<TypesId>,
     scalar: bool,
     option: bool,
     option_tag: Option<bool>,
@@ -207,6 +208,11 @@ impl Condition {
 }
 
 impl Entry {
+    fn set_comparison_type(&mut self, ty: TypesId, kind: TypeKind) {
+        self.record = (kind == TypeKind::Record).then_some(ty);
+        self.scalar = matches!(kind, TypeKind::Bool | TypeKind::Number | TypeKind::String);
+    }
+
     // A known result can still wrap a binding that must run. Only a bare
     // literal can be discarded when printing a timer gate.
     fn literal_bool(&self) -> Option<bool> {
@@ -251,6 +257,17 @@ impl Entry {
             .map(|proof| *proof)
             .or_else(|| Some(IdText::Constant(self.value.as_ref()?.as_str()?.into())))
     }
+}
+
+fn declared_read(plan: &Plan, scope: &Scope, js: String, ty: TypesId) -> Entry {
+    let kind = plan.type_(ty).kind;
+    let mut value = entry(js, false);
+    value.option = kind == TypeKind::Option;
+    // Page reads still need their size check when wrapped in some().
+    if !scope.page {
+        value.set_comparison_type(ty, kind);
+    }
+    value
 }
 
 fn entry(js: String, scalar: bool) -> Entry {

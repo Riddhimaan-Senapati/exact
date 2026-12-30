@@ -75,6 +75,9 @@ impl Entry {
     pub(super) fn project(self, plan: &Plan, id: u32) -> Self {
         let js = [self.js.as_str(), "[", &id.to_string(), "]"].concat();
         let mut field = entry(js, false);
+        if let Some(ty) = self.record.and_then(|ty| plan.field_type(ty, id as usize)) {
+            field.set_comparison_type(ty, plan.type_(ty).kind);
+        }
         field.projection = Some((self.js, id));
         field.style_type = match self.style_type {
             Some(StyleType::Record(ty)) => plan
@@ -744,7 +747,6 @@ pub(super) fn lazy_derive_entry(
     id: u32,
     scope: &Scope,
     traps: &mut bool,
-    option: bool,
 ) -> Checked<Option<Entry>> {
     if !scope.lazy_conditions
         || !plan.facts.derive_cache.get()
@@ -773,8 +775,7 @@ pub(super) fn lazy_derive_entry(
         || (crate::active::numeric(plan, d.ty) && crate::resource::guarded(plan, None));
     Ok(Some(Entry {
         condition_key: scope.string_choices.then(|| js.clone()),
-        option,
         lazy_derive: Some((id, d.owner)),
-        ..super::entry(js, false)
+        ..super::declared_read(plan, scope, js, d.ty)
     }))
 }

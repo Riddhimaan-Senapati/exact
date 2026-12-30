@@ -337,7 +337,6 @@ pub(super) fn load_slot(
             return Ok(value);
         }
     }
-    let option = kind == TypeKind::Option;
     let bool_val = kind == TypeKind::Bool;
     let scalar_text = bool_val || kind == TypeKind::Number;
     let mut value = scope.slot(
@@ -354,12 +353,12 @@ pub(super) fn load_slot(
     {
         value = format!("(e._fields?.get({id})??{value})");
     }
+    let read = super::declared_read(plan, scope, value, slot.ty);
     Ok(Entry {
-        option,
         scalar_text,
         bool_val,
-        slot: (option || scope.swatch.is_some() || scope.validate_only).then_some(id),
-        ..entry(value, false)
+        slot: (read.option || scope.swatch.is_some() || scope.validate_only).then_some(id),
+        ..read
     })
 }
 
