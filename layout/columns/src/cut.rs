@@ -621,7 +621,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         let start = if self.started { 0 } else { reaching };
         let mut content_end = U::MIN;
         let mut previous: Option<(FragmentId, U, bool)> = None;
-        let mut follows_float = false;
+        let mut float_end = None;
         let attached = attached.filter(|_| {
             frag.node == ctx.node || ctx.tree.style(frag.node).display == Display::Block
         });
@@ -669,9 +669,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 index,
                 fragment: c.fragment,
                 top: child_top,
-                follows_float,
+                float_end,
             };
-            follows_float = float;
+            float_end = float.then_some(child_bottom);
             let mut leading = (child_top - self.run_start).min(Z);
             if !float
                 && (std::mem::take(&mut self.resume_static)

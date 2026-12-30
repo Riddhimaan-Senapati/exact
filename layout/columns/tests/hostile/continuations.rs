@@ -53,8 +53,8 @@ fn dividing_a_lifted_sibling_does_not_reopen_a_finished_block() {
     }
 }
 
-fn left_float() -> BoxStyle {
-    let mut float = block(Some(5.));
+fn left_float(height: f32) -> BoxStyle {
+    let mut float = block(Some(height));
     float.float = FloatSide::Left;
     float.size[0] = LengthValue::Px(50.);
     float
@@ -70,7 +70,7 @@ fn a_float_after_a_static_break_starts_before_the_ancestors_end_padding() {
     let outer = tree.insert(Some(root), relative);
     let inner = tree.insert(Some(outer), block(None));
     let absolute = trailing_position(&mut tree, inner, 5.);
-    let float = tree.insert(Some(outer), left_float());
+    let float = tree.insert(Some(outer), left_float(5.));
     let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let id = run(&mut job, root).0.unwrap();
     let w = 200 * 64;
@@ -90,7 +90,7 @@ fn a_float_after_a_static_break_keeps_the_following_clearance() {
     relative.position = Position::Relative;
     let parent = tree.insert(Some(root), relative);
     trailing_position(&mut tree, parent, 5.);
-    let float = tree.insert(Some(root), left_float());
+    let float = tree.insert(Some(root), left_float(5.));
     let mut clear = block(Some(10.));
     clear.clear = ClearSide::Left;
     let clear = tree.insert(Some(root), clear);
@@ -99,6 +99,64 @@ fn a_float_after_a_static_break_keeps_the_following_clearance() {
     let w = 200 * 64;
     assert_eq!(geometry(&job, id, float), [(0, w, 0, 50 * 64, 5 * 64)]);
     assert_eq!(geometry(&job, id, clear), [(0, w, 5 * 64, w, 10 * 64)]);
+}
+
+#[test]
+fn clearance_after_a_static_break_cannot_make_a_split_float_fit() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut relative = block(None);
+    relative.position = Position::Relative;
+    let parent = tree.insert(Some(root), relative);
+    trailing_position(&mut tree, parent, 5.);
+    tree.insert(Some(root), left_float(14.));
+    let mut clear = block(Some(10.));
+    clear.clear = ClearSide::Left;
+    tree.insert(Some(root), clear);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "a float across a column boundary"
+        ))
+    );
+}
+
+#[test]
+fn a_margin_beside_a_float_uses_the_smaller_column_shortage() {
+    for (count, float_height, margin, height, expected) in [
+        (3, 11, 10, 5, 11),
+        (3, 11, 12, 5, 16),
+        (4, 23, 16, 15, 23),
+        (4, 30, 26, 5, 30),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        trailing_position(&mut tree, parent, 5.);
+        let float = tree.insert(Some(root), left_float(float_height as f32));
+        let mut next = block(Some(height as f32));
+        next.margin[0] = LengthValue::Px(margin as f32);
+        let next = tree.insert(Some(root), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        let first = expected - margin;
+        assert_eq!(job.arena().get(id).size.height.raw(), expected * 64);
+        assert_eq!(
+            geometry(&job, id, float),
+            [(0, w, 0, 50 * 64, float_height * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, next),
+            [
+                (0, w, margin * 64, w, first * 64),
+                (1, 2 * w, 0, w, (height - first) * 64)
+            ]
+        );
+    }
 }
 
 #[test]

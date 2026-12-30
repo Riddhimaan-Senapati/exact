@@ -495,7 +495,7 @@ pub(super) struct Sibling {
     pub index: usize,
     pub fragment: FragmentId,
     pub top: U,
-    pub follows_float: bool,
+    pub float_end: Option<U>,
 }
 
 impl Cutter<'_, '_> {
@@ -565,26 +565,49 @@ impl Cutter<'_, '_> {
         }
     }
 
+    fn leading_growth(
+        &self,
+        parent: &Fragment,
+        next: &Sibling,
+    ) -> Result<Option<U>, LayoutRefusal> {
+        let limit = self.end - self.start;
+        let gap = next.top - self.start;
+        let following = following_margin(self.ctx, parent, next.fragment)?;
+        // Only the preserved margin can exhaust a column on its own.
+        // The gap after a float can include clearance as well.
+        let margin = next.float_end.map_or(gap, |_| gap.min(following.full));
+        if margin < limit {
+            return Ok(None);
+        }
+        let child = self.ctx.arena.borrow(next.fragment);
+        if !leading::divisible(self.ctx, &child) {
+            return Ok(following
+                .first_whole
+                .map(|height| margin + height - limit)
+                .filter(|&needed| needed > Z));
+        }
+        let height = child.size.height;
+        let mut target = leading::fit(margin, height, limit);
+        if let Some(end) = next.float_end.filter(|&end| end > self.end && limit > Z) {
+            // Beside the block, the float's last slice can fit with
+            // less growth. A cleared block follows the entire float.
+            let extent = end - self.start;
+            if gap > margin {
+                target = target.min(extent);
+            } else if height > Z {
+                target = target.min(limit + last_slice(extent, limit).min(height));
+            }
+        }
+        Ok((target > limit).then_some(target - limit))
+    }
+
     pub(super) fn after_forced_break(
         &mut self,
         parent: &Fragment,
         next: Sibling,
     ) -> Result<(), LayoutRefusal> {
-        let ctx = self.ctx;
-        // If the margin fills the column, an empty first child
-        // leaves no content before the next unforced break.
         if next.top >= self.end {
-            let limit = self.end - self.start;
-            let child = ctx.arena.borrow(next.fragment);
-            self.required_growth = if leading::divisible(ctx, &child) {
-                let target = leading::fit(next.top - self.start, child.size.height, limit);
-                (target > limit).then_some(target - limit)
-            } else {
-                following_margin(ctx, parent, next.fragment)?
-                    .first_whole
-                    .map(|height| next.top + height - self.end)
-                    .filter(|&needed| needed > Z)
-            };
+            self.required_growth = self.leading_growth(parent, &next)?;
         }
         // The preceding box can end above the resumed scan. The
         // remaining margin may still take a column of its own.
@@ -648,7 +671,9 @@ impl Cutter<'_, '_> {
         } else {
             // Clearance belongs below the float in the new column.
             // It cannot move the break the float already crossed.
-            let index = self.adjoining_static(fit).filter(|_| !next.follows_float);
+            let index = self
+                .adjoining_static(fit)
+                .filter(|_| next.float_end.is_none());
             self.adjoining = None;
             index
         };
