@@ -1010,6 +1010,40 @@ impl Reads<'_> {
         }
     }
 }
+// A write has a unique stamp across all slots. The newest stamp in a set
+// changes on every write to the set and returns to its old value on rollback.
+// Account changes instead advance every counter in place.
+pub(crate) fn compact_versions(plan: &Plan, deps: &mut Vec<String>) {
+    let slot = |s: &String| {
+        s.strip_prefix("$bv[")?
+            .strip_suffix(']')?
+            .parse::<usize>()
+            .ok()
+    };
+    // A sibling template in a split session may have a different writer.
+    if deps.len() < 256
+        || plan.facts.development
+        || plan.facts.tx_split
+        || plan.facts.cold_region.is_some()
+        || crate::admission::auth::declared(plan)
+    {
+        return;
+    }
+    let count = crate::resource::slots(plan).len();
+    let slots = deps.iter().filter_map(slot).collect::<Vec<_>>();
+    if slots.len() < 256 || slots.len() * 2 < count {
+        return;
+    }
+    let mut members = vec!['0'; count];
+    for i in slots {
+        members[i] = '1';
+    }
+    deps.retain(|s| slot(s).is_none());
+    let mask = members.into_iter().collect::<String>();
+    deps.insert(0, format!("$latest('{mask}')"));
+    plan.facts.recent_versions.set(true);
+}
+
 pub(crate) fn keep(
     plan: &Plan,
     scope: &Scope,
@@ -1111,6 +1145,9 @@ pub(crate) fn row_plan(plan: &Plan, id: usize, scope: &Scope) -> Result<RowInput
         deps.push(visibility);
         deps.extend(split_revision(plan));
         deps.extend(presented(plan));
+    }
+    if fast.is_empty() {
+        compact_versions(plan, &mut deps);
     }
     Ok(RowInputs { deps, fast })
 }
@@ -1370,6 +1407,11 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
+        Some(slots) if facts.recent_versions.get() => {
+            let versions = include_str!("recent-versions.js");
+            let instances = instances.replace("$bv[slot]++", "$touch(slot)");
+            format!("{scopes}let $bv=Array({slots}).fill(0);{versions}{instances}")
+        }
         Some(slots) => format!("{scopes}let $bv=Array({slots}).fill(0);{instances}"),
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }

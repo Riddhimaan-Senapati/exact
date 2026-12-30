@@ -461,3 +461,46 @@ component App:
     plan.facts.flat_view.set(true);
     assert!(!enabled(&plan));
 }
+
+#[test]
+fn wide_lists_track_only_live_writes_to_their_slots() {
+    let compiled = contained_plan();
+    let plan = Plan::new(&compiled);
+    plan.facts.recent_versions.set(true);
+    let instances = crate::tests::form(
+        include_str!("route-instances.js"),
+        &["graph", "route-locals", "ordinary-local"],
+    );
+    let runtime = crate::bindings::scope_runtime(&plan, &instances, Some(3));
+    let cases = r#"
+const routeDepth=[0,0,0],read=()=>[0,0,0],cacheEqual=Object.is;
+const a='110',b='011';
+let next=0;
+const write=i=>routeWrite(i,'',++next);
+function check(left,right){
+  if($latest(a)!==left||$latest(b)!==right)throw Error('wrong revisions');
+}
+routeWrite(2,'',0);
+check(0,0);
+write(1);
+const saved=$bv.slice();
+write(0);
+check(2,1);
+$bv=saved;
+check(1,1);
+write(0);
+for(let i=0;i<17;i++)write(2);
+check(3,20);
+write(0);
+check(21,20);
+"#;
+    let script = format!("{runtime}{cases}");
+    check_edits(
+        &script,
+        str::to_owned,
+        &[
+            ("wrong revisions", "$bv[slot]===at&&", ""),
+            ("wrong revisions", "value<=after&&", "false&&"),
+        ],
+    );
+}

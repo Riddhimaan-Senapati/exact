@@ -449,6 +449,7 @@ pub(crate) fn script(
         &f.filtered_text,
         &f.filtered_rows,
         &f.covered_regions,
+        &f.recent_versions,
         &f.member_collection,
         &f.member_version,
         &f.visit_resource_inputs,

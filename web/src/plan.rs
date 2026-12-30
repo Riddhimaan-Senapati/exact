@@ -360,6 +360,7 @@ pub(crate) struct Facts {
     pub(crate) each_prefix: Cell<bool>,
     pub(crate) indexed_lists: OnceCell<bool>,
     pub(crate) viewport_lists: OnceCell<bool>,
+    pub(crate) recent_versions: Cell<bool>,
     pub(crate) compared_rows: RefCell<BTreeMap<usize, Vec<usize>>>,
     pub(crate) display_rows: RefCell<BTreeSet<usize>>,
     pub(crate) filtered_rows: Cell<bool>,

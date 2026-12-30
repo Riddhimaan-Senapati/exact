@@ -247,6 +247,7 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
     }
     // A tab stack can change the pane even when the captured visit stays equal.
     let mut deps = crate::bindings::subtree_inputs(plan, codes, scope, navigation)?;
+    crate::bindings::compact_versions(plan, &mut deps);
     if navigation {
         deps.extend(crate::bindings::split_revision(plan));
         deps.extend(crate::bindings::presented(plan));
