@@ -141,7 +141,14 @@ pub(crate) fn instances(
         // Kept visits and early input replay refer to init by name. With only
         // delayed locals, the fallback is always null (sources::initial).
         let shared = own || plan.facts.adoption.get().is_some_and(|a| a.locals);
-        let (signature, value) = if shared || local_slots.any(|(id, _)| !plan.delayed_slot(id)) {
+        let (signature, value) = if plan.facts.pass_local_values.get() {
+            // Delayed defaults still run once. A read without an initializer
+            // needs the session snapshot only when the cell does not exist.
+            (
+                "function routeLocal(slot,key,init){",
+                "{value:typeof init==='function'?init():init===undefined?read()[slot]:init}",
+            )
+        } else if shared || local_slots.any(|(id, _)| !plan.delayed_slot(id)) {
             (
                 "function routeLocal(slot,key,init){",
                 "{value:init?init():read()[slot]}",

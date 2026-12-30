@@ -333,6 +333,7 @@ pub(crate) struct Facts {
     pub(crate) option_lines: OnceCell<BTreeSet<usize>>,
     pub(crate) formats: OnceCell<BTreeSet<crate::formats::Form>>,
     pub(crate) adoption: OnceCell<crate::viewport_list::Adoption>,
+    pub(crate) pass_local_values: Cell<bool>,
     pub(crate) viewport_bake: BTreeMap<u32, (exact_plan::Value, bool)>,
     pub(crate) derive_cache: Cell<bool>,
     pub(crate) styles: Rc<crate::expr::StyleFacts>,

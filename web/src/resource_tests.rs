@@ -156,3 +156,49 @@ component Editor:
     );
     assert!(html.contains("function routeLocal(slot,key){"));
 }
+
+#[test]
+fn a_wide_row_passes_defaults_by_value_and_keeps_delayed_cells() {
+    let mut cells = String::new();
+    let mut labels = String::new();
+    for i in 0..512 {
+        cells.push_str(&format!("  state flag{i} = false\n"));
+        labels.push_str(&format!("      if flag{i}:\n        text \"on{i}\"\n"));
+    }
+    let source = format!(
+        r#"component App:
+  view:
+    column:
+      for n in [1, 2] key=n:
+        Editor(seed=n)
+
+component Editor(seed: number):
+{cells}  state count = seed
+  action add:
+    flag0 = !flag0
+    count = count + 1
+  view:
+    column:
+      button count.toString() press=add
+{labels}"#
+    );
+    let page = crate::expr_tests::build(&source).unwrap();
+    assert!(page.contains("routeLocal(0,k,s0)"));
+    let start = page.find("function routeLocal(").unwrap();
+    let end = page[start..].find("function routeWrite(").unwrap();
+    let local = &page[start..start + end];
+    crate::tests::run_js(&format!(
+        r#"
+const routeSeen=new Set(),routeLocals=new Map(),routeDepth=[1,1];
+const read=()=>{{throw Error("unexpected snapshot")}};
+{local}
+const a='[[0,1]]', b='[[0,2]]';
+let calls=0;
+const delayed=()=>++calls;
+if(routeLocal(0,a,false).value!==false)throw Error('default');
+routeLocal(0,a).value=true;
+if(routeLocal(0,b,false).value||!routeLocal(0,a,false).value)throw Error('shared cell');
+if(routeLocal(1,a,delayed).value!==1||routeLocal(1,a,delayed).value!==1||calls!==1)throw Error('initializer');
+"#
+    ));
+}

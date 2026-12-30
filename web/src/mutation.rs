@@ -354,6 +354,22 @@ pub(crate) fn script(
     }
     let adoption_inputs =
         crate::viewport_list::select(plan, !persisted_slots.is_empty(), page.window_baked);
+    // The helper grows on small pages. Count only ordinary direct defaults
+    // and preserve the initializer convention of kept visits and early writes.
+    plan.facts.pass_local_values.set(
+        plan.direct_local_defaults()
+            && !instance_slots.keeps()
+            && !adoption_inputs.locals
+            && reached
+                .iter()
+                .filter(|&&id| {
+                    plan.slots[id as usize].owner.is_some()
+                        && !plan.delayed_slot(id as usize)
+                        && !plan.conditional_mutations().contains_key(&id)
+                })
+                .nth(511)
+                .is_some(),
+    );
     let mut published = String::new();
     let initial = js.len();
     for (i, id) in reached.iter().enumerate() {
