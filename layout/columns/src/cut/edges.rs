@@ -123,7 +123,8 @@ impl Cutter<'_, '_> {
             && content_end < ceiling
             && self.pending_tail.is_none()
             && self.row_last == Some(frag.node)
-            && definite_container(self.ctx.tree.style(frag.node));
+            && definite_container(self.ctx.tree.style(frag.node))
+            && last_in_flow(self.ctx, frag).is_some();
         // With an earlier cut available, try to reach the end of the
         // content before moving the entire block. Free space below a
         // size-contained child or a block ending in a whole box can divide.
