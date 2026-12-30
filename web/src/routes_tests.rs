@@ -810,6 +810,17 @@ component App:
         .replace("change(i)", "change(item)");
     assert_eq!(omitted(&alias), Some(0));
     let projected = "v.map((x,j)=>j===0?x:undefined)";
+    // The section heading reads the list. Its buttons have a separate source.
+    let section = between.replace(
+        "for item, i in group.rows",
+        "text `${group.rows.length}`\n                for item, i in range(n)",
+    );
+    assert_eq!(omitted(&section), Some(2));
+    assert!(emit(&section.replace("change(i)", "change(group.id)")).contains(projected));
+    assert!(
+        !emit(&section.replace("change(i)", "change(group.rows.length)"))
+            .contains("items.map((v,i)=>i===")
+    );
     assert!(emit(&source.replace("change(i)", "change(group.id)")).contains(projected));
     let named = source
         .replace("group.id + 1", "group.id")
