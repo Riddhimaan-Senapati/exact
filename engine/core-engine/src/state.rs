@@ -618,7 +618,7 @@ pub(super) struct PublicationState<const SELECT: u32> {
     pub(super) last: Option<publication::Projection>,
     /// Reader epoch, input slot, and whether all keyed rows resolve the same names.
     #[cfg(not(exact_core_no_std))]
-    pub(super) frame_epoch: Option<(u64, Option<SlotId>, bool)>,
+    pub(super) frame_epoch: Option<origin_hooks::FrameEpoch>,
     #[cfg(any(
         exact_scroll_metrics,
         exact_point_reads,
@@ -715,6 +715,14 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             dialogs: dialogs::DialogState::default(),
             #[cfg(not(target_os = "android"))]
             row_pairs: None,
+        }
+    }
+
+    /// A new offset moves the frames without changing which names the action sees.
+    pub(super) fn moved_frames(&mut self) {
+        #[cfg(not(exact_core_no_std))]
+        if let Some(frames) = &mut self.frame_epoch {
+            frames.moved = true;
         }
     }
 

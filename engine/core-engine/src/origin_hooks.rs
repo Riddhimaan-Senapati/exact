@@ -9,6 +9,14 @@ use exact_plan::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub(super) struct FrameEpoch {
+    at: u64,
+    source: Option<SlotId>,
+    shared: bool,
+    pub(super) moved: bool,
+    targets: Option<Box<BTreeMap<String, host_commands::CommandTarget>>>,
+}
+
 /// The `lang` of an element, or of the nearest element around it that has one.
 fn lang(reader: &ReaderProjection, element: SlotId) -> Option<String> {
     let parent = |id: &SlotId| reader.get(*id)?.layout?.parent;
@@ -154,18 +162,29 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             self.view.last.is_some()
         };
-        if reusable
-            && self.view.frame_epoch.is_some_and(|(at, source, shared)| {
-                at == epoch && (source == row || shared && row.is_some())
-            })
-        {
+        let mut cached = self.view.frame_epoch.take().filter(|f| {
+            reusable && f.at == epoch && (f.source == row || f.shared && row.is_some())
+        });
+        if cached.as_ref().is_some_and(|f| !f.moved) {
+            self.view.frame_epoch = cached;
             return;
         }
-        let targets = row.map(|_| self.targets_in_scope(&scope));
-        let targets = targets.as_ref();
-        // Only equally uncovered matches compete on row scope. An unscoped action
-        // still reads the last mounted match, even if another one is uncovered.
-        let shared = targets.is_some_and(|map| map.values().all(|target| target.unique));
+        let frames = cached.get_or_insert_with(|| {
+            let targets = row.map(|_| Box::new(self.targets_in_scope(&scope)));
+            // Only equally uncovered matches compete on row scope. An unscoped action
+            // still reads the last mounted match, even if another one is uncovered.
+            let shared = targets
+                .as_ref()
+                .is_some_and(|map| map.values().all(|t| t.unique));
+            FrameEpoch {
+                at: epoch,
+                source: row,
+                shared,
+                moved: false,
+                targets,
+            }
+        });
+        let targets = frames.targets.as_deref();
         let session = self.session.as_mut().expect("open session");
         let view = &mut self.view;
         // A hostless session can run actions without ever taking a revision.
@@ -263,7 +282,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             geometry.ranges = view.measured.as_ref().and_then(|m| m.ranges.clone());
         }
         session.set_action_geometry(geometry);
-        view.frame_epoch = reusable.then_some((epoch, row, shared));
+        frames.moved = false;
+        if reusable {
+            view.frame_epoch = cached;
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

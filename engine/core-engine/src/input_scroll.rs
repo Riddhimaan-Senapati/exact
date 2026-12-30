@@ -56,7 +56,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let moved = self.session.as_mut().unwrap().move_quiet_window(id, offset);
         if moved {
-            self.view.forget_frames();
+            self.view.moved_frames();
         }
         moved
     }
@@ -687,7 +687,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         .as_mut()
                         .unwrap()
                         .observe_native_offset(id, shown.offset);
-                    self.view.forget_frames();
+                    self.view.moved_frames();
                     let dispatched = self.scroll_action(id, offset, shown, 0., axis, writes)?;
                     return Ok(Some(outcome(shown, shown.offset != offset, dispatched)));
                 }
@@ -769,7 +769,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 if shown.offset != position.offset {
                     session.observe_native_offset(id, shown.offset);
-                    self.view.forget_frames();
+                    self.view.moved_frames();
                 }
                 let dispatched = self.scroll_action(id, offset, shown, drawn, axis, writes)?;
                 return Ok(Some(outcome(position, shown.offset != offset, dispatched)));
@@ -834,7 +834,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         self.view.numbers.remember_offsets(id, offset, reported);
         if previous != offset {
-            self.view.forget_frames();
+            self.view.moved_frames();
             if session.moves_visible_rows(id) {
                 self.view.status.scrolled(session.core());
             }
@@ -990,7 +990,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     Verdict::CommitRefused
                 })?;
             // A window can move within the mounted rows without a scene edit.
-            self.view.forget_frames();
+            self.view.moved_frames();
             let session = self.session.as_ref().unwrap();
             session.forget_quiet_rows(id);
             self.view.status.scrolled(session.core());
