@@ -127,12 +127,14 @@ root.addEventListener('focusout',({target,relatedTarget})=>{
         if(p&&rules[p.role].entry&&group(relatedTarget)!==p)update(p);
     });
 });
-function scan(node,add){
+function scan(node,add,seen){
+    if(seen?.has(node))return;
+    seen?.add(node);
     if(node.matches?.(groups))add(node);
     node.querySelectorAll?.(groups).forEach(add);
 }
 new MutationObserver(records=>{
-    const dirty=new Set(),add=p=>dirty.add(p);
+    const dirty=new Set(),seen=records.length>1?new Set():null,add=p=>dirty.add(p);
     /*panels{*/
     const panel='[role=tabpanel]';
     if(records.some(({target,attributeName:a,addedNodes,removedNodes})=>a?
@@ -145,8 +147,8 @@ new MutationObserver(records=>{
         const p=group(target);
         /*grid{*/if(p?.role==='grid'&&settled(p,record))continue;/*}else{*//*}grid*/
         if(p)add(p);
-        for(const n of addedNodes)scan(n,add);
-        if(attributeName&&!p&&target.childElementCount)scan(target,add);
+        for(const n of addedNodes)scan(n,add,seen);
+        if(attributeName&&!p&&target.childElementCount)scan(target,add,seen);
     }
     dirty.forEach(update);
 }).observe(root,{subtree:true,childList:true,attributeFilter:[
