@@ -144,7 +144,7 @@ pub(super) fn run_height(
     frag: &Fragment,
     children: &[PlacedChild],
     margin: bool,
-    overflow: Option<crate::balance::RowOverflow>,
+    row: Option<(&Resume, crate::balance::RowOverflow)>,
 ) -> Result<U, LayoutRefusal> {
     let mut end = Z;
     for (i, c) in children.iter().enumerate() {
@@ -154,16 +154,18 @@ pub(super) fn run_height(
             // Unbroken flow already accounts for collapsed margins. A
             // continuation needs the strut unless only the static position
             // remains, in which case the preceding run counted it.
-            if overflow.is_some() && child.index > 0 && child.size.height > Z {
-                with_end_strut(own, &child).max(Z)
-            } else {
-                own.max(Z)
+            let previous =
+                row.and_then(|(from, _)| from.open.iter().find(|b| b.node == child.node));
+            match previous.map(|b| b.end) {
+                Some(BlockEnd::Placed) => Z,
+                Some(_) => with_end_strut(own, &child).max(Z),
+                None => own.max(Z),
             }
         } else {
             Z
         };
         let mut height = child.size.height + trailing;
-        if let Some(overflow) = overflow {
+        if let Some((_, overflow)) = row {
             height = height.max(overflow.in_flow_height(&child, ctx.tree.style(child.node)));
             // A continuing block's float can extend the last run beyond
             // the block's end. Earlier pieces include it in their height.
@@ -189,7 +191,7 @@ impl Column {
         &self,
         ctx: &StepContext<'_>,
         content: &Fragment,
-        start: U,
+        from: &Resume,
         overflow: crate::balance::RowOverflow,
     ) -> Result<U, LayoutRefusal> {
         let direct = self
@@ -201,7 +203,7 @@ impl Column {
             content,
             &self.children,
             self.next.is_none() || direct.is_some(),
-            Some(overflow),
+            Some((from, overflow)),
         )?;
         if self.static_end {
             if let Some(last) = self.children.last() {
@@ -215,7 +217,7 @@ impl Column {
                 return Ok(height.max(last.offset.y + (block.size.height + collapsed).max(extent)));
             }
         }
-        Ok(direct.map_or(height, |next| height.max(next.start - start)))
+        Ok(direct.map_or(height, |next| height.max(next.start - from.start)))
     }
 }
 

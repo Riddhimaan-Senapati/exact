@@ -51,3 +51,65 @@ fn an_empty_sibling_consumes_the_adjacent_forced_break() {
         }
     }
 }
+
+#[test]
+fn an_empty_continuation_can_still_need_its_ancestors_padding() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut relative = block(None);
+    relative.position = Position::Relative;
+    relative.padding[2] = LengthValue::Px(6.);
+    let outer = tree.insert(Some(root), relative);
+    let middle = tree.insert(Some(outer), block(None));
+    let inner = tree.insert(Some(middle), block(None));
+    trailing_position(&mut tree, inner, 5.);
+    let mut lifted = block(Some(4.));
+    lifted.margin[0] = LengthValue::Px(-4.);
+    lifted.column_style_mut().breaks[0] = ColumnBreak::Force;
+    let lifted = tree.insert(Some(middle), lifted);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(geometry(&job, id, lifted), [(0, w, -4 * 64, w, 4 * 64)]);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 6 * 64)]
+    );
+}
+
+#[test]
+fn the_run_with_the_last_in_flow_box_counts_the_end_margin() {
+    for later in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        if !later {
+            relative.margin[2] = LengthValue::Px(30.);
+        }
+        let outer = tree.insert(Some(root), relative);
+        let parent = if later {
+            tree.insert(Some(outer), block(None))
+        } else {
+            outer
+        };
+        let absolute = trailing_position(&mut tree, parent, 2.);
+        if later {
+            let mut last = block(Some(0.));
+            last.size_containment_mut();
+            last.margin[2] = LengthValue::Px(40.);
+            tree.insert(Some(outer), last);
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            job.arena().get(id).size.height.raw(),
+            20 * 64,
+            "later {later}"
+        );
+        assert_eq!(
+            geometry(&job, id, absolute),
+            [(0, 200 * 64, 0, 20 * 64, 2 * 64)]
+        );
+    }
+}

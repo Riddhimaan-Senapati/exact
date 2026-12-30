@@ -83,15 +83,7 @@ impl Pieces<'_, '_> {
             if let Some(open) =
                 open.filter(|_| self.ctx.tree.style(frag.node).display == Display::Block)
             {
-                // A negative margin can put the new origin above the end
-                // of the previous piece. Only a pending end edge adds height.
-                if self.after.is_some_and(Break::leaves_static_position)
-                    && !open.pending_end
-                    && children.iter().all(|c| {
-                        let child = self.ctx.arena.borrow(c.fragment);
-                        child.index > 0 && child.size.height == Z
-                    })
-                {
+                if open.end == BlockEnd::Placed {
                     return Ok(piece.start);
                 }
                 return edges::last_piece_end(self.ctx, frag, children, piece);
@@ -483,7 +475,13 @@ impl Pieces<'_, '_> {
             self.next.push(OpenBox {
                 node: frag.node,
                 index: index + 1,
-                pending_end,
+                end: if pending_end {
+                    BlockEnd::Deferred
+                } else if ends_here {
+                    BlockEnd::Placed
+                } else {
+                    BlockEnd::InFlow
+                },
             });
         }
         let id = self.ctx.arena.insert(Fragment {

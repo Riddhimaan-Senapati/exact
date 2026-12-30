@@ -116,7 +116,7 @@ pub(super) fn split(
             open: vec![OpenBox {
                 node: f.node,
                 index: 1,
-                pending_end: false,
+                end: BlockEnd::InFlow,
             }],
         });
     } else {

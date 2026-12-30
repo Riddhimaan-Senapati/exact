@@ -55,9 +55,16 @@ pub struct Resume {
 struct OpenBox {
     node: NodeKey,
     index: u32,
-    /// The end edge is still to be placed. A negative margin can put
-    /// the next origin at that edge even when it was already placed.
-    pending_end: bool,
+    end: BlockEnd,
+}
+
+/// A zero-height continuation can hold in-flow content lifted by a
+/// negative margin, an end decoration or just a static position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlockEnd {
+    InFlow = 0,
+    Deferred = 1,
+    Placed = 2,
 }
 
 /// A break's identity, which its position alone does not give when boxes
@@ -291,7 +298,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             after,
             started: after.is_none(),
             resume_static: false,
-            pending_end: resume.is_some_and(|r| r.open.iter().any(|b| b.pending_end)),
+            pending_end: resume.is_some_and(|r| r.open.iter().any(|b| b.end == BlockEnd::Deferred)),
         }
     }
 

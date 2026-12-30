@@ -43,14 +43,10 @@ impl Resume {
             after.map_or(0, |at| at.ordinal),
             after.map_or(0, |at| u32::from(at.forced)),
         ];
-        let open = self.open.iter().flat_map(|b| {
-            [
-                b.node.index,
-                b.node.generation,
-                b.index,
-                u32::from(b.pending_end),
-            ]
-        });
+        let open = self
+            .open
+            .iter()
+            .flat_map(|b| [b.node.index, b.node.generation, b.index, b.end as u32]);
         for word in words.into_iter().chain(open) {
             bytes.extend(word.to_le_bytes());
         }
@@ -87,15 +83,22 @@ impl Resume {
             }),
             open: open
                 .chunks_exact(4)
-                .map(|e| OpenBox {
-                    node: NodeKey {
-                        index: e[0],
-                        generation: e[1],
-                    },
-                    index: e[2],
-                    pending_end: e[3] != 0,
+                .map(|e| {
+                    Some(OpenBox {
+                        node: NodeKey {
+                            index: e[0],
+                            generation: e[1],
+                        },
+                        index: e[2],
+                        end: match e[3] {
+                            0 => BlockEnd::InFlow,
+                            1 => BlockEnd::Deferred,
+                            2 => BlockEnd::Placed,
+                            _ => return None,
+                        },
+                    })
                 })
-                .collect(),
+                .collect::<Option<_>>()?,
         })
     }
 

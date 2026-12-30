@@ -238,7 +238,7 @@ impl Balancer {
                     let height = if unbroken && self.segment == (0..content.children.len()) {
                         Ok(content.size.height)
                     } else {
-                        column.run_height(ctx, content, from.start(), self.overflow)
+                        column.run_height(ctx, content, &from, self.overflow)
                     };
                     if !containers.is_empty() {
                         let positions = positions.get_or_insert_with(|| {
