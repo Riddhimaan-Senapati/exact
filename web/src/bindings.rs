@@ -605,7 +605,10 @@ fn row_choice(
         return None;
     }
     let row = match field {
-        Some(field) => format!("{}[{}]", owner.row_item(plan, item.args[0])?, field.args[0]),
+        Some(field) => {
+            owner.record_outer_item_read(plan, item.args[0], Some(field.args[0]));
+            format!("{}[{}]", owner.item(plan, item.args[0])?, field.args[0])
+        }
         None => owner.index(plan, item.args[0])?,
     };
     let consumed = ops.next()?.pc as u32;
