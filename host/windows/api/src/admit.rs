@@ -542,6 +542,9 @@ impl Report<'_> {
                         if name == "password" && hears(&[EventKind::Compositionstart]) {
                             self.refuse("Windows disables composition in a password field. Remove `compositionstart` and handle `input` instead.".into(), Some(site));
                         }
+                        if name == "color" && !exact_core_plan::color_input(self.plan, node) {
+                            self.refuse(COLOUR_TYPE.into(), Some(site));
+                        }
                         if accepted.contains(&name) {
                             continue;
                         }
@@ -638,6 +641,10 @@ impl Report<'_> {
                 || binding.is_prop(PropId::Webkitdirectory))
                 && exact_core_plan::file_input(self.plan, node)
             {
+                continue;
+            }
+            if binding.is_prop(PropId::Autofocus) && exact_core_plan::color_input(self.plan, node) {
+                self.refuse(COLOUR_FOCUS.into(), Some(site));
                 continue;
             }
             if binding.is_prop(PropId::Name)
@@ -785,6 +792,12 @@ impl Report<'_> {
 
 const FIT: &str =
     "Put `text-fit` on a `text` that has a literal `white-space=\"nowrap\"` and no elements inside it. To shrink the title of a `button`, put that `text` in a `button appearance=\"none\"`. Windows keeps the font size of any other text. To cut a long line off, use `white-space=\"nowrap\" overflow=\"hidden\" text-overflow=\"ellipsis\"`.";
+
+const COLOUR_TYPE: &str =
+    "Windows cannot turn a text field into a `color` input. Write each `input` with a literal `type` and choose between them with `if`.";
+
+const COLOUR_FOCUS: &str =
+    "Windows does not support `autofocus` on a `color` input. Omit it, or put it on a text field.";
 
 const HEAD: &str =
     "Windows shows the title of one `head`, directly under the root view and outside any `if`.";

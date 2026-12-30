@@ -102,6 +102,41 @@ fn a_choice_survives_a_write_of_the_app_but_not_the_removal_of_its_button() {
 }
 
 #[test]
+fn a_choice_is_dropped_when_its_button_is_disabled_or_hidden() {
+    for change in [
+        "disabled=off",
+        "inert=off",
+        "display=(off ? \"none\" : \"flex\")",
+    ] {
+        let mut page = open(&format!(
+            r##"component App:
+  state off = false
+  state log = ""
+  action turn:
+    off = !off
+  action save(value: string):
+    log = log + value
+  view:
+    column:
+      input type="color" value="#336699" change=save aria-label="Accent" testId="tint" {change}
+      button "Turn" press=turn testId="turn"
+"##
+        ));
+        let watch = page.targets().watch();
+        show(&mut page);
+        let tint = button(&watch, "Accent");
+        click(&mut page, "tint");
+        asked(&mut page);
+        click(&mut page, "turn");
+        confirm(&mut page, &tint, "#cc3366");
+        assert_eq!(page.host.root_string("log"), Some(""), "{change}");
+        click(&mut page, "turn");
+        confirm(&mut page, &tint, "#cc3366");
+        assert_eq!(page.host.root_string("log"), Some("#cc3366"), "{change}");
+    }
+}
+
+#[test]
 fn a_colour_button_shows_black_for_a_malformed_value_and_opens_only_when_enabled() {
     let mut page = open(
         r#"component App:

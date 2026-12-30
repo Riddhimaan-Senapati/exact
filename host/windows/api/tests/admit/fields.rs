@@ -117,4 +117,19 @@ fn a_colour_input_is_a_button_of_the_standard_program() {
     );
     let message = refused(&page("alpha=true"));
     assert!(message.contains("Alpha"), "{message}");
+    let message = refused(&page("autofocus=true"));
+    assert!(message.contains("`autofocus`"), "{message}");
+}
+
+#[test]
+fn a_type_that_changes_cannot_become_a_colour() {
+    let page = |other: &str| {
+        plan(&format!(
+            "component App:\n  state on = false\n  view:\n    input type=(on ? \"{other}\" : \"text\") aria-label=\"Value\"\n"
+        ))
+    };
+    let runner = admit(&page("password"), &App::default());
+    assert_eq!(runner.unwrap(), Runner::Standard);
+    let message = refused(&page("color"));
+    assert!(message.contains("`color`"), "{message}");
 }

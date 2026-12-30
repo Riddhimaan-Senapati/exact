@@ -37,14 +37,14 @@ impl<C: Calls, H: Http> Host<C, H> {
         Some((node, self.field_text(node).to_owned()))
     }
 
-    /// Deliver a chosen colour. As in a browser, choosing the one that is shown changes nothing.
+    /// Deliver a chosen colour. One that equals the control's text runs no action.
     pub fn pick_colour(&mut self, node: u32, value: String) -> Result<(), String> {
         if self.live_picker(node, Kind::Color).is_some() && self.field_text(node) != value {
             self.show_draft(node, &value);
             self.posted = true;
             self.engine.post(Event::Text { node, text: value });
         }
-        self.settle()
+        self.settle_from(true)
     }
 
     fn live_picker(&self, node: u32, kind: Kind) -> Option<Picker> {
