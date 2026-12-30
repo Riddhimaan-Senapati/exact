@@ -433,11 +433,15 @@ component App:
                     r#"component {name}:
   state label = "Ready"
   state count = 0
+  state hot = false
+  action highlight(value: bool):
+    hot = value
   action mark:
     count = count + 1
     label = label == "Ready" ? "routeWrite(42,k,{padding}" : "Ready"
   view:
-    button label press=mark
+    button label press=mark hover=highlight focus=highlight(true) blur=highlight(false)
+    text (hot ? "Active" : "Idle")
 "#
                 ))
                 .concat()
@@ -445,7 +449,11 @@ component App:
         false,
     );
     assert_eq!(page.matches("routeWrite(42,k,").count(), 1);
-    assert!(page.contains(r#"(k,1,"count#1",0);"#) && page.contains(r#"(k,3,"count#2",2);"#));
+    assert_eq!(page.matches("routeWrite($slot,k,p0);").count(), 3);
+    for slot in [2, 5] {
+        assert_eq!(page.matches(&format!("(k,{slot}),event:")).count(), 3);
+    }
+    assert!(page.contains(r#"(k,1,"count#1",0);"#) && page.contains(r#"(k,4,"count#2",3);"#));
 }
 
 #[test]

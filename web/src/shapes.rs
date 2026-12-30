@@ -225,6 +225,38 @@ impl ViewFunctions {
     }
 }
 
+/// A local flag follows the pointer or a fixed focus value. Only the instance key
+/// and the slot vary across copies of the same handler.
+pub(crate) fn local_setter(
+    plan: &Plan,
+    handler: &exact_plan::HandlersRow,
+    body: &mut String,
+) -> Option<u32> {
+    if plan.action(handler.action).params.len != 1 {
+        return None;
+    }
+    match handler.event {
+        EventKind::Hover if handler.args.len == 0 => {}
+        EventKind::Focus | EventKind::Blur if handler.args.len == 1 => {
+            let arg = plan.arg(handler.args.iter().next()?);
+            if !matches!(
+                crate::plan::scalar_literal(plan, arg.expr),
+                Some(exact_plan::Value::Bool(_))
+            ) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let slot = body
+        .strip_prefix("routeWrite(")?
+        .strip_suffix(",k,p0);")?
+        .parse()
+        .ok()?;
+    *body = "routeWrite($slot,k,p0);".into();
+    Some(slot)
+}
+
 /// The lexical inputs an action would lose if moved out of the view.
 pub(crate) fn action_inputs(
     plan: &Plan,

@@ -911,6 +911,11 @@ impl<'a> NodeContext<'a> {
                     body.insert_str(0, &crate::routes::dev_link_press(plan));
                 }
             }
+            let setter = if scope.flat && !scope.shared_press && shape.is_none() {
+                crate::shapes::local_setter(plan, &h, &mut body)
+            } else {
+                None
+            };
             let extra = events::extended(h.event);
             let mut capture = String::new();
             let read = plan.event_field_read(h.action, events::WITHIN);
@@ -982,6 +987,12 @@ impl<'a> NodeContext<'a> {
                     format!("e=>{{{stop}{capture}{result}{turn}}}")
                 }
             };
+            if let Some(slot) = setter {
+                let factory = census
+                    .view_functions
+                    .declare("k,$slot", &format!("return {press}"));
+                press = format!("{factory}(k,{slot})");
+            }
             if captures_row {
                 press = format!("(($ids)=>{press})($ids.slice())");
             }
