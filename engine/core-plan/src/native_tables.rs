@@ -1027,6 +1027,7 @@ pub(crate) fn check_dialog_bindings(
     sheet_host: crate::AdmissionHost,
     admission: &mut crate::Admission,
     _site: &mut impl FnMut(crate::AdmissionSite, &str),
+    #[cfg(not(exact_core_product))] has_modal: impl Fn(exact_plan::Code) -> bool,
 ) {
     #[cfg(not(exact_native))]
     if admission.used.contains_key("prop.navigationDetent")
@@ -1045,10 +1046,10 @@ pub(crate) fn check_dialog_bindings(
     #[cfg(not(exact_core_product))]
     if supports_sheets(sheet_host) && admission.used.contains_key("prop.popover") {
         use crate::sites::{dialog_block, literal_text};
-        let Some(calls) = panel_commands(plan, true).filter(|c| !c.is_empty()) else {
+        let Some(calls) = panels::modal_targets(plan, has_modal).filter(|c| !c.is_empty()) else {
             return;
         };
-        let names: alloc::collections::BTreeSet<_> = calls.iter().map(|c| c.target).collect();
+        let names: alloc::collections::BTreeSet<_> = calls.into_iter().collect();
         for (index, node) in plan.nodes.iter().enumerate() {
             let ordinary = |b: BindingsRow| {
                 !b.is_prop(PropId::AccessibilityRole)

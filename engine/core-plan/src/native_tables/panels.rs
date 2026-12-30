@@ -106,6 +106,7 @@ pub fn panel_commands(
         #[cfg(not(exact_core_product))]
         modals,
         false,
+        |_| true,
         |opens, count, args| {
             let (target, source) = match (opens, count) {
                 (true, 2) => (args[0]?, args[1]),
@@ -123,18 +124,34 @@ pub fn panel_commands(
     )
 }
 
+/// The admission census has already checked the opcodes in every action body.
+#[cfg(not(any(exact_core_no_std, exact_core_product)))]
+pub(super) fn modal_targets(
+    plan: &Plan,
+    includes: impl Fn(exact_plan::Code) -> bool,
+) -> Option<alloc::vec::Vec<&str>> {
+    collect_commands(plan, true, false, includes, |_, count, args| {
+        args[1].filter(|_| count == 1)
+    })
+}
+
 /// AppKit only needs to prove the identities of range anchors.
 #[cfg(not(exact_core_product))]
 pub fn range_sources(plan: &Plan) -> Option<alloc::vec::Vec<&str>> {
-    collect_commands(plan, false, true, |opens, _, [target, source]| {
-        source.filter(|_| opens && target != source)
-    })
+    collect_commands(
+        plan,
+        false,
+        true,
+        |_| true,
+        |opens, _, [target, source]| source.filter(|_| opens && target != source),
+    )
 }
 
 fn collect_commands<'a, T>(
     plan: &'a Plan,
     #[cfg(not(exact_core_product))] modals: bool,
     ranges_only: bool,
+    includes: impl Fn(exact_plan::Code) -> bool,
     command: impl Fn(bool, u64, [Option<&'a str>; 2]) -> Option<T>,
 ) -> Option<alloc::vec::Vec<T>> {
     let mut commands = alloc::vec::Vec::new();
@@ -145,6 +162,9 @@ fn collect_commands<'a, T>(
         return Some(commands);
     }
     for row in plan.actions.iter() {
+        if !includes(row.body) {
+            continue;
+        }
         let mut joins = alloc::collections::BTreeSet::new();
         let mut args = [None; 2];
         for ins in exact_plan::bytecode::instructions_of(plan.code_at(row.body)) {

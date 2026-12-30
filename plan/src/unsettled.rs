@@ -1,4 +1,4 @@
-use crate::{DerivesRow, Opcode, Operand, Plan, PlanError};
+use crate::{DerivesRow, Opcode, Plan, PlanError};
 
 impl Plan {
     /// The body and owner behind an at-read derive load; settled loads stay values.
@@ -132,29 +132,17 @@ impl Plan {
                     }
                     continue;
                 }
-                for operand in op.operands() {
-                    reader.bytes(operand_width(operand))?;
-                }
+                reader.bytes(op.wire_size() - 1)?;
             }
         }
         Ok(())
     }
 }
 
-#[inline]
-fn operand_width(operand: &Operand) -> usize {
-    match operand {
-        Operand::U8 | Operand::Enum(_) => 1,
-        Operand::U16 => 2,
-        Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-        Operand::F64 => 8,
-    }
-}
-
 // Stop before the first derive so a straight-line literal needs no work stack.
 #[inline]
 fn skip_literals(mut code: &[u8]) -> Option<&[u8]> {
-    while let Some((&byte, tail)) = code.split_first() {
+    while let Some(&byte) = code.first() {
         let op = Opcode::from_wire(byte)?;
         match op {
             Opcode::LoadDerive => break,
@@ -167,11 +155,7 @@ fn skip_literals(mut code: &[u8]) -> Option<&[u8]> {
             | Opcode::Return => {}
             _ => return None,
         }
-        code = match op.operands() {
-            [] => tail,
-            [operand] => tail.get(operand_width(operand)..)?,
-            _ => return None,
-        };
+        code = code.get(op.wire_size()..)?;
     }
     Some(code)
 }

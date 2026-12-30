@@ -5,17 +5,23 @@ use exact_core::vm::KeyTable;
 use exact_plan::{Code, CodeSlice, StrId};
 use AdmissionHost::AppKit;
 
+pub(super) struct Counts {
+    pub code: KeyTable<usize>,
+    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    pub modals: BTreeSet<(u32, u32)>,
+}
+
 /// Returns how often the plan uses each body of code. `pooled` says that `code_at` reads from
 /// one block and does not copy.
 pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     p: &Plan,
     links: Links,
     host: AdmissionHost,
-    scan: &mut code::Scan,
+    _scan: &mut code::Scan,
     (pooled, code_at): (bool, &impl Fn(Code) -> CodeSlice<'a>),
     site: &mut impl FnMut(AdmissionSite, &str),
     record: &mut impl FnMut(&str, usize),
-) -> KeyTable<usize> {
+) -> Counts {
     let preview = links.preview(host);
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     let silent = links
@@ -127,14 +133,36 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
         }
         code_counts.bump_pair(body.offset, body.len);
     });
+    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    let mut modals = BTreeSet::new();
     for (offset, len, count) in code_counts.iter_pairs() {
-        scan.walk(&code_at(Code { offset, len }), |i| {
-            opcodes[i.op as usize] += count;
+        let body = code_at(Code { offset, len });
+        let mut reader = exact_plan::bytes::Reader::new(&body);
+        while let Some(byte) = reader.peek() {
+            #[cfg(test)]
+            {
+                _scan.instructions += 1;
+            }
+            let op = Opcode::from_wire(byte).expect("validated opcode");
+            opcodes[op as usize] += count;
+            if !matches!(
+                op,
+                Opcode::Call | Opcode::Command | Opcode::StoreSlot | Opcode::Send
+            ) {
+                reader.bytes(op.wire_size()).expect("validated instruction");
+                continue;
+            }
+            let i = exact_plan::bytecode::decode(&mut reader).expect("validated instruction");
             if i.op == Opcode::Call {
                 calls[i.args[0] as usize] += count;
             }
             if i.op == Opcode::Command {
                 let name = p.str(StrId(i.args[0] as u32));
+                // Rows can share a body or name overlapping ranges. Match both bounds.
+                #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+                if name == "showModal" {
+                    modals.insert((offset, len));
+                }
                 let copy = i.args[1] == 1
                     && admits_clipboard(ClipboardSite::Command(name))
                     && (apple || name != COPY_IMAGE || p.module_named(name).is_some());
@@ -176,7 +204,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                 let sources = sources.as_ref();
                 resources::send::<DATA, SELECT>(p, links, sources, &i, count, site, record);
             }
-        });
+        }
     }
     for (op, n) in Opcode::ALL
         .into_iter()
@@ -198,5 +226,9 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     if let (true, Some(sources)) = (DATA, sources.as_ref()) {
         resources::completions(p, sources, controls(), site, record);
     }
-    code_counts
+    Counts {
+        code: code_counts,
+        #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+        modals,
+    }
 }

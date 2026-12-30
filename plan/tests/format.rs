@@ -1200,3 +1200,18 @@ mod fonts;
 
 #[path = "format/static_plans.rs"]
 mod static_plans;
+
+#[test]
+fn instruction_width_includes_the_opcode_and_all_operands() {
+    for byte in 0..=u8::MAX {
+        let mut body = [0; 32];
+        body[0] = byte;
+        let mut reader = Reader::new(&body);
+        let size = Opcode::read_raw(&mut reader).map(|_| reader.position());
+        assert_eq!(
+            Opcode::from_wire(byte).map(Opcode::wire_size),
+            size,
+            "opcode {byte}"
+        );
+    }
+}

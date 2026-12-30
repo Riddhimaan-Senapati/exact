@@ -978,16 +978,29 @@ fn main() {
         let args = match op {
 ",
     );
+    let mut widths = vec![0; wire_count];
     for op in &schema.opcodes {
+        widths[op.wire_id] = 1;
         let mut args = vec!["0".to_owned(); 3];
         for (i, operand) in op.operands.iter().enumerate() {
-            let bits = codec_width(&parse_codec(operand)) * 8;
+            let width = codec_width(&parse_codec(operand));
+            widths[op.wire_id] += width;
+            let bits = width * 8;
             assert!(bits != 64 || (op.name == "Number" && i == 0));
             args[i] = format!("r.u{bits}().ok()? as u64");
         }
         let _ = writeln!(w, "            Self::{} => [{}],", op.name, args.join(", "));
     }
     w.push_str("        };\n        Some((op, args))\n    }\n");
+    let _ = writeln!(
+        w,
+        "    /// Bytes occupied by this instruction, including the opcode.
+    #[inline]
+    pub fn wire_size(self) -> usize {{
+        const WIDTHS: [u8; Opcode::WIRE_COUNT] = {widths:?};
+        WIDTHS[self as usize] as usize
+    }}"
+    );
     let _ = writeln!(w, "}}");
     let _ = writeln!(w);
 

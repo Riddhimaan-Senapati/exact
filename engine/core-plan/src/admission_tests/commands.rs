@@ -84,3 +84,38 @@ component App:
         assert!(!accepts(links));
     }
 }
+
+#[test]
+fn the_command_census_keeps_each_shared_action_and_its_modal_target() {
+    let mut plan = contract::compile(
+        r#"component App:
+  action open:
+    showModal("menu")
+  action leave:
+    blur()
+  view:
+    column:
+      button "Open" press=open
+      button "Leave" press=leave
+      column id="menu" popover="auto":
+        text "Item"
+"#,
+    )
+    .unwrap();
+    let reject = |p: &Plan, n| {
+        let mut found = 0;
+        let report = DYNAMIC
+            .admit_on(AdmissionHost::UIKit, p, |_, k| {
+                if k == "command.showModal.target" {
+                    found += 1;
+                }
+            })
+            .unwrap();
+        assert_eq!(found, 1);
+        assert_eq!(report.used.get("opcode.Command"), Some(&2));
+        assert_eq!(report.used.get("command.showModal"), Some(&n));
+    };
+    reject(&plan, 1);
+    plan.actions[1].body = plan.actions[0].body;
+    reject(&plan, 2);
+}
