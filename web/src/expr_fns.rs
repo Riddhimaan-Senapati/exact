@@ -44,11 +44,10 @@ pub(crate) struct Bodies {
 }
 
 /// What a page has printed: each function and shared list by its name.
-pub(crate) type Printed = BTreeMap<String, Function>;
+pub(crate) type Printed = BTreeMap<String, (String, Effects)>;
 
-#[derive(Clone)]
-pub(crate) struct Function {
-    definition: String,
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Effects {
     helpers: Helpers,
     traps: bool,
     refuses: bool,
@@ -337,7 +336,7 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
             // A call without arguments is always printed in place.
             if uses > 1 && !body.params.is_empty() {
                 let length = function(&probe, bodies, id, ordered, body.push_work)
-                    .map_or(0, |(_, f)| f.definition.len());
+                    .map_or(0, |(_, bytes, _)| bytes);
                 let args = 2 * body.params.len() + body.push_work.parameters().len();
                 let call = "f00(),".len() + args;
                 let wrapper = "const f00=()=>;".len() + args;
@@ -365,14 +364,14 @@ impl ListWork {
     }
 }
 
-/// The function of a selected body, printed on its first use.
+/// The name, byte length and effects of a shared function. Keep the definition in the page.
 fn function(
     plan: &Plan,
     bodies: &Bodies,
     id: usize,
     ordered: bool,
     work: ListWork,
-) -> Option<(String, Function)> {
+) -> Option<(String, usize, Effects)> {
     let place = selected(plan).get(id).copied().flatten()?;
     let body = &bodies.all[id];
     let counted = work != ListWork::None;
@@ -388,8 +387,8 @@ fn function(
         (_, true) => format!("f{place}"),
         _ => format!("g{place}"),
     };
-    if let Some(known) = plan.facts.printed_fns.borrow().get(&name) {
-        return Some((name, known.clone()));
+    if let Some((definition, effects)) = plan.facts.printed_fns.borrow().get(&name) {
+        return Some((name, definition.len(), *effects));
     }
     let params: Vec<_> = (b'a'..=b'z')
         .take(body.params.len())
@@ -436,15 +435,16 @@ fn function(
         .and_then(|js| js.strip_suffix(")()"));
     let js = statements.filter(|_| refuses).unwrap_or(&js);
     let counters = work.parameters();
-    let function = Function {
-        definition: format!("const {name}=({counters}{params})=>{js};"),
+    let definition = format!("const {name}=({counters}{params})=>{js};");
+    let bytes = definition.len();
+    let effects = Effects {
         helpers: used,
         traps,
         refuses,
     };
     let mut printed = plan.facts.printed_fns.borrow_mut();
-    printed.insert(name.clone(), function.clone());
-    Some((name, function))
+    printed.insert(name.clone(), (definition, effects));
+    Some((name, bytes, effects))
 }
 
 fn typed(js: String, kind: TypeKind) -> Entry {
@@ -548,16 +548,16 @@ impl Call {
         } else {
             ListWork::None
         };
-        let Some((name, function)) = function(plan, bodies, self.body, ordered, work) else {
+        let Some((name, _, effects)) = function(plan, bodies, self.body, ordered, work) else {
             return Ok(None);
         };
         *each |= work == ListWork::Callbacks;
-        *traps |= function.traps;
+        *traps |= effects.traps;
         let helpers = &plan.facts.expr_helpers;
-        helpers.set(helpers.get().union(function.helpers));
+        helpers.set(helpers.get().union(effects.helpers));
         Ok(Some((
             typed(format!("{name}({}{args})", work.parameters()), body.result),
-            function.refuses,
+            effects.refuses,
         )))
     }
 }
@@ -670,12 +670,9 @@ pub(super) fn shared_list(
     };
     let name = format!("$list{place}");
     let mut printed = plan.facts.printed_fns.borrow_mut();
-    printed.entry(name.clone()).or_insert_with(|| Function {
-        definition: format!("const {name}={js};"),
-        helpers: Helpers::default(),
-        traps: false,
-        refuses: false,
-    });
+    printed
+        .entry(name.clone())
+        .or_insert_with(|| (format!("const {name}={js};"), Effects::default()));
     name
 }
 
@@ -712,14 +709,11 @@ pub(crate) fn definitions(plan: &Plan, scripts: &[&str]) -> String {
             break;
         }
         for name in shared_calls(script).chain(list_names(script)) {
-            let Some(function) = printed.get(name) else {
+            let Some((definition, _)) = printed.get(name) else {
                 continue;
             };
-            if definitions
-                .insert(name, function.definition.as_str())
-                .is_none()
-            {
-                pending.push(&function.definition);
+            if definitions.insert(name, definition.as_str()).is_none() {
+                pending.push(definition);
             }
         }
     }
