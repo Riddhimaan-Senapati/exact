@@ -1136,4 +1136,5 @@ if(deriveCache.size||cacheRefs.size)throw Error('leaked owner');
     );
     crate::tests::run_js(&script);
     assert!(script.contains("derived('0|','d|0|',"));
+    assert!(script.contains("derived('1|'+k,0,"));
 }

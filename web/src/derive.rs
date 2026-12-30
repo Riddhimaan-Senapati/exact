@@ -710,11 +710,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 definition.push_str("return ");
                 ""
             };
-            let keys = if literal_keys(plan) {
-                let suffix = if d.owner.is_none() { "" } else { "+k" };
-                format!("'{id}|'{suffix},'d|{id}|'{suffix}")
-            } else {
+            let keys = if !literal_keys(plan) {
                 format!("{id},k")
+            } else if d.owner.is_none() {
+                format!("'{id}|','d|{id}|'")
+            } else {
+                // Zero asks the runtime to tag the complete key, including the row path.
+                format!("'{id}|'+k,0")
             };
             definition.push_str(&format!(
                 "derived({keys},{deps},()=>{body}{nested}){close};"
