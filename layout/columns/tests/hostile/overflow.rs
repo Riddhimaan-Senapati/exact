@@ -267,6 +267,50 @@ fn an_empty_continuation_cannot_lift_its_following_sibling() {
 }
 
 #[test]
+fn a_divisible_sibling_cannot_overflow_an_empty_continuation_uncut() {
+    for limit in [15., 16.] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        lifted_child(&mut tree, root, limit, 2.);
+        tree.insert(Some(root), block(Some(16.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        assert_eq!(
+            run(&mut job, root).0,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "overflow across a following column sibling"
+            ))
+        );
+    }
+}
+
+#[test]
+fn a_float_and_the_next_block_follow_an_empty_continuation() {
+    for (limit, gap, y, margin) in [(15., 0., 0, 0), (15., 2., 0, 2), (16., 2., 2, 0)] {
+        let mut tree = SimpleTree::default();
+        let mut columns = container(4, Some(15.), ColumnFill::Auto);
+        columns.position = Position::Relative;
+        let root = tree.insert(None, columns);
+        lifted_child(&mut tree, root, limit, 2.);
+        let mut float = block(Some(1.));
+        float.float = FloatSide::Left;
+        float.margin[0] = LengthValue::Px(margin as f32);
+        float.size[0] = LengthValue::Px(20.);
+        let float = tree.insert(Some(root), float);
+        let mut sibling = contained(5.);
+        sibling.margin[0] = LengthValue::Px(gap);
+        let sibling = tree.insert(Some(root), sibling);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(
+            geometry(&job, id, float),
+            [(0, w, margin * 64, 20 * 64, 64)]
+        );
+        assert_eq!(geometry(&job, id, sibling), [(0, w, y * 64, w, 5 * 64)]);
+    }
+}
+
+#[test]
 fn shifting_an_empty_piece_cannot_change_the_column_of_a_sibling() {
     for (limit, gap, height, lifted, extra) in [
         (10., 0., 5., 2., true),

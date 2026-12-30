@@ -150,29 +150,25 @@ impl Pieces<'_, '_> {
 
     // A negative margin inside the resumed block can put its unbroken
     // end above the column start. The next sibling follows the empty
-    // piece. It keeps its own margin unless the preceding block spent its maximum.
+    // piece, even if a float also starts there.
     fn after_empty_piece(
         &self,
         frag: &Fragment,
         top: U,
         start: Option<Boundary>,
         placed: Option<&PlacedChild>,
-        next: &PlacedChild,
-    ) -> Result<U, LayoutRefusal> {
+    ) -> Option<U> {
         if frag.node != self.ctx.node
             || !self
                 .after
                 .is_some_and(|at| !at.forced && at.ordinal == u32::MAX)
-            || self.beside(next)
         {
-            return Ok(Z);
+            return None;
         }
         let (Some(Boundary::Inside(j)), Some(placed)) = (start, placed) else {
-            return Ok(Z);
+            return None;
         };
-        let Some(prev) = frag.children.get(j) else {
-            return Ok(Z);
-        };
+        let prev = frag.children.get(j)?;
         let piece = self.ctx.arena.borrow(placed.fragment);
         let before = self.ctx.arena.borrow(prev.fragment);
         if piece.node != before.node
@@ -180,16 +176,9 @@ impl Pieces<'_, '_> {
             || piece.size.height != Z
             || !self.ctx.tree.style(piece.node).size[1].is_auto()
         {
-            return Ok(Z);
+            return None;
         }
-        let y = top + next.offset.y;
-        if self.open.iter().any(|b| b.remaining_max == Some(Z)) {
-            if y < self.start && bottom(&self.ctx.arena.borrow(next.fragment), y) <= self.start {
-                return Err(refuse("overflow across a following column sibling"));
-            }
-            return Ok(self.start - y);
-        }
-        Ok((self.start - bottom(&before, top + prev.offset.y)).max(Z))
+        Some((self.start - bottom(&before, top + prev.offset.y)).max(Z))
     }
 
     pub(super) fn children(
@@ -218,6 +207,7 @@ impl Pieces<'_, '_> {
         };
         let mut children = Vec::new();
         let mut float_origin = None;
+        let mut empty_shift = None;
         let mut shift = Z;
         for (i, c) in frag
             .children
@@ -228,11 +218,27 @@ impl Pieces<'_, '_> {
         {
             if start.is_some_and(|b| i == b.end()) {
                 float_origin = self.float_origin(frag, piece_top, i, children.last())?;
-                shift = self.after_empty_piece(frag, top, start, children.last(), c)?;
+                empty_shift = self.after_empty_piece(frag, top, start, children.last());
+                if let Some(offset) = empty_shift {
+                    float_origin = Some(top + offset);
+                }
             }
             let mut y = top + c.offset.y;
             if moved == Some(i) {
                 y = y.max(self.start);
+            }
+            // Only the first in-flow sibling can lose its margin when
+            // the preceding block has spent its maximum.
+            if let Some(offset) = empty_shift.take_if(|_| !self.beside(c)) {
+                shift = if self.open.iter().any(|b| b.remaining_max == Some(Z)) {
+                    if y < self.start && bottom(&self.ctx.arena.borrow(c.fragment), y) <= self.start
+                    {
+                        return Err(refuse("overflow across a following column sibling"));
+                    }
+                    self.start - y
+                } else {
+                    offset
+                };
             }
             // Discarding the margin can make a later sibling fit
             // before the chosen break. Only a whole box that still
@@ -249,9 +255,11 @@ impl Pieces<'_, '_> {
             }
             if shift != Z && stop.is_none_or(|b| i < b.end()) && !self.beside(c) {
                 y = y + shift;
-                if stop == Some(Boundary::Inside(i))
-                    || y > self.start && bottom(&self.ctx.arena.borrow(c.fragment), y) > self.end
-                {
+                let next = self.ctx.arena.borrow(c.fragment);
+                let excess = bottom(&next, y) - self.end;
+                let overflow =
+                    excess > Z && (y > self.start || !monolithic(self.ctx.tree, next.node));
+                if stop == Some(Boundary::Inside(i)) || overflow {
                     return Err(refuse("overflow across a following column sibling"));
                 }
             }
