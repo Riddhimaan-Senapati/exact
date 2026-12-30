@@ -783,10 +783,11 @@ if(deriveCache.size!=={expected}*6+3) process.exit(9);
 #[test]
 fn changing_a_group_keeps_its_equal_rows() {
     let compiled = contract::compile(
-        r#"type Group = { cards: number[], stamp: number }
+        r#"type Card = { price: number }
+type Group = { cards: Card[], stamp: number }
 component App:
   state stamp = 0
-  derive groups = range(2).map(g => Group(cards=[g, g * stamp], stamp=stamp))
+  derive groups = range(2).map(g => Group(cards=range(3).map(i => Card(price=i == 1 ? g * stamp : i)), stamp=stamp))
   action tick:
     stamp = stamp + 1
   view:
@@ -806,7 +807,9 @@ const before={expr};
 s0++;
 const after={expr};
 if(before[0][1]!==0||after[0][1]!==1||before[0][0]!==after[0][0])process.exit(1);
-if(before[1][0][1]!==0||after[1][0][1]!==1)process.exit(2);"#
+const old=before[1][0], next=after[1][0];
+if(old[1][0]!==0||next[1][0]!==1)process.exit(2);
+if(old[0]!==next[0]||old[2]!==next[2])process.exit(3);"#
         ))
     };
     assert!(check(for_page(&plan, false, false, false)));
