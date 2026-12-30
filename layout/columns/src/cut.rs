@@ -93,13 +93,30 @@ fn definite_container(style: &BoxStyle) -> bool {
 }
 
 fn last_box_child(tree: &dyn LayoutTree, node: NodeKey) -> Option<NodeKey> {
-    let last = *tree.children(node).last()?;
-    if matches!(tree.style(last).display, Display::Contents | Display::None) {
-        let mut children = BoxChildren::measured(node);
-        std::iter::from_fn(|| children.step(tree)).flatten().last()
-    } else {
-        Some(last)
+    last_matching_child(tree, node, |_| true)
+}
+
+fn last_matching_child(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    accepts: impl Fn(&BoxStyle) -> bool,
+) -> Option<NodeKey> {
+    for &key in tree.children(node).iter().rev() {
+        let style = tree.style(key);
+        match style.display {
+            Display::None => continue,
+            Display::Contents => {
+                let mut children = BoxChildren::measured(node);
+                return std::iter::from_fn(|| children.step(tree))
+                    .flatten()
+                    .filter(|&n| accepts(tree.style(n)))
+                    .last();
+            }
+            _ if accepts(style) => return Some(key),
+            _ => {}
+        }
     }
+    None
 }
 
 fn automatic_max(ctx: &StepContext<'_>, frag: &Fragment) -> Result<Option<U>, LayoutRefusal> {
@@ -170,7 +187,12 @@ impl Break {
                 };
                 parent = next;
             }
-            if last_box_child(ctx.tree, parent) != Some(node) {
+            // A sibling break can move a trailing float. For a division
+            // inside a box only the in-flow path sets the remaining height.
+            let last = last_matching_child(ctx.tree, parent, |s| {
+                self.ordinal != u32::MAX || s.float == FloatSide::None && !positioned(s)
+            });
+            if last != Some(node) {
                 return false;
             }
             if parent == ancestor {

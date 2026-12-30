@@ -198,7 +198,14 @@ impl Anchors {
                     } else {
                         StaticStart::In(column)
                     };
-                self.last.insert(f.node, start);
+                // A zero-height continuation for the static position
+                // still starts at the break, even after enclosing padding.
+                let empty_tail = f.index > 0
+                    && f.size.height == ZERO
+                    && matches!(self.last.get(&f.node), Some(StaticStart::After(k)) if k + 1 == column);
+                if !empty_tail {
+                    self.last.insert(f.node, start);
+                }
             }
             if let Some(first) = self.first.get_mut(&f.node) {
                 first.get_or_insert(column);
@@ -450,7 +457,11 @@ impl Columns {
                     }
                     _ => end,
                 };
-                container.shift_after = Some((column, (self.available_block - end).max(ZERO)));
+                container.shift_after = Some((column, self.available_block - end));
+            }
+            Some(cut::BlockEnd::InFlow) if container.last_end.1 > self.available_block => {
+                let (column, end) = container.last_end;
+                container.shift_after = Some((column, self.available_block - end));
             }
             _ => {}
         }

@@ -1161,7 +1161,10 @@ impl Cutter<'_, '_> {
             && (whole_overflows || fit > end && end == limit && top == self.start && edge == Z);
         let fits_max =
             capped || fit <= self.end || self.fits_static_break(frag, id, fit, end, limit)?;
-        if (defer || tail_fits(ctx, frag.node, fits_end && enclosed, fits_max))
+        // Keep the innermost break when several static positions share
+        // an edge. It carries the remaining height under the maximum.
+        if self.adjoining_tail(fit).is_none()
+            && (defer || tail_fits(ctx, frag.node, fits_end && enclosed, fits_max))
             && self.break_after_piece(id, end) == ColumnBreak::Force
         {
             let (pos, extent) = if capped {
@@ -1266,7 +1269,10 @@ impl Cutter<'_, '_> {
             .filter(|at| at.ordinal == u32::MAX)
             .filter(|at| {
                 if at.forced {
-                    self.open.iter().any(|b| b.end == BlockEnd::Deferred)
+                    self.open.iter().any(|b| {
+                        b.end == BlockEnd::Deferred
+                            || b.end == BlockEnd::Placed && b.remaining_max == Some(Z)
+                    })
                 } else {
                     end <= self.end
                 }

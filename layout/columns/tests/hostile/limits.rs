@@ -197,12 +197,19 @@ fn opposing_end_margins_do_not_split_an_oversized_child_at_a_static_break() {
 
 #[test]
 fn the_last_piece_under_a_maximum_sets_the_following_siblings_origin() {
-    for (leading, layers, first, rest, edge) in [
-        (true, 0, 20, 4, 3),
-        (true, 1, 20, 4, 3),
-        (true, 3, 14, 0, 12),
-        (false, 1, 24, 0, 3),
-        (false, 0, 24, 0, 3),
+    let at_top = |x, y| Some((from_top(1., 0., 0.), x, y));
+    let at_break = |x| Some((at_static_position(1., 0.), x, 0));
+    for (leading, layers, first, rest, edge, tail) in [
+        (true, 0, 20, 4, 3, None),
+        (true, 1, 20, 4, 3, None),
+        (true, 3, 14, 0, 12, None),
+        (false, 1, 24, 0, 3, None),
+        (false, 0, 24, 0, 3, None),
+        (true, 1, 20, 4, 3, at_top(200, 0)),
+        (true, 0, 20, 4, 3, at_top(200, 0)),
+        (true, 1, 20, 4, 3, at_break(600)),
+        (false, 0, 24, 0, 3, at_top(0, 16)),
+        (false, 0, 14, 0, 3, at_break(400)),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
@@ -226,6 +233,7 @@ fn the_last_piece_under_a_maximum_sets_the_following_siblings_origin() {
         whole.column_style_mut().breaks[1] = ColumnBreak::Force;
         tree.insert(Some(inner), whole);
         let position = tree.insert(Some(inner), at_static_position(5., 0.));
+        let trailing = tail.map(|(style, x, y)| (tree.insert(Some(outer), style), x, y));
         let mut sibling = contained(5.);
         sibling.margin[0] = LengthValue::Px(-3.);
         let sibling = tree.insert(Some(root), sibling);
@@ -234,9 +242,16 @@ fn the_last_piece_under_a_maximum_sets_the_following_siblings_origin() {
         let w = 200 * 64;
         let x = if leading { 3 * w } else { 2 * w };
         assert_eq!(geometry(&job, id, position), [(0, x, 0, 20 * 64, 5 * 64)]);
+        if let Some((child, x, y)) = trailing {
+            assert_eq!(
+                geometry(&job, id, child),
+                [(0, x * 64, y * 64, 20 * 64, 64)]
+            );
+        }
+        let keeps_padding = leading || first + edge <= 20;
         assert_eq!(
             geometry(&job, id, sibling),
-            [(0, x, if leading { -3 * 64 } else { 0 }, w, 5 * 64)]
+            [(0, x, if keeps_padding { -3 * 64 } else { 0 }, w, 5 * 64)]
         );
         for node in blocks {
             let parts = geometry(&job, id, node);
@@ -250,7 +265,7 @@ fn the_last_piece_under_a_maximum_sets_the_following_siblings_origin() {
                     ]
                 );
             } else {
-                assert_eq!(parts, [(0, w, 0, w, 24 * 64), (1, x, 0, w, 0)]);
+                assert_eq!(parts, [(0, w, 0, w, first * 64), (1, x, 0, w, 0)]);
             }
         }
         let parts = geometry(&job, id, outer);
@@ -264,7 +279,12 @@ fn the_last_piece_under_a_maximum_sets_the_following_siblings_origin() {
                 ]
             );
         } else {
-            assert_eq!(parts, [(0, w, 0, w, 24 * 64), (1, x, 0, w, 3 * 64)]);
+            let (before, after) = if keeps_padding {
+                (first + edge, 0)
+            } else {
+                (first, edge)
+            };
+            assert_eq!(parts, [(0, w, 0, w, before * 64), (1, x, 0, w, after * 64)]);
         }
     }
 }
@@ -1046,7 +1066,10 @@ fn an_oversized_child_keeps_its_negative_margin_before_a_float() {
 
 #[test]
 fn an_exhausted_maximum_cannot_shift_a_sibling_below_continuing_overflow() {
-    for (limit, layers) in [
+    let mut float = block(Some(1.));
+    float.float = FloatSide::Left;
+    float.size[0] = LengthValue::Px(1.);
+    let cases = [
         (17., 0),
         (22., 0),
         (30., 0),
@@ -1056,12 +1079,26 @@ fn an_exhausted_maximum_cannot_shift_a_sibling_below_continuing_overflow() {
         (30., 2),
         (32., 1),
         (33., 2),
-    ] {
+    ];
+    for (limit, layers, trailing) in cases
+        .into_iter()
+        .map(|(maximum, depth)| (maximum, depth, None))
+        .chain([
+            (22., 1, Some(from_top(1., 0., 0.))),
+            (22., 1, Some(float)),
+            (33., 1, Some(from_top(1., 0., 0.))),
+        ])
+    {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
         let mut outer = root;
         for _ in 0..layers {
-            outer = tree.insert(Some(outer), block(None));
+            let style = if trailing.is_some() {
+                relative_block(None, 0.)
+            } else {
+                block(None)
+            };
+            outer = tree.insert(Some(outer), style);
         }
         let mut parent = relative_block(None, 0.);
         parent.max_size[1] = LengthValue::Px(limit);
@@ -1072,6 +1109,7 @@ fn an_exhausted_maximum_cannot_shift_a_sibling_below_continuing_overflow() {
         first.column_style_mut().breaks[1] = ColumnBreak::Force;
         tree.insert(Some(inner), first);
         let last = tree.insert(Some(inner), block(Some(17.)));
+        let tail = trailing.map(|style| tree.insert(Some(outer), style));
         let sibling = tree.insert(Some(root), contained(5.));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let result = run(&mut job, root).0;
@@ -1083,6 +1121,9 @@ fn an_exhausted_maximum_cannot_shift_a_sibling_below_continuing_overflow() {
                 [(0, w, 0, w, 15 * 64), (1, 2 * w, 0, w, 2 * 64)]
             );
             assert_eq!(geometry(&job, id, sibling), [(0, 2 * w, 2 * 64, w, 5 * 64)]);
+            if let Some(child) = tail {
+                assert_eq!(geometry(&job, id, child), [(0, 0, -64, 20 * 64, 64)]);
+            }
         } else {
             let reason = if limit == 17. {
                 "uncut overflow inside a resumed column block"
