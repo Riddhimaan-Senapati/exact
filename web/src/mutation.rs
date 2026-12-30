@@ -1133,7 +1133,9 @@ pub(crate) fn script(
         } else {
             &[&head, &view, &view_code, &js, &boot_validation]
         };
-        definitions.push_str(&crate::derive::emit_reachable_definitions(plan, roots, scoped));
+        definitions.push_str(&crate::derive::emit_reachable_definitions(
+            plan, roots, scoped,
+        ));
     }
     let mut insert_head = |at: usize, code: &str| {
         head.insert_str(at, code);
