@@ -69,7 +69,11 @@ macro_rules! helpers {
 }
 
 helpers! {
-    Equal => "const equal=(a,b)=>a===b||(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i])));",
+    Equal => concat!(
+        "const equal=(a,b)=>a===b||(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&equalItems(a,b));",
+        "function equalItems(a,b){for(let i=0,n=a.length;i<n;i++)if(i in a){",
+        "const x=a[i],y=b[i];if(x!==y&&!equal(x,y))return false}return true}",
+    ),
     CountScalars => "const $scalars=s=>{let n=0;for(const c of s)n++;return n};",
     // Unicode's grapheme boundaries are the same in every locale.
     Clusters => "const $clusters=new Intl.Segmenter('en');",
