@@ -421,35 +421,66 @@ impl Value {
             }
             true
         }
-        let start = range.start as usize;
-        let count = range.len as usize;
-        let fields = &plan.fields[start..start + count];
-        let (mut text, mut flags, mut numbers, mut other) = (0, 0, 0, 0);
-        for (i, f) in fields.iter().enumerate() {
-            let row = plan.type_(f.ty);
-            let group = match row.kind {
-                TypeKind::String if row.fields.is_empty() => &mut text,
-                TypeKind::Bool => &mut flags,
-                TypeKind::Number => &mut numbers,
-                _ => &mut other,
-            };
-            *group |= 1u64 << i;
+        struct Columns<'a> {
+            fields: &'a [crate::FieldsRow],
+            text: u64,
+            flags: u64,
+            numbers: u64,
+            other: u64,
         }
+        let classify = |range: FieldsRange| {
+            let start = range.start as usize;
+            let fields = &plan.fields[start..start + range.len as usize];
+            let mut columns = Columns {
+                fields,
+                text: 0,
+                flags: 0,
+                numbers: 0,
+                other: 0,
+            };
+            for (i, field) in fields.iter().enumerate() {
+                let row = plan.type_(field.ty);
+                let mask = match row.kind {
+                    TypeKind::String if row.fields.is_empty() => &mut columns.text,
+                    TypeKind::Bool => &mut columns.flags,
+                    TypeKind::Number => &mut columns.numbers,
+                    _ => &mut columns.other,
+                };
+                *mask |= 1 << i;
+            }
+            columns
+        };
+        let mut columns = classify(range);
+        // Bound stack space to one child record. Other children keep the
+        // recursive check, including children of this child.
+        let nested = columns.fields.iter().enumerate().find_map(|(i, field)| {
+            let row = plan.type_(field.ty);
+            if row.kind != TypeKind::Record || row.fields.len > 64 {
+                return None;
+            }
+            columns.other &= !(1 << i);
+            Some((i, classify(row.fields)))
+        });
+        let check = |values: &[Value], c: &Columns<'_>| {
+            values.len() == c.fields.len()
+                && all(c.text, |i| values[i].is_str())
+                && all(c.flags, |i| values[i].as_bool().is_some())
+                && all(
+                    c.numbers,
+                    |i| matches!(values[i], Value::Number(n) if !finite || n.is_finite()),
+                )
+                && all(c.other, |i| {
+                    values[i].conforms_finite(plan, c.fields[i].ty, finite)
+                })
+        };
         items.iter().all(|item| {
             let Value::Record(values) = item else {
                 return false;
             };
-            values.len() == count
-                && all(text, |i| values[i].is_str())
-                && all(flags, |i| values[i].as_bool().is_some())
-                && all(numbers, |i| {
-                    values[i]
-                        .as_number()
-                        .is_some_and(|n| !finite || n.is_finite())
-                })
-                && all(other, |i| {
-                    values[i].conforms_finite(plan, fields[i].ty, finite)
-                })
+            check(values, &columns)
+                && nested.as_ref().is_none_or(
+                    |(i, child)| matches!(&values[*i], Value::Record(v) if check(v, child)),
+                )
         })
     }
 

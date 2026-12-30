@@ -215,12 +215,15 @@ fn wide_rows_keep_their_field_order_and_numeric_limits() {
     let flag = b.primitive(TypeKind::Bool);
     let number = b.primitive(TypeKind::Number);
     let state = b.string_enum(&["open".into(), "closed".into()]);
+    let child = b.record("Child", &[("state", state), ("amount", number)]);
     let names: Vec<_> = (0..64).map(|i| format!("field{i}")).collect();
-    let fields: Vec<_> = names
+    let mut fields: Vec<_> = names
         .iter()
         .enumerate()
         .map(|(i, name)| (name.as_str(), [text, number, state, flag][i % 4]))
         .collect();
+    fields[0].1 = child;
+    fields[1].1 = child;
     let row = b.record("Row", &fields);
     let rows = b.list(row);
     let plan = b.finish().unwrap();
@@ -230,10 +233,19 @@ fn wide_rows_keep_their_field_order_and_numeric_limits() {
         Value::str("open"),
         Value::Bool(false),
     ];
-    let cells: Vec<_> = fields.iter().cycle().take(64).cloned().collect();
+    let mut cells: Vec<_> = fields.iter().cycle().take(64).cloned().collect();
+    cells[0] = Value::record(vec![Value::str("closed"), Value::Number(3.)]);
+    cells[1] = cells[0].clone();
     let mut records = vec![Value::record(cells.clone()); 4];
     assert!(Value::list(records.clone()).conforms(&plan, rows));
     for (i, value) in [
+        (0, Value::Unit),
+        (0, Value::record(vec![Value::str("open")])),
+        (
+            0,
+            Value::record(vec![Value::str("other"), Value::Number(2.)]),
+        ),
+        (1, Value::record(vec![])),
         (60, Value::Unit),
         (61, Value::Number(f64::NAN)),
         (62, Value::str("other")),
