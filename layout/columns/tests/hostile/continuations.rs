@@ -210,6 +210,41 @@ fn a_margin_beside_a_float_uses_the_smaller_column_shortage() {
 }
 
 #[test]
+fn a_static_break_leaves_nested_end_padding_whole() {
+    for (outer_padding, inner_padding) in [(2, 0), (0, 2), (2, 2)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(9.), ColumnFill::Auto));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        relative.padding[2] = LengthValue::Px(outer_padding as f32);
+        let outer = tree.insert(Some(root), relative);
+        let mut padded = block(None);
+        padded.padding[2] = LengthValue::Px(2.);
+        let middle = tree.insert(Some(outer), padded);
+        let mut nested = block(None);
+        nested.padding[2] = LengthValue::Px(inner_padding as f32);
+        let inner = tree.insert(Some(middle), nested);
+        let mut first = block(Some(8.));
+        first.size_containment_mut();
+        let absolute = position_after(&mut tree, inner, first, 3.);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        for (node, remaining) in [
+            (inner, inner_padding),
+            (middle, inner_padding + 2),
+            (outer, inner_padding + 2 + outer_padding),
+        ] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [(0, 0, 0, w, 8 * 64), (1, w, 0, w, remaining * 64)]
+            );
+        }
+        assert_eq!(geometry(&job, id, absolute), [(0, w, 0, 20 * 64, 3 * 64)]);
+    }
+}
+
+#[test]
 fn an_empty_sibling_consumes_the_adjacent_forced_break() {
     for nested in [false, true] {
         let mut tree = SimpleTree::default();

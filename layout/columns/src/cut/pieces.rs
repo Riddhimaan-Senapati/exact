@@ -387,12 +387,23 @@ impl Pieces<'_, '_> {
             records
         });
         let edge = frag.padding.bottom + frag.border.bottom;
+        // Open boxes are recorded from the inside out. The child's
+        // deferred edge can pass through a block with no padding.
+        let deferred_child = self
+            .next
+            .last()
+            .is_some_and(|b| b.end == BlockEnd::Deferred);
         let pending_end = static_break
             && bottom > self.end
-            && edge > Z
+            && (edge > Z || deferred_child)
             && (style.size[1].is_auto() || edges::can_defer_end(self.ctx, &frag));
         let piece_bottom = if pending_end {
-            (bottom - edge).min(self.end).max(piece_top)
+            let end = if deferred_child && edge <= self.end - self.start {
+                self.stop.unwrap_or(self.end)
+            } else {
+                bottom - edge
+            };
+            end.min(self.end).max(piece_top)
         } else if ends_here {
             // Earlier columns can consume part of a definite height's
             // end padding. The unbounded estimate still needs the full edge.
