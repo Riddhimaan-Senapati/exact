@@ -1249,3 +1249,43 @@ component App:
 #[cfg(exact_native)]
 #[path = "../tests/support/archive_tests.rs"]
 mod archive;
+
+#[cfg(all(exact_native, debug_assertions))]
+#[test]
+fn replacing_a_stacked_page_skips_copying_its_retired_rows() {
+    let plan = contract::compile(
+        r#"routes nav
+  home "/"
+component App
+  state offset = 0
+  action shift
+    offset = offset + 256
+  view
+    main navigationKey=`${top(nav).id}`
+      for entry in stack(nav) key=entry.id
+        column navigationKey=`${entry.id}`
+          header
+            h2 "Catalog"
+          button "Next" press=shift testId="next"
+          for i in range(128) key=(offset+i)
+            text `Item ${offset+i}` position="relative" z-index=1
+"#,
+    )
+    .unwrap();
+    let mut live = booted(&plan);
+    let mut full = booted(&plan);
+    full.engine.tests.seed = Seed::FullProjection;
+    for _ in 0..2 {
+        let copied = |host: &mut Host| {
+            let before = host.engine.table_work().unwrap();
+            assert_eq!(host.apply(&Op::Press("next")), "(Queued, Accepted)");
+            settle(host).unwrap();
+            assert_eq!(shown_agrees(host), None);
+            host.engine.table_work().unwrap().bytes_copied - before.bytes_copied
+        };
+        let actual = copied(&mut live);
+        let expected = copied(&mut full);
+        assert_eq!(first_difference(&seen(&mut live), &seen(&mut full)), None);
+        assert!(actual <= expected, "{actual} > {expected}");
+    }
+}

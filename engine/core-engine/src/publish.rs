@@ -308,6 +308,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 change.updated.truncate(original);
             }
         }
+        // Once the paint order needs rebuilding, a structural update copies the
+        // projection before removing the old rows. Walk the new tree instead
+        // when more rows change membership than stay in both projections.
+        if structural && stacking.is_none() && sites.navigation {
+            if let (Some(c), Some(last)) = (&change, &self.view.last) {
+                let kept = last.tables.items.len().saturating_sub(c.removed.len());
+                if c.removed.len() + c.created.len() > kept {
+                    change = None;
+                }
+            }
+        }
         // Number a staged copy on fallback walks: a refused publication leaves host numbers intact.
         let mut restack = None;
         let (mut projection, numbers) = match (change, &self.view.last, stacking) {
