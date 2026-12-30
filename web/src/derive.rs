@@ -49,22 +49,31 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(None, scoped, journal, root_only)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(Some(plan), scoped, journal, root_only)
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+// Only large scoped pages pay for the table of root names.
+pub(crate) fn shared_names(plan: &Plan) -> bool {
+    !plan.facts.development && crate::tx_opt::fast_scopes(plan) && plan.derives.len() >= 64
+}
+
+fn cache_runtime(plan: Option<&Plan>, scoped: bool, journal: bool, root_only: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
-            ("groups", groups),
+            ("groups", plan.is_some_and(group_lists)),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
+            (
+                "names",
+                scoped && !root_only && plan.is_some_and(shared_names),
+            ),
         ],
     )
 }
