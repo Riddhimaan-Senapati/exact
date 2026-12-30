@@ -1399,6 +1399,7 @@ pub(crate) fn runtime_for(
         ("split-columns", plan.reads_split() || field || covered),
         ("split-watch", watched(plan)),
         ("split-listen-fold", fold_enabled),
+        ("split-fixed", decl_split && !resizable && !development),
         ("split-resize", resizable),
         ("split-fit", asks || overflows(plan)),
         ("split-decl", decl_split),

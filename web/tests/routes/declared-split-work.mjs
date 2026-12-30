@@ -5,7 +5,32 @@ import { once } from '../support/differential.mjs';
 
 const profiles = ['dev', 'release'];
 
-export function declaredSplitWorkTests({ test, fixtures, serve, site, frames, resizeAndPaint }) {
+export function declaredSplitWorkTests({ test, fixtures, serve, site, frames, resizeAndPaint, withPage, fillFilter }) {
+  test('typing in a fixed split keeps the measured styles of both panes', async () => {
+    await fixtures('split-focus');
+    const { url } = serve('fixed-typing', site('split-focus', 'release'));
+    await withPage('chromium', 900, async page => {
+      const field = await fillFilter(page, new URL('/detail', url), 'ab');
+      await field.press('ArrowLeft');
+      const count = await page.locator('[data-exact-visit]').evaluateAll(panes => {
+        window.writes = 0;
+        const observer = new MutationObserver(records => window.writes += records.length);
+        for (const pane of panes) observer.observe(pane, { attributeFilter: ['style'] });
+        return panes.length;
+      });
+      assert.equal(count, 2);
+      await page.keyboard.type('xy');
+      assert.equal(await field.inputValue(), 'axyb');
+      assert.equal(await page.evaluate(() => window.writes), 0);
+      const pane = page.getByTestId('list');
+      await pane.evaluate(node => node.style.opacity = '0.25');
+      await resizeAndPaint(page, 920);
+      await page.keyboard.type('z');
+      assert.equal(await field.inputValue(), 'axyzb');
+      assert.equal(await pane.evaluate(node => getComputedStyle(node).opacity), '1');
+    });
+  }, 45_000);
+
   async function tabResetWork(browser, rows, width, profile, seed = false) {
     const name = 'retained-tab-' + rows;
     await fixtures(name);
