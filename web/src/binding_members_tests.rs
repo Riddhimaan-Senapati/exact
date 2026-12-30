@@ -74,6 +74,20 @@ scopeRetire(more,routeSeen);
 if(routeLocals.size!==1||bindingCache.size!==1)throw Error('lost shared owner');
 scopeRetire(routeSeen,empty);
 if(routeLocals.size||bindingCache.size||scopeRefs.size||cacheRefs.size)throw Error('leaked owner');
+let lookups=0;
+class Entries extends Set {
+  has(k){lookups++;return super.has(k)}
+}
+const group=keys=>({entries:new Entries(keys.map(k=>'b|'+k))});
+const start=group(['a','b']),insert=group(['a','c','b']),swap=group(['b','d','a']);
+scopeRetire(null,start);
+scopeRetire(start,insert);
+if(fast&&lookups!==1)throw Error('expected one membership check, got '+lookups);
+scopeRetire(insert,swap);
+if(cacheRefs.size!==3||['a','b','d'].some(k=>cacheRefs.get('b|'+k)!==1))
+  throw Error('lost reordered owner');
+scopeRetire(swap,start);
+if(cacheRefs.size!==2||cacheRefs.has('b|d'))throw Error('kept removed owner');
 "#;
     for fast in [false, true] {
         plan.facts.release_single_session = fast;
