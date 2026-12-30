@@ -628,6 +628,100 @@ fn the_shortage_after_a_sibling_break_counts_the_gap_already_used() {
 }
 
 #[test]
+fn a_final_empty_child_keeps_only_the_margins_after_the_forced_break() {
+    let w = 200 * 64;
+    for (height, start, end, absolute, column) in [
+        (Some(0.), 0, 0, 20, 20),
+        (Some(0.), -5, 25, 15, 25),
+        (None, -5, 25, 15, 20),
+        (Some(0.), 10, 0, 15, 15),
+        (None, 10, 0, 15, 20),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        let mut first = block(Some(30.));
+        first.margin[2] = LengthValue::Px(30.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let child = tree.insert(Some(parent), at_static_position(absolute as f32, 0.));
+        let mut last = block(height);
+        last.margin[0] = LengthValue::Px(start as f32);
+        last.margin[2] = LengthValue::Px(end as f32);
+        let empty = tree.insert(Some(parent), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), column * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 0, w, column * 64),
+                (1, w, 0, w, column * 64),
+                (2, 2 * w, 0, w, start.max(0) * 64)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, 2 * w, 0, 20 * 64, absolute * 64)]
+        );
+        assert_eq!(geometry(&job, id, empty), [(0, 2 * w, start * 64, w, 0)]);
+    }
+}
+
+#[test]
+fn a_final_empty_child_can_force_its_own_break_after_the_static_position() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let parent = tree.insert(Some(root), relative_block(None, 0.));
+    let mut first = block(Some(30.));
+    first.margin[2] = LengthValue::Px(30.);
+    tree.insert(Some(parent), first);
+    let child = tree.insert(Some(parent), at_static_position(15., 0.));
+    let mut last = block(Some(0.));
+    last.margin[0] = LengthValue::Px(10.);
+    last.column_style_mut().breaks[0] = ColumnBreak::Force;
+    let empty = tree.insert(Some(parent), last);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 75 * 32);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 75 * 32), (1, w, 0, w, 0)]
+    );
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, w, 45 * 32, 20 * 64, 15 * 64)]
+    );
+    assert_eq!(geometry(&job, id, empty), [(0, w, 10 * 64, w, 0)]);
+}
+
+#[test]
+fn a_final_empty_child_cannot_restore_a_negative_margin_on_the_previous_piece() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut parent = relative_block(None, 0.);
+    parent.margin[2] = LengthValue::Px(10.);
+    let parent = tree.insert(Some(root), parent);
+    let mut first = block(Some(5.));
+    first.margin[2] = LengthValue::Px(-8.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    let mut last = block(None);
+    last.margin[0] = LengthValue::Px(5.);
+    let empty = tree.insert(Some(parent), last);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 15 * 32);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 15 * 32), (1, w, 0, w, 0)]
+    );
+    assert_eq!(geometry(&job, id, empty), [(0, w, 5 * 64, w, 0)]);
+}
+
+#[test]
 fn a_definite_inset_needs_no_column_start_reads() {
     for count in [16u16, 128] {
         for positioned in [false, true] {

@@ -457,6 +457,55 @@ impl Pieces<'_, '_> {
         overflow
     }
 
+    fn empty_after_break(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        cut: ChildCut,
+    ) -> Result<Option<(U, MarginStrut)>, LayoutRefusal> {
+        let ([last], Some(at)) = (children, self.after) else {
+            return Ok(None);
+        };
+        if cut.continues
+            || !cut.open.is_some_and(|b| b.end == BlockEnd::InFlow)
+            || edges::final_empty(self.ctx, frag, at).is_none_or(|c| c.fragment != last.fragment)
+        {
+            return Ok(None);
+        }
+        let tree = self.ctx.tree;
+        let node = self.ctx.arena.borrow(last.fragment).node;
+        let end = edges::end_margin(self.ctx, frag, node)?;
+        // Chromium collapses the preserved start margin through an
+        // auto-height leaf. An explicit zero height separates the two.
+        let top = if tree.style(node).size[1].is_auto() {
+            last.offset.y
+        } else {
+            Z
+        };
+        let strut = MarginStrut {
+            positive: end.max(top).max(Z),
+            negative: end.min(top).min(Z),
+        };
+        // The run includes the leading space. The piece keeps it only
+        // when a preceding static position also moved across the break.
+        let moves_position = tree
+            .children(frag.node)
+            .iter()
+            .nth_back(1)
+            .is_some_and(|&node| positioned(tree.style(node)))
+            && at
+                .ordinal
+                .checked_sub(1)
+                .and_then(|i| frag.children.get(i as usize))
+                .is_some_and(|p| edge_break(self.ctx, p.fragment, 1) == ColumnBreak::Force);
+        let height = if self.purpose == CutPurpose::Measure || moves_position {
+            last.offset.y.max(Z)
+        } else {
+            Z
+        };
+        Ok(Some((height, strut)))
+    }
+
     fn finish_piece(
         &mut self,
         frag: Fragment,
@@ -574,9 +623,12 @@ impl Pieces<'_, '_> {
             }
         };
         let band = self.band.filter(|b| b.node == frag.node);
+        let (height, end_margin_strut) = self
+            .empty_after_break(&frag, &children, cut)?
+            .unwrap_or((piece_bottom - piece_top, frag.end_margin_strut));
         let size = LayoutSize {
             width: frag.size.width,
-            height: piece_bottom - piece_top,
+            height,
         };
         if fixed {
             self.used = if continues { used + size.height } else { Z };
@@ -629,6 +681,7 @@ impl Pieces<'_, '_> {
             index,
             size,
             children: children.into(),
+            end_margin_strut,
             lines,
             overflow,
             border,

@@ -17,6 +17,33 @@ pub(super) fn indivisible_contents(ctx: &StepContext<'_>, frag: &Fragment) -> bo
         && monolithic(ctx.tree, child.node)
 }
 
+/// A forced sibling break can leave just one empty leaf in an automatic
+/// block. Its unbroken margin strut still includes the previous sibling.
+pub(super) fn final_empty<'a>(
+    ctx: &StepContext<'_>,
+    frag: &'a Fragment,
+    at: Break,
+) -> Option<&'a PlacedChild> {
+    if !at.forced || at.owner != frag.node || at.ordinal == u32::MAX {
+        return None;
+    }
+    let last = frag.children.get(at.ordinal as usize)?;
+    let tree = ctx.tree;
+    let style = tree.style(frag.node);
+    let empty = ctx.arena.borrow(last.fragment);
+    (empty.self_collapsing
+        && empty.children.is_empty()
+        && in_flow(ctx, last.fragment)
+        && tree.children(frag.node).last() == Some(&empty.node)
+        && frag.lines.is_none()
+        && style.display == Display::Block
+        && style.size[1].is_auto()
+        && style.min_size[1].is_auto()
+        && style.max_size[1].is_auto()
+        && frag.padding.bottom + frag.border.bottom == Z)
+        .then_some(last)
+}
+
 impl Cutter<'_, '_> {
     /// Outside a constrained band, only the outermost open containing
     /// block can have spent part of its definite height in earlier columns.
@@ -32,6 +59,13 @@ impl Cutter<'_, '_> {
     /// Overflow of a whole box at the column start leaves room for
     /// siblings that a negative margin lifts into the same column.
     pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
+        // The discarded margin can lift the empty leaf above the
+        // unbroken block end. Only the leaf has to fit in this piece.
+        if self.row_last == Some(frag.node) {
+            if let Some(last) = self.after.and_then(|at| final_empty(self.ctx, frag, at)) {
+                return (top + last.offset.y).max(self.start);
+            }
+        }
         // A gap left by a direct break counts toward the block’s height.
         // A nested break or trailing static position still needs the
         // original edge to measure the rest of that flow.
