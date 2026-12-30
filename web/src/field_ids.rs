@@ -187,10 +187,22 @@ pub(crate) fn authored_field(plan: &Plan) -> Option<String> {
 
 /// The same for any id. A fixed id in a repeated region is published with its site and keys.
 pub(crate) fn authored(plan: &Plan) -> Option<String> {
-    let rows = (0..plan.nodes.len()).any(|site| super::repeated_id(plan, site).is_some());
-    let rows = rows.then(|| r".replace(/@\d+:%5B\S*%5D$/,'')".to_owned());
-    let calls = Vec::from_iter([authored_field(plan), rows].into_iter().flatten());
-    (!calls.is_empty()).then(|| calls.concat())
+    let mut read = authored_field(plan);
+    let ids = super::declarations(plan);
+    // A cached or instrumented derive is a read even when its body is constant.
+    let runtime = plan.facts.derive_cache.get() || plan.facts.development;
+    // Dialog commands can still add copies after we check the repeated declarations.
+    if !plan.facts.dialog_row_ids.borrow().is_empty()
+        || *ids.scoped_rows[runtime as usize].get_or_init(|| {
+            ids.dynamic
+                .iter()
+                .any(|&site| super::repeated_id(plan, site).is_some())
+        })
+    {
+        read.get_or_insert_default()
+            .push_str(r".replace(/@\d+:%5B\S*%5D$/,'')");
+    }
+    read
 }
 
 /// The app gets authored ids from the page, and commands compare with them.

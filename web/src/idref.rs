@@ -343,6 +343,7 @@ pub(crate) struct Declarations {
     fixed_rows: std::cell::RefCell<BTreeMap<usize, Option<BTreeSet<String>>>>,
     dynamic: Vec<usize>,
     row_ids: usize,
+    scoped_rows: [std::cell::OnceCell<bool>; 2],
     constants: BTreeMap<String, Vec<usize>>,
     open: Vec<(usize, IdText)>,
     calls: std::cell::OnceCell<BTreeMap<usize, CallIds>>,
