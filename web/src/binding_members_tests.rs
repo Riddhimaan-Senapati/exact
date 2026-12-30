@@ -256,3 +256,55 @@ fn covered_keys_use_row_arguments_and_keep_the_parent_index() {
          if(keys.join()!=='a,0:x:0,0:y:1,b,1:x:0,1:y:1')throw Error(keys);"
     ));
 }
+
+#[test]
+fn value_bindings_index_by_path_and_retire_independently() {
+    let compiled = contract::compile(include_str!(
+        "../../apps/web-fixture/navigation-shell/app.contract"
+    ))
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.binding_graph.set(true);
+    plan.facts.flat_view.set(true);
+    plan.facts.cache_journal.set(true);
+    plan.facts.viewport_lists.set(true).unwrap();
+    let cache = cache_runtime(&plan, true, false, true, true);
+    let scopes = scope_runtime(&plan, "", None);
+    let checks = r#"
+const assert=require('node:assert/strict');
+const left='[[0,"red|blue"]]', right='[[0,"red"]]';
+let calls=0;
+const read=(key,i,n)=>kept('binding:'+i,key,[n],(_,path,[v])=>{calls++;return path+v});
+function commit(){
+  scopeRetire(acceptedScope,routeSeen);
+  acceptedScope=routeSeen;
+  routeSeen=scopeNew();
+}
+assert.equal(read(left,3,1),left+1);
+assert.equal(read(left,4,2),left+2);
+assert.equal(read(right,3,1),right+1);
+commit();
+assert.equal(bindingCache.get('binding:3').size,2);
+cacheUndo=[];
+read(left,3,2);
+read(left,5,0);
+cacheRefuse();
+routeSeen=scopeNew();
+for(const owner of ['n1','n2']){
+  scopeCapture(owner+'|'+left,()=>assert.equal(read(left,3,1),left+1));
+}
+assert.equal(calls,5);
+commit();
+assert.equal(cacheRefs.get('b|binding:3|'+left),2);
+assert.equal(bindingCache.size,1);
+read(left,4,2);
+assert.equal(calls,6);
+commit();
+commit();
+assert.equal(bindingCache.size,0);
+assert.equal(cacheRefs.size,0);
+"#;
+    crate::tests::run_js(&format!(
+        "{EQUALITY} function viewportRollback(){{}} {cache}{scopes}{checks}"
+    ));
+}

@@ -21,5 +21,14 @@ if(b?.children)for(const [id,s]of b.children)if(!a?.children?.has(id))/*fast{*/f
 }
 /*blur{*/for(const scope of cacheUndo?.via||[]){walk(old,scope);old=scope}/*}else{*//*}blur*//*fast{*/final=true;/*}else{*//*}fast*/walk(old,next);
 /*locals{*/for(const [k,n]of locals){const c=(scopeRefs.get(k)||0)+n;if(c)scopeRefs.set(k,c);else{scopeRefs.delete(k);routeLocals.delete(k);}}
-/*}else{*//*}locals*/for(const [k,n]of entries){const c=(cacheRefs.get(k)||0)+n;if(c)cacheRefs.set(k,c);else{cacheRefs.delete(k);/*binding-only{*/bindingCache/*}else{*/(k[0]==='b'?bindingCache:k[0]==='r'?regionCache:deriveCache)/*}binding-only*/.delete(k.slice(2));/*viewport{*/if(k.startsWith('b|viewport-list:'))viewportForget(k.slice(2));/*}else{*//*}viewport*/}}
+/*}else{*//*}locals*/for(const [k,n]of entries){const c=(cacheRefs.get(k)||0)+n;if(c)cacheRefs.set(k,c);else{cacheRefs.delete(k);/*row-fields{*/
+if(k.startsWith('b|binding:')){
+  const at=k.indexOf('|',2),key=k.slice(at+1);
+  if(key[0]==='['){
+    const id=k.slice(2,at),rows=bindingCache.get(id);
+    if(rows?.delete(key)&&!rows.size)bindingCache.delete(id);
+    continue;
+  }
+}
+/*}else{*//*}row-fields*//*binding-only{*/bindingCache/*}else{*/(k[0]==='b'?bindingCache:k[0]==='r'?regionCache:deriveCache)/*}binding-only*/.delete(k.slice(2));/*viewport{*/if(k.startsWith('b|viewport-list:'))viewportForget(k.slice(2));/*}else{*//*}viewport*/}}
 }

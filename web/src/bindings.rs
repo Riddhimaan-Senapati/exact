@@ -1201,6 +1201,15 @@ pub(crate) fn field_runtime(plan: &Plan, scopes: bool) -> String {
     )
 }
 
+// Index each scalar binding by row path so a redraw reuses the path's hash.
+// These views journal both maps and never patch leaves by binding name.
+pub(crate) fn row_fields(plan: &Plan) -> bool {
+    !plan.facts.development
+        && plan.facts.flat_view.get()
+        && plan.facts.cache_journal.get()
+        && crate::viewport_list::enabled(plan)
+}
+
 /// The cache of the view. A deferred view can supply the caller of a region, which `shared` says.
 pub(crate) fn cache_runtime(
     plan: &Plan,
@@ -1236,6 +1245,7 @@ pub(crate) fn cache_runtime(
                 "frame",
                 !single && facts.flat_view.get() && crate::routes::joined(plan),
             ),
+            ("row-fields", scoped && row_fields(plan)),
             ("flat", facts.flat_view.get()),
             ("scoped", scoped),
             ("root", root_only && facts.flat_view.get() && !viewport),
@@ -1359,6 +1369,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
                 "fast",
                 locals && !facts.development && crate::tx_opt::fast_scopes(plan),
             ),
+            ("row-fields", row_fields(plan)),
             ("binding-only", facts.binding_only.get()),
             ("viewport", viewport),
             (

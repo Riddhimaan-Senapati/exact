@@ -214,6 +214,7 @@ pub(crate) fn runtime(
         ("module-login", plan.facts.modules.account_sources),
         ("partition", settings || host),
         ("development", plan.facts.development),
+        ("row-fields", crate::bindings::row_fields(plan)),
         ("views", views),
         ("routed", plan.router.is_some()),
         ("observers", !plan.conditional_mutations().is_empty()),

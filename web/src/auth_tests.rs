@@ -98,6 +98,7 @@ fn page_fence_drops_the_previous_login_even_when_the_query_stays_the_same() {
         "instances",
         "handlers",
         "answers",
+        "row-fields",
         "views",
     ]
     .into_iter()
