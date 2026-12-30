@@ -9,6 +9,48 @@ fn contained_plan() -> exact_plan::Plan {
     contract::compile(&source).unwrap()
 }
 #[test]
+fn list_versions_group_only_complete_sets_and_follow_rollback() {
+    let compiled = exact_plan::Plan::default();
+    let plan = Plan::new(&compiled);
+    let mut deps = (0..258)
+        .filter(|i| *i != 6)
+        .map(|i| format!("$bv[{i}]"))
+        .collect::<Vec<_>>();
+    deps.sort();
+    deps.push("true".into());
+    assert!(group_versions(258, &mut deps));
+    assert_eq!(deps.len(), 41);
+    let encoded = crate::shapes::inputs(&plan, &Scope::default(), deps);
+    plan.facts.version_groups.set(true);
+    let instances = crate::tests::form(
+        include_str!("route-instances.js"),
+        &[
+            "graph",
+            "route-locals",
+            "ordinary-local",
+            "owner-kept",
+            "mixed-kept",
+        ],
+    );
+    let visits = crate::tests::form(include_str!("route-kept.js"), &["kept-bindings", "startup"]);
+    let runtime = crate::bindings::scope_runtime(&plan, &(instances + &visits), Some(258));
+    crate::tests::run_js(&format!(
+        r#"
+{runtime}
+const read=()=>[],routeOwn={{19:0}},routeDepth=Array(258).fill(1),cacheEqual=Object.is;
+const version=()=>JSON.stringify({encoded}),start=version(),key='[[0,1]]';
+for(let i=0;i<258;i++){{
+  const saved=$bv.slice();
+  routeWrite(i,key,true);
+  if((version()!==start)!==(i!==6))throw Error('slot '+i);
+  $bv=saved;
+  if(version()!==start)throw Error('rollback');
+}}
+"#
+    ));
+}
+
+#[test]
 fn seeded_list_hooks_refuse_missing_or_duplicate_anchors() {
     let compiled = contract::compile(
         r#"type Window = { width: number }

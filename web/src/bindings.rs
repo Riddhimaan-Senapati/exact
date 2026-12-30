@@ -1368,6 +1368,17 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
+        Some(slots) if facts.version_groups.get() => {
+            // The ordinary and visit-owned writes both advance the group.
+            // Snapshot, rollback and account changes cover the whole array.
+            let group = crate::viewport_list::VERSION_GROUP;
+            let count = slots + slots.div_ceil(group);
+            let instances = instances.replace(
+                "$bv[slot]++",
+                &format!("($bv[slot]++,$bv[{slots}+(slot>>{})]++)", group.ilog2()),
+            );
+            format!("{scopes}let $bv=Array({count}).fill(0);{instances}")
+        }
         Some(slots) => format!("{scopes}let $bv=Array({slots}).fill(0);{instances}"),
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }

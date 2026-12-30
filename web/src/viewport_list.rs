@@ -233,6 +233,37 @@ pub(crate) fn retain_events(plan: &Plan) -> bool {
 
 pub(crate) const TOP: &str = "row.group?row.top:row.attrs['data-route-top']===true";
 
+// A retained list compares all its inputs together. One version can cover
+// a complete group of local slots. Keep partial groups exact so a write to
+// an unrelated slot still leaves this list alone.
+pub(crate) const VERSION_GROUP: usize = 8;
+
+fn group_versions(slots: usize, deps: &mut Vec<String>) -> bool {
+    let mut indices: Vec<usize> = deps
+        .iter()
+        .map_while(|s| s.strip_prefix("$bv[")?.strip_suffix(']')?.parse().ok())
+        .collect();
+    if indices.len() < 256 {
+        return false;
+    }
+    indices.sort_unstable();
+    let n = indices.len();
+    let mut versions = Vec::new();
+    for group in indices.chunk_by(|a, b| a / VERSION_GROUP == b / VERSION_GROUP) {
+        if group.len() == VERSION_GROUP {
+            versions.push(slots + group[0] / VERSION_GROUP);
+        } else {
+            versions.extend_from_slice(group);
+        }
+    }
+    if versions.len() > n / 2 {
+        return false;
+    }
+    versions.sort_unstable();
+    deps.splice(..n, versions.into_iter().map(|i| format!("$bv[{i}]")));
+    true
+}
+
 pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc<str>>> {
     if !retained(plan, id) {
         return Ok(None);
@@ -250,6 +281,15 @@ pub(crate) fn inputs(plan: &Plan, id: usize, scope: &Scope) -> Checked<Option<Rc
     if navigation {
         deps.extend(crate::bindings::split_revision(plan));
         deps.extend(crate::bindings::presented(plan));
+    }
+    if scope.flat
+        && !plan.facts.development
+        && !plan.facts.tx_split
+        && plan.facts.cold_region.is_none()
+        && deps.len() >= 256
+        && group_versions(crate::resource::slots(plan).len(), &mut deps)
+    {
+        plan.facts.version_groups.set(true);
     }
     Ok(Some(crate::shapes::inputs(plan, scope, deps).into()))
 }
