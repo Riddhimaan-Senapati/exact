@@ -397,34 +397,78 @@ fn an_earlier_column_uses_definite_height_before_the_forced_break() {
 }
 
 #[test]
+fn a_break_after_the_last_piece_discards_only_the_preceding_margin() {
+    for (before, after) in [(10., 0), (-10., 0), (20., 0), (10., 4), (10., -2)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(15.), ColumnFill::Auto));
+        let mut relative = relative_block(Some(22.), 0.);
+        relative.margin[2] = LengthValue::Px(before);
+        let parent = tree.insert(Some(root), relative);
+        tree.insert(Some(parent), block(Some(5.)));
+        let mut last = contained(12.);
+        last.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), last);
+        let child = tree.insert(Some(parent), from_bottom(5., 0.));
+        let mut next = block(Some(4.));
+        next.margin[0] = LengthValue::Px(after as f32);
+        let sibling = tree.insert(Some(root), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, 2 * w, after * 64, w, 4 * 64)]
+        );
+        assert_eq!(geometry(&job, id, child), [(0, w, 2 * 64, 20 * 64, 5 * 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 0, w, 15 * 64),
+                (1, w, 0, w, 7 * 64),
+                (2, 2 * w, 0, w, 0),
+            ]
+        );
+    }
+}
+
+#[test]
 fn a_sibling_resumes_beside_the_static_position_after_the_end_padding_fits() {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, container(5, None, ColumnFill::Balance));
-    let parent = tree.insert(Some(root), relative_block(Some(10.), 6.));
-    let inner = tree.insert(Some(parent), block(None));
-    let mut first = block(Some(8.));
-    first.column_style_mut().breaks[1] = ColumnBreak::Force;
-    tree.insert(Some(inner), first);
-    let mut last = contained(5.);
-    last.column_style_mut().breaks[1] = ColumnBreak::Force;
-    tree.insert(Some(inner), last);
-    let child = tree.insert(Some(inner), at_static_position(6., 0.));
-    let sibling = tree.insert(Some(root), block(Some(4.)));
-    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-    let id = run(&mut job, root).0.unwrap();
-    let w = 120 * 64;
-    assert_eq!(job.arena().get(id).size.height.raw(), 6 * 64);
-    assert_eq!(
-        geometry(&job, id, parent),
-        [
-            (0, 0, 0, w, 6 * 64),
-            (1, w, 0, w, 6 * 64),
-            (2, 2 * w, 0, w, 4 * 64),
-            (3, 3 * w, 0, w, 0)
-        ]
-    );
-    assert_eq!(geometry(&job, id, child), [(0, 3 * w, 0, 20 * 64, 6 * 64)]);
-    assert_eq!(geometry(&job, id, sibling), [(0, 3 * w, 0, w, 4 * 64)]);
+    for (height, padding, margin) in [
+        (10., 6., 0.),
+        (16., 0., 0.),
+        (10., 6., -10.),
+        (16., 0., -10.),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(5, None, ColumnFill::Balance));
+        let mut relative = relative_block(Some(height), padding);
+        relative.margin[2] = LengthValue::Px(margin);
+        let parent = tree.insert(Some(root), relative);
+        let inner = tree.insert(Some(parent), block(None));
+        let mut first = block(Some(8.));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), first);
+        let mut last = contained(5.);
+        last.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), last);
+        let child = tree.insert(Some(inner), at_static_position(6., 0.));
+        let sibling = tree.insert(Some(root), block(Some(4.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 120 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 6 * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 0, w, 6 * 64),
+                (1, w, 0, w, 6 * 64),
+                (2, 2 * w, 0, w, 4 * 64),
+                (3, 3 * w, 0, w, 0)
+            ]
+        );
+        assert_eq!(geometry(&job, id, child), [(0, 3 * w, 0, 20 * 64, 6 * 64)]);
+        assert_eq!(geometry(&job, id, sibling), [(0, 3 * w, 0, w, 4 * 64)]);
+    }
 }
 
 #[test]

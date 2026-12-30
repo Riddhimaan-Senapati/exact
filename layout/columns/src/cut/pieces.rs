@@ -427,12 +427,6 @@ impl Pieces<'_, '_> {
         // bottom of a descendant that fits in this column.
         let ends_here =
             tail_break && (bottom <= self.end || self.stop.is_some_and(|end| end >= bottom));
-        // The child can force a break after earlier columns have already
-        // consumed the end padding. Resume the following sibling at the
-        // original border end so it shares the empty continuation.
-        if ends_here && unbroken_end > self.end && bottom < unbroken_end {
-            self.next_start = Some(unbroken_end);
-        }
         let mut baselines = Baselines::default();
         let records = frag.lines.map(|lines| {
             let (records, kept) = line_output::cut_lines_with_baselines(

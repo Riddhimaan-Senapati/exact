@@ -865,7 +865,6 @@ struct ChildCut {
 
 struct Pieces<'a, 'b> {
     used: U,
-    next_start: Option<U>,
     single_row: bool,
     ctx: &'a StepContext<'b>,
     start: U,
@@ -1042,7 +1041,6 @@ pub fn column_in(
     });
     let mut pieces = Pieces {
         used: resume.used,
-        next_start: None,
         single_row: segment.start == 0 && segment.end == content.children.len(),
         ctx,
         band,
@@ -1069,7 +1067,7 @@ pub fn column_in(
         next: chosen.map(|chosen| Resume {
             column: resume.column + 1,
             used: band.map_or(pieces.used, |b| resume.used + b.extent),
-            start: pieces.next_start.unwrap_or(chosen.pos),
+            start: chosen.pos,
             after: Some(chosen.at),
             open: std::mem::take(&mut pieces.next),
         }),
