@@ -1891,6 +1891,14 @@ or `remove` on that name in the same session within 10 seconds. Another
 prompt for the name or the end of the module session cancels an unused unlock.
 Android and macOS refuse `secret`, as does iOS for an unprotected name.
 
+When the name's grant ends with `hold=`, as
+`secret.keep totp.entries user-presence apple.accessible=whenUnlockedThisDeviceOnly hold=5m`,
+pass `hold="foreground"` as well. The unlock then serves every `read` of the
+name until that time passes, its screen goes to the background or the device
+locks. A screen that is only inactive, as under Control Center, keeps it. A
+`write` or `remove` still needs its own prompt, which leaves the hold in
+place. iOS refuses `hold` for a name without `hold=`, before any prompt.
+
 The mutation's `then` action also runs after cancellation. Check the status
 before sending the operation that uses the unlock.
 

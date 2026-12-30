@@ -21,7 +21,8 @@ fn protected_secret_handoff() -> crate::Result<()> {
     fs::write(
         dir.join("app.ts"),
         r#"import { read } from "exact:secrets"
-export const grants = "secret.keep vault.key user-presence"
+export const grants = `secret.keep vault.key user-presence
+secret.keep vault.held user-presence apple.accessible=whenUnlockedThisDeviceOnly hold=5m`
 export async function probe() { return await read("vault.key") === null ? "empty" : "kept" }"#,
     )?;
     let (plan, map) = contract::compile_path_mapped(&dir.join("app.contract")).unwrap();

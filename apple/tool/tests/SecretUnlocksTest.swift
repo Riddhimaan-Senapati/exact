@@ -76,19 +76,19 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }!
     defer { exact_session_free(raw) }
     let name = "vault.key"
-    check(view.beginSecret(name) != nil, "first prompt after worker start")
-    check(view.beginSecret("unknown") == nil, "accepted an undeclared name")
-    check(view.beginSecret("") == nil, "accepted an empty name")
+    check(view.beginSecret(name, hold: false) != nil, "first prompt after worker start")
+    check(view.beginSecret("unknown", hold: false) == nil, "accepted an undeclared name")
+    check(view.beginSecret("", hold: false) == nil, "accepted an empty name")
     let refused = host.withWorker { worker in
       var retired: UnsafeRawPointer?
-      let control = exact_secret_begin(worker.raw, nil, 0, &retired)
-      let accepted = exact_secret_set(worker.raw, nil, 0, nil, { _ in }, &retired)
+      let control = exact_secret_begin(worker.raw, nil, 0, false, &retired)
+      let accepted = exact_secret_set(worker.raw, nil, 0, false, nil, { _ in }, &retired)
       return control == nil && !accepted && retired == nil
     }
     check(refused == true, "accepted a null name")
     let lock = Mirror(reflecting: host).descendant("lock") as! NSLock
     for operation in ["begin", "revoke", "reload"] {
-      let access = view.beginSecret(name)!
+      let access = view.beginSecret(name, hold: false)!
       let previous = TestContext()
       previous.interactionNotAllowed = true
       var ended = false
@@ -102,7 +102,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       }
       check(access.set(previous), "could not install a context")
       switch operation {
-      case "begin": _ = view.beginSecret(name)
+      case "begin": _ = view.beginSecret(name, hold: false)
       case "revoke": _ = access.set(nil)
       default: host.reload(plan: plan, ibc: ibc)
       }
@@ -120,20 +120,23 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       }
       if reason == "reload" {
         host.reload(plan: plan, ibc: ibc)
-        check(view.beginSecret(name) != nil, "replacement worker unavailable")
+        check(view.beginSecret(name, hold: false) != nil, "replacement worker unavailable")
       }
       evaluated = ctx
       return true
     }
-    func prompt(_ reason: String, busy: Bool = false) async throws -> LocalAuthStatus {
+    func prompt(
+      _ reason: String, busy: Bool = false, secret: String? = nil, hold: Bool = false
+    ) async throws -> LocalAuthStatus {
       let call = CallContext(
         sessionId: 1, generation: 1, owner: 1, requestId: 1, origin: .userGesture,
         userActivation: true, foreground: true)
       sdk.begin(call, resolve: { [self] _ in busy ? nil : owner }, live: { true })
       sdk.bind(context, call, grants: ["local-auth"])
       defer { sdk.retire(call.requestId) }
-      return try await module.authenticate(context: call, args: .init(reason: reason, secret: name))
-        .status
+      let args = ExactLocalAuth_AuthenticateArgs(
+        reason: reason, secret: secret ?? name, hold: hold ? .foreground : nil)
+      return try await module.authenticate(context: call, args: args).status
     }
     func unlock() async throws {
       check(
@@ -175,8 +178,41 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       try await Task.sleep(for: .milliseconds(50))
     }
     check(evaluated == nil && ContinuousClock.now - start >= .seconds(10), "wrong expiry")
+
+    // A hold serves reads until its scene leaves the foreground (LLP 1172.009.000 D4).
+    let held = "vault.held"
+    check(view.beginSecret(name, hold: true) == nil, "held a name without hold=")
+    check(view.beginSecret(held, hold: true) != nil, "refused a name with hold=")
+    do {
+      _ = try await prompt("refused", hold: true)
+      failures.append("held a name without hold=")
+    } catch ModuleCallError.invalidArgument(let field, _) where field == "hold" {}
+    check(evaluated == nil, "a refused hold prompted")
+    let scene = view.window?.windowScene
+    check(scene != nil, "the view has no scene")
+    func holding(_ reason: String) async throws -> LAContext? {
+      let status = try await prompt(reason, secret: held, hold: true)
+      check(status == .authenticated, "\(reason): no hold")
+      return evaluated
+    }
+    weak var first = try await holding("hold")
+    weak var second = try await holding("replace")
+    check(first == nil && second != nil, "a new hold did not replace the old one")
+    NotificationCenter.default.post(name: UIScene.willDeactivateNotification, object: scene)
+    check(second != nil, "an inactive scene ended the hold")
+    check(
+      try await prompt("write", secret: held) == .authenticated && second != nil,
+      "a write prompt ended the hold")
+    NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: scene)
+    check(second == nil, "the background left the hold")
+    weak var locked = try await holding("locked")
+    NotificationCenter.default.post(
+      name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+    check(locked == nil, "locking the device left the hold")
+    weak var destroyed = try await holding("destroy")
     try await unlock()
     module.destroy()
     check(evaluated == nil, "destroy left an unlock")
+    check(destroyed == nil, "destroy left the hold")
   }
 }
