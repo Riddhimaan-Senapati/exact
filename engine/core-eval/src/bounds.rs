@@ -123,11 +123,12 @@ impl Sizes {
                 if !xs.is_empty() && level == MAX_VALUE_DEPTH as usize {
                     return Err(Trap::ValueTooDeep { pc });
                 }
-                // Scalar children all have depth zero. Check the byte limit only
-                // where bytes can increase, and keep the original refusal order.
+                // Scalars and empty containers have depth zero. Check the byte
+                // limit only where bytes can increase. Keep the refusal order.
                 out.depth = usize::from(!xs.is_empty());
                 for item in xs.iter() {
                     match item {
+                        Value::List(items) | Value::Record(items) if items.is_empty() => (),
                         Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
                             out.add(self.measure(item, level + 1, false, seen, pc)?, pc)?;
                             continue;
