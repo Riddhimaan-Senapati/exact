@@ -1189,6 +1189,7 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            ("visible-members", facts.visible_members.get()),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),
             ("scoped", scoped),

@@ -115,6 +115,7 @@ pub(crate) fn hidden(
         && (membership.arms.len() > 1 || wide && !membership.arms.is_empty())
         && !local(membership.codes.clone());
     let mut flags = ",m";
+    let mut skip = 0;
     let version = if !membership.collection {
         None
     } else if !partitioned && !wide {
@@ -155,6 +156,16 @@ pub(crate) fn hidden(
         deps.retain(|dep| common.binary_search(dep).is_err());
         deps.sort_unstable();
         deps.dedup();
+        // Each arm moves its membership inputs to the end. Keep the longest
+        // possible suffix, including the common inputs and lexical frame.
+        if scope.flat && !plan.facts.development && !crate::leaf_updates::enabled(plan) {
+            let longest = groups
+                .iter()
+                .map(|(inputs, _)| inputs.len())
+                .max()
+                .unwrap_or(0);
+            skip = deps.len().saturating_sub(longest);
+        }
         // At most two groups can print their ordered branches directly.
         let compact = groups.len() > 2;
         let pair = |inputs: &[String]| {
@@ -229,7 +240,14 @@ pub(crate) fn hidden(
             || "null".into(),
             |body| census.view_functions.read(plan, scope, &body),
         );
-        let env = crate::shapes::capture(plan, scope);
+        let mut env = crate::shapes::capture(plan, scope);
+        if skip != 0 {
+            plan.facts.visible_members.set(true);
+            if env.is_empty() {
+                env.push_str(",null");
+            }
+            env.push_str(&format!(",{skip}"));
+        }
         format!("{region}({id},k,{shown},{version},{compute},{members}{env})")
     } else {
         let members = members.map_or_else(String::new, |body| format!(",()=>{body}"));
