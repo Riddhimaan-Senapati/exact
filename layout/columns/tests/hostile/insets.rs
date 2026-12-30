@@ -315,6 +315,31 @@ fn a_resumed_child_can_overflow_its_parent_before_a_static_position() {
 }
 
 #[test]
+fn a_break_before_the_last_child_leaves_only_the_unused_parent_height() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(15.), ColumnFill::Auto));
+    let parent = tree.insert(Some(root), relative_block(Some(16.), 0.));
+    tree.insert(Some(parent), contained(8.));
+    let inner = tree.insert(Some(parent), block(None));
+    let mut last = contained(12.);
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), last);
+    let child = tree.insert(Some(inner), from_top(10., 0., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 15 * 64), (1, w, 0, w, 64), (2, 2 * w, 0, w, 0)]
+    );
+    assert_eq!(
+        geometry(&job, id, inner),
+        [(0, w, 0, w, 12 * 64), (1, 2 * w, 0, w, 0)]
+    );
+    assert_eq!(geometry(&job, id, child), [(0, 0, 0, 20 * 64, 10 * 64)]);
+}
+
+#[test]
 fn a_break_between_siblings_does_not_advance_a_later_static_position() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, None, ColumnFill::Balance));

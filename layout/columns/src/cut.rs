@@ -768,20 +768,19 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     self.tallest = self.tallest.max(child.size.height);
                 }
                 let avoid = avoid || style.column_style().avoid_inside;
-                let path = if tail == TailPath::BeforeSibling
-                    || last_flow.is_some_and(|i| index < i)
-                {
-                    TailPath::BeforeSibling
-                } else if tail == TailPath::Enclosed
-                    && (frag.node == ctx.node
-                        || child_bottom <= bottom(frag, top)
-                        || boundary == Some(Boundary::Inside(index)) && self.resumed_end_fits(frag))
-                    && self.fits_before_tail(&child, child_top)
-                {
-                    TailPath::Enclosed
-                } else {
-                    TailPath::Overflowing
-                };
+                let path =
+                    if tail == TailPath::BeforeSibling || last_flow.is_some_and(|i| index < i) {
+                        TailPath::BeforeSibling
+                    } else if tail == TailPath::Enclosed
+                        && (frag.node == ctx.node
+                            || child_bottom <= bottom(frag, top)
+                            || self.resumed_end_fits(frag))
+                        && self.fits_before_tail(&child, child_top)
+                    {
+                        TailPath::Enclosed
+                    } else {
+                        TailPath::Overflowing
+                    };
                 // A float's parallel flow cannot consume a sibling break.
                 let adjoining = self.adjoining.take_if(|_| float);
                 let resume_tail = float && std::mem::take(&mut self.resume_tail);

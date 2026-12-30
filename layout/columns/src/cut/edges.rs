@@ -587,7 +587,7 @@ pub(super) struct Sibling {
 }
 
 impl Cutter<'_, '_> {
-    // A resumed child can outgrow the remaining definite height. The
+    // A child can outgrow its parent's remaining definite height. The
     // containing block must still have room for its entire end decoration.
     pub(super) fn resumed_end_fits(&self, frag: &Fragment) -> bool {
         self.remaining_end(frag).is_some_and(|(_, end)| {
