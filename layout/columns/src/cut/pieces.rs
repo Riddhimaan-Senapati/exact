@@ -168,7 +168,6 @@ impl Pieces<'_, '_> {
             }
         }
         let holds_break = stop == Some(Boundary::Inside(index as usize));
-        let holds_start = start == Some(Boundary::Inside(index as usize));
         let later = !absolute
             && match stop {
                 Some(bound) => index as usize >= bound.end(),
@@ -207,73 +206,7 @@ impl Pieces<'_, '_> {
             self.refuse_crossing(&frag, style, false)?;
         }
         if self.purpose.placing() && !earlier && !absolute {
-            if !later && self.overlapping_forced_flex_items(&frag, style) {
-                return Err(refuse("forced break between overlapping column flex items"));
-            }
-            if parent == self.ctx.node
-                && !later
-                && !holds_break
-                && !holds_start
-                && top > self.start
-                && top >= self.end
-                && bottom > top
-            {
-                return Err(refuse("leading margin beyond an unbroken column"));
-            }
-            if later
-                && !self.stop_forced
-                && self.stop == Some(top)
-                && top > self.end
-                && matches!(style.display, Display::Flex | Display::Grid)
-                && self.ctx.tree.text(frag.node).is_empty()
-                && frag
-                    .children
-                    .iter()
-                    .all(|c| monolithic(self.ctx.tree, self.ctx.arena.borrow(c.fragment).node))
-                && self
-                    .stop_at
-                    .is_some_and(|b| b.owner == parent && b.ordinal == index)
-            {
-                return Err(refuse("flex or grid box after a discarded column margin"));
-            }
-            if self.stop_forced
-                && holds_break
-                && style.display == Display::Block
-                && self.purpose == CutPurpose::PlaceNaturalSequential
-                && self.ctx.tree.parent(self.ctx.node).is_some_and(|n| {
-                    matches!(
-                        self.ctx.tree.style(n).display,
-                        Display::Flex | Display::Grid
-                    )
-                })
-            {
-                return Err(refuse(
-                    "forced break within an intrinsically sized sequential column item",
-                ));
-            }
-            if self.stop_forced && holds_break && style.display == Display::Flex {
-                return Err(refuse(
-                    "forced break inside a fragmented flex item container",
-                ));
-            }
-            if self.stop_forced
-                && later
-                && top < self.end
-                && self.end < bottom
-                && matches!(style.display, Display::Grid | Display::Flex)
-                && !stacked(&self.ctx.arena, &frag)
-                && frag.children.iter().any(|p| {
-                    let item = self.ctx.arena.borrow(p.fragment);
-                    self.ctx.tree.style(item.node).column_style().breaks[0] == ColumnBreak::Force
-                        && item.scroll.as_deref().is_some_and(|s| {
-                            top + p.offset.y + s.overflow.y + s.overflow.height > self.end
-                        })
-                })
-            {
-                return Err(refuse(
-                    "forced scrolling flex or grid item across a column boundary",
-                ));
-            }
+            self.check_boundary(&frag, (parent, index), top, [start, stop], later)?;
         }
         if later || earlier {
             return Ok(None);
@@ -412,11 +345,9 @@ impl Pieces<'_, '_> {
         let piece = (*frag).clone();
         drop(frag);
         let frag = piece;
-        let index = match open {
-            Some(b) => b.index,
-            None if before_start => return Err(refuse("stale block continuation")),
-            None => 0,
-        };
+        if open.is_none() && before_start {
+            return Err(refuse("stale block continuation"));
+        }
         if self.depth >= MAX_DEPTH {
             return Err(refuse("boxes nested deeper than a cut visits"));
         }
@@ -425,8 +356,32 @@ impl Pieces<'_, '_> {
         let children = self.children(&frag, top, piece_top, 0..frag.children.len());
         self.depth -= 1;
         self.lifted = outer;
-        let children = children?;
-        let static_break = holds_break && self.static_end;
+        let id = self.finish_piece(
+            frag,
+            children?,
+            (top, piece_top),
+            open,
+            continues,
+            holds_break && self.static_end,
+        )?;
+        Ok(Some(PlacedChild {
+            offset: point(c.offset.x, piece_top - parent_top),
+            fragment: id,
+        }))
+    }
+
+    fn finish_piece(
+        &mut self,
+        frag: Fragment,
+        children: Vec<PlacedChild>,
+        (top, piece_top): (U, U),
+        open: Option<OpenBox>,
+        continues: bool,
+        static_break: bool,
+    ) -> Result<FragmentId, LayoutRefusal> {
+        let index = open.map_or(0, |b| b.index);
+        let bottom = bottom(&frag, top);
+        let style = self.ctx.tree.style(frag.node);
         // A negative margin can put the outer block's cut above the
         // bottom of a descendant that fits in this column.
         let ends_here =
@@ -548,9 +503,6 @@ impl Pieces<'_, '_> {
             self.ctx.arena.release_lines(lines);
         }
         self.inserted.push(id);
-        Ok(Some(PlacedChild {
-            offset: point(c.offset.x, piece_top - parent_top),
-            fragment: id,
-        }))
+        Ok(id)
     }
 }

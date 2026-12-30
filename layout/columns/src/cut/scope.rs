@@ -31,6 +31,87 @@ fn displaced_empty_scroller(
 }
 
 impl Pieces<'_, '_> {
+    pub(super) fn check_boundary(
+        &self,
+        frag: &Fragment,
+        (parent, index): (NodeKey, u32),
+        top: U,
+        [start, stop]: [Option<Boundary>; 2],
+        later: bool,
+    ) -> Result<(), LayoutRefusal> {
+        let style = self.ctx.tree.style(frag.node);
+        let bottom = bottom(frag, top);
+        let holds_break = stop == Some(Boundary::Inside(index as usize));
+        if !later && self.overlapping_forced_flex_items(frag, style) {
+            return Err(refuse("forced break between overlapping column flex items"));
+        }
+        if parent == self.ctx.node
+            && !later
+            && !holds_break
+            && start != Some(Boundary::Inside(index as usize))
+            && top > self.start
+            && top >= self.end
+            && bottom > top
+        {
+            return Err(refuse("leading margin beyond an unbroken column"));
+        }
+        if later
+            && !self.stop_forced
+            && self.stop == Some(top)
+            && top > self.end
+            && matches!(style.display, Display::Flex | Display::Grid)
+            && self.ctx.tree.text(frag.node).is_empty()
+            && frag
+                .children
+                .iter()
+                .all(|c| monolithic(self.ctx.tree, self.ctx.arena.borrow(c.fragment).node))
+            && self
+                .stop_at
+                .is_some_and(|b| b.owner == parent && b.ordinal == index)
+        {
+            return Err(refuse("flex or grid box after a discarded column margin"));
+        }
+        if self.stop_forced
+            && holds_break
+            && style.display == Display::Block
+            && self.purpose == CutPurpose::PlaceNaturalSequential
+            && self.ctx.tree.parent(self.ctx.node).is_some_and(|n| {
+                matches!(
+                    self.ctx.tree.style(n).display,
+                    Display::Flex | Display::Grid
+                )
+            })
+        {
+            return Err(refuse(
+                "forced break within an intrinsically sized sequential column item",
+            ));
+        }
+        if self.stop_forced && holds_break && style.display == Display::Flex {
+            return Err(refuse(
+                "forced break inside a fragmented flex item container",
+            ));
+        }
+        if self.stop_forced
+            && later
+            && top < self.end
+            && self.end < bottom
+            && matches!(style.display, Display::Grid | Display::Flex)
+            && !stacked(&self.ctx.arena, frag)
+            && frag.children.iter().any(|p| {
+                let item = self.ctx.arena.borrow(p.fragment);
+                self.ctx.tree.style(item.node).column_style().breaks[0] == ColumnBreak::Force
+                    && item.scroll.as_deref().is_some_and(|s| {
+                        top + p.offset.y + s.overflow.y + s.overflow.height > self.end
+                    })
+            })
+        {
+            return Err(refuse(
+                "forced scrolling flex or grid item across a column boundary",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_unforced_cut(
         &self,
         frag: &Fragment,
