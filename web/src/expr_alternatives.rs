@@ -252,16 +252,32 @@ pub(super) fn item_alternatives(
     let Some(mut result) = values.next().flatten() else {
         return Ok(item);
     };
+    let mut len = result.js.len();
     for value in values {
         let Some(yes) = value else { return Ok(item) };
         let condition = format!("({}==={})", item.js, yes.js);
-        scope.spend(condition.len() + yes.js.len() + result.js.len())?;
-        let printed = entry(format!("({condition}?{}:{})", yes.js, result.js), true);
+        len += condition.len() + yes.js.len();
+        scope.spend(len)?;
+        len += "(?:)".len();
         let condition = Condition {
             js: condition,
             ..Condition::default()
         };
+        let printed = entry(String::new(), true);
         result = choice(printed, (condition, yes, result), bounded);
+    }
+    // Charge each prefix as before. Only the outer expression needs the script.
+    if result.choice.is_some() {
+        use std::fmt::Write;
+        let mut js = String::with_capacity(len);
+        let mut rest = &result;
+        while let Some((condition, yes, no)) = rest.choice.as_deref() {
+            write!(js, "({}?{}:", condition.js, yes.js).unwrap();
+            rest = no;
+        }
+        js.push_str(&rest.js);
+        js.extend(std::iter::repeat_n(')', items.len() - 1));
+        result.js = js;
     }
     Ok(result)
 }
