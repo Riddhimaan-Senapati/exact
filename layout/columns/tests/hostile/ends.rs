@@ -222,21 +222,56 @@ fn end_padding_keeps_the_collapsed_margin_before_a_forced_break() {
 
 #[test]
 fn a_forced_sibling_break_stops_at_the_containing_blocks_end() {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
-    let parent = tree.insert(Some(root), relative_block(Some(15.), 0.));
-    let mut first = contained(10.);
-    first.column_style_mut().breaks[1] = ColumnBreak::Force;
-    tree.insert(Some(parent), first);
-    let last = tree.insert(Some(parent), block(Some(4.)));
-    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-    let id = run(&mut job, root).0.unwrap();
-    let w = 200 * 64;
-    assert_eq!(
-        geometry(&job, id, parent),
-        [(0, 0, 0, w, 15 * 64), (1, w, 0, w, 0)]
-    );
-    assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 4 * 64)]);
+    for (height, first_piece, remaining) in [(15., 15, 0), (25., 20, 5)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let parent = tree.insert(Some(root), relative_block(Some(height), 0.));
+        let mut first = contained(10.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let last = tree.insert(Some(parent), block(Some(4.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, first_piece * 64), (1, w, 0, w, remaining * 64)]
+        );
+        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 4 * 64)]);
+    }
+}
+
+#[test]
+fn a_forced_break_can_leave_two_siblings_with_independent_origins() {
+    for (height, last, following, fits) in [
+        (10., 4., 10., true),
+        (15., 4., 10., false),
+        (10., 24., 24., false),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let parent = tree.insert(Some(root), relative_block(Some(height), 0.));
+        let mut first = contained(10.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let inner = tree.insert(Some(parent), block(Some(last)));
+        let sibling = tree.insert(Some(root), block(Some(following)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if fits {
+            let id = result.unwrap();
+            let w = 200 * 64;
+            assert_eq!(geometry(&job, id, inner), [(0, w, 0, w, 4 * 64)]);
+            assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 10 * 64)]);
+        } else {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overlapping siblings after a forced column break"
+                ))
+            );
+        }
+    }
 }
 
 #[test]

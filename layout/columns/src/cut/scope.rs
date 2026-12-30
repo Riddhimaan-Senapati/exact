@@ -164,6 +164,14 @@ impl Pieces<'_, '_> {
         let style = self.ctx.tree.style(frag.node);
         let direct = parent == self.ctx.node
             && crate::positioned_flow::can_place(style, self.ctx.tree.style(self.ctx.node));
+        if parent == self.ctx.node
+            && self.band.is_none()
+            && definite_container(style)
+            && cut.open.is_some_and(|b| b.end == BlockEnd::InFlow)
+            && self.overlaps_sibling_after_break(frag, bounds.start)
+        {
+            return Err(refuse("overlapping siblings after a forced column break"));
+        }
         let placed = cut.open.is_some_and(|b| b.end == BlockEnd::Placed);
         let tail = direct
             && !placed

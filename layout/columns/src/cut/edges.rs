@@ -415,6 +415,24 @@ fn collapsed_end_margin(
 }
 
 impl Pieces<'_, '_> {
+    // After a forced sibling break, the inner child resumes at the
+    // break. The next top-level sibling follows the remaining height.
+    // An out-of-flow tail has its own break and is placed separately.
+    pub(super) fn overlaps_sibling_after_break(&self, frag: &Fragment, top: U) -> bool {
+        if self.row.last == Some(frag.node)
+            || !self
+                .after
+                .is_some_and(|at| at.forced && at.owner == frag.node && at.ordinal != u32::MAX)
+            || has_out_of_flow_tail(self.ctx, frag.node, true)
+        {
+            return false;
+        }
+        top + self.used > self.start
+            || last_in_flow(self.ctx, frag).is_some_and(|c| {
+                bottom(&self.ctx.arena.borrow(c.fragment), top + c.offset.y) > self.end
+            })
+    }
+
     /// A negative margin can leave an automatic block with no content
     /// height. Only the in-flow children set the end of its last piece.
     pub(super) fn last_piece_end(
@@ -729,9 +747,27 @@ impl Resume {
         {
             return true;
         }
-        let Some(at) = self.after.filter(|at| !at.forced) else {
+        let Some(at) = self.after else {
             return false;
         };
+        if at.forced {
+            // A whole child can force the last sibling into the next
+            // column before the containing block has spent its height.
+            let index = at.ordinal as usize;
+            return at.owner == frag.node
+                && frag.lines.is_none()
+                && frag.padding.bottom + frag.border.bottom == Z
+                && !has_out_of_flow_tail(ctx, frag.node, true)
+                && last_in_flow_index(ctx, frag) == Some(index)
+                && frag
+                    .children
+                    .get(index)
+                    .is_some_and(|c| c.offset.y < self.used)
+                && index
+                    .checked_sub(1)
+                    .and_then(|i| frag.children.get(i))
+                    .is_some_and(|c| monolithic(ctx.tree, ctx.arena.borrow(c.fragment).node));
+        }
         if last_in_flow(ctx, frag).is_some_and(|c| {
             let child = ctx.arena.borrow(c.fragment);
             monolithic(ctx.tree, child.node) || last_whole_start(ctx, &child).is_some()
