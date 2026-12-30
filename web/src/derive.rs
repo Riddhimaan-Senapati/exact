@@ -641,6 +641,8 @@ pub(crate) fn flush_pending_in_js(plan: &Plan, pending: &Pending, js: &str) -> R
 fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
     use Opcode::*;
     let mut numeric = false;
+    let mut empty_rhs = false;
+    let mut jump_end = 0;
     instructions(plan.code(body)).all(|i| {
         if *remaining == 0 {
             return false;
@@ -650,7 +652,8 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
         let cheap = match i.op {
             LoadSlot | LoadItem | LoadIndex | Field | Bool | Number | Str | Not | BindLocal
             | LoadLocal | DropLocal | Jump | JumpIfFalse | Return => true,
-            Eq | Ne | Lt | Gt | Le | Ge => numeric,
+            Eq | Ne => numeric || empty_rhs,
+            Lt | Gt | Le | Ge => numeric,
             LoadDerive => {
                 let child = &plan.derives[i.args[0] as usize];
                 child.owner.is_some()
@@ -659,6 +662,13 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
             }
             _ => false,
         };
+        // A jump to the comparison can bypass the empty literal.
+        if matches!(i.op, Jump | JumpIfFalse) {
+            jump_end = jump_end.max(i.args[0] as usize);
+        }
+        empty_rhs = i.op == Str
+            && jump_end <= i.pc
+            && plan.str(exact_plan::StrId(i.args[0] as u32)).is_empty();
         numeric = matches!(i.op, Number | LoadIndex);
         cheap
     })

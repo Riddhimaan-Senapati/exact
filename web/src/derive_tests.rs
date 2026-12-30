@@ -740,6 +740,10 @@ component App:
         let pair = available && available
         let four = pair && pair
         let eight = four && four
+        let caption = p.code != "" ? p.code : p.label
+        let matchCode = p.code == (p.hidden ? p.label : "") ? "yes" : "no"
+        text caption
+        text matchCode
         text title
         text (available ? "Available" : "Sold out")
         text (first ? p.label : p.code)
@@ -752,14 +756,14 @@ component App:
         plan.facts.development = development;
         plan.facts.joined.set(true).unwrap();
         plan.facts.derive_cache.set(true);
-        for i in 0..9 {
+        for i in 0..11 {
             define(&plan, i).unwrap();
         }
         let script = format!(
             r#"{}{}
 const $work={{derives:{{}}}};
 let s0=[true,"Offline"];
-const item=(count,hidden)=>[[1,count,hidden,"Apple","P"]];
+const item=(count,hidden,code="P")=>[[1,count,hidden,"Apple",code]];
 const read=(count,hidden)=>d0('p',item(count,hidden));
 if(!read(1,false)||read(0,false)||read(1,true)) process.exit(1);
 if(deriveCache.size!=={expected}) process.exit(2);
@@ -771,6 +775,11 @@ if(!d4('p',item(1,false))||d4('p',item(1,true))) process.exit(6);
 if(!d5('p',item(1,false))||d5('p',item(0,false))) process.exit(7);
 if(!d8('p',item(1,false))||d8('p',item(1,true))) process.exit(8);
 if(deriveCache.size!=={expected}*6+3) process.exit(9);
+const earlier=deriveCache.size;
+if(d9('p',item(2,false))!=="P"||d9('p',item(2,false,""))!=="Apple") process.exit(10);
+if(deriveCache.size!==earlier+{expected}) process.exit(11);
+if(d10('p',item(2,false,""))!=="yes"||d10('p',item(2,true,""))!=="no") process.exit(12);
+if(deriveCache.size!==earlier+{expected}+1) process.exit(13);
 "#,
             prelude(&plan),
             runtime(false, false, false),
