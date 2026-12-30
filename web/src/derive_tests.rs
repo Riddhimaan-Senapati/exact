@@ -4,7 +4,10 @@ use super::*;
 mod list_steps;
 
 fn prelude(plan: &Plan) -> String {
-    let definitions = emit_definitions(plan);
+    with_definitions(plan, &emit_definitions(plan))
+}
+
+fn with_definitions(plan: &Plan, definitions: &str) -> String {
     // A development page's derives count their list steps.
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers
@@ -1172,7 +1175,7 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
         .collect();
     drop(entries);
     let roots: String = (0..16).map(|id| format!("verify({id},d{id});")).collect();
-    let js = emit_reachable_definitions(&plan, &[&roots]);
+    let js = emit_reachable_definitions(&plan, &[&roots], false);
     assert!(js.contains("$dt1_4") && js.len() < raw.len(), "{js}");
     let script = format!(
         r#"
@@ -1190,7 +1193,7 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
         crate::expr::Helper::DeriveWork.source()
     );
     assert!(execute(&script));
-    let one = emit_reachable_definitions(&plan, &["d1('',[3]);obj.d2();$d3();"]);
+    let one = emit_reachable_definitions(&plan, &["d1('',[3]);obj.d2();$d3();"], false);
     assert!(one.contains("function d20(") && one.contains("function d21("));
     assert_eq!(one.matches("function d").count(), 3);
 }
@@ -1265,4 +1268,58 @@ fn development_counts_a_refused_derive_before_its_check() {
             runtime(false, false, false)
         ));
     }
+}
+
+#[test]
+fn shared_resource_reads_recheck_both_inputs_and_register_each_reader() {
+    let mut source = String::from(
+        r#"type Sample = {
+  level: number,
+}
+source sample(kind: string) -> Sample:
+  url "https://example.org/sample/{kind}"
+component App:
+  resource left = sample("left") as shape Sample
+  resource right = sample("right") as shape Sample
+"#,
+    );
+    for n in 1..=24 {
+        source.push_str(&format!(
+            "  derive mark{n} = left.level + right.level + {n}\n"
+        ));
+    }
+    source.push_str("  view:\n    text `${mark1}`\n");
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    for id in 0..24 {
+        call(&plan, id, &Scope::default()).unwrap();
+    }
+    let shared = emit_reachable_definitions(&plan, &[], true);
+    assert!(shared.len() < emit_definitions(&plan).len());
+    assert!(!emit_reachable_definitions(&plan, &["d0('')"], true).contains("$rp"));
+    let checks = r#"
+const resources=[{value:[1]},{value:[2]}];
+function check(sum) {
+    if(d0('')!==sum+1 || d15('')!==sum+16)throw Error('stale inputs');
+}
+check(3);
+routeSeen=scopeNew();
+check(3);
+if(!routeSeen.entries.has('d|0|') || !routeSeen.entries.has('d|15|'))throw Error('owner');
+resources[0].value=[3];
+check(5);
+resources[1].value=[9];
+check(12);
+if(d0('other')!==13 || !routeSeen.entries.has('d|0|other') || deriveCache.size!==3)throw Error('key');
+scopeRetire(null,routeSeen);
+scopeRetire(routeSeen,null);
+if(deriveCache.size)throw Error('retired');
+"#;
+    crate::tests::run_js(&format!(
+        "{}{}{}{checks}",
+        with_definitions(&plan, &shared),
+        runtime(true, false, false),
+        crate::bindings::scope_runtime(&plan, "", None)
+    ));
 }

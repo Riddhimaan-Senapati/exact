@@ -282,7 +282,7 @@ impl StructuredDerive {
         len
     }
 
-    fn write_raw(&self, id: u32, out: &mut String) {
+    fn write_raw(&self, id: u32, out: &mut String, pair: Option<usize>) {
         use std::fmt::Write;
         let comma = if self.params.is_empty() { "" } else { "," };
         let _ = write!(out, "function d{id}(k{comma}{}){{", self.params);
@@ -309,14 +309,18 @@ impl StructuredDerive {
         } else {
             out.push_str("return ");
         }
-        let _ = write!(out, "derived({id},k,");
-        write_instantiated(
-            out,
-            &self.deps_template,
-            &self.callees,
-            &self.route_slots,
-            None,
-        );
+        if let Some(group) = pair {
+            let _ = write!(out, "$rp{group}({id},k,'{id}|','d|{id}|'");
+        } else {
+            let _ = write!(out, "derived({id},k,");
+            write_instantiated(
+                out,
+                &self.deps_template,
+                &self.callees,
+                &self.route_slots,
+                None,
+            );
+        }
         out.push_str(",()=>");
         if self.list_steps {
             out.push_str("$run(()=>");
@@ -637,7 +641,7 @@ impl DeriveEntry {
     pub(crate) fn write_raw(&self, id: u32, out: &mut String) {
         match self {
             Self::Raw(s) => out.push_str(s),
-            Self::Structured(t) => t.write_raw(id, out),
+            Self::Structured(t) => t.write_raw(id, out, None),
         }
     }
 
@@ -776,15 +780,19 @@ fn reachable_derives(entries: &BTreeMap<u32, DeriveEntry>, root_scripts: &[&str]
 }
 
 pub(crate) fn emit_definitions(plan: &Plan) -> String {
-    emit_definitions_filtered(plan, None)
+    emit_definitions_filtered(plan, None, false)
 }
 
-pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> String {
+pub(crate) fn emit_reachable_definitions(
+    plan: &Plan,
+    root_scripts: &[&str],
+    scoped: bool,
+) -> String {
     if root_scripts.is_empty() || plan.facts.tx_split {
-        return emit_definitions_filtered(plan, None);
+        return emit_definitions_filtered(plan, None, scoped);
     }
     let live = reachable_derives(&plan.facts.derive_functions.borrow(), root_scripts);
-    emit_definitions_filtered(plan, Some(&live))
+    emit_definitions_filtered(plan, Some(&live), scoped)
 }
 
 fn wrappers_len(rows: usize, count: usize, tpl_idx: usize, params: &str) -> usize {
@@ -840,9 +848,35 @@ fn compute_callee_modes(
     (modes, numeric)
 }
 
-fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> String {
+// Readers of the same pair can share the two loads and keep their own
+// literal cache keys. The ordinary reader still checks both values on each call.
+fn resource_pair(inputs: &str) -> Option<(&str, &str)> {
+    fn read(s: &str) -> Option<()> {
+        let (id, field) = s.strip_prefix("resources[")?.split_once("].value")?;
+        id.parse::<u32>().ok()?;
+        if !field.is_empty() {
+            field
+                .strip_prefix("?.[")?
+                .strip_suffix(']')?
+                .parse::<u32>()
+                .ok()?;
+        }
+        Some(())
+    }
+    let (a, b) = inputs
+        .strip_prefix('[')?
+        .strip_suffix(']')?
+        .split_once(',')?;
+    read(a)?;
+    read(b)?;
+    Some((a, b))
+}
+
+fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>, scoped: bool) -> String {
     use std::fmt::Write;
     let entries = plan.facts.derive_functions.borrow();
+    let share_reads = scoped && !plan.facts.development && !plan.facts.test_hooks;
+    let mut readers = BTreeMap::<_, Vec<u32>>::new();
     // Start with the unshared size and subtract only the savings that survive selection.
     let mut predicted_len = 0;
     enum Members<'a> {
@@ -857,6 +891,13 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         let len = entry.raw_len(id);
         predicted_len += len;
         if let DeriveEntry::Structured(t) = entry {
+            if share_reads && t.params.is_empty() && !t.nested {
+                if let Some(pair) = resource_pair(&t.deps_template) {
+                    if plan.derives[id as usize].owner.is_none() {
+                        readers.entry(pair).or_default().push(id);
+                    }
+                }
+            }
             let key = (
                 &t.params,
                 t.joined_frames,
@@ -1045,12 +1086,37 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
     }
 
     let mut out = String::with_capacity(predicted_len);
+    let mut pairs = BTreeMap::new();
+    if !readers.is_empty() {
+        // The first group also pays for the shared reader.
+        let mut shared = super::cache_runtime(false, false, false, false, true);
+        for (group, ((a, b), mut ids)) in readers.into_iter().enumerate() {
+            ids.retain(|id| !wrapper_lookup.contains_key(id));
+            let helper = format!("function $rp{group}(id,k,key,tag,compute){{const inputs=[{a},{b}];return k===''?rootDerived(key,tag,inputs,compute):derived(id,k,inputs,compute)}}");
+            let before = ids.len() * ("derived(,k,[,]".len() + a.len() + b.len());
+            let after = shared.len()
+                + helper.len()
+                + ids.len() * ("$rp(,k,'|','d||'".len() + digits_len(group))
+                + ids
+                    .iter()
+                    .map(|&i| 2 * digits_len(i as usize))
+                    .sum::<usize>();
+            if after < before {
+                predicted_len -= before - after;
+                out.push_str(&shared);
+                shared.clear();
+                out.push_str(&helper);
+                pairs.extend(ids.into_iter().map(|id| (id, group)));
+            }
+        }
+    }
     if !needed_helpers.is_empty() {
         out.push_str("const $D={};");
         for &(pa, ea) in &needed_helpers {
             write_dt_helper(pa, ea, &mut out);
         }
     }
+    let mut pairs = pairs.into_iter().peekable();
     for (&id, entry) in entries.iter() {
         if live.is_some_and(|set| !set.contains(&id)) {
             continue;
@@ -1098,6 +1164,11 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             } else if !g.use_table {
                 t.write_wrapper(id, g.tpl_idx, g.label_prefix, &tabled_ids, &mut out);
             }
+        } else if let Some((_, group)) = pairs.next_if(|&(reader, _)| reader == id) {
+            let DeriveEntry::Structured(t) = entry else {
+                unreachable!()
+            };
+            t.write_raw(id, &mut out, Some(group));
         } else {
             entry.write_raw(id, &mut out);
         }
