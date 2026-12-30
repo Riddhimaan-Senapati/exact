@@ -525,8 +525,21 @@ export function declaredSplitTests({ test, afterAll }) {
       divider.dispatchEvent(key);
     });
     await check([240, 300, 460], 'a handled key leaves both lists in place');
+    const changes = await first.evaluateHandle(divider => {
+      const attributes = [];
+      const observer = new MutationObserver(records => {
+        for (const record of records) attributes.push(record.attributeName);
+      });
+      observer.observe(divider.parentElement.parentElement, {
+        subtree: true,
+        attributeFilter: ['aria-valuemin', 'aria-valuemax', 'aria-valuenow',
+          'data-route-col', 'data-route-min', 'data-route-list', 'data-route-split-detail'],
+      });
+      return () => { observer.disconnect(); return attributes; };
+    });
     await first.press('Shift+ArrowRight');
     await check([304, 300, 396], 'Shift grows the list by a larger step');
+    assert.deepEqual(await changes.evaluate(stop => stop()), ['aria-valuenow'], 'only the first width changed');
     await first.press('End');
     await check([540, 220, 240], 'End');
     await first.press('Enter');
