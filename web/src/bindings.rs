@@ -272,15 +272,24 @@ pub(crate) fn row_controls_or_local_state(plan: &Plan) -> bool {
 }
 
 pub(crate) fn selection_by(plan: &Plan, controls: fn(&Plan) -> bool) -> (bool, bool) {
-    let codes = crate::regions::codes(plan);
-    let ops = crate::active::walk(plan, codes);
-    let written = ops
-        .iter()
-        .filter(|i| i.op == Opcode::StoreSlot)
-        .map(|i| i.args[0] as u32)
-        .collect::<BTreeSet<_>>();
-    let derive = plan.facts.test_hooks && !plan.derives.is_empty()
-        || ops.iter().any(|i| i.op == Opcode::LoadDerive)
+    let derive = needs_derive_cache(plan);
+    (derive, derive || retained_each(plan) || controls(plan))
+}
+
+fn needs_derive_cache(plan: &Plan) -> bool {
+    if plan.derives.is_empty() {
+        return false;
+    }
+    // Any reachable derive read selects both caches. Only a selected route
+    // with no such read needs the writes that can trigger a root check.
+    let mut written = BTreeSet::new();
+    plan.facts.test_hooks
+        || plan.any_instruction(crate::regions::codes(plan), |i| {
+            if i.op == Opcode::StoreSlot && plan.facts.route_arms.is_some() {
+                written.insert(i.args[0] as u32);
+            }
+            i.op == Opcode::LoadDerive
+        })
         || plan
             .derives
             .iter()
@@ -291,8 +300,7 @@ pub(crate) fn selection_by(plan: &Plan, controls: fn(&Plan) -> bool) -> (bool, b
                     && (crate::resource::guarded(plan, Some(d.body))
                         || crate::derive::string_checks(plan, d.body))
             })
-        || crate::derive::needs_transaction(plan);
-    (derive, derive || retained_each(plan) || controls(plan))
+        || crate::derive::needs_transaction(plan)
 }
 
 pub(crate) fn retained_each(plan: &Plan) -> bool {
