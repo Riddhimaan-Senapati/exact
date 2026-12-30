@@ -926,3 +926,35 @@ component App:
     assert_eq!(printed(&html, "PathParameter:"), 2);
     assert!(html.len() < in_place(&twice).unwrap().len());
 }
+
+#[test]
+fn interpolating_an_unchecked_field_keeps_the_route_builder_shared() {
+    let source = format!(
+        r#"{ITEM_ROUTES}
+type Book = {{ id: number }}
+fn address(id: string) -> string = path("item", id)
+
+component App:
+  state book = Book(id=1)
+  state shelf = 1
+  action open:
+    copyText(address(`${{book.id}}`) + ` for shelf ${{shelf}}`)
+    nav = push(nav, address(`${{book.id}}`))
+  action next:
+    book = Book(id=book.id + 1)
+    shelf = shelf + 1
+  view:
+    column:
+      button "Open" press=open
+      button "Next" press=next
+      text top(nav).url
+"#
+    );
+    let manifest =
+        r#"{"app":{"id":"dev.exact.books","name":"Books"},"grants":["clipboard.write"]}"#;
+    let (dir, result) = crate::tests::build_app(manifest, &source, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+    assert_eq!(printed(&html, "PathParameter:"), 1);
+    assert_eq!(shared(&html).len(), 1);
+}

@@ -257,6 +257,39 @@ fn live(plan: &Plan, code: Code) -> bool {
     })
 }
 
+/// Could formatting a number or bool affect how a shared call checks a
+/// segment? A projection lacks a scalar proof and concatenation loses it.
+fn formats_scalar(ops: &[Instruction], calls: &[Call]) -> bool {
+    let mut fields = HashSet::new();
+    let mut outer = calls.iter().filter(|call| call.outer).peekable();
+    for (at, i) in ops.iter().enumerate() {
+        if i.op != Opcode::Call || i.args[0] != Stdlib::ToString as u64 {
+            continue;
+        }
+        // An encoded segment inside a builder depends on its parameters.
+        while outer.next_if(|call| call.end < i.pc).is_some() {}
+        let call = outer.peek().filter(|call| call.start <= i.pc);
+        if call.is_some_and(|call| call.encodes_segment) {
+            return true;
+        }
+        if ops.get(at + 1).map(|op| op.op) == Some(Opcode::Concat) {
+            continue;
+        }
+        // A shared call ending with a field can return a checked scalar.
+        if call.is_some_and(|call| call.end == i.pc)
+            || ops[..at].last().map(|op| op.op) != Some(Opcode::Field)
+        {
+            return true;
+        }
+        fields.insert(i.pc);
+    }
+    // A jump can bypass the preceding projection.
+    !fields.is_empty()
+        && ops
+            .iter()
+            .any(|i| target(i.op) && fields.contains(&(i.args[0] as usize)))
+}
+
 /// An interpolated segment can keep a call inline. Count only the calls that
 /// survive in the probe, where each function's number is its body index.
 fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &mut [usize]) {
@@ -265,8 +298,18 @@ fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &m
     let mut interpolates = false;
     let mut depth = 0;
     if outer.clone().any(|call| call.encodes_segment) {
-        crate::active::visit(plan, vec![code], |ops, _| {
-            interpolates |= calls_stdlib(ops, Stdlib::ToString);
+        let mut root = Some(calls);
+        crate::active::visit(plan, vec![code], |ops, pending| {
+            interpolates = interpolates
+                || match root.take() {
+                    Some(calls) => formats_scalar(ops, calls),
+                    None => calls_stdlib(ops, Stdlib::ToString),
+                };
+            // A cached derive keeps its segment proof inside its own reader.
+            if !interpolates && plan.facts.derive_cache.get() {
+                pending.clear();
+                return;
+            }
             for i in ops {
                 if matches!(
                     i.op,
