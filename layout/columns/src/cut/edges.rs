@@ -184,11 +184,8 @@ impl Cutter<'_, '_> {
         }
         // A lifted sibling can bring the previous piece's end inside
         // this band. Only out-of-flow children remain to be placed.
-        let open = self
-            .open
-            .iter()
-            .find(|b| b.node == frag.node)
-            .map(|b| b.end);
+        let continuing = self.open.iter().find(|b| b.node == frag.node);
+        let open = continuing.map(|b| b.end);
         if frag.node == self.ctx.node
             || open == Some(BlockEnd::Placed)
             || self.adjoining_tail(bottom(frag, top)).is_some()
@@ -206,6 +203,9 @@ impl Cutter<'_, '_> {
             }
             _ => (bottom(frag, top), false),
         };
+        let end = continuing
+            .and_then(|b| b.remaining_max)
+            .map_or(end, |rest| end.min(self.start + rest));
         let ceiling = end - frag.border.bottom - frag.padding.bottom;
         // A gap after the last child offers a cut even in the first
         // piece. A pending forced break already owns the decoration.
@@ -381,8 +381,10 @@ impl Column {
                 let collapsed = with_end_strut(own, &block);
                 // The last child can overflow a definite block. Its end
                 // contributes to the run shared across columns.
-                let extent = last_in_flow(ctx, &block)
-                    .map_or(Z, |p| p.offset.y + ctx.arena.borrow(p.fragment).size.height);
+                let extent = last_in_flow(ctx, &block).map_or(Z, |p| {
+                    let child = ctx.arena.borrow(p.fragment);
+                    p.offset.y + before_float(ctx, &child, None)
+                });
                 return Ok(height.max(last.offset.y + (block.size.height + collapsed).max(extent)));
             }
         }
@@ -469,6 +471,32 @@ pub(super) fn last_in_flow_index(ctx: &StepContext<'_>, frag: &Fragment) -> Opti
 
 fn last_in_flow<'a>(ctx: &StepContext<'_>, frag: &'a Fragment) -> Option<&'a PlacedChild> {
     frag.children.get(last_in_flow_index(ctx, frag)?)
+}
+
+/// A float resumes at the preceding block's border edge. A maximum
+/// or a negative margin can leave a divisible child past that edge.
+fn before_float(ctx: &StepContext<'_>, block: &Fragment, remaining: Option<U>) -> U {
+    let style = ctx.tree.style(block.node);
+    let height = block.size.height;
+    if !style.size[1].is_auto()
+        || style.display != Display::Block
+        || monolithic(ctx.tree, block.node)
+    {
+        return height;
+    }
+    let Some(last) = last_in_flow(ctx, block) else {
+        return height;
+    };
+    let child = ctx.arena.borrow(last.fragment);
+    let whole = monolithic(ctx.tree, child.node);
+    let extent = bottom(&child, last.offset.y);
+    if let Some(rest) = remaining.filter(|&rest| rest < height) {
+        return if whole { rest } else { rest.max(extent) };
+    }
+    if whole || !child.children.is_empty() {
+        return height;
+    }
+    height.max(extent)
 }
 
 /// A definite block can keep unused space before the decoration.
@@ -578,6 +606,22 @@ pub(super) fn attached_end(
         };
         if style.box_sizing.border_size(minimum, edges) > required {
             return Ok(None);
+        }
+    }
+    // Moving the last whole child consumes a column at least as tall
+    // as that child. Only the space left after both pieces can keep
+    // the end decoration attached to it.
+    if !alone
+        && end == decoration
+        && end > Z
+        && ctx
+            .tree
+            .style(ctx.arena.borrow(last.fragment).node)
+            .size_containment()
+            .is_some()
+    {
+        if let Some(limit) = automatic_max(ctx, frag)? {
+            return Ok(Some((index, end.min((limit - height - height).max(Z)))));
         }
     }
     // Overflow can occupy some or all of an ancestor's trailing edge.
@@ -953,10 +997,10 @@ impl Cutter<'_, '_> {
             .filter(|&i| self.candidates[i].pos == edge)
     }
 
-    fn break_before_tail(&mut self, owner: NodeKey, fit: U, holds_content: bool) {
+    fn break_before_tail(&mut self, owner: NodeKey, pos: U, fit: U, holds_content: bool) {
         self.push(
             Candidate {
-                pos: fit,
+                pos,
                 fit,
                 appeal: PERFECT,
                 forced: true,
@@ -998,6 +1042,12 @@ impl Cutter<'_, '_> {
         let defer = frag.node != ctx.node
             && self.candidates.is_empty()
             && fit == end - edge
+            && self
+                .open
+                .iter()
+                .find(|b| b.node == frag.node)
+                .and_then(|b| b.remaining_max)
+                .is_none_or(|r| self.start + r > self.end)
             && fit <= self.end
             && self.end < end
             && ctx.tree.style(frag.node).display == Display::Block
@@ -1005,14 +1055,18 @@ impl Cutter<'_, '_> {
         if (defer || tail_fits(ctx, frag.node, fits_end && enclosed, fit <= self.end))
             && self.break_after_piece(id, end) == ColumnBreak::Force
         {
-            self.break_before_tail(frag.node, fit, holds_content);
+            self.break_before_tail(frag.node, fit, fit, holds_content);
         }
         // Keep the end edge here if it fits. Otherwise resume before
         // the edge, even when the break is in a descendant.
         if frag.node == ctx.node {
             return;
         }
-        if fit > self.end {
+        if fit > self.end
+            && self
+                .adjoining_tail(fit)
+                .is_none_or(|i| self.candidates[i].fit > self.end)
+        {
             // The following sibling measures from the containing block's
             // end. Reserve its remaining height, including any deferred edge.
             if let (Some((_, rest)), Some(i)) = (self.remaining_end(frag), self.pending_tail) {
@@ -1043,7 +1097,9 @@ impl Cutter<'_, '_> {
             // Siblings meet at the unbroken edge. Only the part left
             // by the preceding columns has to fit in this one.
             cut.pos = end;
-            cut.fit = end.min(self.end);
+            if cut.fit <= fit {
+                cut.fit = end.min(self.end);
+            }
         } else if edge == Z && rest.is_some() && self.row.last != Some(frag.node)
             || edge > Z
                 && remaining - edge > self.end
@@ -1214,7 +1270,16 @@ impl Cutter<'_, '_> {
             // A descendant may already have forced this break before
             // end padding that will move with the float.
             if self.pending_tail.is_none() {
-                self.break_before_tail(parent.node, fit, holds_content);
+                let previous = ctx.arena.borrow(id);
+                let top = fit - previous.size.height;
+                let remaining = self
+                    .open
+                    .iter()
+                    .find(|b| b.node == previous.node)
+                    .and_then(|b| b.remaining_max)
+                    .map(|r| self.start - top + r);
+                let extent = top + before_float(ctx, &previous, remaining);
+                self.break_before_tail(parent.node, fit, extent, holds_content);
             }
             return Ok(leading);
         }

@@ -621,6 +621,46 @@ impl Pieces<'_, '_> {
         automatic_max(self.ctx, frag)
     }
 
+    /// When a last child spends its maximum, further pieces can carry
+    /// overflow alone. The enclosing automatic block keeps the distance
+    /// from the child's border edge to its own end, including margins.
+    fn capped_child_end(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        piece: std::ops::Range<U>,
+        tail_break: bool,
+    ) -> Option<U> {
+        let last = children
+            .iter()
+            .rfind(|c| edges::in_flow(self.ctx, c.fragment))?;
+        let child = self.ctx.arena.borrow(last.fragment);
+        let spent = self.next.last().is_some_and(|b| {
+            b.node == child.node && b.remaining_max == Some(Z) && b.end == BlockEnd::InFlow
+        });
+        let remaining = self
+            .open
+            .iter()
+            .find(|b| b.node == child.node)
+            .and_then(|b| b.remaining_max);
+        if !spent && !(tail_break && remaining == Some(child.size.height)) {
+            return None;
+        }
+        let original = frag
+            .children
+            .get(edges::last_in_flow_index(self.ctx, frag)?)?;
+        let unbroken = self.ctx.arena.borrow(original.fragment);
+        if unbroken.node != child.node {
+            return None;
+        }
+        if self.start >= piece.end && remaining == Some(Z) {
+            return Some(piece.start);
+        }
+        let extra = frag.size.height - bottom(&unbroken, original.offset.y);
+        let end = piece.start + last.offset.y + child.size.height;
+        Some((end + extra).max(piece.start))
+    }
+
     fn finish_piece(
         &mut self,
         frag: Fragment,
@@ -657,10 +697,23 @@ impl Pieces<'_, '_> {
             unbroken_end
         };
         let maximum = self.remaining_max(&frag, open)?;
+        let capped_end = if continues
+            && style.size[1].is_auto()
+            && maximum.is_none()
+            && !self.after.is_some_and(Break::leaves_tail)
+        {
+            self.capped_child_end(&frag, &children, piece_top..unbroken_end, tail_break)
+        } else {
+            None
+        };
         let tail = if tail_break {
             let limit = maximum.map(|v| piece_top + v);
             let end = limit.map_or(bottom, |m| m.min(bottom).max(piece_top));
-            self.tail_edge(&frag, &children, piece_top..end, open, fixed, limit)
+            if let Some(end) = capped_end.filter(|&v| v <= self.end && !self.child_defers_end()) {
+                Some((BlockEnd::Placed, end))
+            } else {
+                self.tail_edge(&frag, &children, piece_top..end, open, fixed, limit)
+            }
         } else {
             None
         };
@@ -684,6 +737,12 @@ impl Pieces<'_, '_> {
             && self.after.is_some_and(Break::leaves_tail)
         {
             piece_top + edges::run_height(self.ctx, &frag, &children, true, None)?
+        } else if let Some(end) = capped_end {
+            if end <= self.end {
+                end
+            } else {
+                (end - frag.padding.bottom - frag.border.bottom).max(piece_top)
+            }
         } else if let Some((_, end)) = tail {
             end
         } else {
