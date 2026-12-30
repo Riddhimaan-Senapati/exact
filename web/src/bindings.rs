@@ -634,6 +634,7 @@ fn version_inputs(
     let mut record_count = |value, presence| *counts.entry(value).or_insert(true) &= presence;
     let mut slots = BTreeMap::new();
     let mut choices = Vec::new();
+    let mut flags = 0;
     let mut pending = codes;
     let mut derives = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -737,7 +738,7 @@ fn version_inputs(
                         continue;
                     }
                 }
-                op => match crate::derive::request_input(plan, op, id) {
+                op => match crate::derive::request_input(plan, op, id, &mut flags) {
                     Some(value) => value,
                     None => continue,
                 },
@@ -745,6 +746,7 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    crate::derive::pending_inputs(plan, flags, &mut values);
     for (index, fields) in slots {
         let slot = format!("s{index}");
         if let Some(fields) = fields {

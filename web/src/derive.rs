@@ -142,17 +142,61 @@ fn resource_input(plan: &Plan, id: u32) -> String {
     }
 }
 
-pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> {
+pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32, pending: &mut u32) -> Option<String> {
     Some(match op {
         Opcode::LoadResource => resource_input(plan, id),
         Opcode::PendingResource => format!("resources[{id}].pending"),
         Opcode::FailedResource => format!("resources[{id}].failed"),
         Opcode::FailureResource => format!("resources[{id}].failure"),
+        Opcode::PendingMutation if id < u32::BITS && plan.mutations.len() >= 4 => {
+            *pending |= 1 << id;
+            return None;
+        }
         Opcode::PendingMutation => format!("mutations[{id}].pending"),
         Opcode::PendingKey => format!("sendKeys(mutations[{id}])"),
         Opcode::FailedMutation | Opcode::FailureMutation => format!("mutations[{id}].failure"),
         _ => return crate::expr::page_read(plan, op, id),
     })
+}
+
+// A group of pending flags needs one cache input. Give each send its own
+// bit, so exchanging two pending sends changes the input even at equal count.
+// Read the flags afresh after rollback or a change of owner.
+pub(crate) fn pending_inputs(plan: &Plan, mask: u32, values: &mut BTreeSet<String>) {
+    if mask == 0 {
+        return;
+    }
+    if mask.count_ones() >= 4
+        && !plan.facts.development
+        && !plan.facts.test_hooks
+        && !plan.facts.tx_split
+    {
+        plan.facts.pending_masks.borrow_mut().insert(mask);
+        values.insert(format!("$pending{mask}()"));
+    } else {
+        values.extend(pending_flags(mask).map(|(_, flag)| flag));
+    }
+}
+
+fn pending_flags(mask: u32) -> impl Iterator<Item = (u32, String)> {
+    (0..u32::BITS)
+        .filter(move |i| mask & (1 << i) != 0)
+        .map(|i| (i, format!("mutations[{i}].pending")))
+}
+
+pub(crate) fn pending_readers(plan: &Plan) -> String {
+    plan.facts
+        .pending_masks
+        .borrow()
+        .iter()
+        .map(|&mask| {
+            let bits = pending_flags(mask)
+                .map(|(i, flag)| format!("{flag}<<{i}"))
+                .collect::<Vec<_>>()
+                .join("|");
+            format!("function $pending{mask}(){{return {bits}}}")
+        })
+        .collect()
 }
 
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
@@ -177,6 +221,7 @@ pub(crate) fn binding_inputs(
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut lexical = false;
+    let mut flags = 0;
     let mut pending = vec![(code, 0)];
     let mut seen = BTreeSet::new();
     while let Some((code, offset)) = pending.pop() {
@@ -241,7 +286,7 @@ pub(crate) fn binding_inputs(
                     }
                     call(plan, id, scope)?
                 }
-                op => match request_input(plan, op, id) {
+                op => match request_input(plan, op, id, &mut flags) {
                     Some(value) => value,
                     None => continue,
                 },
@@ -254,6 +299,7 @@ pub(crate) fn binding_inputs(
             inputs.insert(projected(&ops[at + 1..], value, collection));
         }
     }
+    pending_inputs(plan, flags, &mut inputs);
     // A direct reader outside a cached derive needs the whole frame.
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));

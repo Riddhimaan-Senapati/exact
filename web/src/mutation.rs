@@ -847,7 +847,7 @@ pub(crate) fn script(
         runtime =
             events::replace_once(&runtime, "/*turn.equality*/", pick(!has_derives, equality))?;
     }
-    let mut definitions = String::new();
+    let mut definitions = crate::derive::pending_readers(plan);
     if has_derives {
         definitions.push_str(equality);
         definitions.push_str(&crate::derive::for_page(plan, scoped, journal, root_only));

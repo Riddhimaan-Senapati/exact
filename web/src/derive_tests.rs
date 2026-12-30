@@ -1089,3 +1089,43 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn pending_inputs_distinguish_each_send() {
+    let compiled = contract::compile(
+        r#"source save() -> bool:
+  url "https://example.org/save"
+  method "POST"
+component App:
+  mutation a as shape bool
+  mutation b as shape bool
+  mutation c as shape bool
+  mutation d as shape bool
+  derive busy = pending(a) || pending(b) || pending(c) || pending(d)
+  view:
+    text (busy ? "Waiting" : "Ready")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    define(&plan, 0).unwrap();
+    let deps = inputs(&plan, plan.derives[0].body, &Scope::default()).unwrap();
+    assert_eq!(deps.len(), 1, "{deps:?}");
+    crate::tests::run_js(&format!(
+        r#"{}{}{}
+const mutations = Array.from({{length:4}},()=>({{pending:false}}));
+const keys = new Set();
+for (let i=15;i>=0;i--) {{
+    mutations.forEach((m,j)=>m.pending=!!(i & (1<<j)));
+    keys.add({});
+    if (d0('') !== (i !== 0)) throw Error("stale");
+}}
+if (keys.size !== 16) throw Error("lost send");
+"#,
+        prelude(&plan),
+        runtime(false, false, false),
+        pending_readers(&plan),
+        deps[0],
+    ));
+}
