@@ -444,7 +444,9 @@ impl Pieces<'_, '_> {
             let end = c.offset.y + child.size.height;
             // The unbroken offset can include space already used by the
             // parent. A margin between two deferred edges stays with them.
-            let margin = if shifted && ctx.tree.style(frag.node).size[1].is_auto() {
+            let margin = if (shifted || self.exhausted(&child))
+                && ctx.tree.style(frag.node).size[1].is_auto()
+            {
                 Some(if decoration > Z && self.deferred(child.node) {
                     with_end_strut(end_margin(ctx, frag, child.node)?, &child)
                 } else {
@@ -469,7 +471,10 @@ pub(super) fn last_in_flow_index(ctx: &StepContext<'_>, frag: &Fragment) -> Opti
     })
 }
 
-fn last_in_flow<'a>(ctx: &StepContext<'_>, frag: &'a Fragment) -> Option<&'a PlacedChild> {
+pub(super) fn last_in_flow<'a>(
+    ctx: &StepContext<'_>,
+    frag: &'a Fragment,
+) -> Option<&'a PlacedChild> {
     frag.children.get(last_in_flow_index(ctx, frag)?)
 }
 

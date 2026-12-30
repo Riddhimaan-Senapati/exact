@@ -14,6 +14,13 @@ impl Pieces<'_, '_> {
             .any(|b| b.node == node && b.end == BlockEnd::Deferred)
     }
 
+    pub(super) fn exhausted(&self, piece: &Fragment) -> bool {
+        piece.size.height == Z
+            && self.open.iter().any(|b| {
+                b.node == piece.node && b.end == BlockEnd::InFlow && b.remaining_max == Some(Z)
+            })
+    }
+
     /// A forced break discards the adjoining margin. A deferred edge
     /// separates the child's end margin from the break, so a following
     /// float keeps the space between them.
@@ -31,10 +38,42 @@ impl Pieces<'_, '_> {
             .open
             .iter()
             .any(|b| b.node == frag.node && matches!(b.end, BlockEnd::Placed | BlockEnd::Deferred));
+        let child = self.ctx.arena.borrow(last.fragment);
         if !resumes {
+            let Some(p) = placed else { return Ok(None) };
+            let piece = self.ctx.arena.borrow(p.fragment);
+            if piece.node != child.node
+                || piece.index == 0
+                || !frag.children.get(index).is_some_and(|p| {
+                    let style = self.ctx.tree.style(self.ctx.arena.borrow(p.fragment).node);
+                    style.float != FloatSide::None && !positioned(style)
+                })
+            {
+                return Ok(None);
+            }
+            // After a soft cut, a child that spent its maximum can
+            // finish at the column start while its content overflows.
+            if self.exhausted(&piece) {
+                return Ok(Some(piece_top + p.offset.y - bottom(&child, last.offset.y)));
+            }
+            let edge = piece.border.bottom + piece.padding.bottom;
+            if self.purpose.placing()
+                && self.after.is_some_and(|at| {
+                    at.owner == child.node && !at.forced && at.ordinal == u32::MAX
+                })
+                && edge > Z
+                && piece.size.height > edge
+                && piece.children.is_empty()
+                && self.ctx.tree.style(child.node).size[1].is_auto()
+                && edges::last_in_flow(self.ctx, &child).is_some_and(|last| {
+                    let end = bottom(&self.ctx.arena.borrow(last.fragment), last.offset.y);
+                    end < child.size.height - edge
+                })
+            {
+                return Err(refuse("a float after a split end margin"));
+            }
             return Ok(None);
         }
-        let child = self.ctx.arena.borrow(last.fragment);
         // A single piece can hold the end decorations of several nested blocks.
         let extent = if self.deferred(child.node) {
             placed

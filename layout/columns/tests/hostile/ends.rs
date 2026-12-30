@@ -1028,6 +1028,72 @@ fn a_whole_first_child_can_overflow_its_maximum_from_its_own_start() {
 }
 
 #[test]
+fn a_float_cannot_use_an_unbroken_offset_after_a_split_end_margin() {
+    for balanced in [false, true] {
+        let mut tree = SimpleTree::default();
+        let style = if balanced {
+            container(3, None, ColumnFill::Balance)
+        } else {
+            container(3, Some(20.), ColumnFill::Auto)
+        };
+        let root = tree.insert(None, style);
+        if !balanced {
+            tree.insert(Some(root), contained(20.));
+        }
+        let mut parent = block(None);
+        parent.max_size[1] = LengthValue::Px(45.);
+        if balanced {
+            parent.padding[2] = LengthValue::Px(3.);
+        }
+        let parent = tree.insert(Some(root), parent);
+        let mut inner = block(None);
+        inner.margin[2] = LengthValue::Px(-3.);
+        inner.padding[2] = LengthValue::Px(if balanced { 10. } else { 4. });
+        let inner = tree.insert(Some(parent), inner);
+        tree.insert(Some(inner), block(Some(if balanced { 5. } else { 10. })));
+        let mut last = if balanced {
+            block(Some(10.))
+        } else {
+            contained(20.)
+        };
+        last.margin[2] = LengthValue::Px(8.);
+        tree.insert(Some(inner), last);
+        trailing_float(&mut tree, parent);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        assert_eq!(
+            run(&mut job, root).0,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "a float after a split end margin"
+            ))
+        );
+    }
+}
+
+#[test]
+fn a_trailing_float_starts_at_the_end_of_a_zero_height_continuation() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(5.));
+    let parent = tree.insert(Some(root), relative_block(None, 10.));
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(1.);
+    inner.max_size[1] = LengthValue::Px(7.);
+    let inner = tree.insert(Some(parent), inner);
+    tree.insert(Some(inner), block(Some(5.)));
+    tree.insert(Some(inner), contained(10.));
+    let float = trailing_float(&mut tree, parent);
+    tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, float), [(0, w, 0, 22 * 64, 4 * 64)]);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 5 * 64, w, 8 * 64), (1, w, 0, w, 10 * 64)]
+    );
+}
+
+#[test]
 fn a_resumed_block_cannot_hide_a_whole_child_after_a_division() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(15.), ColumnFill::Auto));
