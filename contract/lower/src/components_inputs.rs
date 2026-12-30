@@ -9,12 +9,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::discriminant;
 
-/// Each candidate's style attribute, by its place and name: its component, its rows, and whether
-/// it is a shorthand, whose only admission check is a colour chosen by the system's scheme.
+pub(crate) enum StyleCheckKind {
+    Value,
+    ScrollLimit { seen: bool },
+    SchemeColour,
+}
+
 /// The sizes that calls give an element share the place of its `style`.
 type StyleRows<'a> = BTreeMap<
     (contract_syntax::Span, &'a str),
-    (&'a str, &'static [exact_kernel_style::StyleId], bool),
+    (
+        &'a str,
+        &'static [exact_kernel_style::StyleId],
+        StyleCheckKind,
+    ),
 >;
 
 /// The design's family tokens, folded only when a shared component's font needs them.
@@ -276,6 +284,8 @@ pub(crate) fn shared_inputs<'a>(
         contract_types::infer(value, scope, &all.shapes) == Ok(ty)
     };
     let numbers = std::cell::OnceCell::new();
+    let scroller = |node: &Node| matches!(node, Node::Element { tag, .. } if crate::components_frames::is_scroller(tag));
+    let scrolls = std::cell::LazyCell::new(|| Node::walk(&c.view).any(scroller));
 
     for node in Node::walk(&c.view) {
         // The rows of `with style` land on elements, so they pass the same check.
@@ -478,19 +488,22 @@ pub(crate) fn shared_inputs<'a>(
                             | exact_kernel_style::StyleId::StrokeWidth
                     )
                 }));
-                // A closed function can hide the enum that selects a result arm.
-                // Web publication needs the caller's value for that template.
-                if matches!(values::style_input(&a.value), Expr::Template(..))
-                    && a.value.walk().any(|e| {
-                        matches!(e, Expr::Ident(id, _)
-                        if props.get(id.as_str()).is_some_and(|ty| !matches!(ty, Ty::Number)))
-                    })
-                {
-                    inputs.computed_template = true;
-                }
+                // Result arms alone lose the enum that selects a function's answer.
+                // For templates also trace the arguments, through any derives.
+                let input = style_alias(&a.value, &derives);
+                let computed = matches!(input, Expr::Template(..)) && {
+                    let non_number =
+                        |id: &str| props.get(id).is_some_and(|ty| !matches!(ty, Ty::Number));
+                    input
+                        .walk()
+                        .any(|e| matches!(e, Expr::Ident(id, _) if non_number(id)))
+                        || style_prop_reads(input, &derives, &BTreeMap::new(), &props)
+                            .is_none_or(|reads| reads.into_iter().any(non_number))
+                };
+                inputs.computed_template |= computed;
                 let number_props = read.as_ref().is_some_and(|read| {
                     // A number that reads no input is constant, and can be one its row refuses.
-                    (!read.is_empty() || !is_number())
+                    (!read.is_empty() || !computed && !is_number())
                         && read.iter().filter_map(|name| props.get(name)).all(|ty| {
                             **ty == Ty::Number
                                 || (opt_number_ok
@@ -502,7 +515,7 @@ pub(crate) fn shared_inputs<'a>(
                         let valid = matches!(&target, AttrTarget::Styles(rows)
                             if numbers
                                 .get_or_init(|| BoundedNumbers::of(c, types, &props))
-                                .are_valid(a, name, rows, file, &all.shapes));
+                                .are_valid(a, &a.value, name, rows, file, &all.shapes));
                         inputs.number_within |= !valid;
                     } else if !strict
                         && read.is_some()
@@ -539,34 +552,14 @@ pub(crate) fn shared_inputs<'a>(
                                 }
                             }
                         } else if !drawing(tag)
-                            && rows
-                                .iter()
-                                .all(|row| row.codec() == exact_kernel_style::StyleCodec::Dimension)
-                            && matches!(
-                                crate::values::style_input(&a.value),
-                                Expr::Template(parts, _)
-                                    if matches!(
-                                        parts.as_slice(),
-                                        [
-                                            contract_syntax::TemplatePart::Expr(inner),
-                                            contract_syntax::TemplatePart::Text(suffix),
-                                        ] if suffix == "px"
-                                            && numbers
-                                                .get_or_init(|| BoundedNumbers::of(c, types, &props))
-                                                .are_valid(
-                                                    &Attr {
-                                                        name: name.to_owned(),
-                                                        value: inner.clone(),
-                                                        span: a.span,
-                                                        written: a.written,
-                                                    },
-                                                    name,
-                                                    rows,
-                                                    file,
-                                                    &all.shapes,
-                                                )
-                                    )
-                            )
+                            && rows.iter().all(|row| {
+                                row.codec() == exact_kernel_style::StyleCodec::Dimension
+                                    || *row == exact_kernel_style::StyleId::LineHeight
+                            })
+                            && matches!(input, Expr::Template(..))
+                            && numbers
+                                .get_or_init(|| BoundedNumbers::of(c, types, &props))
+                                .are_valid(a, input, name, rows, file, &all.shapes)
                         {
                             inputs.computed_template = true;
                         } else if colour
@@ -620,18 +613,27 @@ pub(crate) fn shared_inputs<'a>(
                 {
                     return None;
                 }
+                let check = if matches!(name, "height" | "max-height")
+                    && *scrolls
+                    && !infers(&a.value, Ty::Number)
+                {
+                    StyleCheckKind::ScrollLimit { seen: false }
+                } else {
+                    StyleCheckKind::Value
+                };
                 inputs
                     .styles
-                    .insert((a.span, a.name.as_str()), (&c.name, rows, false));
+                    .insert((a.span, a.name.as_str()), (&c.name, rows, check));
             }
             // Inline lowering checks each part of a shorthand chosen by a branch; a branch on
             // the system's scheme is refused there as it is for a longhand colour.
             if let (AttrTarget::Shorthand, Expr::Ternary(..)) = (target, &a.value) {
                 let rows = crate::shorthands::rows(name);
                 if values::scheme_colours(rows) {
-                    inputs
-                        .styles
-                        .insert((a.span, a.name.as_str()), (&c.name, rows, true));
+                    inputs.styles.insert(
+                        (a.span, a.name.as_str()),
+                        (&c.name, rows, StyleCheckKind::SchemeColour),
+                    );
                 }
             }
         }
@@ -645,6 +647,19 @@ pub(crate) fn shared_inputs<'a>(
         return None;
     }
     Some(inputs)
+}
+
+/// Follow aliases of the template itself. Component derives are acyclic.
+fn style_alias<'a>(value: &'a Expr, derives: &BTreeMap<&str, &'a Expr>) -> &'a Expr {
+    let mut input = crate::values::style_input(value);
+    for _ in 0..derives.len() {
+        let Expr::Ident(name, _) = input else { break };
+        let Some(derive) = derives.get(name.as_str()) else {
+            break;
+        };
+        input = crate::values::style_input(derive);
+    }
+    input
 }
 
 /// Whether a box shorthand has one value for every side, whichever way its choices go. A string
@@ -753,32 +768,51 @@ impl<'a> BoundedNumbers<'a> {
         }
     }
 
-    /// Whether `a` is a number that `rows` accept for every value of the inputs it reads.
+    /// Check a number or pixel length for every value of the inputs it reads.
     /// Its results are constant, or its inputs are `bool`s and enums with few combinations.
     fn are_valid(
         &self,
         a: &Attr,
+        input: &Expr,
         name: &str,
         rows: &[exact_kernel_style::StyleId],
         file: &contract_syntax::File,
         shapes: &contract_types::Shapes,
     ) -> bool {
         use contract_syntax::inline::subst_values;
+        use contract_syntax::TemplatePart;
         use contract_types::Ty;
         let scope = contract_types::Scope::default();
+        let (value, pixels) = match input {
+            Expr::Template(parts, _) => match parts.as_slice() {
+                [TemplatePart::Expr(inner), TemplatePart::Text(suffix)] if suffix == "px" => {
+                    (inner, true)
+                }
+                _ => return false,
+            },
+            _ => (input, false),
+        };
         let valid = |value: &Expr| {
             crate::keyframes::constant_number(value, &file.fns).is_some_and(|n| {
+                if pixels && n < 0.0 {
+                    return false;
+                }
+                // A bare line height is a multiplier. Check the length with its unit.
+                let (value, ty) = if pixels {
+                    (Expr::Str(format!("{n}px"), a.span), Ty::String)
+                } else {
+                    (Expr::Number(n, a.span), Ty::Number)
+                };
                 let literal = Attr {
                     name: name.to_owned(),
-                    value: Expr::Number(n, a.span),
+                    value,
                     ..a.clone()
                 };
-                let (cx, ty) = (&self.cx, &Ty::Number);
-                crate::values::check_style_value(cx, &literal, rows, ty, &[], &scope, shapes)
+                crate::values::check_style_value(&self.cx, &literal, rows, &ty, &[], &scope, shapes)
                     .is_ok()
             })
         };
-        let value = subst_values(&a.value, &self.derives);
+        let value = subst_values(value, &self.derives);
         if style_results(&value).all(valid) {
             return true;
         }
@@ -882,8 +916,8 @@ fn image_needs_caller(value: &Expr, icons: bool) -> bool {
 pub(crate) fn expanded_input_refusals<'a>(
     file: &'a contract_syntax::File,
     types: &contract_types::Types,
-    expanded: &contract_syntax::Expanded,
-    candidates: &StyleRows<'a>,
+    expanded: &'a contract_syntax::Expanded,
+    mut candidates: StyleRows<'a>,
     mut images: BTreeMap<Span, (&'a str, bool)>,
     folding: impl FnOnce() -> Option<&'a exact_forma::Folding>,
     #[cfg(test)] work: &mut AdmissionWork,
@@ -962,12 +996,26 @@ pub(crate) fn expanded_input_refusals<'a>(
         };
         for a in attrs {
             let attr = a.name.as_str();
-            let Some(&(name, rows, shorthand)) = candidates.get(&(a.span, attr)) else {
+            let Some((name, rows, kind)) = candidates.get_mut(&(a.span, attr)) else {
                 continue;
             };
+            let (name, rows) = (*name, *rows);
             if refused.contains(name) {
                 continue;
             }
+            // A valid dimension such as `auto` can still leave a scroller unbounded.
+            // Check every substitution before reusing a cached style verdict.
+            if let StyleCheckKind::ScrollLimit { seen } = kind {
+                *seen = true;
+                let value = crate::labelled_by::untyped(&a.value);
+                if !matches!(value, Expr::Str(..) | Expr::Number(..))
+                    || !crate::scroll_bounds::limits_height(value)
+                {
+                    refused.insert(name);
+                    continue;
+                }
+            }
+            let shorthand = matches!(kind, StyleCheckKind::SchemeColour);
             let leaf = match &a.value {
                 Expr::Number(n, _) => Some(StyleLeaf::Number(n.to_bits())),
                 Expr::Str(s, _) => Some(StyleLeaf::String(s)),
@@ -1035,6 +1083,13 @@ pub(crate) fn expanded_input_refusals<'a>(
                 fails
             };
             if fails {
+                refused.insert(name);
+            }
+        }
+    }
+    for (name, _, kind) in candidates.into_values() {
+        if let StyleCheckKind::ScrollLimit { seen } = kind {
+            if !seen || expanded.unexpanded.contains(name) {
                 refused.insert(name);
             }
         }

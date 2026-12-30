@@ -638,17 +638,37 @@ component SizedLabel(label: string, size: Size):
   view:
     text label line-height=`${sizeLine(size)}px`
 "#;
-    for web_target in [false, true] {
-        let (plan, _) = super::lower_with_options(
-            src,
-            None,
-            crate::ComponentTier::Frames,
-            crate::LowerOptions {
-                web_target,
-                ..Default::default()
-            },
-        );
-        assert_eq!(plan.component_uses.len(), if web_target { 0 } else { 2 });
+    for (binding, value) in [
+        ("", "`${sizeLine(size)}px`"),
+        ("  derive line = sizeLine(size)\n", "`${line}px`"),
+        (
+            "  derive line = sizeLine(size)\n  derive alias = line\n",
+            "`${alias}px`",
+        ),
+        ("  derive line = `${sizeLine(size)}px`\n", "line"),
+    ] {
+        let source = src
+            .replace("  view:\n    text", &format!("{binding}  view:\n    text"))
+            .replace(
+                "line-height=`${sizeLine(size)}px`",
+                &format!("line-height={value}"),
+            );
+        for web_target in [false, true] {
+            let (plan, _) = super::lower_with_options(
+                &source,
+                None,
+                crate::ComponentTier::Frames,
+                crate::LowerOptions {
+                    web_target,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                plan.component_uses.len(),
+                if web_target { 0 } else { 2 },
+                "{source}"
+            );
+        }
     }
 }
 
@@ -807,4 +827,105 @@ component Inner(color: string):
         &BTreeMap::new(),
     );
     assert!(!props.contains_key("Outer"));
+}
+
+#[test]
+fn native_scroll_height_must_bound_every_call() {
+    let mut results = Vec::new();
+    for (first, second) in [("120px", "auto"), ("auto", "120px"), ("120px", "240px")] {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      Box(h="{first}")
+      Box(h="{second}")
+component Box(h: string):
+  view:
+    scroll height=h:
+      text "row"
+"#
+        );
+        let file = designed(&source, None);
+        let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        for tier in [crate::ComponentTier::Inline, crate::ComponentTier::Frames] {
+            let lowered = crate::lower_all_with_options(
+                &checked,
+                &analysis,
+                None,
+                false,
+                crate::Profile::default(),
+                None,
+                tier,
+                crate::LowerOptions {
+                    named_host: Some("ios"),
+                    ios_target: true,
+                    ..Default::default()
+                },
+                None,
+            );
+            results.push(
+                lowered
+                    .map(|(plan, _)| plan.component_uses.len())
+                    .map_err(|errors| errors[0].id.to_string()),
+            );
+        }
+    }
+    let refused = || Err("lower-scroll-unbounded".to_owned());
+    assert_eq!(
+        results,
+        [refused(), refused(), refused(), refused(), Ok(0), Ok(2)]
+    );
+}
+
+#[test]
+fn a_map_parameter_does_not_read_the_component_derive() {
+    let src = r#"component App:
+  view:
+    column:
+      Box(h=120)
+      Box(h=240)
+component Box(h: number):
+  derive part = h
+  view:
+    view width=["auto"].map(part => part).join(""):
+      text "row"
+"#;
+    let (plan, _) = lower_with_census(src, None, crate::ComponentTier::Frames, false);
+    assert_eq!(plan.component_uses.len(), 0);
+}
+
+#[test]
+fn a_closed_function_cannot_hide_a_negative_pixel_length() {
+    let src = r#"enum Size = "sm" | "md"
+fn badLine(s: Size) -> number = s == "sm" ? -10 : 20
+component App:
+  state size: Size = "md"
+  view:
+    column:
+      Label(size=size)
+      Label(size=size)
+component Label(size: Size):
+  view:
+    text "row" line-height=`${badLine(size)}px`
+"#;
+    let (plan, _) = lower_with_census(src, None, crate::ComponentTier::Frames, false);
+    assert_eq!(plan.component_uses.len(), 0);
+}
+
+#[test]
+fn a_function_parameter_cannot_prove_a_callers_state() {
+    let src = r##"fn pick(p: string?, q: string) -> string = q
+component App:
+  view:
+    column:
+      Label(tint=none)
+      Label(tint=none)
+component Label(tint: string?):
+  state p: string? = none
+  view:
+    text "row" color=pick(tint, match p { case some(x) => x, case none => "#000" })
+"##;
+    let (plan, _) = lower_with_census(src, None, crate::ComponentTier::Frames, false);
+    assert_eq!(plan.component_uses.len(), 0);
 }

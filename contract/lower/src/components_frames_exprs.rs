@@ -105,12 +105,13 @@ pub(crate) fn style_prop_reads<'a>(
         expr: &'a Expr,
         derives: &BTreeMap<&str, &'a Expr>,
         fns: &BTreeMap<&str, &'a contract_syntax::FnDecl>,
-        opt_props: &BTreeSet<&str>,
-        param_env: Option<&BTreeMap<&str, &'a Expr>>,
+        caller_opts: &BTreeSet<&str>,
+        params: Option<(&BTreeMap<&str, &'a Expr>, &BTreeSet<&str>)>,
         seen_derives: &mut BTreeSet<&'a str>,
         names: &mut BTreeSet<&'a str>,
         depth: usize,
     ) -> Option<()> {
+        let opt_props = params.map_or(caller_opts, |(_, opts)| opts);
         for (result, bound) in scoped_style_results(expr, opt_props) {
             let mut stack = vec![result];
             while let Some(cur) = stack.pop() {
@@ -124,7 +125,7 @@ pub(crate) fn style_prop_reads<'a>(
                         let mut fn_opt_props: BTreeSet<&str> = BTreeSet::new();
                         let mut mapped_ok = true;
                         for (p, arg) in decl.params.iter().zip(args.iter()) {
-                            let mapped = if let Some(env) = param_env {
+                            let mapped = if let Some((env, _)) = params {
                                 match arg {
                                     Expr::Ident(id, _) if env.contains_key(id.as_str()) => {
                                         env[id.as_str()]
@@ -147,7 +148,7 @@ pub(crate) fn style_prop_reads<'a>(
                             }
                             if let Expr::Ident(prop_name, _) = stripped {
                                 if !bound.iter().any(|&(b, _)| b == prop_name.as_str())
-                                    && opt_props.contains(prop_name.as_str())
+                                    && caller_opts.contains(prop_name.as_str())
                                 {
                                     fn_opt_props.insert(p.name.as_str());
                                 }
@@ -159,8 +160,8 @@ pub(crate) fn style_prop_reads<'a>(
                                 &decl.body,
                                 derives,
                                 fns,
-                                &fn_opt_props,
-                                Some(&next_env),
+                                caller_opts,
+                                Some((&next_env, &fn_opt_props)),
                                 seen_derives,
                                 names,
                                 depth + 1,
@@ -177,8 +178,8 @@ pub(crate) fn style_prop_reads<'a>(
                                         arg,
                                         derives,
                                         fns,
-                                        opt_props,
-                                        param_env,
+                                        caller_opts,
+                                        params,
                                         seen_derives,
                                         names,
                                         depth + 1,
@@ -189,18 +190,20 @@ pub(crate) fn style_prop_reads<'a>(
                             }
                         }
                     }
+                    // A callback binds its own names, outside the prop environment.
+                    Expr::Arrow { .. } => return None,
                     Expr::Ident(name, _) => {
                         if let Some(&(_, opt_prop)) =
                             bound.iter().rev().find(|&&(b, _)| b == name.as_str())
                         {
                             if let Some(prop) = opt_prop {
-                                if let Some(env) = param_env {
+                                if let Some((env, _)) = params {
                                     let arg = env.get(prop).copied()?;
                                     visit(
                                         arg,
                                         derives,
                                         fns,
-                                        opt_props,
+                                        caller_opts,
                                         None,
                                         seen_derives,
                                         names,
@@ -214,13 +217,13 @@ pub(crate) fn style_prop_reads<'a>(
                                 return None;
                             }
                         }
-                        if let Some(env) = param_env {
+                        if let Some((env, _)) = params {
                             let arg = env.get(name.as_str()).copied()?;
                             visit(
                                 arg,
                                 derives,
                                 fns,
-                                opt_props,
+                                caller_opts,
                                 None,
                                 seen_derives,
                                 names,
@@ -232,7 +235,7 @@ pub(crate) fn style_prop_reads<'a>(
                                     derive,
                                     derives,
                                     fns,
-                                    opt_props,
+                                    caller_opts,
                                     None,
                                     seen_derives,
                                     names,
@@ -251,8 +254,8 @@ pub(crate) fn style_prop_reads<'a>(
                             cur,
                             derives,
                             fns,
-                            opt_props,
-                            param_env,
+                            caller_opts,
+                            params,
                             seen_derives,
                             names,
                             depth,

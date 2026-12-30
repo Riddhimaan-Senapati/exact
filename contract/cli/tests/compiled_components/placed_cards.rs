@@ -753,9 +753,6 @@ component Shell(c: string, id: string):
     assert_eq!(f_err.span, i_err.span);
 }
 
-    }
-}
-
 /// The shared and the inline plan of `src` for the web. The browser finds the element of each ID
 /// reference when `mounted`.
 fn on_the_web(src: &str, mounted: bool) -> (exact_plan::Plan, exact_plan::Plan) {
@@ -1062,9 +1059,8 @@ test "each call shows its own arm":
   tap "b"
 "#;
 
-/// A wrapper hands the prop on, so its own calls decide. The call in it has one form in every copy
-/// of the wrapper, so one call that opens the arm, or could, keeps both inline. A `for` that binds
-/// the name of the prop keeps its own arm.
+/// Only the wrapper call that might open the sheet expands. A loop variable
+/// named `sheet` keeps its own arm even when the prop is empty.
 #[test]
 fn an_empty_prop_closes_an_arm_through_a_wrapper() {
     let opened = [
@@ -1076,8 +1072,9 @@ fn an_empty_prop_closes_an_arm_through_a_wrapper() {
         |first: &str, second: &str| (GUARDED.replace(opened[0], first)).replace(opened[1], second);
     let shared = [("Card", 1), ("Loop", 2), ("Outer", 4)];
     shares_alike("closed", &source(&closed[0], &closed[1]), &shared);
-    shares_alike("literal", &source(opened[0], &closed[1]), &[("Loop", 2)]);
-    shares_alike("state", &source(&closed[0], opened[1]), &[("Loop", 2)]);
+    let mixed = [("Card", 1), ("Loop", 2), ("Outer", 3)];
+    shares_alike("literal", &source(opened[0], &closed[1]), &mixed);
+    shares_alike("state", &source(&closed[0], opened[1]), &mixed);
 }
 
 /// The arm can be all that a body has.

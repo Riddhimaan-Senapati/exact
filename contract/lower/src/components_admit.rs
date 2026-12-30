@@ -956,7 +956,7 @@ pub(crate) fn prepare_with_expanded_tier(
         file,
         types,
         expanded,
-        &candidates,
+        candidates,
         images,
         folding,
         #[cfg(test)]
