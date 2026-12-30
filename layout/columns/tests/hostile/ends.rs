@@ -994,6 +994,32 @@ fn a_whole_first_child_can_overflow_its_maximum_from_its_own_start() {
 }
 
 #[test]
+fn a_forced_break_cannot_hide_a_division_beside_a_following_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    let mut parent = relative_block(None, 10.);
+    parent.max_size[1] = LengthValue::Px(21.);
+    let parent = tree.insert(Some(root), parent);
+    let mut inner = block(None);
+    inner.margin[2] = LengthValue::Px(-3.);
+    let inner = tree.insert(Some(parent), inner);
+    tree.insert(Some(inner), block(Some(5.)));
+    let mut last = contained(20.);
+    last.margin[2] = LengthValue::Px(-5.);
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), last);
+    tree.insert(Some(parent), block(Some(50.)));
+    tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "in-flow overflow across an exhausted maximum height"
+        ))
+    );
+}
+
+#[test]
 fn an_exhausted_maximum_cannot_shift_a_sibling_below_continuing_overflow() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));

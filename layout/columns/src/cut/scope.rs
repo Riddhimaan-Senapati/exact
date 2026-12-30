@@ -120,6 +120,21 @@ impl Pieces<'_, '_> {
         top: U,
         cut: ChildCut,
     ) -> Result<(), LayoutRefusal> {
+        // After the parent has spent its maximum, its border edge
+        // can fit even when a child still needs another column.
+        if !cut.whole
+            && !cut.continues
+            && style.float == FloatSide::None
+            && !positioned(style)
+            && self
+                .open
+                .iter()
+                .any(|b| b.node == parent && b.remaining_max == Some(Z))
+        {
+            return Err(refuse(
+                "in-flow overflow across an exhausted maximum height",
+            ));
+        }
         if cut.whole
             && parent == self.ctx.node
             && index == 0
