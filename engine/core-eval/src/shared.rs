@@ -42,14 +42,27 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
     use exact_core::vm::KeyTable;
     use exact_plan::{bytecode::instructions, Code};
     let mut loads = alloc::vec![0u8; plan.derives.len()];
+    // A range with no loads, or only loads already seen twice, cannot
+    // change the answer at another site. A collision just repeats the scan.
+    let mut done = [Code::default(); 256];
+    let slot = |body: Code| (body.offset.wrapping_mul(0x9e37_79b9) >> 24) as usize;
     let mut count = |body, sites| {
+        let entry = &mut done[slot(body)];
+        if *entry == body {
+            return;
+        }
+        let mut complete = true;
         let code = plan.code_at(body);
         for step in instructions(&code).flatten() {
             if step.op == Opcode::LoadDerive {
                 if let Some(n) = loads.get_mut(step.args[0] as usize) {
                     *n = n.saturating_add(sites);
+                    complete &= *n > 1;
                 }
             }
+        }
+        if complete {
+            *entry = body;
         }
     };
     // Long bodies can be shared by many sites. Decode each range once,
@@ -67,7 +80,11 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
     }
     for node in plan.nodes.iter().filter(|n| n.arm.is_none()) {
         for id in node.bindings.iter() {
-            let code = plan.code_at(plan.binding(id).expr);
+            let body = plan.binding(id).expr;
+            if done[slot(body)] == body {
+                continue;
+            }
+            let code = plan.code_at(body);
             let mut end = 0;
             for step in instructions(&code).flatten() {
                 if matches!(step.op, Opcode::Map | Opcode::Filter) {
