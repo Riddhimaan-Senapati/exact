@@ -140,13 +140,20 @@ new MutationObserver(records=>{
         [...addedNodes,...removedNodes].some(n=>n.matches?.(panel)||n.querySelector?.(panel))))
         root.querySelectorAll('[role=tablist]').forEach(add);
     /*}else{*//*}panels*/
-    for(const /*grid{*/record of records){
-        const {target,addedNodes,attributeName}=record;/*}else{*/{target,addedNodes,attributeName} of records){/*}grid*/
-        const p=group(target);
-        /*grid{*/if(p?.role==='grid'&&settled(p,record))continue;/*}else{*//*}grid*/
-        if(p)add(p);
-        for(const n of addedNodes)scan(n,add);
-        if(attributeName&&!p&&target.childElementCount)scan(target,add);
+    let covered;
+    const outside=n=>!covered||!Node.prototype.contains.call(covered,n);
+    for(const record of records){
+        const {target,attributeName}=record;
+        if(outside(target)){
+            const p=group(target);
+            /*grid{*/if(p?.role==='grid'&&settled(p,record))continue;/*}else{*//*}grid*/
+            if(p)add(p);
+            if(attributeName){
+                covered=target;
+                if(target.childElementCount)target.querySelectorAll(groups).forEach(add);
+            }
+        }
+        if(!attributeName)for(const n of record.addedNodes)if(outside(n))scan(n,add);
     }
     dirty.forEach(update);
 }).observe(root,{subtree:true,childList:true,attributeFilter:[

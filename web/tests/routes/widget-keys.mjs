@@ -29,6 +29,17 @@ export const widgetKeys = ({node, focus, key, canceled, settle, walk}) => {
       await p.evaluate(`${node('bold')}.before(Object.assign(document.createElement('button'),{textContent:'New'}))`);
       await key(p, 'Tab', 'wrap');
     },
+    async 'a toolbar revealed inside another group regains a Tab stop'(p) {
+      await p.evaluate(`{
+        const section = document.createElement('section');
+        section.hidden = true;
+        section.append(${node('pen')}.closest('[role=toolbar]'));
+        ${node('fruit')}.before(section);
+      }`);
+      await focus(p, 'bold');
+      await p.evaluate(`${node('pen')}.closest('section').hidden = false`);
+      await moves(p, ['Tab', 'pen'], ['ArrowDown', 'brush'], ['Tab', 'bold', 8]);
+    },
     async 'a vertical toolbar takes Up and Down'(p) {
       await focus(p, 'pen');
       await moves(p, ['ArrowDown', 'brush'], ['ArrowDown', 'pen'], ['ArrowUp', 'brush'], ['Home', 'pen']);
