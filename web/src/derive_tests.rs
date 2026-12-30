@@ -288,6 +288,9 @@ fn a_route_summary_tracks_only_the_first_visit_and_the_stack_length() {
 component App:
   derive summary = (stack(nav).at(0) ?? top(nav)).name
   derive count = stack(nav).length
+  derive active = nav.tab
+  derive size = nav.tabs.length
+  derive nextVisit = nav.next
   view:
     text summary
 "#,
@@ -297,6 +300,12 @@ component App:
     let deps = |id: usize| inputs(&plan, plan.derives[id].body, &Scope::default()).unwrap();
     assert_eq!(deps(0), ["nav.stack?.[0]", "routeTop()?.[1]"]);
     assert_eq!(deps(1), ["nav.stack?.length"]);
+    assert_eq!(deps(2), ["nav?.[0]"]);
+    plan.facts.named_router.set(true);
+    assert_eq!(deps(0), ["nav.stack?.[0]", "routeTop()?.[1]"]);
+    assert_eq!(deps(2), ["nav.tab"]);
+    assert_eq!(deps(3), ["nav.tabs?.length"]);
+    assert_eq!(deps(4), ["nav.next"]);
 }
 
 #[test]

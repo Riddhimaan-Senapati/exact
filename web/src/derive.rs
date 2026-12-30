@@ -196,6 +196,7 @@ impl InputBody {
                 &ops[at + 1..],
                 if nav { "nav".into() } else { String::new() },
                 direct && collection,
+                nav && plan.facts.named_router.get(),
             );
             reads.push((i.op, i.args[0], suffix));
         }
@@ -403,11 +404,22 @@ pub(crate) fn count_field(presence: bool) -> &'static str {
 
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
-fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String {
+fn projected(
+    ops: &[Instruction],
+    mut value: String,
+    collection: bool,
+    named_router: bool,
+) -> String {
     let calls = |i: &Instruction, f: Stdlib| i.op == Opcode::Call && i.args[0] == f as u64;
     let mut reads = ops.iter().copied().peekable();
     if value == "nav" && reads.next_if(|i| calls(i, Stdlib::Top)).is_some() {
         value = "routeTop()".into();
+    }
+    // Only the session router has named storage. Its visits are ordinary records.
+    if named_router && value == "nav" {
+        if let Some(field) = reads.next_if(|i| i.op == Opcode::Field && i.args[0] < 3) {
+            value.push_str([".tab", ".tabs", ".next"][field.args[0] as usize]);
+        }
     }
     while let Some(i) = reads.next_if(|i| i.op == Opcode::Field) {
         value.push_str(&format!("?.[{}]", i.args[0]));
