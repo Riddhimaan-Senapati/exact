@@ -157,7 +157,7 @@ The [terminal harness](../terminal-harness.md) is a larger terminal app. It edit
 | `-o <path>`, `--outfile <path>` | Required output path for the packaged executable |
 | `--mode inline` | Makes the built app draw below the prompt |
 | `--profile <auto\|cli\|crypto\|net>` | Selects the runner by what it supports. `auto`, the default, picks `net` when the app uses `tui.serve`, network or SQLite APIs, and `crypto` otherwise. `net` looks for `exact-tui-stub-net` first and the others for `exact-tui-stub`; each falls back to the other runner |
-| `--target <name>` | Builds for another system, such as `linux-x64` or `macos-arm64`, from a runner you put in `$EXACT_TUI_STUBS_DIR/<name>/` or `~/.ibex/stubs/<name>/` |
+| `--target <name>` | Builds for another system, such as `linux-x64` or `macos-arm64`, from a runner you put in `$EXACT_TUI_STUBS_DIR/<name>/` |
 | `--bundler <auto\|native\|bun>` | Selects the TypeScript bundler, as for [`exact tui dev`](#control-reloads) |
 | `--embed <path>` | Adds a file or directory to the executable. Use `--embed <path>=<mount>` to pick its mount path, and repeat for more |
 | `--emit-dts <file>` | Writes the types that `terminal.contract` expects from `app.ts` |
