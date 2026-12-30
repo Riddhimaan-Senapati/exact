@@ -16,8 +16,22 @@ function walk(a,b){
 if(a===b)return;
 /*locals{*/diff(a?.locals,b?.locals,locals);
 /*}else{*//*}locals*/diff(a?.entries,b?.entries,entries);
-if(a?.children)for(const [id,s]of a.children)walk(s,b?.children?.get(id));
-if(b?.children)for(const [id,s]of b.children)if(!a?.children?.has(id))/*fast{*/final?addAll(s):/*}else{*//*}fast*/walk(null,s);
+/*fast{*/a=a?.children;
+b=b?.children;
+let left=b?.size;
+if(a)for(const [id,s]of a){
+  const child=b?.get(id);
+  if(child)left--;
+  walk(s,child);
+}
+if(left)for(const id of b.keys())if(!a?.has(id)){
+  const s=b.get(id);
+  final?addAll(s):walk(null,s);
+  if(!--left)break;
+}
+/*}else{*/if(a?.children)for(const [id,s]of a.children)walk(s,b?.children?.get(id));
+if(b?.children)for(const [id,s]of b.children)if(!a?.children?.has(id))walk(null,s);
+/*}fast*/
 }
 /*blur{*/for(const scope of cacheUndo?.via||[]){walk(old,scope);old=scope}/*}else{*//*}blur*//*fast{*/final=true;/*}else{*//*}fast*/walk(old,next);
 /*locals{*/for(const [k,n]of locals){const c=(scopeRefs.get(k)||0)+n;if(c)scopeRefs.set(k,c);else{scopeRefs.delete(k);routeLocals.delete(k);}}

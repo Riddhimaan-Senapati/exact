@@ -36,11 +36,12 @@ fn seeded_scopes_allocate_only_for_the_first_owner_of_each_kind() {
     let source = include_str!("route-instances.js");
     let instances = crate::tests::form(source, &["graph", "route-locals", "ordinary-local"]);
     let counters = r#"
-let sets=0,maps=0,writes=0;
+let sets=0,maps=0,writes=0,probes=0;
 class Set extends globalThis.Set { constructor(...args){ super(...args); sets++; } }
 class Map extends globalThis.Map {
   constructor(...args){ super(...args); maps++; }
   set(k,v){ if(k==='b|row')writes++; return super.set(k,v); }
+  has(k){ if(k==='child0')probes++; return super.has(k); }
 }
 const routeDepth=[1],read=()=>[0],bindingCache=new Map([['row',1]]);
 function check(s,m) {
@@ -63,10 +64,10 @@ for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
 check(4,1);
 const first=routeSeen;
 scopeRetire(null,first);
-const more={children:new Map(first.children)};
-more.children.set('third',first.children.get('child0'));
-writes=0;
+const more={children:new Map([['third',first.children.get('child0')],...first.children])};
+writes=probes=0;
 scopeRetire(first,more);
+if(fast&&probes)throw Error('scanned past the last added child');
 if(cacheRefs.get('b|row')!==3||writes!==(fast?1:2))throw Error('new owner writes: '+writes);
 routeSeen=scopeNew();
 scopeKeep('child0',first.children.get('child0'));
