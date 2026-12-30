@@ -1314,7 +1314,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
                 locals && !facts.development && crate::tx_opt::fast_scopes(plan),
             ),
             // A derive key starts with its decimal declaration id. It needs no second tag.
-            ("derives", !plan.derives.is_empty()),
+            ("derives", crate::derive::cached(plan)),
             ("binding-only", facts.binding_only.get()),
             ("viewport", viewport),
             (

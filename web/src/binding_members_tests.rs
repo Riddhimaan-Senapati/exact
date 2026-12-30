@@ -3,10 +3,12 @@ use super::*;
 #[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     let compiled = contract::compile(include_str!(
-        "../../apps/web-fixture/routes/gates/app.contract"
+        "../../apps/web-fixture/navigation-shell/app.contract"
     ))
     .unwrap();
-    let runtime = scope_runtime(&Plan::new(&compiled), "", None);
+    let plan = Plan::new(&compiled);
+    plan.facts.cached_derive.set(true);
+    let runtime = scope_runtime(&plan, "", None);
     let derives = crate::derive::runtime(true, false, false);
     let checks = r#"
 const gone='[[1,2]]',nested='[[1,2],[3,4]]',sibling='[[1,20]]';

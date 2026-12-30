@@ -49,18 +49,31 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, true)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(scoped, journal, root_only, group_lists(plan), cached(plan))
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+// A scalar projection may print a function without ever calling the cache.
+// A split session also serves functions printed in sibling modules.
+pub(crate) fn cached(plan: &Plan) -> bool {
+    plan.facts.cached_derive.get() || plan.facts.tx_split && !plan.derives.is_empty()
+}
+
+fn cache_runtime(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    groups: bool,
+    cached: bool,
+) -> String {
     select(
         include_str!("derive.js"),
         &[
             ("groups", groups),
+            ("prefixes", cached && scoped && !root_only),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
@@ -666,6 +679,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             }
             definition.push_str(&format!("return {body};"));
         } else {
+            plan.facts.cached_derive.set(true);
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();

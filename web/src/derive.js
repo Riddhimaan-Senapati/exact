@@ -1,5 +1,5 @@
-/*scoped{*/const derivePrefixes=Object.create(null);
-/*}else{*//*}scoped*/const deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal*/;
+/*prefixes{*/const derivePrefixes=Object.create(null);
+/*}else{*//*}prefixes*/const deriveCache=/*journal{*/cacheTrack(new Map())/*}else{*/new Map()/*}journal*/;
 /*groups{*/function shareFields(a,b,groups){
   if(a===b)return b;
   let same=a.length===b.length,out;
@@ -12,4 +12,4 @@
   }
   return same?a:out??b;
 }
-/*}else{*//*}groups*/function derived(id,key,inputs,compute/*groups{*/,groups/*}else{*//*}groups*/){const identity=/*scoped{*/(derivePrefixes[id]??=id+'|')+key;scopeUse('d',identity);const /*}else{*//*root{*/id/*}else{*/id+'|'+key/*}root*/,/*}scoped*/old=deriveCache.get(identity);if(old&&cacheEqual(old.inputs,inputs))return old.inputs=inputs,old.value;const next=compute(),value=/*groups{*/groups&&old?shareFields(old.value,next,true):/*}else{*//*}groups*/old&&cacheEqual(old.value,next)?old.value:next;deriveCache.set(identity,{inputs,value});return value;}
+/*}else{*//*}groups*/function derived(id,key,inputs,compute/*groups{*/,groups/*}else{*//*}groups*/){const identity=/*prefixes{*/(derivePrefixes[id]??=id+'|')+key/*}else{*//*root{*/id/*}else{*/id+'|'+key/*}root*//*}prefixes*//*scoped{*/;scopeUse('d',identity);const /*}else{*/,/*}scoped*/old=deriveCache.get(identity);if(old&&cacheEqual(old.inputs,inputs))return old.inputs=inputs,old.value;const next=compute(),value=/*groups{*/groups&&old?shareFields(old.value,next,true):/*}else{*//*}groups*/old&&cacheEqual(old.value,next)?old.value:next;deriveCache.set(identity,{inputs,value});return value;}
