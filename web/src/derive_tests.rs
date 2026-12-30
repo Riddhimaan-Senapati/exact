@@ -1242,3 +1242,38 @@ fn development_counts_a_refused_derive_before_its_check() {
         ));
     }
 }
+
+#[test]
+fn rows_promote_and_retire_paths_across_a_refused_change() {
+    let runtime = cache_runtime(true, true, false, false, true);
+    let journal = crate::tests::form(include_str!("binding-journal.js"), &["journal"]);
+    let scopes = crate::tests::form(include_str!("binding-scopes.js"), &["path-map"]);
+    let retire = crate::tests::form(include_str!("scope-retire.js"), &[]);
+    let check = r#"
+let routeSeen=scopeNew();
+allocations=0;
+const read=(key,n)=>derived(1,key,[n],()=>[key,n]);
+const row='[[2,"x|y"]]',first=read('',1);
+if(allocations)throw Error('map for a single path');
+const other=read(row,2);
+if(allocations!==1)throw Error('expected one path map');
+const previous=routeSeen;
+scopeRetire(null,previous);
+if(deriveCache.size!==2||!cacheRefs.has('d|1|'+row))throw Error('missing row');
+cacheUndo=[];
+read(row,3);
+deriveCache.delete('1|');
+cacheRefuse();
+routeSeen=scopeNew();
+if(read('',1)!==first||deriveCache.get('1|'+row)?.value!==other)throw Error('rollback');
+scopeRetire(previous,routeSeen);
+if(deriveCache.size!==1||deriveCache.get('1|'+row)||read('',1)!==first)throw Error('retirement');
+scopeRetire(routeSeen,null);
+if(deriveCache.size||cacheRefs.size)throw Error('last owner');
+"#;
+    let counter = "let allocations=0;class Map extends globalThis.Map { constructor(...args){super(...args);allocations++;} }";
+    crate::tests::run_js(&format!(
+        "{counter}{}{journal}{scopes}{retire}{runtime}{check}",
+        crate::bindings::EQUALITY,
+    ));
+}

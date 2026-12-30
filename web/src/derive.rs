@@ -55,14 +55,33 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, false)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(
+        scoped,
+        journal,
+        root_only,
+        group_lists(plan),
+        path_map(plan),
+    )
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+// Only a row declaration can acquire a second path.
+pub(crate) fn path_map(plan: &Plan) -> bool {
+    (plan.facts.release_single_session || plan.facts.tx_split)
+        && !plan.facts.development
+        && plan.derives.iter().any(|d| d.owner.is_some())
+}
+
+fn cache_runtime(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    groups: bool,
+    paths: bool,
+) -> String {
     select(
         include_str!("derive.js"),
         &[
@@ -71,6 +90,7 @@ fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> 
             ("root", root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
+            ("path-map", paths && scoped && !root_only),
         ],
     )
 }
