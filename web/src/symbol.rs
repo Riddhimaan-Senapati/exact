@@ -52,6 +52,16 @@ impl Sources {
 
     /// Whether the image takes a name from data and not from a choice in its own source.
     fn in_data(plan: &Plan, node: &NodesRow, code: Code) -> bool {
+        use Opcode::{Jump, JumpIfFalse, JumpIfNone, Return, Str};
+        // Both arms of the only branch name a literal. Expanding the test can
+        // duplicate a shared expression at every level without adding a name.
+        let mut ops = exact_plan::bytecode::instructions(plan.code(code)).map(|i| i.unwrap().op);
+        if ops.find(|op| matches!(op, Jump | JumpIfFalse | JumpIfNone | Return))
+            == Some(JumpIfFalse)
+            && ops.eq([Str, Jump, Str, Return])
+        {
+            return false;
+        }
         let mut found = Self {
             live: true,
             ..Self::default()
