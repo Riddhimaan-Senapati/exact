@@ -879,7 +879,11 @@ fn seeded_long_walk_keeps_the_last_fill_and_every_target() {
       button "New" testId="new" press=replace width=32 height=8
       scroll width=32 height=32 testId="page":
         for n in [ROWS] key=(batch + n):
-          view width=8 height=2 tabindex=0 testId=`row-${n}` background-color=(n == 256 ? "#102030" : "#aabbcc")
+          view width=8 height=2 tabindex=0 testId=`row-${n}` position="relative" background-color=(n == 256 ? "#102030" : "#aabbcc"):
+            if n == 256:
+              box testId="top" width=2 height=2 position="absolute" left=0 top=0 z-index=40000 background-color="#00ff00"
+              box width=2 height=2 position="absolute" left=0 top=0 z-index=1 background-color="#ff0000"
+              box testId="hidden" width=2 height=2 tabindex=0 display="none"
 "##;
     let rows = (0..257)
         .map(|n| n.to_string())
@@ -899,6 +903,9 @@ fn seeded_long_walk_keeps_the_last_fill_and_every_target() {
             view.scroll = &scroll;
             let painted = exact_linux::paint::paint(&view);
             assert_eq!(painted.controls.len(), 258);
+            if offset != 0 {
+                assert_eq!(painted.frame.pixel(1, 39), Some(0xff00ff00));
+            }
             let target = painted.controls.last().unwrap();
             assert_eq!((target.node, target.rect.y), (last, 520 - offset));
             assert_eq!(

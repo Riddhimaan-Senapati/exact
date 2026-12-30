@@ -5,8 +5,10 @@ pub(super) struct Facts<'a> {
     pub meta: Option<&'a TerminalNodeMeta>,
     pub fill: Option<&'a Paint>,
     pub clip: Option<&'a ClipRect>,
-    pub authored: bool,
+    pub display_none: bool,
     pub ink: bool,
+    // Use two padding bytes. Reserve i16::MIN for a full table lookup.
+    pub rank: i16,
 }
 
 // Mount order and paint order can run in opposite directions.
@@ -53,12 +55,17 @@ fn facts<'a>(view: &View<'a>, id: u32) -> Index<'a> {
     }
     for (a, _) in scene.rows::<Authored>().values() {
         if let Some(row) = rows.get_mut(a.node.wrapping_sub(base) as usize) {
-            row.authored = true;
+            row.display_none = a.state & state::DISPLAYNONE != 0;
         }
     }
     for (ink, _) in scene.rows::<TextColour>().values() {
         if let Some(row) = rows.get_mut(ink.node.wrapping_sub(base) as usize) {
             row.ink = true;
+        }
+    }
+    for (order, _) in scene.rows::<PaintOrder>().values() {
+        if let Some(row) = rows.get_mut(order.node.wrapping_sub(base) as usize) {
+            row.rank = i16::try_from(order.rank).unwrap_or(i16::MIN);
         }
     }
     Index(base, rows)

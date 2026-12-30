@@ -658,7 +658,7 @@ fn node<'scene, const HARDWARE: bool>(
     } else {
         navigation.hidden.contains(&id)
     };
-    let absent = row.is_none_or(|r| r.authored) && snapshot.display_none(id);
+    let absent = row.map_or_else(|| snapshot.display_none(id), |r| r.display_none);
     if absent || hidden || (!top_root && (dialog || menu)) {
         return;
     }
@@ -1123,7 +1123,10 @@ fn node<'scene, const HARDWARE: bool>(
             }
         }
         let order = snapshot.rows::<PaintOrder>();
-        let rank = |&c: &u32| order.get(&u64::from(c)).map_or(0, |(row, _)| row.rank);
+        let rank = |&c: &u32| match index.get().and_then(|rows| rows.get(c)) {
+            Some(r) if r.rank != i16::MIN => i64::from(r.rank),
+            _ => order.get(&u64::from(c)).map_or(0, |(row, _)| row.rank),
+        };
         let mut children = exact_scene::fixed::drawn(&navigation.fixed, id, &item.children);
         if children.len() > 1 && !order.is_empty() && !children.iter().map(rank).is_sorted() {
             children.to_mut().sort_by_key(rank);
