@@ -84,6 +84,8 @@ impl Scope {
             } else {
                 format!("s{index}")
             }
+        } else if self.reply == Some(id) {
+            crate::tx_opt::ANSWER.into()
         } else {
             format!("s{index}")
         }

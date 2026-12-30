@@ -1063,11 +1063,16 @@ fn request_factory(plan: &Plan, fetch: &exact_plan::FetchesRow) -> Result<String
     Ok(crate::admission::auth::factory(plan, fetch, request))
 }
 
+// Quoted strings escape control characters. Only a read of the mutation's own
+// slot can put this mark into a handler.
+pub(crate) const ANSWER: char = '\x02';
+
 fn mutation_handler(
     plan: &Plan,
     census: &mut crate::census::Census,
     index: usize,
     action: Option<exact_plan::ActionsId>,
+    mark_answer: bool,
 ) -> String {
     let Some(id) = action else {
         return "null".into();
@@ -1075,6 +1080,9 @@ fn mutation_handler(
     let owner = plan.slot(plan.mutations[index].slot).owner;
     let mut scope = crate::expr::Scope::at_arm(plan, owner);
     scope.instances = owner.is_some();
+    if mark_answer && owner.is_none() {
+        scope.reply = Some(plan.mutations[index].slot.0);
+    }
     // The handler takes the row list of a routed page. No view function binds `v` around it.
     scope.flat = scope.uses_route_frames(plan);
     let body = census.action_expression(plan, id, &scope, &format!("mutation:{index}"));
@@ -1158,6 +1166,7 @@ pub(crate) fn emit_source_tables(
     let emit_mutations =
         !(crate::resource::sources::read_only(plan) && !crate::admission::auth::declared(plan));
     let mut mutation_rows: Vec<String> = Vec::new();
+    let mut replies = BTreeMap::<_, Vec<_>>::new();
     if emit_mutations {
         mutation_rows.reserve(plan.mutations.len());
         for (mutation_id, row) in plan.mutations.iter().enumerate() {
@@ -1173,10 +1182,17 @@ pub(crate) fn emit_source_tables(
                 ));
                 continue;
             }
-            let mut handlers = format!(
-                "then:{}",
-                mutation_handler(plan, census, mutation_id, row.then)
-            );
+            let mut then = mutation_handler(plan, census, mutation_id, row.then, !development);
+            if then.contains(ANSWER) {
+                let slot = format!("s{slot}");
+                if then.len() >= crate::chunk_api::HOIST_THRESHOLD_BYTES {
+                    replies.entry(then).or_default().push((mutation_id, slot));
+                    then = ANSWER.into();
+                } else {
+                    then = then.replace(ANSWER, &slot);
+                }
+            }
+            let mut handlers = format!("then:{then}");
             if let Some([pending, failure]) = plan.mutation_status(mutation_id) {
                 let at = |id| reached.binary_search(&id).map_or(-1, |i| i as i64);
                 handlers.push_str(&format!(
@@ -1188,7 +1204,7 @@ pub(crate) fn emit_source_tables(
             handlers.push_if(plan.receives_replies(mutation_id), ",takes:true");
             let failure = plan.failure_action(mutation_id);
             if failure.is_some() || plan.receives_replies(mutation_id) {
-                let failed = mutation_handler(plan, census, mutation_id, failure);
+                let failed = mutation_handler(plan, census, mutation_id, failure, false);
                 handlers.push_str(&format!(",completed:[],failed:{failed}"));
             }
             let id = exact_plan::MutationsId(mutation_id as u32);
@@ -1201,6 +1217,23 @@ pub(crate) fn emit_source_tables(
                 row_js.pop();
             }
             mutation_rows.push(row_js);
+        }
+    }
+    // A turn can change a slot before a later read. Bind a getter so each
+    // handler keeps reading its own live answer at the original use sites.
+    for (id, (then, sites)) in replies.into_iter().enumerate() {
+        let name = format!("$then{id}");
+        if sites.len() > 1 {
+            let body = then.replace(ANSWER, "$ans()");
+            let _ = write!(js, "const {name}=$ans=>{body};");
+        }
+        for (i, slot) in &sites {
+            let handler = if sites.len() > 1 {
+                format!("{name}(()=>{slot})")
+            } else {
+                then.replace(ANSWER, slot)
+            };
+            mutation_rows[*i] = mutation_rows[*i].replace(ANSWER, &handler);
         }
     }
     let hoisted = intern_source_table_closures(&mut resource_rows, &mut mutation_rows);
@@ -1363,7 +1396,7 @@ pub(crate) fn emit_sibling_mutation_registration(
     for m in route.mutations {
         let row = &plan.mutations[m];
         let dec = mutation_decoder(plan, m)?;
-        let then_fn = mutation_handler(plan, census, m, row.then);
+        let then_fn = mutation_handler(plan, census, m, row.then, false);
         muts.push(format!("[{m},{dec},{then_fn}]"));
     }
     let mut registration = format!(

@@ -47,10 +47,9 @@ impl Entry {
 
     pub(super) fn simple_read(&self) -> bool {
         !self.js.starts_with('[')
-            && self
-                .js
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_$.[]".contains(c))
+            && self.js.chars().all(|c| {
+                c.is_ascii_alphanumeric() || "_$.[]".contains(c) || c == crate::tx_opt::ANSWER
+            })
     }
 }
 

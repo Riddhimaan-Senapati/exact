@@ -86,6 +86,8 @@ pub(crate) struct Scope {
     fn_arity: u16,
     /// The script lands beside the page's functions, so it can call them.
     pub(crate) shares_fns: bool,
+    /// Mark reads of this mutation's answer when comparing success handlers.
+    pub(crate) reply: Option<u32>,
     /// A shared function uses the action's list counter.
     pub(crate) inherits_steps: bool,
     initializing: bool,

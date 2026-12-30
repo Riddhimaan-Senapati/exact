@@ -1368,3 +1368,53 @@ fn routed_lists_keep_only_observed_positions() {
     assert_eq!(page.matches(".map((v,i)=>[v,i])").count(), 2);
     assert!(page.contains("const items=[v,0,...a]"));
 }
+
+#[test]
+fn long_mutation_handlers_read_their_own_result_when_called() {
+    use crate::component_factories::component_dom::{extract_scripts, run};
+    let cases = |reply: &str| {
+        (0..80)
+            .map(|i| format!("    if ({reply} ?? \"\") == \"id{i}\":\n      label = \"Order {i} complete\"\n"))
+            .collect::<String>()
+    };
+    let source = format!(
+        r#"source save(id: number) -> string:
+  method "POST"
+  url "https://example.test/save/{{id}}"
+component App:
+  state label = ""
+  mutation firstReply as shape string then firstDone
+  mutation nextReply as shape string queue then nextDone
+  action request:
+    send firstReply = save(1)
+    send nextReply = save(2)
+  action firstDone:
+{}  action nextDone:
+{}  view:
+    column:
+      button "Send" press=request
+      text label
+"#,
+        cases("firstReply"),
+        cases("nextReply")
+    );
+    let (dir, built) = build_app(
+        r#"{"name":"Cart","app":{"id":"example.cart","name":"Cart"}}"#,
+        &source,
+        false,
+    );
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let js = extract_scripts(&doc_script(dir.path(), "index.html").0);
+    assert_eq!(js.matches("Order 79 complete").count(), 1);
+    let js = js.replace("const sources=[", "globalThis.answer=(i,v)=>turn(()=>{const m=mutations[i];m.value=v;m.then()});const sources=[");
+    run(
+        &js,
+        r#"
+const assert = require("node:assert/strict");
+for(const [index,id] of [[1,79],[0,1],[1,0]]) {
+  assert.equal(answer(index,'id'+id),'Accepted');
+  assert.ok(walk(root).includes('Order '+id+' complete'));
+}
+"#,
+    );
+}
