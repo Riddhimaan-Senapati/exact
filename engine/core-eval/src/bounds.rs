@@ -31,9 +31,6 @@ impl Size {
         if self.depth > MAX_VALUE_DEPTH as usize {
             return Err(Trap::ValueTooDeep { pc });
         }
-        self.check_size(pc)
-    }
-    fn check_size(&self, pc: usize) -> Result<(), Trap> {
         if self.nodes > MAX_VALUE_NODES || self.bytes > MAX_STRING {
             return Err(Trap::ValueTooLarge { pc });
         }
@@ -128,10 +125,18 @@ impl Sizes {
                             out.add(self.measure(item, level + 1, false, seen, pc)?, pc)?;
                             continue;
                         }
-                        v => out.bytes = out.bytes.saturating_add(v.text_len()),
+                        v => {
+                            let bytes = v.text_len();
+                            if bytes > MAX_STRING - out.bytes {
+                                return Err(Trap::ValueTooLarge { pc });
+                            }
+                            out.bytes += bytes;
+                        }
                     }
                     out.nodes += 1;
-                    out.check_size(pc)?;
+                    if out.nodes > MAX_VALUE_NODES {
+                        return Err(Trap::ValueTooLarge { pc });
+                    }
                 }
                 // A repeated parent reuses its own size. An option can share
                 // its contents without increasing the child's reference count.
