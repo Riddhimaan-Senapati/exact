@@ -59,7 +59,7 @@ pub(crate) fn target(op: Opcode) -> bool {
 }
 
 /// Whether an operation reads nothing but its operands.
-fn closed(i: &Instruction) -> bool {
+fn closed(i: &Instruction, push: bool) -> bool {
     use Opcode::*;
     match i.op {
         Number | Bool | Str | None | Some | Unit | Field | Record | List | Add | Concat | Sub
@@ -69,6 +69,7 @@ fn closed(i: &Instruction) -> bool {
         }
         Call => Stdlib::from_wire(i.args[0] as u8).is_some_and(|f| {
             f == Stdlib::EncodeRouteSegment
+                || push && matches!(f, Stdlib::Stack | Stdlib::Top | Stdlib::Push)
                 || matches!(super::function(f), super::Disposition::Lowered(_))
         }),
         _ => false,
@@ -86,7 +87,7 @@ fn calls_stdlib(ops: &[Instruction], f: Stdlib) -> bool {
 
 impl Body {
     /// `ops` as a body of its own. `None` if it reads anything but its parameters.
-    fn new(ops: &[Instruction], note: &Expansion, inner: &[Call]) -> Option<Self> {
+    fn new(ops: &[Instruction], note: &Expansion, inner: &[Call], push: bool) -> Option<Self> {
         let arity = note.params.len() as u64;
         let param = |op, id| (note.params.iter()).position(|p| (p.0, u64::from(p.1)) == (op, id));
         let base = u64::from(note.locals);
@@ -106,7 +107,7 @@ impl Body {
                     i.args[0] -= start as u64;
                 }
                 i.pc -= start;
-                closed(&i).then_some(i)
+                closed(&i, push).then_some(i)
             })
             .collect::<Option<_>>()?;
         body.push(Instruction {
@@ -174,12 +175,19 @@ impl Bodies {
                 let last = ops.partition_point(|i| i.pc < end);
                 let slice = &ops[first..last];
                 let encodes_segment = calls_stdlib(slice, Stdlib::EncodeRouteSegment);
+                // A push reads its history argument and returns a new record.
+                // Leave a wrapper around another call inline. If its arguments
+                // require the caller, it must not hide uses of the inner builder.
+                let push = encodes_segment
+                    && note.result == TypeKind::Record
+                    && inner == calls.len()
+                    && calls_stdlib(slice, Stdlib::Push);
                 // A function can compare a path and return an unchecked field.
                 // Sharing it would let typed() certify the field from its declared type.
-                if encodes_segment && note.result != TypeKind::String {
+                if encodes_segment && note.result != TypeKind::String && !push {
                     continue;
                 }
-                let Some(body) = Body::new(slice, note, &calls[inner..]) else {
+                let Some(body) = Body::new(slice, note, &calls[inner..], push) else {
                     continue;
                 };
                 calls[inner..]
@@ -486,6 +494,10 @@ impl Call {
         use std::fmt::Write;
         let bodies = bodies(plan).expect("a noted call");
         let body = &bodies.all[self.body];
+        // A router move must stay in the order of the caller's checks.
+        if self.encodes_segment && body.result == TypeKind::Record && !ordered {
+            return Ok(None);
+        }
         let mut args = String::new();
         let mut known = true;
         let mut projected = false;
