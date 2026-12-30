@@ -505,14 +505,17 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     } else {
         owner.values(plan).join(",")
     };
-    // The plan interns bytecode. Two component labels that read only shared
-    // state can use one reader, even when their components have different keys.
+    // A joined release reader for a scalar field takes the current row from
+    // its caller. Like a shared label it has no per-instance cache entry.
     if d.owner.is_some()
-        && !local
-        && matches!(
-            plan.type_(d.ty).kind,
-            exact_plan::TypeKind::Bool | exact_plan::TypeKind::String
-        )
+        && matches!(plan.type_(d.ty).kind, TypeKind::Bool | TypeKind::String)
+        && (!local
+            || !plan.facts.development
+                && !plan.facts.test_hooks
+                && crate::routes::joined(plan)
+                && matches!(crate::plan::pair(plan, d.body), Some([item, field])
+                    if item.op == Opcode::LoadItem && item.args[0] == 0
+                        && field.op == Opcode::Field))
     {
         id = *plan
             .facts
