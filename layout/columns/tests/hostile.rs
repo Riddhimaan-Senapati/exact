@@ -509,6 +509,78 @@ mod continuations;
 mod insets;
 
 #[test]
+fn balancing_includes_overflowing_padding_beyond_a_nested_forced_break() {
+    for (height, padding, margin, whole, edges, length, rest) in [
+        (30., 3., -3., 12., &[2., 2., 10.][..], 66, 4),
+        (31., 4., 0., 18., &[8., 4.][..], 70, 8),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        for _ in 0..3 {
+            tree.insert(Some(root), contained(10.));
+        }
+        let mut parent = relative_block(Some(height), padding);
+        parent.margin[2] = LengthValue::Px(margin);
+        let parent = tree.insert(Some(root), parent);
+        let mut nested = parent;
+        for &edge in edges {
+            let mut style = block(None);
+            style.padding[2] = LengthValue::Px(edge);
+            nested = tree.insert(Some(nested), style);
+        }
+        tree.insert(Some(nested), block(Some(10.)));
+        let mut child = contained(whole);
+        child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(nested), child);
+        let position = tree.insert(Some(nested), at_static_position(10., 0.));
+        let next = tree.insert(Some(root), contained(8.));
+        let outer = tree.children(parent)[0];
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        let share = (length * 64 + 2) / 3;
+        assert_eq!(job.arena().get(id).size.height.raw(), share);
+        assert_eq!(
+            geometry(&job, id, outer),
+            [
+                (0, w, 10 * 64, w, share - 10 * 64),
+                (1, 2 * w, 0, w, 22 * 64),
+                (2, 3 * w, 0, w, rest * 64),
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, position),
+            [(0, 3 * w, 0, 20 * 64, 10 * 64)]
+        );
+        assert_eq!(geometry(&job, id, next), [(0, 3 * w, 0, w, 8 * 64)]);
+    }
+}
+
+#[test]
+fn a_nested_forced_break_beyond_the_parent_is_not_deferred_padding() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(5, None, ColumnFill::Balance));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(10.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(16.), 0.));
+    let nested = tree.insert(Some(parent), block(None));
+    tree.insert(Some(nested), block(Some(10.)));
+    let mut child = contained(12.);
+    child.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(nested), child);
+    tree.insert(Some(nested), at_static_position(10., 0.));
+    tree.insert(Some(root), contained(8.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "uncut block containing an indivisible box across the column end"
+        ))
+    );
+}
+
+#[test]
 fn a_later_sibling_cannot_hide_the_break_before_a_whole_child() {
     for forced in [false, true] {
         let mut tree = SimpleTree::default();

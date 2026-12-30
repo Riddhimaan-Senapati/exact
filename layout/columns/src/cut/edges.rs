@@ -366,7 +366,19 @@ impl Column {
                 return Ok(height.max(last.offset.y + (block.size.height + collapsed).max(extent)));
             }
         }
-        Ok(direct.map_or(height, |next| height.max(next.start - from.start)))
+        let Some(next) = direct else {
+            return Ok(height);
+        };
+        let mut height = height.max(next.start - from.start);
+        if let Some(last) = self.children.last() {
+            let block = ctx.arena.borrow(last.fragment);
+            if definite_container(ctx.tree.style(block.node)) {
+                if let Some(end) = deferred_overflow(ctx, &block, block.size.height) {
+                    height = height.max(last.offset.y + end);
+                }
+            }
+        }
+        Ok(height)
     }
 }
 
@@ -459,13 +471,20 @@ pub(super) fn can_defer_end(ctx: &StepContext<'_>, frag: &Fragment) -> bool {
 }
 
 /// An absolute child can be placed on an ancestor of its static position.
-/// Follow the last in-flow path to find the break before that position.
-fn separates_end(ctx: &StepContext<'_>, mut parent: NodeKey, mut id: FragmentId) -> bool {
+/// Follow the last in-flow path to measure the break from the block start.
+fn break_before_end(
+    ctx: &StepContext<'_>,
+    mut parent: NodeKey,
+    mut item: PlacedChild,
+) -> Option<U> {
+    let mut top = Z;
     for _ in 0..MAX_DEPTH {
+        top = top + item.offset.y;
+        let child = ctx.arena.borrow(item.fragment);
         if has_out_of_flow_tail(ctx, parent, true) {
-            return edge_break(ctx, id, 1) == ColumnBreak::Force;
+            return (edge_break(ctx, item.fragment, 1) == ColumnBreak::Force)
+                .then(|| bottom(&child, top));
         }
-        let child = ctx.arena.borrow(id);
         if monolithic(ctx.tree, child.node) || child.lines.is_some() {
             break;
         }
@@ -473,9 +492,21 @@ fn separates_end(ctx: &StepContext<'_>, mut parent: NodeKey, mut id: FragmentId)
             break;
         };
         parent = child.node;
-        id = last.fragment;
+        item = *last;
     }
-    false
+    None
+}
+
+/// The unbounded run includes the overflowing end. In a finite column
+/// the nested break must fit both the block and the space left in the column.
+fn deferred_overflow(ctx: &StepContext<'_>, block: &Fragment, space: U) -> Option<U> {
+    let last = last_in_flow(ctx, block)?;
+    let end = bottom(&ctx.arena.borrow(last.fragment), last.offset.y);
+    if end <= space {
+        return None;
+    }
+    let at = break_before_end(ctx, block.node, *last)?;
+    (at <= block.size.height.min(space)).then_some(end)
 }
 
 /// The last child carries its block's trailing margin space and decorations
@@ -498,7 +529,7 @@ pub(super) fn attached_end(
     let bottom = last.offset.y + height;
     if decoration > Z
         && (style.size[1].is_auto() || can_slice_end(frag, bottom))
-        && separates_end(ctx, frag.node, last.fragment)
+        && break_before_end(ctx, frag.node, *last).is_some()
     {
         return Ok(None);
     }
@@ -787,6 +818,14 @@ impl Cutter<'_, '_> {
             })
             .map_or_else(|| bottom(frag, top), |(_, end)| end);
         if end <= self.end {
+            return true;
+        }
+        let continuing = rest.is_some_and(|(_, end)| end <= self.end)
+            || self.used > Z
+                && self.band.is_none()
+                && self.ctx.tree.style(frag.node).size[1].is_auto()
+                && self.open.iter().any(|b| b.node == frag.node);
+        if continuing && deferred_overflow(self.ctx, frag, self.end - top).is_some() {
             return true;
         }
         let edge = frag.padding.bottom + frag.border.bottom;
