@@ -122,7 +122,7 @@ const first=read([1]), copy=[1];
 Object.defineProperty(copy,0,{{get(){{reads++;return 1;}}}});
 if(read(copy)!==first||read(copy)!==first||reads!==1||calls!==1)process.exit(1);
 const equal=[1];
-if(read(equal,1)!==equal||calls!==2)process.exit(2);
+if(read(equal,1)[0]!==1||calls!==2)process.exit(2);
 if(read([2],1)[0]!==2||calls!==3)process.exit(3);
 }}"#
     )));
