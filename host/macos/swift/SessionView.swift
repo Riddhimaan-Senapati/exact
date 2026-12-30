@@ -139,7 +139,6 @@ final class SessionView: SessionViewBase {
   private(set) var viewport = AppViewport()
   private enum ViewportLayout { case ready, applying, pending }
   private var viewportLayout = ViewportLayout.ready
-  var applyingScene: Bool { viewportLayout != .ready }
   let planData: Data
   let startURL: String
 

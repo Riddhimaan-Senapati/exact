@@ -274,7 +274,6 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     }
   }
   private var knob: KnobPosition?
-  var isKnobDragging: Bool { knob != nil }
   private var canRestoreKnob: Bool { pendingPosition == nil && placement?.end != .held }
   var nodeGeneration: UInt32? { host?.snapshot?.node(nodeId)?.generation }
 

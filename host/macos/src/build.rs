@@ -240,6 +240,7 @@ use swift_inputs::{frameworks, host_sources, swift_imports, write_host_headers};
 /// Select the AppKit presenters for a host that links a native session.
 /// Use this target's scene headers. UIKit can omit tables that AppKit reads.
 pub fn embedded_swift(app: &Path, plan: &Plan, out: &Path) -> Result<EmbeddedSwift, String> {
+    EmbeddedSwift::check_inputs(app, plan)?;
     let config = MacosAppConfig::load(app)?;
     config.validate_workspace(plan)?;
     reject_if!(config.worker_engine || config.store || !config.store_sources.is_empty() =>

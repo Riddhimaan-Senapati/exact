@@ -180,16 +180,6 @@ final class MacDialogHost {
   private(set) var presentedCount = 0
 
   var surfaceCount: Int { openSheets.count + openAlerts.count + openPopovers.count }
-
-  func popoverSource(_ id: UInt32) -> UInt32? {
-    guard let pop = openPopovers[id], let source = pop.invoker,
-      let generation = pop.invokerGeneration, let host, !host.retired, let snapshot = host.snapshot,
-      snapshot.node(id)?.generation == pop.generation,
-      snapshot.node(source)?.generation == generation
-    else { return nil }
-    return source
-  }
-
   var openDialogCount: Int {
     guard let hint = host?.interest.shown, openPopovers[hint] != nil else { return surfaceCount }
     return surfaceCount - 1
