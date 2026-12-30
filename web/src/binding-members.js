@@ -1,14 +1,4 @@
-function scopeCovered(identity,old,version,members/*flat{*/,site,key/*}else{*//*}flat*/){if(!old)return old;const inputs=version(/*flat{*/site,key/*narrow{*/,true/*}else{*//*}narrow*//*}else{*//*narrow{*/true/*}else{*//*}narrow*//*}flat*/);if(/*flat{*/shapeSameInputs(inputs,old.memberInputs/*narrow{*/.slice(old.memberInputs.length-inputs.length)/*}else{*//*}narrow*/)/*}else{*//*narrow{*/inputs.every((v,i)=>cacheEqual(v,old.memberInputs[old.memberInputs.length-inputs.length+i]))/*}else{*/cacheEqual(inputs,old.memberInputs)/*}narrow*//*}flat*/)/*narrow{*/{cacheMembership(old,inputs);return old;}/*}else{*/return old;/*}narrow*/const next=members(/*flat{*/site,key/*}else{*//*}flat*/),
-before=old.members,shift=next.length-before.length;
-let start=0,end=before.length;
-while(start<end&&before[start]===next[start])start++;
-while(start<end&&before[end-1]===next[end-1+shift])end--;
-const live=end-start>4&&new Set(next),removed=[];
-for(let i=start;i<end;i++){
-const k=before[i];
-if(!(live?live.has(k):next.includes(k)))removed.push(k);
-}
-const entry={...old,memberInputs:inputs,members:next,invalid:old.invalid||removed.length>0,scope:removed.length&&old.scope?scopePrune(old.scope,removed):old.scope};regionCache.set(identity,entry);return entry;}
+function scopeCovered(identity,old,version,members/*flat{*/,site,key/*}else{*//*}flat*/){if(!old)return old;const inputs=version(/*flat{*/site,key/*narrow{*/,true/*}else{*//*}narrow*//*}else{*//*narrow{*/true/*}else{*//*}narrow*//*}flat*/);if(/*flat{*/shapeSameInputs(inputs,old.memberInputs/*narrow{*/.slice(old.memberInputs.length-inputs.length)/*}else{*//*}narrow*/)/*}else{*//*narrow{*/inputs.every((v,i)=>cacheEqual(v,old.memberInputs[old.memberInputs.length-inputs.length+i]))/*}else{*/cacheEqual(inputs,old.memberInputs)/*}narrow*//*}flat*/)/*narrow{*/{cacheMembership(old,inputs);return old;}/*}else{*/return old;/*}narrow*/const next=members(/*flat{*/site,key/*}else{*//*}flat*/);let live;const removed=old.members.filter((k,i)=>next[i]!==k&&next[i+next.length-old.members.length]!==k&&!(live??=new Set(next)).has(k));const entry={...old,memberInputs:inputs,members:next,invalid:old.invalid||removed.length>0,scope:removed.length&&old.scope?scopePrune(old.scope,removed):old.scope};regionCache.set(identity,entry);return entry;}
 function scopePrune(scope,removed){/*locals{*/const paths=new Set(),locals=new Set(),path=k=>k.slice(k.indexOf('|')+1),owner=k=>k.slice(k.indexOf(',')+1,-1);for(const k of removed)(k.startsWith('p')?paths:locals).add(path(k));const cache=new Set(paths);for(const k of locals)cache.add(owner(k));/*}else{*/
 const paths=new Set(),path=k=>k.slice(k.indexOf('|')+1);
 for(const k of removed)paths.add(path(k));
