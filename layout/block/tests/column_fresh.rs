@@ -461,6 +461,31 @@ fn contained(height: f32) -> BoxStyle {
 }
 
 #[test]
+fn a_change_of_fill_reconsiders_an_empty_leading_column() {
+    fn make(fill: ColumnFill) -> (SimpleTree, NodeKey, NodeKey) {
+        let (mut tree, root) = sequential(20.);
+        restyle(&mut tree, root, |s| s.column_style_mut().fill = fill);
+        let mut child = contained(0.);
+        child.margin[0] = LengthValue::Px(30.);
+        let parent = tree.insert(Some(root), child);
+        tree.insert(Some(parent), common::sized(100., 5.));
+        (tree, root, root)
+    }
+    edited_equals_fresh(
+        || make(ColumnFill::Balance),
+        |tree, root| restyle(tree, root, |s| s.column_style_mut().fill = ColumnFill::Auto),
+    );
+    edited_equals_fresh(
+        || make(ColumnFill::Auto),
+        |tree, root| {
+            restyle(tree, root, |s| {
+                s.column_style_mut().fill = ColumnFill::Balance
+            })
+        },
+    );
+}
+
+#[test]
 fn a_forced_break_after_a_lifted_child_moves_the_next_sibling() {
     edited_equals_fresh(
         || {

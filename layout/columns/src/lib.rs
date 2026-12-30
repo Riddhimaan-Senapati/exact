@@ -953,6 +953,7 @@ impl Columns {
             content: self.content.unwrap(),
             column_width: self.tracks.as_ref().unwrap().width,
             block_size: self.available_block,
+            fill: style.column_style().fill,
             constrained_maximum: self.row_block.as_ref().map(|b| b.maximum),
             columns: std::mem::take(&mut self.record),
         });

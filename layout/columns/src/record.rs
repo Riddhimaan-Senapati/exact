@@ -66,6 +66,7 @@ impl Retained {
         if record.node != ctx.node
             || record.column_width != column_width
             || record.block_size != block_size
+            || record.fill != ctx.tree.style(ctx.node).column_style().fill
             || record.constrained_maximum != constrained_maximum
             || !ctx.arena.contains(record.content)
         {

@@ -434,6 +434,8 @@ pub struct ColumnRecord {
     pub content: FragmentId,
     pub column_width: LayoutUnit,
     pub block_size: LayoutUnit,
+    /// A leading margin can occupy a column of its own under balanced fill.
+    pub fill: crate::ColumnFill,
     /// A change to the height limit can move a constrained block to
     /// another column even when the balanced height stays the same.
     pub constrained_maximum: Option<LayoutUnit>,
