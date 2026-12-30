@@ -510,6 +510,34 @@ mod ends;
 #[path = "hostile/insets.rs"]
 mod insets;
 
+#[test]
+fn a_static_block_cannot_hold_its_sibling_back_for_a_float() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(12.));
+    let mut outer = block(None);
+    outer.max_size[1] = LengthValue::Px(4.);
+    let outer = tree.insert(Some(root), outer);
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(4.);
+    inner.margin[2] = LengthValue::Px(-3.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), block(Some(15.)));
+    let mut child = block(Some(5.));
+    child.margin[2] = LengthValue::Px(-5.);
+    child.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), child);
+    trailing_float(&mut tree, outer);
+    tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "overflow across a following column sibling"
+        ))
+    );
+}
+
 fn trailing_float(tree: &mut SimpleTree, parent: NodeKey) -> NodeKey {
     let mut float = block(Some(4.));
     float.float = FloatSide::Left;

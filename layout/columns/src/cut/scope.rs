@@ -227,7 +227,7 @@ impl Pieces<'_, '_> {
             return Err(refuse("overflow across a following column sibling"));
         }
         let placed = cut.open.is_some_and(|b| b.end == BlockEnd::Placed);
-        let tail = direct
+        let tail = parent == self.ctx.node
             && !placed
             && self
                 .stop_at
