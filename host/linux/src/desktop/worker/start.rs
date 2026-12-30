@@ -160,11 +160,15 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     // Stop at the first other input and never wait for another allocation.
     let mut size = host.size();
     for action in channels.events.try_iter().take(8) {
-        let Action::Size(w, h) = action else {
-            interactions.first = Some(action);
-            break;
-        };
-        size = dimensions(w, h)?;
+        match action {
+            Action::Size(w, h) => size = dimensions(w, h)?,
+            #[cfg(feature = "custom-sidebar")]
+            Action::Sidebar(sb) => initial_sidebar = Some(sb),
+            action => {
+                interactions.first = Some(action);
+                break;
+            }
+        }
     }
     if size != host.size() {
         host.set_viewport(size, 1.)?;

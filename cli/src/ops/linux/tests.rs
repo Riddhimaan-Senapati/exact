@@ -812,6 +812,10 @@ fn with(source: &str, extra: &str) -> String {
             "link href=\"/\" draggable=true dataTransfer=DataTransfer(text=\"Tea\"):\n@  text \"Tea\"\n",
         ),
         "translation" => ("", "text t(\"probe\")\n"),
+        "sidebar" => (
+            "",
+            "aside toolbarPlacement=\"sidebar\":\n@  text \"Side\"\n",
+        ),
         "frame counts" => {
             let shape = "type Frames = { late: number }\ncomponent ";
             let source = source.replacen("component ", shape, 1);
@@ -918,6 +922,15 @@ fn drawing() -> super::api::activity::Drawing {
 #[test]
 fn seeded_every_presenter_opens_what_the_packager_accepts() {
     use super::api;
+    /// The windows that draw an `aside` in the page.
+    const PAGED: [&str; 6] = [
+        "account",
+        "chronobounce",
+        "drawing",
+        "origin",
+        "swarm",
+        "updates",
+    ];
     const NAMED: &str = r#"{"app":{"id":"org.example.probe","name":"Probe"}}"#;
     const MODULE: &str = r#"{"app":{"id":"org.example.probe","name":"Probe"},"packages":["@exact/notifications"],"grants":["notifications.deliver"]}"#;
     let read = |path: &str| {
@@ -1084,6 +1097,7 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
             "swipe",
             "swipe and a text command",
             "translation",
+            "sidebar",
             "fade",
             "frame counts",
         ] {
@@ -1196,6 +1210,15 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
                 optional && extra == "context menu",
                 "{runner}, {extra}"
             );
+            let named = parts.contains(&(api::SIDEBAR, api::SIDEBAR_REPAIR));
+            assert_eq!(
+                named,
+                extra == "sidebar" && !PAGED.iter().any(|kind| runner.contains(kind)),
+                "{runner}, {extra}"
+            );
+            if extra == "sidebar" {
+                assert_eq!(app.provider(&plan).runner(), runner);
+            }
             opened
                 .lock()
                 .unwrap()
@@ -1213,10 +1236,14 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
     let opened = opened.into_inner().unwrap();
     for wanted in [
         ("exact-linux-account", "translation"),
+        ("exact-linux-activities", "sidebar"),
+        ("exact-linux-activity-queries", "sidebar"),
         ("exact-linux-commands", "context menu"),
         ("exact-linux-commands", "text command"),
         ("exact-linux-commands-motion", "swipe and a text command"),
         ("exact-linux-documents", "context menu"),
+        ("exact-linux-desktop", "sidebar"),
+        ("exact-linux-documents", "sidebar"),
         ("exact-linux-documents", "text command"),
         ("exact-linux-documents", "translation"),
         ("exact-linux-motion", "swipe"),
@@ -1225,15 +1252,19 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ("exact-linux-origin-motion", "fade"),
         ("exact-linux-origin-script", "text command"),
         ("exact-linux-origin-script-http", "text command"),
+        ("exact-linux-provider", "sidebar"),
         ("exact-linux-provider", "translation"),
         ("exact-linux-local", "translation"),
         ("exact-linux-queries", "context menu"),
+        ("exact-linux-queries", "sidebar"),
+        ("exact-linux-reads", "sidebar"),
         ("exact-linux-reads", "translation"),
         ("exact-linux-reads-transfer", "drag"),
         ("exact-linux-script", "context menu"),
         ("exact-linux-script", "text command"),
         ("exact-linux-script", "translation"),
         ("exact-linux-script-http", "context menu"),
+        ("exact-linux-script-http", "sidebar"),
         ("exact-linux-script-http", "text command"),
         ("exact-linux-script-http-transfer", "drag"),
         ("exact-linux-script-transfer", "drag"),

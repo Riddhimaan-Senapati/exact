@@ -974,6 +974,8 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
                 typed: &self.typed,
                 pictures: &self.pictures,
                 size: self.size,
+                #[cfg(feature = "custom-sidebar")]
+                sidebar_host: None,
             },
             sampling: Default::default(),
             joins_press: false,

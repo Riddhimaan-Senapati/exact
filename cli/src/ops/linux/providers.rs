@@ -29,7 +29,6 @@ impl Sources {
             clipboard: exact_core_link::app_clipboard_writer(plan, &root.join("app.json"))?,
             ..Self::default()
         };
-        out.stage.custom_sidebar = exact_core_link::plan_uses_custom_sidebar(plan);
         // Planning works without the SDK. Link binds the installed source.
         let (release, standard) = local::linux_providers(root, plan, &[], |id| match id {
             local::NOTIFICATIONS => Some(exact_pkg_notifications::schema()),
@@ -74,11 +73,7 @@ impl Sources {
             out.stage
                 .add(root, &schema, Target::Linux, (PACKAGE, api))?;
         }
-        if release.implementations.is_empty()
-            && !out.clipboard
-            && !uniform(root)?
-            && !out.stage.custom_sidebar
-        {
+        if release.implementations.is_empty() && !out.clipboard && !uniform(root)? {
             return Err("no Linux packages selected".into());
         }
         out.stage.files.insert(
@@ -958,9 +953,6 @@ fn services(app: &api::App, plan: &Plan, script: bool) -> (String, String) {
         Transport::Sends => ("sends", "sends.lock"),
     };
     let mut features = extra.to_owned();
-    if exact_core_link::plan_uses_custom_sidebar(plan) {
-        features.push_str(r#"", "custom-sidebar"#);
-    }
     let mut lock = lock.to_owned();
     if let Some(row) = api::providers::WindowServices::for_app(app, plan) {
         for name in row.features {
@@ -1028,6 +1020,9 @@ fn linked(sources: &Sources, app: &api::App, plan: &Plan) -> (String, String) {
     }
     if api::status_item(plan) {
         features.push_str(r#"", "tray"#);
+    }
+    if api::sidebar(app, plan) {
+        features.push_str(r#"", "custom-sidebar"#);
     }
     if app.surfaces.is_some() {
         features.push_str(r#"", "surfaces"#);
@@ -1150,15 +1145,48 @@ fn app_icon_uses_the_desktop_provider() {
     assert!(main.contains("fixed_icon::package("));
 }
 
+/// The kind of the app stays, and with it what the build does for that kind.
 #[test]
-fn custom_sidebar_selects_the_linux_presenter_only_for_an_aside() {
+fn an_aside_asks_every_kind_of_presenter_for_the_pane() {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps");
-    for (name, sidebar) in [("hello", false), ("custom-sidebar", true)] {
-        let (app, plan, _) = super::compile(&apps.join(name), false, None).unwrap();
-        assert_eq!(app.provider(&plan) == api::Provider::Providers, sidebar);
-        assert_eq!(
-            services(&app, &plan, false).0.contains("custom-sidebar"),
-            sidebar
-        );
+    let pane = (api::SIDEBAR, api::SIDEBAR_REPAIR);
+    let aside = |source: &str| {
+        let (before, view) = source.split_once("  view:\n").unwrap();
+        format!(
+            "{before}  view:\n    column:\n      aside toolbarPlacement=\"sidebar\":\n        text \"Side\"\n{}",
+            view.lines().map(|line| format!("  {line}\n")).collect::<String>()
+        )
+    };
+    let snapshot = apps.join("web-fixture/data");
+    let copy = "component App:\n  action copy:\n    copyText(\"tea\")\n  view:\n    button \"Copy\" press=copy\n";
+    let grants = r#"{"app":{"id":"org.example.side","name":"Side"},"grants":["clipboard.write"]}"#;
+    let hello = fs::read_to_string(apps.join("hello/app.contract")).unwrap();
+    let data = fs::read_to_string(snapshot.join("app.contract")).unwrap();
+    for (source, folds) in [(&*hello, false), (copy, false), (&*data, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |file: &str, text: &str| fs::write(root.join(file), text).unwrap();
+        write("app.json", grants);
+        if folds {
+            fs::create_dir_all(root.join("rust/src")).unwrap();
+            fs::copy(snapshot.join("app.rust.json"), root.join("app.json")).unwrap();
+            for file in ["rust/Cargo.toml", "rust/src/lib.rs", "rust/answers.json"] {
+                fs::copy(snapshot.join(file), root.join(file)).unwrap();
+            }
+        }
+        let build = |source: &str| {
+            write("app.contract", source);
+            super::compile(root, false, None).unwrap()
+        };
+        let (app, plan, _) = build(source);
+        let kind = app.provider(&plan);
+        assert!(!super::parts(&app, &plan).contains(&pane));
+        let (app, plan, _) = build(&aside(source));
+        assert_eq!(app.provider(&plan), kind);
+        assert!(super::parts(&app, &plan).contains(&pane), "{kind:?}");
+        if kind == api::Provider::Providers {
+            let (sources, _) = Sources::verified(root, &plan, &app).unwrap();
+            assert!(linked(&sources, &app, &plan).0.contains("custom-sidebar"));
+        }
     }
 }

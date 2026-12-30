@@ -108,6 +108,33 @@ fn custom_sidebar_drag_and_scale_keep_both_margins() {
 }
 
 #[test]
+fn custom_sidebar_divider_follows_the_text_scale() {
+    use crate::divider;
+    for (dpi, percent, painted, dragged) in [(96, 150, 330, 375), (144, 150, 495, 563)] {
+        let scaled = dpi * percent / 100;
+        let mut glass = None;
+        let bar = Caption::default();
+        assert!(divider::extend(
+            Some(220),
+            scaled,
+            Some((&bar, Some(32))),
+            |m| {
+                glass = Some(m);
+                true
+            }
+        ));
+        assert_eq!(glass, Some((painted, 32)));
+        assert!(divider::covers(painted, 220, scaled));
+        assert!(
+            !divider::covers(painted, 220, dpi),
+            "the divider is not where the DPI alone puts it"
+        );
+        assert_eq!(divider::width(dragged, scaled), 250);
+        assert_eq!(divider::width(10 * dragged, scaled), 320);
+    }
+}
+
+#[test]
 fn seeded_contrast_and_scheme_changes_update_the_frame_without_a_blit() {
     use Change::*;
     let caption = Caption::default();

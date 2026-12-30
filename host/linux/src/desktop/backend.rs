@@ -79,6 +79,10 @@ pub(super) trait Backend {
     fn take_motions(&mut self) -> Vec<(u32, u32)> {
         Vec::new()
     }
+    /// The size that the window reports, with a sidebar beside the page.
+    fn window_size(&self) -> (u32, u32) {
+        self.surface().view.size
+    }
     /// Tell the app what its window reports. A game and a drawing cannot read it.
     fn follow_window(&mut self, _facts: WindowFacts) -> Result<(), String> {
         Ok(())
@@ -309,6 +313,9 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             joins_press: true,
             presented: self.presented(),
         }
+    }
+    fn window_size(&self) -> (u32, u32) {
+        self.size()
     }
     fn provider(&self) -> &impl Http {
         self.provider()

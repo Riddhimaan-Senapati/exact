@@ -276,9 +276,9 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
                     None,
                 );
             } else if native.separates_sidebar() {
-                // Walk into an empty scratch target so a separated host (GTK 4) projects sidebar
-                // widgets without painting onto or adding controls to the main frame.
-                let mut sidebar_out = Painted::empty(Frame::new(0, 0, 0));
+                // The host draws the pane, so its pixels go nowhere. Its controls and scrollers
+                // still take input with those of the page. Their boxes start at the pane's corner.
+                let page = std::mem::replace(&mut out.frame, Frame::new(0, 0, 0));
                 let sidebar_from = Inherited {
                     palette: palette.at(scene, view.companion, scene.parent(aside_id)),
                     origin: (0.0, 0.0),
@@ -288,7 +288,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
                 native.set_sidebar(true);
                 node::<HARDWARE>(
                     view,
-                    &mut sidebar_out,
+                    &mut out,
                     aside_id,
                     sidebar_from,
                     true,
@@ -300,6 +300,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
                     None,
                 );
                 native.set_sidebar(false);
+                out.frame = page;
             }
         }
     }

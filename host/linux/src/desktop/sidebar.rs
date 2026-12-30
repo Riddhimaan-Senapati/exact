@@ -63,13 +63,13 @@ impl SidebarPane {
     }
 }
 
-// Read both widths in the same allocation. The page excludes the divider too.
+// Read both widths in the same allocation. The page excludes the divider too. The pane goes
+// first, so that the size opens the session with both.
 pub(super) fn report(paned: &gtk4::Paned, tx: &Sender<Action>, page: i32, height: i32) {
     let width = paned.width();
     if width <= 0 {
         return;
     }
-    let _ = tx.send(Action::Size(width, height));
     if width > page && paned.start_child().is_some_and(|c| c.is_visible()) {
         let _ = tx.send(Action::Sidebar(SidebarHost {
             width: (width - page) as u32,
@@ -77,4 +77,9 @@ pub(super) fn report(paned: &gtk4::Paned, tx: &Sender<Action>, page: i32, height
             separated: true,
         }));
     }
+    let _ = tx.send(Action::Size(width, height));
 }
+
+#[cfg(test)]
+#[path = "sidebar_tests.rs"]
+mod tests;

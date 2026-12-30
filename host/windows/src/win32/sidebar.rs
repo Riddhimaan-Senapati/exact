@@ -10,7 +10,6 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 
 pub(crate) const DEFAULT_WIDTH: i32 = 220;
-const DIVIDER_SLOP: i32 = 4;
 pub(super) const ACTIVE: u32 = WM_APP + 56;
 
 pub(super) struct Sidebar {
@@ -45,14 +44,15 @@ impl Sidebar {
         }
     }
 
-    unsafe fn extend(&self, hwnd: HWND) {
+    unsafe fn extend(&self, port: &Port) {
+        let hwnd = port.hwnd;
         #[cfg(all(feature = "titlebar", not(feature = "warp")))]
         let caption = self.titlebar.as_ref().map(|bar| bar.caption(hwnd));
         #[cfg(all(feature = "titlebar", feature = "warp"))]
         let caption = None;
         divider::extend(
             self.active.get().then(|| self.width.get()),
-            GetDpiForWindow(hwnd),
+            port.targets.look.dpi(hwnd),
             #[cfg(feature = "titlebar")]
             caption,
             |margins| extend_frame(hwnd, margins),
@@ -73,16 +73,16 @@ impl Sidebar {
                     if !next && self.dragging.replace(false) && GetCapture() == port.hwnd {
                         ReleaseCapture();
                     }
-                    self.extend(port.hwnd);
+                    self.extend(port);
                 }
                 Some(0)
             }
-            WM_DPICHANGED | WM_ACTIVATE | WM_DWMCOMPOSITIONCHANGED => {
-                self.extend(port.hwnd);
+            WM_DPICHANGED | appearance::RESCALE | WM_ACTIVATE | WM_DWMCOMPOSITIONCHANGED => {
+                self.extend(port);
                 None
             }
             WM_SETCURSOR if (lparam & 0xffff) as u32 == HTCLIENT => {
-                if self.dragging.get() || self.cursor_on_divider(port.hwnd) {
+                if self.dragging.get() || self.cursor_on_divider(port) {
                     SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
                     return Some(1);
                 }
@@ -90,7 +90,7 @@ impl Sidebar {
             }
             WM_LBUTTONDOWN => {
                 let x = lparam as i16 as i32;
-                if self.point_on_divider(port.hwnd, x) {
+                if self.point_on_divider(port, x) {
                     self.dragging.set(true);
                     SetCapture(port.hwnd);
                     SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
@@ -100,10 +100,10 @@ impl Sidebar {
             }
             WM_MOUSEMOVE if self.dragging.get() => {
                 let x = lparam as i16 as i32;
-                let clamped = divider::width(x, GetDpiForWindow(port.hwnd));
+                let clamped = divider::width(x, port.targets.look.dpi(port.hwnd));
                 if clamped != self.width.get() {
                     self.width.set(clamped);
-                    self.extend(port.hwnd);
+                    self.extend(port);
                     self.send_width(port, clamped as u32);
                 }
                 Some(0)
@@ -130,22 +130,18 @@ impl Sidebar {
         }
     }
 
-    unsafe fn point_on_divider(&self, hwnd: HWND, x_px: i32) -> bool {
-        if !self.active.get() {
-            return false;
-        }
-        let dpi = GetDpiForWindow(hwnd).max(USER_DEFAULT_SCREEN_DPI);
-        (x_px - divider::pixels(self.width.get(), dpi)).abs() <= DIVIDER_SLOP
+    fn point_on_divider(&self, port: &Port, x: i32) -> bool {
+        self.active.get() && divider::covers(x, self.width.get(), port.targets.look.dpi(port.hwnd))
     }
 
-    unsafe fn cursor_on_divider(&self, hwnd: HWND) -> bool {
+    unsafe fn cursor_on_divider(&self, port: &Port) -> bool {
         if !self.active.get() {
             return false;
         }
         let mut pt = POINT::default();
-        if GetCursorPos(&mut pt) == 0 || ScreenToClient(hwnd, &mut pt) == 0 {
+        if GetCursorPos(&mut pt) == 0 || ScreenToClient(port.hwnd, &mut pt) == 0 {
             return false;
         }
-        self.point_on_divider(hwnd, pt.x)
+        self.point_on_divider(port, pt.x)
     }
 }

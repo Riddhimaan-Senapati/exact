@@ -948,7 +948,6 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     projections: host.projections(&controls)?,
                     controls,
-                    // The main viewport can report its size before the sidebar does.
                     #[cfg(feature = "custom-sidebar")]
                     has_sidebar: surface.view.companion.custom_sidebar().is_some(),
                     groups: *keyed.get_or_insert_with(|| exact_core_plan::key_groups(plan)),
@@ -1310,7 +1309,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                         }) => {}
                 #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                 Action::CanvasSize(_) => {}
-                Action::Size(w, h) if dimensions(*w, *h)? != surface.view.size => {}
+                Action::Size(w, h) if dimensions(*w, *h)? != host.window_size() => {}
                 #[cfg(feature = "custom-sidebar")]
                 Action::Sidebar(_) => {}
                 Action::Jump(j) if j.key.is_some() && live(j.owner) => {}
