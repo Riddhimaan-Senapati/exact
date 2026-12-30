@@ -541,6 +541,22 @@ pub(crate) fn lz4_decompress_block(src: &[u8], dst: &mut [u8]) -> bool {
         let token = src[ip];
         ip += 1;
         let mut lit_len = (token >> 4) as usize;
+        // With no length extensions, a run holds at most 14 literals and 18
+        // matched bytes. Copy each in one step when the match cannot overlap.
+        if lit_len < 15 && token & 15 < 15 && ip + 16 <= src_len && wp + 32 <= dst_len {
+            let end = ip + lit_len;
+            let offset = u16::from_le_bytes([src[end], src[end + 1]]) as usize;
+            let at = wp + lit_len;
+            if offset >= 18 && offset <= at {
+                dst[wp..wp + 16].copy_from_slice(&src[ip..ip + 16]);
+                let start = at - offset;
+                let chunk: [u8; 18] = dst[start..start + 18].try_into().unwrap();
+                dst[at..at + 18].copy_from_slice(&chunk);
+                ip = end + 2;
+                wp = at + MIN_MATCH + (token & 15) as usize;
+                continue;
+            }
+        }
         if lit_len == 15 {
             loop {
                 if ip >= src_len {
