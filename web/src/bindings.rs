@@ -524,6 +524,28 @@ pub(crate) fn subtree_inputs(
     Ok(version_inputs(plan, codes, scope, Version::Full, navigation)?.values)
 }
 
+/// Pay for the counters on large views, nested lists and ranges that start large.
+/// The initial size only selects the implementation. A later resize keeps the same keys.
+pub(crate) fn grouped_rows(plan: &Plan) -> bool {
+    plan.facts.release_single_session
+        || plan.regions.iter().any(|region| {
+            if region.kind != exact_plan::RegionKind::Each {
+                return false;
+            }
+            if plan.repeated(region.arm) {
+                return true;
+            }
+            let Some([count, call]) = crate::plan::pair(plan, region.subject) else {
+                return false;
+            };
+            count.op == Opcode::LoadSlot
+                && call.op == Opcode::Call
+                && call.args[0] == exact_plan::Stdlib::Range as u64
+                && crate::plan::direct(plan, plan.slots[count.args[0] as usize].init)
+                    .is_some_and(|n| n.op == Opcode::Number && n.number >= 48.0)
+        })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Version<'a> {
     Full,

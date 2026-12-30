@@ -477,7 +477,8 @@ pub(crate) fn script(
             && instance_slots.ordinary
             && !instance_slots.keeps()
             && plan.component_def_frames.is_empty()
-            && plan.keyed_fills().is_empty(),
+            && plan.keyed_fills().is_empty()
+            && crate::bindings::grouped_rows(plan),
     );
     let view = view(plan, None, None, census, instances);
     if plan.facts.tx_split {
