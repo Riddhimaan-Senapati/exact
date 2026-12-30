@@ -317,6 +317,12 @@ impl Cutter<'_, '_> {
         } else if end > ceiling
             && self.candidates.is_empty()
             && (self.end == ceiling && content_end <= self.end
+                || open == Some(BlockEnd::InFlow)
+                    && self.row.can_defer_edge(frag.node)
+                    && self.start < ceiling
+                    && content_end <= ceiling
+                    && ceiling < self.end
+                    && self.end < end
                 || open == Some(BlockEnd::Deferred)
                     && self.start < ceiling
                     // In the last block an oversized inner edge can
@@ -1466,11 +1472,13 @@ impl Cutter<'_, '_> {
                 return Ok(leading);
             }
             let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
-            let moves_whole =
-                style.size_containment().is_some() && next.top > self.start && child_end > self.end;
+            let Some(pos) = self.sibling_origin(parent, id, &next, fit, Break { forced, ..at })
+            else {
+                return Ok(leading);
+            };
             self.push(
                 Candidate {
-                    pos: self.sibling_origin(id, next.top, fit, forced || moves_whole),
+                    pos,
                     fit,
                     appeal: if avoided && !forced {
                         VIOLATES_AVOID

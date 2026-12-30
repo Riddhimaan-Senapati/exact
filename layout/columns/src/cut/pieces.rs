@@ -557,7 +557,10 @@ impl Pieces<'_, '_> {
             .stop_at
             .is_some_and(|at| at.owner == frag.node && at.ordinal == u32::MAX && !at.forced);
         let end = if own_division
-            && (fresh || divides || open.is_some_and(|b| b.end == BlockEnd::Deferred))
+            && (fresh
+                || divides
+                || self.row.can_defer_edge(frag.node)
+                || open.is_some_and(|b| b.end == BlockEnd::Deferred))
         {
             self.stop.unwrap_or(piece.end)
         } else {

@@ -322,9 +322,16 @@ struct RowEnd {
     /// Earlier pieces count toward this block’s height, including
     /// the space left before a child that moved whole.
     split: bool,
+    /// A negative margin lifted the final sibling to the same column
+    /// start as the preceding whole child. Only decoration can follow.
+    shared_start: bool,
 }
 
 impl RowEnd {
+    fn can_defer_edge(self, node: NodeKey) -> bool {
+        self.shared_start && self.last == Some(node)
+    }
+
     fn uses_remaining_height(self, node: NodeKey, kind: BlockEnd) -> bool {
         kind == BlockEnd::Following
             || kind == BlockEnd::InFlow && self.split && self.last == Some(node)
@@ -499,6 +506,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 RowEnd {
                     last: Some(last.node),
                     split: resume.is_some_and(|r| r.divides_last(ctx, &last, end - start)),
+                    shared_start: false,
                 }
             })
             .unwrap_or_default();

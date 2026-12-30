@@ -103,21 +103,53 @@ impl Cutter<'_, '_> {
     }
 
     /// A soft break discards the overlap when the next box moves
-    /// whole or the preceding block has deferred its padding.
-    pub(super) fn sibling_origin(&self, previous: FragmentId, top: U, fit: U, discard: bool) -> U {
-        if discard || top >= fit {
-            return top;
+    /// whole or the preceding block has deferred its padding. Return
+    /// no break when the last sibling fits at the shared start.
+    pub(super) fn sibling_origin(
+        &mut self,
+        parent: &Fragment,
+        previous: FragmentId,
+        next: &Sibling,
+        fit: U,
+        at: Break,
+    ) -> Option<U> {
+        let top = next.top;
+        if at.forced || top >= fit {
+            return Some(top);
         }
-        let node = self.ctx.arena.borrow(previous).node;
-        if self
+        let ctx = self.ctx;
+        let child = ctx.arena.borrow(next.fragment);
+        let end = bottom(&child, top);
+        let previous = ctx.arena.borrow(previous);
+        if parent.node != ctx.node
+            && next.index + 1 == parent.children.len()
+            && leading::divisible(ctx, &child)
+            && self
+                .after
+                .is_some_and(|at| at.moved_child(ctx, &previous).is_some())
+        {
+            // If both siblings start here, a break between them would
+            // discard usable space. The outer padding can still move.
+            if top == self.start
+                && end + parent.padding.bottom + parent.border.bottom <= self.end
+                && self
+                    .row
+                    .last
+                    .is_some_and(|last| parent.node == last || at.in_last_child(ctx, last))
+            {
+                self.row.shared_start = true;
+                return None;
+            }
+            return Some(top);
+        }
+        let moves_whole = ctx.tree.style(child.node).size_containment().is_some()
+            && top > self.start
+            && end > self.end;
+        let deferred = self
             .open
             .iter()
-            .any(|b| b.node == node && b.end == BlockEnd::Deferred)
-        {
-            top
-        } else {
-            fit
-        }
+            .any(|b| b.node == previous.node && b.end == BlockEnd::Deferred);
+        Some(if moves_whole || deferred { top } else { fit })
     }
 
     /// An oversized child ends the scan before the next sibling. Its

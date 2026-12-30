@@ -219,8 +219,15 @@ fn a_nested_sibling_starts_after_the_remaining_border_box() {
     );
 }
 
-#[test]
-fn a_whole_sibling_moves_with_the_enclosing_end_padding() {
+fn lifted_sibling(
+    maximum: f32,
+    height: f32,
+    mut sibling: BoxStyle,
+) -> (
+    LiveJob<SimpleTree, LayoutReleases>,
+    FragmentId,
+    [NodeKey; 5],
+) {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
     tree.insert(Some(root), contained(5.));
@@ -229,29 +236,50 @@ fn a_whole_sibling_moves_with_the_enclosing_end_padding() {
     let outer = tree.insert(Some(root), padded.clone());
     let inner = tree.insert(Some(outer), padded);
     let mut capped = block(None);
-    capped.max_size[1] = LengthValue::Px(28.);
+    capped.max_size[1] = LengthValue::Px(maximum);
     capped.padding[2] = LengthValue::Px(4.);
     let parent = tree.insert(Some(inner), capped);
     tree.insert(Some(parent), block(Some(5.)));
-    let whole = tree.insert(Some(parent), contained(16.));
-    let mut last = contained(5.);
-    last.margin[0] = LengthValue::Px(-2.);
-    let last = tree.insert(Some(inner), last);
+    let whole = tree.insert(Some(parent), contained(height));
+    sibling.margin[0] = LengthValue::Px(-2.);
+    let last = tree.insert(Some(inner), sibling);
     let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let id = run(&mut job, root).0.unwrap();
-    let w = 200 * 64;
-    assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 16 * 64)]);
-    assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 5 * 64)]);
-    for (node, rest) in [(inner, 7), (outer, 9)] {
-        assert_eq!(
-            geometry(&job, id, node),
-            [
-                (0, 0, 5 * 64, w, 15 * 64),
-                (1, w, 0, w, 20 * 64),
-                (2, 2 * w, 0, w, rest * 64)
-            ]
-        );
+    (job, id, [outer, inner, parent, whole, last])
+}
+
+#[test]
+fn a_lifted_sibling_moves_with_the_enclosing_end_padding() {
+    for sibling in [contained(5.), block(Some(5.))] {
+        let (job, id, [outer, inner, parent, whole, last]) = lifted_sibling(28., 16., sibling);
+        let w = 200 * 64;
+        let first = (0, 0, 5 * 64, w, 15 * 64);
+        assert_eq!(geometry(&job, id, parent), [first, (1, w, 0, w, 17 * 64)]);
+        assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 16 * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 5 * 64)]);
+        for (node, rest) in [(inner, 7), (outer, 9)] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [first, (1, w, 0, w, 20 * 64), (2, 2 * w, 0, w, rest * 64)]
+            );
+        }
     }
+}
+
+#[test]
+fn a_lifted_sibling_can_leave_only_the_outer_padding_for_the_next_column() {
+    let (job, id, [outer, inner, parent, whole, last]) = lifted_sibling(13., 12., block(Some(17.)));
+    let w = 200 * 64;
+    let first = (0, 0, 5 * 64, w, 15 * 64);
+    let second = (1, w, 0, w, 19 * 64);
+    assert_eq!(geometry(&job, id, parent), [first, (1, w, 0, w, 2 * 64)]);
+    assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 12 * 64)]);
+    assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 17 * 64)]);
+    assert_eq!(geometry(&job, id, inner), [first, second]);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [first, second, (2, 2 * w, 0, w, 2 * 64)]
+    );
 }
 
 #[test]
