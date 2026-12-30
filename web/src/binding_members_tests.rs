@@ -234,12 +234,14 @@ fn covered_rows_extend_the_encoded_owner_path() {
 #[test]
 fn covered_keys_use_row_arguments_and_keep_the_parent_index() {
     let compiled = contract::compile(
-        r#"component App:
+        r#"type Facts = { arrangementAvailable: bool, width: number }
+component App:
+  resource viewport = exactViewport() as shape Facts
   state open = true
   view:
     column:
       for title, i in ["a", "b"] key=title:
-        if false:
+        if viewport.arrangementAvailable:
           for label in ["unused"] key=label:
             text label
         else:
@@ -259,7 +261,7 @@ fn covered_keys_use_row_arguments_and_keep_the_parent_index() {
     let rows = members::tree(&plan, None, None, &Scope::default(), &mut membership).unwrap();
     let code = rows.join(",");
     assert!(!code.contains("((items)=>"), "{code}");
-    // Only the two lists and the live condition contribute inputs.
+    // Width changes must not invalidate the list through a fixed viewport choice.
     assert_eq!(membership.codes.len(), 5, "{code}");
     assert!(!code.contains("false") && !code.contains("true"), "{code}");
     crate::tests::run_js(&format!(
