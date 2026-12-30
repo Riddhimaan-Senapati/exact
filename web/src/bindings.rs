@@ -543,14 +543,14 @@ struct VersionInputs {
     router: Option<usize>,
 }
 
-// A leading == or != changes exactly when the row gains or loses selection. The rest of
-// the expression can depend on other inputs, including the selection itself.
-fn row_choice(
+// A row can compare the result of a leading selection or list lookup.
+// Continue scanning the expression for any other inputs, including the list.
+fn row_input(
     plan: &Plan,
     scope: &Scope,
     derive: &exact_plan::DerivesRow,
     kind: Version,
-) -> Option<(String, String, Code)> {
+) -> Option<(String, Option<String>, Code)> {
     use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadIndex, LoadItem, LoadSlot, Ne};
     if !kind.is_view()
         || plan.facts.development
@@ -563,11 +563,32 @@ fn row_choice(
     let arm = derive.owner?;
     let mut ops = exact_plan::bytecode::instructions(plan.code(derive.body)).map(Result::unwrap);
     let (a, b, c) = (ops.next()?, ops.next()?, ops.next()?);
+    let rest = |consumed: u32| Code {
+        offset: derive.body.offset + consumed,
+        len: derive.body.len - consumed,
+    };
     let (item, field, read) = match (a.op, b.op, c.op) {
         (LoadIndex, _, Eq | Ne) => (a, None, b),
         (_, LoadIndex, Eq | Ne) => (b, None, a),
         (LoadItem, Field, _) if matches!(ops.next()?.op, Eq | Ne) => (a, Some(b), c),
         (_, LoadItem, Field) if matches!(ops.next()?.op, Eq | Ne) => (b, Some(c), a),
+        (LoadSlot, LoadIndex, _) => {
+            let id = a.args[0] as u32;
+            if plan.slots[id as usize].owner.is_some()
+                || crate::leaf_updates::left_to_leaves(plan, id)
+            {
+                return None;
+            }
+            let offset = crate::derive::row_offset(std::iter::once(c).chain(&mut ops))?;
+            let owner = scope.owner(plan, Some(arm)).ok()?;
+            let depth = b.args[0];
+            if plan.region(owner.frame_region(depth)?).kind != exact_plan::RegionKind::Each {
+                return None;
+            }
+            let field = crate::derive::row_lookup(&owner.index(plan, depth)?, offset);
+            let slot = crate::resource::slots(plan).binary_search(&id).ok()?;
+            return Some((format!("s{slot}{field}"), None, rest(ops.next()?.pc as u32)));
+        }
         _ => return None,
     };
     let owner = scope.owner(plan, Some(arm)).ok()?;
@@ -608,15 +629,7 @@ fn row_choice(
         Some(field) => format!("{}[{}]", owner.row_item(plan, item.args[0])?, field.args[0]),
         None => owner.index(plan, item.args[0])?,
     };
-    let consumed = ops.next()?.pc as u32;
-    Some((
-        row,
-        value,
-        Code {
-            offset: derive.body.offset + consumed,
-            len: derive.body.len - consumed,
-        },
-    ))
+    Some((row, Some(value), rest(ops.next()?.pc as u32)))
 }
 
 fn version_inputs(
@@ -672,9 +685,13 @@ fn version_inputs(
                 let effects = crate::derive::effects(plan, body);
                 if !crate::derive::validates(plan, id) {
                     if let Some((field, selection, rest)) =
-                        row_choice(plan, scope, &plan.derives[id as usize], kind)
+                        row_input(plan, scope, &plan.derives[id as usize], kind)
                     {
-                        choices.push((field, selection));
+                        if let Some(selection) = selection {
+                            choices.push((field, selection));
+                        } else {
+                            values.insert(field);
+                        }
                         pending.push(rest);
                     } else if effects.nonliteral {
                         pending.push(body);

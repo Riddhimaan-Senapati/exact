@@ -980,6 +980,54 @@ try {{
 }
 
 #[test]
+fn changing_one_price_updates_only_the_rows_that_read_it() {
+    let compiled = contract::compile(
+        r#"component App:
+  state prices = [1, 2, 3]
+  view:
+    column:
+      for product, i in [4, 5, 6] key=product:
+        let prior = prices.at(i - 1) ?? 0
+        let spread = (prices.at(i + 1) ?? 0) - prior
+        text spread.toString()
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    let arm = plan.derives[0].owner;
+    let mut scope = Scope::at_arm(&plan, arm);
+    scope.flat = true;
+    let (codes, _) = crate::bindings::codes(&plan, None, arm);
+    let row = crate::bindings::inputs(&plan, codes, &scope).unwrap();
+    assert_eq!(row.len(), 2, "{row:?}");
+    assert!(!row.iter().any(|input| input == "s0"), "{row:?}");
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    define(&plan, 1).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const $work={{derives:{{}}}};
+let s0=[1,2,3];
+function check(i,want) {{
+    if(d1('item',[4,i])!==want)throw Error('stale spread');
+}}
+check(0,-1);
+s0=[7,2,3];
+check(0,-1);
+s0=[7,2,4];
+check(0,-2);
+check(2,-2);
+s0=[7,2,4,9];
+check(2,7);
+if($work.derives[1]!==4)throw Error('compared an unused price');
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
+
+#[test]
 fn a_row_tracks_the_count_and_first_item_separately() {
     let compiled = contract::compile(
         r#"type Order = { id: number, prices: number[] }

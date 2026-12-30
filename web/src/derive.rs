@@ -181,7 +181,7 @@ struct InputBody {
 
 struct Projection {
     suffix: String,
-    row_depth: Option<u64>,
+    row_index: Option<(u64, i32)>,
 }
 
 impl InputBody {
@@ -297,8 +297,8 @@ pub(crate) fn binding_inputs(
             };
             value.push_str(&projection.suffix);
             // Resolve the declaring row here. Two readers can reach it at different depths.
-            if let Some(depth) = projection.row_depth.filter(|_| rows) {
-                value.push_str(&format!("?.[{}]", index(depth)?));
+            if let Some((depth, offset)) = projection.row_index.filter(|_| rows) {
+                value.push_str(&row_lookup(&index(depth)?, offset));
             }
             inputs.insert(value);
         }
@@ -420,8 +420,35 @@ pub(crate) fn count_field(presence: bool) -> &'static str {
     }
 }
 
-// A direct projection carries exactly the value read. A row index is a nonnegative
-// integer. Other computed indices keep the whole list as an input.
+// After the row index, accept only a fixed displacement before at(). The
+// caller needs the rest of the expression to collect any other reads.
+pub(crate) fn row_offset(mut ops: impl Iterator<Item = Instruction>) -> Option<i32> {
+    let mut call = ops.next()?;
+    let mut offset = 0;
+    if call.op == Opcode::Number {
+        let n = call.number as i32;
+        if n < 0 || call.number != f64::from(n) {
+            return None;
+        }
+        offset = match ops.next()?.op {
+            Opcode::Add => n,
+            Opcode::Sub => -n,
+            _ => return None,
+        };
+        call = ops.next()?;
+    }
+    (call.op == Opcode::Call && call.args[0] == Stdlib::At as u64).then_some(offset)
+}
+
+pub(crate) fn row_lookup(index: &str, offset: i32) -> String {
+    if offset == 0 {
+        format!("?.[{index}]")
+    } else {
+        // A negative position counts from the end.
+        format!("?.at({index}{offset:+})")
+    }
+}
+
 fn projected(ops: &[Instruction], mut value: String, collection: bool) -> Projection {
     let calls = |i: &Instruction, f: Stdlib| i.op == Opcode::Call && i.args[0] == f as u64;
     let mut reads = ops.iter().copied().peekable();
@@ -433,7 +460,7 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> Projec
     }
     let mut view = Projection {
         suffix: value,
-        row_depth: None,
+        row_index: None,
     };
     if !collection {
         return view;
@@ -445,15 +472,18 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> Projec
         "?.[0]"
     } else {
         let Some(i) = reads.next() else { return view };
-        if !reads.next().is_some_and(|op| calls(&op, Stdlib::At)) {
-            return view;
-        }
         match i.op {
-            Opcode::Number if i.number == f64::from(i.number as u32) => {
+            Opcode::Number
+                if i.number == f64::from(i.number as u32)
+                    && reads.next().is_some_and(|op| calls(&op, Stdlib::At)) =>
+            {
                 &format!("?.[{}]", i.number as u32)
             }
             Opcode::LoadIndex => {
-                view.row_depth = Some(i.args[0]);
+                let Some(offset) = row_offset(reads) else {
+                    return view;
+                };
+                view.row_index = Some((i.args[0], offset));
                 ""
             }
             _ => return view,
