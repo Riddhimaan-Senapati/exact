@@ -351,7 +351,16 @@ pub(super) fn lower_ops(
                     let local = locals.pop().ok_or("resource local")?;
                     if let Some((argument, start)) = local.binding {
                         if let Some(body) = stack.last_mut() {
-                            body.js = format!("(({})=>{})({argument})", local.js, body.js);
+                            // A shared function already binds its argument once.
+                            let direct = body.js.split_once('(').filter(|(name, arg)| {
+                                arg.strip_suffix(')') == Some(local.js.as_str())
+                                    && plan.facts.printed_fns.borrow().contains_key(*name)
+                            });
+                            body.js = if let Some((name, _)) = direct {
+                                format!("{name}({argument})")
+                            } else {
+                                format!("(({})=>{})({argument})", local.js, body.js)
+                            };
                             body.const_literal = false;
                         } else {
                             let body = statements.split_off(start);
