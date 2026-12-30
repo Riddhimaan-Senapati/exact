@@ -37,6 +37,7 @@ pub(in crate::desktop) fn bind(
 pub(in crate::desktop) enum Request {
     Scroll(Widget, bool),
     ScrollBy(ScrolledWindow, [f32; 2]),
+    ScrollWithin(ScrolledWindow, [f64; 2]),
     #[cfg(feature = "commands")]
     Open(Widget, Option<forms::picker::Field>),
     #[cfg(feature = "commands")]
@@ -67,6 +68,10 @@ pub(in crate::desktop) fn mount(
                 Aimed::ScrollBy(delta) => {
                     let port = native.scroll.as_ref()?.window.clone();
                     Request::ScrollBy(port, delta.map(f32::from_bits))
+                }
+                Aimed::ScrollWithin(span) => {
+                    let port = native.scroll.as_ref()?.window.clone();
+                    Request::ScrollWithin(port, span.map(f64::from_bits))
                 }
                 Aimed::Focus | Aimed::Reveal => {
                     Request::Scroll(native.widget.clone(), matches!(action, Aimed::Focus))
@@ -109,6 +114,7 @@ pub(in crate::desktop) fn run(batch: Vec<Request>) {
         match request {
             Request::Scroll(widget, focus) => scroll::reveal(&widget, focus),
             Request::ScrollBy(port, delta) => scroll::scroll_by(&port, delta),
+            Request::ScrollWithin(port, span) => scroll::scroll_within(&port, span),
             #[cfg(feature = "commands")]
             Request::Open(_, Some(field)) => field.open(),
             // A `GtkDropDown` opens its list.
@@ -748,7 +754,6 @@ pub(in super::super) fn place(
     event: &gdk::Event,
     detail: u32,
 ) -> Option<MouseRelease> {
-    use gdk::ModifierType as M;
     let (x, y) = event.position()?;
     let window = widget.native().and_downcast::<Window>()?;
     let (dx, dy) = window.surface_transform();
@@ -756,17 +761,22 @@ pub(in super::super) fn place(
     let client = window.compute_point(&viewport(&window)?, &point)?;
     let local = window.compute_point(widget, &point)?;
     let bounds = widget.compute_bounds(widget)?;
-    let mask = event.modifier_state();
-    let held = crate::Held {
-        shift: mask.contains(M::SHIFT_MASK),
-        control: mask.contains(M::CONTROL_MASK),
-        alt: mask.contains(M::ALT_MASK),
-        meta: mask.intersects(M::SUPER_MASK | M::META_MASK),
-    };
+    let held = held(event);
     let border = [local.x() - bounds.x(), local.y() - bounds.y()];
     let mut release = held.release([client.x(), client.y()], Some(border), detail);
     release.modifiers |= pointer(event) << 4 | locks(event);
     Some(release)
+}
+
+pub(in super::super) fn held(event: &gdk::Event) -> crate::Held {
+    use gdk::ModifierType as M;
+    let mask = event.modifier_state();
+    crate::Held {
+        shift: mask.contains(M::SHIFT_MASK),
+        control: mask.contains(M::CONTROL_MASK),
+        alt: mask.contains(M::ALT_MASK),
+        meta: mask.intersects(M::SUPER_MASK | M::META_MASK),
+    }
 }
 
 fn pointer(event: &gdk::Event) -> u8 {
