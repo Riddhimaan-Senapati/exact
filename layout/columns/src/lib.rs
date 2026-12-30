@@ -846,6 +846,8 @@ impl Columns {
                     };
                     anchor.resolve(&self.record, y)
                 } else {
+                    let in_first =
+                        auto(0, 2) && matches!(anchor, Some(positioned_flow::StaticStart::In(0)));
                     let i = self
                         .record
                         .partition_point(|r| {
@@ -853,7 +855,7 @@ impl Columns {
                             {
                                 _budget.layout_work.column_static_probes += 1;
                             }
-                            r.start < y || (r.start == y && !plain && !block_static)
+                            r.start < y || (r.start == y && !plain && !block_static && !in_first)
                         })
                         .saturating_sub(1);
                     (i as u32, y - self.record.get(i).map_or(ZERO, |r| r.start))

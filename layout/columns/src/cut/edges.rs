@@ -1,21 +1,36 @@
 use super::margins::{collapsed_end_margin, end_margin, with_end_strut, FollowingMargin};
 use super::*;
 
-/// Only the end decoration can break away from a single indivisible
-/// child that fills its block from the column start.
-pub(super) fn indivisible_contents(ctx: &StepContext<'_>, frag: &Fragment) -> bool {
+fn sole_child_at_start(ctx: &StepContext<'_>, frag: &Fragment) -> Option<FragmentId> {
     if frag.children.len() != 1
         || frag.lines.is_some()
         || ctx.tree.style(frag.node).display != Display::Block
     {
-        return false;
+        return None;
     }
-    let c = frag.children.get(0).unwrap();
-    let child = ctx.arena.borrow(c.fragment);
-    c.offset.y == Z
-        && child.size.height + frag.padding.bottom + frag.border.bottom == frag.size.height
-        && in_flow(ctx, c.fragment)
-        && monolithic(ctx.tree, child.node)
+    let c = frag.children.get(0)?;
+    (c.offset.y == Z && in_flow(ctx, c.fragment)).then_some(c.fragment)
+}
+
+/// Only the end decoration can break away from a single indivisible
+/// child that fills its block from the column start.
+pub(super) fn indivisible_contents(ctx: &StepContext<'_>, frag: &Fragment) -> bool {
+    sole_child_at_start(ctx, frag).is_some_and(|id| {
+        let child = ctx.arena.borrow(id);
+        child.size.height + frag.padding.bottom + frag.border.bottom == frag.size.height
+            && monolithic(ctx.tree, child.node)
+    })
+}
+
+/// The end edge can also belong to an enclosing block. A margin
+/// between that edge and the whole box can fall at the break.
+pub(super) fn starts_with_whole(ctx: &StepContext<'_>, frag: &Fragment) -> bool {
+    sole_child_at_start(ctx, frag).is_some_and(|id| {
+        let child = ctx.arena.borrow(id);
+        monolithic(ctx.tree, child.node)
+            || sole_child_at_start(ctx, &child)
+                .is_some_and(|inner| monolithic(ctx.tree, ctx.arena.borrow(inner).node))
+    })
 }
 
 /// A forced sibling break can leave just one empty leaf in an automatic
@@ -307,7 +322,11 @@ impl Cutter<'_, '_> {
                     && self.end < end
                 || top == self.start
                     && content_end > self.end
-                    && indivisible_contents(self.ctx, frag))
+                    && (indivisible_contents(self.ctx, frag)
+                        || content_end <= ceiling
+                            && self.ctx.tree.style(frag.node).size[1].is_auto()
+                            && self.ctx.tree.style(frag.node).min_size[1].is_auto()
+                            && starts_with_whole(self.ctx, frag)))
         {
             // Leave the end decoration for the next piece only when no
             // earlier break can keep it with the rest of the block.
@@ -512,7 +531,18 @@ impl Pieces<'_, '_> {
             let end = c.offset.y + child.size.height;
             // The unbroken offset can include space already used by the
             // parent. A margin between two deferred edges stays with them.
-            let margin = if (shifted || self.exhausted(&child))
+            // A cut before a sibling can discard a margin counted
+            // toward the unbroken maximum. Fit the sibling and padding
+            // to the remaining limit using their placed offsets.
+            let capped = piece.start + end + decoration > piece.end
+                && self.after.is_some_and(|at| {
+                    !at.forced
+                        && at.ordinal == u32::MAX
+                        && at.owner != frag.node
+                        && !at.in_last_child(ctx, frag.node)
+                })
+                && automatic_max(ctx, frag)? == Some(frag.size.height);
+            let margin = if (shifted || self.exhausted(&child) || capped)
                 && ctx.tree.style(frag.node).size[1].is_auto()
             {
                 Some(if decoration > Z && self.deferred(child.node) {

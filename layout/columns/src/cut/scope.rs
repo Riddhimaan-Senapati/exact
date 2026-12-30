@@ -409,6 +409,18 @@ impl Pieces<'_, '_> {
             }
             let y = top + p.offset.y;
             let whole = monolithic(self.ctx.tree, child.node);
+            // A whole child may cross the edge, but its block still
+            // needs a break if the padding straddles the column end.
+            let end = bottom(frag, top);
+            if !fits
+                && top == self.start
+                && parent.size[1].is_auto()
+                && end - frag.padding.bottom - frag.border.bottom <= self.end
+                && bottom(&child, y) < end
+                && edges::starts_with_whole(self.ctx, frag)
+            {
+                return Err(refuse("uncut end decoration around a whole child"));
+            }
             // A whole first child may overflow from its block's start.
             if fits
                 && parent.size[1].is_auto()

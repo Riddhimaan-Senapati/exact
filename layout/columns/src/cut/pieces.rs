@@ -602,7 +602,7 @@ impl Pieces<'_, '_> {
         let deferred = self.child_defers_end();
         // A negative margin can pull the unbroken end back into this
         // column. A resumed automatic block must still follow its child.
-        let last = if open.is_some() && automatic {
+        let last = if automatic {
             children
                 .iter()
                 .rfind(|c| edges::in_flow(self.ctx, c.fragment))
@@ -625,6 +625,18 @@ impl Pieces<'_, '_> {
             }
             return Some((BlockEnd::Deferred, end));
         }
+        // The enclosing block can overflow with a whole child. Its
+        // trailing margin still sets the start of the deferred edge.
+        let held = |end| {
+            last.is_some_and(|c| {
+                let child = self.ctx.arena.borrow(c.fragment);
+                piece.start + c.offset.y + child.size.height >= end
+                    && edges::indivisible_contents(self.ctx, &child)
+            })
+        };
+        if edge == Z && !deferred && piece.end > self.end && held(piece.end) {
+            return Some((BlockEnd::Placed, piece.end));
+        }
         // A resumed definite block can use part of its end decoration
         // while a descendant defers its own.
         let inner_break = fixed
@@ -642,7 +654,12 @@ impl Pieces<'_, '_> {
             } else {
                 piece.end - edge
             };
-            return Some((BlockEnd::Deferred, end.min(self.end).max(piece.start)));
+            let end = if end > self.end && !held(end) {
+                self.end
+            } else {
+                end
+            };
+            return Some((BlockEnd::Deferred, end.max(piece.start)));
         }
         if piece.end <= self.end || self.stop.is_some_and(|stop| stop >= piece.end) {
             // Earlier columns can consume part of a definite height's
