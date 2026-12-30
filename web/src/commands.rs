@@ -428,20 +428,7 @@ pub(crate) fn scrolls_placed(plan: &Plan) -> bool {
 
 pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
     plan.facts.commands.get_or_init(|| {
-        let roots = command_roots(plan);
-        let mut seen = Selection {
-            // Defer when a handler can navigate and open a dialog in the same turn.
-            // A separate navigation button must not disable dialog rollback.
-            defer_dialog: plan.view_handlers().any(|h| h.event == EventKind::Close)
-                || plan.router.is_some_and(|router| {
-                    roots.iter().any(|&body| {
-                        reached(plan, vec![body], "showModal")
-                            && crate::active::access(plan, body, Opcode::StoreSlot)
-                                .contains(&router.0)
-                    })
-                }),
-            ..Default::default()
-        };
+        let mut seen = Selection::default();
         seen.context = crate::plan::has_prop(
             plan.view_bindings(),
             exact_kernel_style::PropId::ContextPopover,
@@ -546,7 +533,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 }
             }
         };
-        crate::active::visit(plan, roots, |ops, _| {
+        crate::active::visit(plan, command_roots(plan), |ops, _| {
             seen.smooth_seek |= smooth_seek(plan, ops);
             for at in 0..ops.len() {
                 if !exact_plan_analysis::page::skips_command(plan, ops, at, "web") {
@@ -566,8 +553,18 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
             || seen.motion_end
             || seen.fields;
         seen.browser |= seen.focus;
-        if plan.router.is_some() && seen.dialog {
-            seen.field_dialog = field_opens_dialog(plan);
+        if seen.dialog {
+            // Defer when one handler can both navigate and open a dialog.
+            // A separate navigation button must preserve dialog rollback.
+            seen.defer_dialog = plan.view_handlers().any(|h| h.event == EventKind::Close)
+                || plan.router.is_some_and(|router| {
+                    command_roots(plan).into_iter().any(|body| {
+                        reached(plan, vec![body], "showModal")
+                            && crate::active::access(plan, body, Opcode::StoreSlot)
+                                .contains(&router.0)
+                    })
+                });
+            seen.field_dialog = plan.router.is_some() && field_opens_dialog(plan);
         }
         let sync_handler_codes = crate::active::handler_roots(plan, |e| {
             matches!(e, EventKind::Press | EventKind::Submit)
@@ -866,7 +863,7 @@ impl Selection {
             || self.still
             || self.sounds
             || self.close_dialog
-            || self.dialog && self.defer_dialog
+            || self.defer_dialog
     }
 }
 
