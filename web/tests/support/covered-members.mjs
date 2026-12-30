@@ -25,12 +25,12 @@ export function instrument(source, eager, detail, perVisit) {
     source = once(source, emit, "if(covered&&id==='-1')coveredDetail++;" + emit);
   }
   const read = flat ? 'members(site,key)' : 'members()';
-  const collect = 'const next=' + read + ',live=';
+  const collect = 'const next=' + read;
   const start = perVisit ? 'const start=coveredVisits;' : '';
   const key = flat ? "key" : "identity.slice(identity.indexOf('|')+1)";
   const record = perVisit ? `memberWalks.push([JSON.parse(${key}).at(-1)[1].split(':',1)[0],coveredVisits-start]);` : '';
   return once(source, collect,
-    'const next=(()=>{' + start + 'covered=true;try{return ' + read + '}finally{covered=false;' + record + '}})(),live=');
+    'const next=(()=>{' + start + 'covered=true;try{return ' + read + '}finally{covered=false;' + record + '}})()');
 }
 
 export function countVisibleComparisons(source) {
