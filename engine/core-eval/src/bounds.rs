@@ -38,7 +38,7 @@ impl Size {
     }
 }
 
-/// Keep the largest shared container measured during one evaluation.
+/// Keep a large shared container measured during one evaluation.
 /// Holding the allocation prevents a later value from reusing its address.
 #[derive(Default)]
 pub(super) struct Sizes {
@@ -148,11 +148,14 @@ impl Sizes {
                 // A repeated parent reuses its own size. An option can share
                 // its contents without increasing the child's reference count.
                 if out.nodes >= 64 && (through_option || Items::strong_count(xs) > 1) {
-                    if self
-                        .largest
-                        .as_ref()
-                        .is_none_or(|(_, old)| old.nodes < out.nodes)
-                    {
+                    if self.largest.as_ref().is_none_or(|(held, old)| {
+                        // A one-field wrapper can be rebuilt around the same payload.
+                        // Keep that payload usable across such wrappers.
+                        old.nodes < out.nodes
+                            && !matches!(xs.as_slice(),
+                                    [Value::List(item) | Value::Record(item)]
+                                        if Items::ptr_eq(item, held))
+                    }) {
                         self.largest = Some((xs.clone(), out));
                     }
                     if level != 0 {
@@ -164,4 +167,22 @@ impl Sizes {
         }
         Ok(out)
     }
+}
+
+#[test]
+fn a_shared_wrapper_keeps_the_payload_measurement_and_counts_its_depth() {
+    let items = Items::from(alloc::vec![Value::Unit; 64]);
+    let mut value = Value::List(items.clone());
+    let wrapper = Value::record(alloc::vec![value.clone()]);
+    let mut sizes = Sizes::default();
+    sizes.check(&wrapper.clone(), 0).unwrap();
+    assert!(Items::ptr_eq(&sizes.largest.as_ref().unwrap().0, &items));
+    for _ in 1..MAX_VALUE_DEPTH {
+        value = Value::some(value);
+    }
+    sizes.check(&value, 1).unwrap();
+    assert!(matches!(
+        sizes.check(&Value::some(value), 2),
+        Err(Trap::ValueTooDeep { pc: 2 })
+    ));
 }
