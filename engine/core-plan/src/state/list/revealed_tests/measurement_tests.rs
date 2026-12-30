@@ -453,6 +453,34 @@ fn a_jump_to_the_end_measures_the_tall_row_above_the_landing() {
     assert_eq!(s.window_position(id), Some((2990., 3050.)));
 }
 
+#[cfg(not(any(exact_host_appkit, exact_core_no_std, exact_android_canvas)))]
+#[test]
+fn reversing_a_slow_scroll_keeps_the_previous_report_within_the_guard() {
+    let source = r#"component App:
+  view:
+    list virtualized=true listStyle="none" height=800 width=120 estimated-item-height=40 testId="window":
+      for i in range(220) key=i:
+        view height=40
+"#;
+    for (direction, start) in [(-1., 4400.), (1., 4424.)] {
+        let (mut s, id) = uikit_list(source, 800);
+        settle(&mut s, id, start - direction * 40.);
+        settle(&mut s, id, start);
+        let old = mounted_rows(&s, id);
+        for step in 1..=9 {
+            let at = start + direction * f64::from(step) * 33.;
+            if !s.move_quiet_window(id, at) {
+                settle(&mut s, id, at);
+            }
+        }
+        assert!(s.move_quiet_window(id, start));
+        let new = mounted_rows(&s, id);
+        assert!(new.len() <= old.len() + 2);
+        assert!(new[0] as f64 * 40. <= start - 800. * 0.65);
+        assert!((new.last().unwrap() + 1) as f64 * 40. >= start + 800. * 1.65);
+    }
+}
+
 #[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
 #[test]
 fn uikit_prepares_rows_exposed_by_a_shorter_header_without_scrolling() {

@@ -83,3 +83,21 @@ following step. Verify both signs and partial rows with
 `mac_fast_step_can_return_to_the_previous_clip`. Verify continued
 travel at pitches 30, 36 and 44 with
 `mac_fast_return_preserves_two_forward_steps_when_available`.
+
+## Short returns between desktop reports
+
+A desktop host can move inside the measured range without a report.
+When small movements leave the range, the ordinary refill can drop
+a row needed to keep the previous position inside the next range.
+
+For a steady viewport, let d be total travel since the last report,
+h the height and p the estimated row pitch. If d + p < 0.45h and
+the last step fits one pitch, extend the rear lead as needed to
+d + 0.65h plus one layout unit. The upper bound excludes its endpoint.
+Keep the normal lead ahead. Exclude jumps, retained edge windows,
+reach handlers and end following.
+
+With 40-point rows and an 800-point viewport, take nine 33-point
+steps from 4,400 toward the start and from 4,424 toward the end.
+Require a quiet return to the previous position with at most two
+extra rows in `reversing_a_slow_scroll_keeps_the_previous_report_within_the_guard`.

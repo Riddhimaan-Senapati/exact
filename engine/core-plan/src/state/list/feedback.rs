@@ -1238,6 +1238,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             next.passed = (tall::ROWS && region.uikit && old.port == next.port)
                 .then(|| next.passed_row(old, &index, step, height))
                 .flatten();
+            // A short reversal needs the old guard, including its exclusive upper edge.
+            if report
+                && old.quiet_origin.is_some()
+                && old.port == next.port
+                && free_edges
+                && !next.retain_rows
+                && next.jump_buffer.is_none()
+                && step.abs() + next.options.estimate < height * crate::lists::JUMP_THRESHOLD
+                && (offset - old.offset - leading).abs() <= next.options.estimate
+            {
+                let guard = step.abs() + height * QUIET_MARGIN + 1. / 64.;
+                if guard > height {
+                    next.lead_mult[usize::from(step < 0.)] = guard / height;
+                }
+            }
             if shift_at_edges && height > 0. {
                 // A first clip movement can exceed a viewport before the worker
                 // replies. Borrow an eighth of the clipped buffer at an opening
