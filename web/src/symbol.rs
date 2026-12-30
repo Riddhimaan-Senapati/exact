@@ -361,15 +361,6 @@ pub(super) fn live(
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
     let art = symbol(plan, source)?;
-    // A split route template can travel without the view's declarations.
-    let mut literal = |s: &str| {
-        let value = quote(s);
-        if scope.turns && !census.development && !census.region_template && !census.split_regions {
-            census.view_functions.literal(&value)
-        } else {
-            value
-        }
-    };
     plan.facts.live_rows.borrow_mut().file_mask |= art.mask.is_some();
     let hidden = symbol_control(plan, NodesId(site as u32)).live(plan, scope)?;
     let role = match hidden.as_deref() {
@@ -386,13 +377,21 @@ pub(super) fn live(
     let mask = art
         .mask
         .as_ref()
-        .map(|m| format!(",mask:{}", literal(m)))
+        .map(|m| format!(",mask:{}", quote(m)))
         .unwrap_or_default();
-    Ok(format!(
-        "viewBox:{},width:'1em',height:'1em'{role},'data-symbol':{}{mask}{mark}",
+    let fields = format!(
+        "viewBox:{},width:'1em',height:'1em','data-symbol':{}{mask}",
         quote(&art.view_box),
-        literal(&art.content)
-    ))
+        quote(&art.content)
+    );
+    // The artwork is fixed. The control that hides it can change on each turn.
+    // Split templates must still work without the view's declarations.
+    if scope.turns && !census.development && !census.region_template && !census.split_regions {
+        let shared = census.view_functions.literal(&format!("{{{fields}}}"));
+        Ok(format!("...{shared}{role}{mark}"))
+    } else {
+        Ok(format!("{fields}{role}{mark}"))
+    }
 }
 
 // The image can fail before the first input starts the session.

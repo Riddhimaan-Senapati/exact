@@ -564,3 +564,23 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn repeated_symbols_share_their_fixed_fields_but_keep_their_labels() {
+    let source = r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    column:
+      button "Change" press=flip
+      if on:
+        image "symbol:add" alt="First"
+        image "symbol:add" alt="Second"
+"#;
+    let page = document(&app(source), false);
+    let js = crate::component_factories::component_dom::extract_scripts(&page);
+    assert_eq!(js.matches("'data-symbol':").count(), 1);
+    assert!(js.contains("First") && js.contains("Second"));
+    assert!(!page.contains('\0'));
+}
