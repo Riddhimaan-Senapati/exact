@@ -285,11 +285,10 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
         let mut prints = vec![0usize; bodies.all.len()];
         // Measure each body with every call inside it printed as a call. The lengths and the
         // helpers that measuring selects stay out of the page.
-        let probe = plan.selection();
-        let _ = probe
-            .facts
-            .shared_fns
-            .set((0..prints.len()).map(Some).collect());
+        let mut probe = plan.selection();
+        probe.facts.mounted_refs = plan.facts.mounted_refs;
+        let all = (0..prints.len()).map(Some).collect();
+        let _ = probe.facts.shared_fns.set(all);
         let _ = probe.facts.shared_lists.set(Vec::new());
         let ordered = crate::resource::transactional(plan);
         let _ = probe.facts.transactional.set(ordered);
