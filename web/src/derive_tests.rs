@@ -103,6 +103,31 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 }
 
 #[test]
+fn derive_name_collisions_preserve_ownership_and_rollback() {
+    let scopes = crate::tests::form(include_str!("binding-scopes.js"), &[]);
+    let journal = crate::tests::form(include_str!("binding-journal.js"), &["journal"]);
+    let cache = runtime(true, true, false);
+    let checks = r#"
+let routeSeen=scopeNew(),reads=0;
+const read=(id,key)=>derived(id,key,[0],()=>{reads++;return id+'|'+key});
+for(let turn=0;turn<3;turn++){
+  routeSeen=scopeNew();
+  cacheUndo=[];
+  for(const key of ['', '[[1,0]]', '[[1,1]]', ''])for(const id of [1,257,1]){
+    const name=id+'|'+key;
+    if(read(id,key)!==name||!routeSeen.entries.has('d|'+name))throw Error(name);
+  }
+  if(!turn)cacheRefuse();
+}
+if(reads!==12||deriveCache.size!==6)throw Error('incorrect reuse');
+"#;
+    crate::tests::run_js(&format!(
+        "{}{journal}{scopes}{cache}{checks}",
+        crate::bindings::EQUALITY
+    ));
+}
+
+#[test]
 fn a_replacement_list_is_compared_by_content_only_once() {
     let plain = runtime(false, false, false);
     let bindings = crate::bindings::tests::plain_runtime();
