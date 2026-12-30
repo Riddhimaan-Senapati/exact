@@ -57,6 +57,8 @@ struct OpenBox {
     node: NodeKey,
     index: u32,
     end: BlockEnd,
+    /// Space left under an automatic block's resolved maximum border height.
+    remaining_max: Option<U>,
 }
 
 /// A negative margin can leave a piece with no height even when it

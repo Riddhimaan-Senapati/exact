@@ -273,6 +273,7 @@ fn nested_end_margin(
     tree: &mut SimpleTree,
     root: NodeKey,
     [outer_edge, inner_edge]: [f32; 2],
+    margin: f32,
     height: f32,
 ) -> [NodeKey; 3] {
     let parent = tree.insert(Some(root), relative_block(None, 0.));
@@ -281,7 +282,7 @@ fn nested_end_margin(
     let outer = tree.insert(Some(parent), outer);
     let mut inner = block(None);
     inner.padding[2] = LengthValue::Px(inner_edge);
-    inner.margin[2] = LengthValue::Px(-6.);
+    inner.margin[2] = LengthValue::Px(margin);
     let inner = tree.insert(Some(outer), inner);
     tree.insert(Some(inner), block(Some(10.)));
     let mut whole = contained(height);
@@ -290,40 +291,64 @@ fn nested_end_margin(
     [parent, outer, inner]
 }
 
+fn limit_height(tree: &mut SimpleTree, node: NodeKey, limit: Option<f32>) {
+    let mut style = tree.style(node).clone();
+    style.max_size[1] = limit.map_or(LengthValue::Auto, LengthValue::Px);
+    tree.set_style(node, style);
+}
+
 #[test]
 fn resumed_blocks_keep_a_negative_margin_between_deferred_edges() {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
-    for _ in 0..3 {
-        tree.insert(Some(root), contained(10.));
-    }
-    let blocks = nested_end_margin(&mut tree, root, [4., 4.], 18.);
-    let position = tree.insert(Some(blocks[2]), at_static_position(10., 0.));
-    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-    let id = run(&mut job, root).0.unwrap();
-    let w = 150 * 64;
-    for node in blocks {
+    for (limit, middle, last) in [
+        (None, 18, 4),
+        (Some(10.), 4, 0),
+        (Some(26.), 20, 0),
+        (Some(27.), 18, 3),
+        (Some(28.), 18, 4),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+        for _ in 0..3 {
+            tree.insert(Some(root), contained(10.));
+        }
+        let [parent, outer, inner] = nested_end_margin(&mut tree, root, [4., 4.], -6., 18.);
+        limit_height(&mut tree, outer, limit);
+        let position = tree.insert(Some(inner), at_static_position(10., 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        for (node, second, third) in [
+            (parent, middle, last),
+            (outer, middle, last),
+            (inner, 18, 4),
+        ] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [
+                    (0, w, 10 * 64, w, 10 * 64),
+                    (1, 2 * w, 0, w, second * 64),
+                    (2, 3 * w, 0, w, third * 64),
+                ]
+            );
+        }
         assert_eq!(
-            geometry(&job, id, node),
-            [
-                (0, w, 10 * 64, w, 10 * 64),
-                (1, 2 * w, 0, w, 18 * 64),
-                (2, 3 * w, 0, w, 4 * 64),
-            ]
+            geometry(&job, id, position),
+            [(0, 3 * w, 0, 20 * 64, 10 * 64)]
         );
     }
-    assert_eq!(
-        geometry(&job, id, position),
-        [(0, 3 * w, 0, 20 * 64, 10 * 64)]
-    );
 }
 
 #[test]
 fn a_float_follows_a_negative_margin_between_deferred_edges() {
-    for (inside, y) in [(true, 2), (false, 4)] {
+    for (inside, limit, middle, last, y) in [
+        (true, None, 14, 4, 2),
+        (false, None, 14, 4, 4),
+        (false, Some(29.), 11, 0, 0),
+    ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
-        let [parent, outer, inner] = nested_end_margin(&mut tree, root, [2., 8.], 14.);
+        let [parent, outer, inner] = nested_end_margin(&mut tree, root, [2., 8.], -6., 14.);
+        limit_height(&mut tree, outer, limit);
         let mut float = block(Some(3.));
         float.float = FloatSide::Left;
         float.size[0] = LengthValue::Px(50.);
@@ -331,12 +356,16 @@ fn a_float_follows_a_negative_margin_between_deferred_edges() {
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
         let w = 200 * 64;
-        for (node, end) in [(parent, 4), (outer, 4), (inner, 8)] {
+        for (node, second, end) in [
+            (parent, middle, last),
+            (outer, middle, last),
+            (inner, 14, 8),
+        ] {
             assert_eq!(
                 geometry(&job, id, node),
                 [
                     (0, 0, 0, w, 20 * 64),
-                    (1, w, 0, w, 14 * 64),
+                    (1, w, 0, w, second * 64),
                     (2, 2 * w, 0, w, end * 64),
                 ]
             );
@@ -344,6 +373,43 @@ fn a_float_follows_a_negative_margin_between_deferred_edges() {
         assert_eq!(
             geometry(&job, id, float),
             [(0, 2 * w, y * 64, 50 * 64, 3 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_float_after_a_capped_block_keeps_only_the_remaining_height() {
+    let w = 150 * 64;
+    for (lead, limit, column, y, second) in [(10., 40., 0, 10, 20), (30., 30., 1, 0, 10)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(lead));
+        let [parent, outer, inner] = nested_end_margin(&mut tree, root, [0., 2.], -2., 18.);
+        limit_height(
+            &mut tree,
+            if column == 0 { parent } else { outer },
+            Some(limit),
+        );
+        let mut float = block(Some(3.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(50.);
+        let float = tree.insert(Some(parent), float);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let x = column * w;
+        for (node, height) in [(outer, second), (inner, 20), (parent, second)] {
+            let mut pieces = vec![
+                (0, x, y * 64, w, (20 - y) * 64),
+                (1, x + w, 0, w, height * 64),
+            ];
+            if node == parent {
+                pieces.push((2, x + 2 * w, 0, w, 0));
+            }
+            assert_eq!(geometry(&job, id, node), pieces);
+        }
+        assert_eq!(
+            geometry(&job, id, float),
+            [(0, x + 2 * w, 0, 50 * 64, 3 * 64)]
         );
     }
 }

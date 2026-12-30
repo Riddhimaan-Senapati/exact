@@ -142,6 +142,16 @@ impl Pieces<'_, '_> {
             if let Some(open) =
                 open.filter(|_| self.ctx.tree.style(frag.node).display == Display::Block)
             {
+                // A final float doesn't add to the capped block's height.
+                if open.end == BlockEnd::InFlow
+                    && open.remaining_max.is_some()
+                    && self
+                        .after
+                        .is_some_and(|at| at.forced && at.owner == frag.node)
+                    && children.iter().all(|c| self.beside(c))
+                {
+                    return Ok(piece.start + frag.padding.bottom + frag.border.bottom);
+                }
                 if open.end == BlockEnd::Placed {
                     return Ok(piece.start);
                 }
@@ -155,8 +165,9 @@ impl Pieces<'_, '_> {
                 {
                     return Ok(piece.start + frag.padding.bottom + frag.border.bottom);
                 }
-                // An earlier cut or an enclosing block that kept its own
-                // end can move the break away from the child's unbroken edge.
+                // From the third piece on, a cut before the forced
+                // break can already have consumed part of the child's
+                // offset. A definite or finished parent can shift any break.
                 let shifted = open.end == BlockEnd::Deferred
                     && self.after.is_some_and(Break::leaves_tail)
                     && (open.index > 1
@@ -531,20 +542,34 @@ impl Pieces<'_, '_> {
         piece: std::ops::Range<U>,
         open: Option<OpenBox>,
         fixed: bool,
+        limit: Option<U>,
     ) -> Option<(BlockEnd, U)> {
         let edge = frag.padding.bottom + frag.border.bottom;
         let automatic = self.ctx.tree.style(frag.node).size[1].is_auto();
         let deferred = self.child_defers_end();
         // A negative margin can pull the unbroken end back into this
         // column. A resumed automatic block must still follow its child.
-        if open.is_some() && automatic && deferred && piece.end <= self.end {
-            let height = children
+        let last = if open.is_some() && automatic {
+            children
                 .iter()
                 .rfind(|c| edges::in_flow(self.ctx, c.fragment))
-                .map_or(Z, |c| {
-                    c.offset.y + self.ctx.arena.borrow(c.fragment).size.height
-                });
+        } else {
+            None
+        };
+        let capped_child = !deferred
+            && edge == Z
+            && last.is_some_and(|c| {
+                let style = self.ctx.tree.style(self.ctx.arena.borrow(c.fragment).node);
+                style.size[1].is_auto() && !style.max_size[1].is_auto()
+            });
+        if open.is_some() && automatic && (deferred && piece.end <= self.end || capped_child) {
+            let height = last.map_or(Z, |c| {
+                c.offset.y + self.ctx.arena.borrow(c.fragment).size.height
+            });
             let end = (piece.start + height).min(self.end).max(piece.start);
+            if capped_child || limit.is_some_and(|max| max <= self.end) {
+                return Some((BlockEnd::Placed, end + edge));
+            }
             return Some((BlockEnd::Deferred, end));
         }
         // A resumed definite block can use part of its end decoration
@@ -577,6 +602,32 @@ impl Pieces<'_, '_> {
             return Some((BlockEnd::Placed, piece.end.max(piece.start + keep)));
         }
         None
+    }
+
+    // A gap before a child that moved whole counts toward max-height.
+    // The unbounded balancing pass still needs the child's full extent.
+    fn remaining_max(
+        &self,
+        frag: &Fragment,
+        open: Option<OpenBox>,
+    ) -> Result<Option<U>, LayoutRefusal> {
+        if let Some(open) = open {
+            return Ok(open.remaining_max);
+        }
+        let style = self.ctx.tree.style(frag.node);
+        if self.purpose == CutPurpose::Measure
+            || !style.size[1].is_auto()
+            || style.max_size[1].is_auto()
+        {
+            return Ok(None);
+        }
+        let edges = frag.padding.top + frag.padding.bottom + frag.border.top + frag.border.bottom;
+        let maximum = resolve_length(style.max_size[1], None, self.ctx.tree.calc_table())?;
+        Ok(maximum.map(|v| {
+            style
+                .specified_border_size(v, 1, edges)
+                .max(frag.size.height)
+        }))
     }
 
     fn finish_piece(
@@ -614,8 +665,11 @@ impl Pieces<'_, '_> {
         } else {
             unbroken_end
         };
+        let maximum = self.remaining_max(&frag, open)?;
         let tail = if tail_break {
-            self.tail_edge(&frag, &children, piece_top..bottom, open, fixed)
+            let limit = maximum.map(|v| piece_top + v);
+            let end = limit.map_or(bottom, |m| m.min(bottom).max(piece_top));
+            self.tail_edge(&frag, &children, piece_top..end, open, fixed, limit)
         } else {
             None
         };
@@ -674,7 +728,7 @@ impl Pieces<'_, '_> {
             .unwrap_or((piece_bottom - piece_top, frag.end_margin_strut));
         let size = LayoutSize {
             width: frag.size.width,
-            height,
+            height: maximum.map_or(height, |limit| height.min(limit)),
         };
         if fixed {
             self.used = if continues { used + size.height } else { Z };
@@ -713,6 +767,7 @@ impl Pieces<'_, '_> {
             self.next.push(OpenBox {
                 node: frag.node,
                 index: index + 1,
+                remaining_max: maximum.map(|m| (m - size.height).max(Z)),
                 end: if let Some((state, _)) = tail {
                     state
                 } else if nested_break || following || fixed && leaves_tail {

@@ -64,10 +64,15 @@ impl Resume {
             after.map_or(0, |at| at.ordinal),
             after.map_or(0, |at| u32::from(at.forced)),
         ];
-        let open = self
-            .open
-            .iter()
-            .flat_map(|b| [b.node.index, b.node.generation, b.index, b.end as u32]);
+        let open = self.open.iter().flat_map(|b| {
+            [
+                b.node.index,
+                b.node.generation,
+                b.index,
+                b.end as u32,
+                b.remaining_max.map_or(u32::MAX, |v| v.raw() as u32),
+            ]
+        });
         for word in words.into_iter().chain(open) {
             bytes.extend(word.to_le_bytes());
         }
@@ -87,7 +92,7 @@ impl Resume {
         else {
             return None;
         };
-        if open.len() % 4 != 0 {
+        if open.len() % 5 != 0 {
             return None;
         }
         Some(Self {
@@ -103,9 +108,13 @@ impl Resume {
                 forced: *forced != 0,
             }),
             open: open
-                .chunks_exact(4)
+                .chunks_exact(5)
                 .map(|e| {
                     Some(OpenBox {
+                        remaining_max: match e[4] {
+                            u32::MAX => None,
+                            height => Some(U::from_raw(i32::try_from(height).ok()?)),
+                        },
                         node: NodeKey {
                             index: e[0],
                             generation: e[1],
@@ -203,14 +212,21 @@ fn a_saved_break_preserves_each_open_blocks_end() {
         BlockEnd::Placed,
         BlockEnd::Following,
     ] {
-        let saved = Resume {
-            open: vec![OpenBox {
-                node: NodeKey::default(),
-                index: 1,
-                end,
-            }],
-            ..Resume::default()
-        };
-        assert_eq!(Resume::from_bytes(&saved.to_bytes()), Some(saved));
+        for remaining_max in [None, Some(Z), Some(U::from_raw(160)), Some(U::MAX)] {
+            let saved = Resume {
+                open: vec![OpenBox {
+                    node: NodeKey::default(),
+                    index: 1,
+                    end,
+                    remaining_max,
+                }],
+                ..Resume::default()
+            };
+            let mut bytes = saved.to_bytes();
+            assert_eq!(Resume::from_bytes(&bytes), Some(saved));
+            let last = bytes.len() - 4;
+            bytes[last..].copy_from_slice(&(-2_i32).to_le_bytes());
+            assert_eq!(Resume::from_bytes(&bytes), None);
+        }
     }
 }

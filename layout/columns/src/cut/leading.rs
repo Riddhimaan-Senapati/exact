@@ -117,6 +117,7 @@ pub(super) fn split(
                 node: f.node,
                 index: 1,
                 end: BlockEnd::InFlow,
+                remaining_max: None,
             }],
         });
     } else {

@@ -747,6 +747,37 @@ fn a_retained_column_leaves_its_pending_padding_for_the_next_piece() {
     }
 }
 
+#[test]
+fn a_saved_column_keeps_the_remaining_maximum_height() {
+    let work = edited_equals_fresh(
+        || {
+            let (mut tree, root) = sequential(20.);
+            let mut outer = block();
+            outer.max_size[1] = LengthValue::Px(29.);
+            outer.padding[2] = LengthValue::Px(2.);
+            let outer = tree.insert(Some(root), outer);
+            let mut inner = block();
+            inner.padding[2] = LengthValue::Px(8.);
+            inner.margin[2] = LengthValue::Px(-6.);
+            let inner = tree.insert(Some(outer), inner);
+            tree.insert(Some(inner), common::sized(100., 10.));
+            let mut whole = contained(14.);
+            set_break(&mut whole, 1, ColumnBreak::Force);
+            tree.insert(Some(inner), whole);
+            let mut float = common::sized(50., 3.);
+            float.float = FloatSide::Left;
+            tree.insert(Some(outer), float);
+            tree.insert(Some(root), common::sized(100., 8.));
+            let last = tree.insert(Some(root), contained(1.));
+            (tree, root, last)
+        },
+        |tree, node| restyle(tree, node, |s| s.size[1] = LengthValue::Px(4.)),
+    );
+    if cfg!(debug_assertions) {
+        assert!(work[1] > 0);
+    }
+}
+
 /// A tall float first and a block beside it: the block's width changes.
 #[test]
 fn a_block_beside_a_tall_float_is_cut_again() {
