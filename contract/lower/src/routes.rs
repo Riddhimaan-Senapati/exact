@@ -660,8 +660,18 @@ impl Lowerer<'_> {
         Ok((parts, reservations))
     }
 
-    // In a chain of routes with the same trailing segments, only the literal
-    // prefix depends on the tests. Keep every test before the first encoder.
+    fn unguarded_path<'a>(&self, path: &'a Expr, scope: &Scope) -> Option<Vec<PathPart<'a>>> {
+        let Expr::Call(name, args, span) = path else {
+            return None;
+        };
+        if name != "path" || args.len() < 2 {
+            return None;
+        }
+        let (parts, guards) = self.path_parts(args, *span, scope).ok()?;
+        guards.is_empty().then_some(parts)
+    }
+
+    // Choose a literal prefix before encoding the segments shared by all arms.
     pub(crate) fn compile_path_choice(
         &mut self,
         asm: &mut Asm,
@@ -670,73 +680,52 @@ impl Lowerer<'_> {
         locals: &mut u16,
     ) -> Result<bool, LowerError> {
         let mut arms = Vec::new();
-        let mut common: Option<Vec<PathPart<'_>>> = None;
-        loop {
-            let (condition, path) = match choice {
-                Expr::Ternary(test, yes, no, _) => {
-                    choice = no;
-                    (Some(test), yes.as_ref())
-                }
-                other => (None, other),
-            };
-            let Expr::Call(name, args, span) = path else {
+        while let Expr::Ternary(test, yes, no, _) = choice {
+            arms.push((test, yes));
+            choice = no;
+        }
+        let Some(default) = self.unguarded_path(choice, scope) else {
+            return Ok(false);
+        };
+        let [PathPart::Text(prefix), tail @ ..] = &default[..] else {
+            return Ok(false);
+        };
+        // A different last path also rules out every shorter chain ending
+        // there. Check that pair first to avoid expanding all earlier paths.
+        let mut prefixes = Vec::new();
+        for (_, path) in arms.iter().rev() {
+            let Some(mut parts) = self.unguarded_path(path, scope) else {
                 return Ok(false);
             };
-            if name != "path" || args.len() < 2 {
-                return Ok(false);
-            }
-            let Ok((mut parts, guards)) = self.path_parts(args, *span, scope) else {
+            let [PathPart::Text(text), rest @ ..] = &mut parts[..] else {
                 return Ok(false);
             };
-            let [PathPart::Text(prefix), tail @ ..] = &mut parts[..] else {
-                return Ok(false);
-            };
-            if !guards.is_empty() {
-                return Ok(false);
-            }
-            if let Some(expected) = &common {
-                let same = |(left, right): (&PathPart<'_>, &PathPart<'_>)| match (left, right) {
+            let equal = rest.len() == tail.len()
+                && rest.iter().zip(tail).all(|pair| match pair {
                     (PathPart::Text(a), PathPart::Text(b)) => a == b,
                     (
                         PathPart::Segment(Expr::Ident(a, _)),
                         PathPart::Segment(Expr::Ident(b, _)),
                     ) => a == b,
                     _ => false,
-                };
-                if tail.len() + 1 != expected.len()
-                    || !expected[1..].iter().zip(tail.iter()).all(same)
-                {
-                    return Ok(false);
-                }
+                });
+            if !equal {
+                return Ok(false);
             }
-            arms.push((condition, std::mem::take(prefix)));
-            common = Some(parts);
-            if condition.is_none() {
-                break;
-            }
+            prefixes.push(std::mem::take(text));
         }
         let end = asm.label();
-        for (test, text) in arms {
-            if let Some(test) = test {
-                crate::expr::compile(self, asm, test, scope, locals)?;
-                let next = asm.label();
-                asm.jump_if_false(next);
-                asm.str(self.b.str(&text));
-                asm.jump(end);
-                asm.place(next);
-            } else {
-                asm.str(self.b.str(&text));
-            }
+        for ((test, _), text) in arms.into_iter().zip(prefixes.into_iter().rev()) {
+            crate::expr::compile(self, asm, test, scope, locals)?;
+            let next = asm.label();
+            asm.jump_if_false(next);
+            asm.str(self.b.str(&text));
+            asm.jump(end);
+            asm.place(next);
         }
+        asm.str(self.b.str(prefix));
         asm.place(end);
-        self.append_path(
-            asm,
-            &common.unwrap()[1..],
-            &[],
-            scope,
-            locals,
-            choice.span(),
-        )?;
+        self.append_path(asm, tail, &[], scope, locals, choice.span())?;
         Ok(true)
     }
 
