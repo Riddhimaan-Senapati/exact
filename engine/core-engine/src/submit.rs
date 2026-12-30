@@ -540,7 +540,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 if let Some(action) = session.handler(slot, heard) {
                     if up || !self.view.slot_disabled(&reader, slot) {
                         bubble.push((slot, heard));
-                        listen = self.view.sites.bubbling_keys.contains(&action);
+                        listen = self.view.sites.bubbling_keys().contains(&action);
                         if !listen && !self.view.sites.key_capture {
                             return true;
                         }

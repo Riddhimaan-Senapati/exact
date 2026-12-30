@@ -75,8 +75,8 @@ pub(crate) struct Sites<const SELECT: u32> {
     pub key_capture: bool,
     #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
     pub key_release: bool,
-    #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
-    pub bubbling_keys: alloc::collections::BTreeSet<exact_plan::ActionsId>,
+    #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
+    bubbling_keys: core::cell::OnceCell<alloc::collections::BTreeSet<exact_plan::ActionsId>>,
     #[cfg(all(exact_native, any(exact_host_appkit, exact_pointer_events)))]
     pub(super) pointer: bool,
     /// The boxes with a corner that follows the box around, and the code for them.
@@ -124,6 +124,12 @@ impl<const SELECT: u32> Sites<SELECT> {
         exact_core_plan::DIALOG_ROWS
             && SELECT & exact_core_plan::PROPERTY_WORDS != 0
             && self.dialogs
+    }
+
+    #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
+    pub(crate) fn bubbling_keys(&self) -> &alloc::collections::BTreeSet<exact_plan::ActionsId> {
+        self.bubbling_keys
+            .get_or_init(|| exact_core_plan::bubbling_keys(&self.plan))
     }
 
     pub fn new(
@@ -273,8 +279,12 @@ impl<const SELECT: u32> Sites<SELECT> {
             key_capture: _uses.contains_key("handlers.event.keycapture"),
             #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
             key_release: _uses.contains_key("handlers.event.keyup"),
-            #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
-            bubbling_keys: exact_core_plan::bubbling_keys(plan),
+            #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
+            bubbling_keys: if cfg!(all(exact_native, any(exact_host_appkit, exact_key_routes))) {
+                exact_core_plan::bubbling_keys(plan).into()
+            } else {
+                Default::default()
+            },
             #[cfg(all(exact_native, any(exact_host_appkit, exact_pointer_events)))]
             pointer: crate::carried::uses_pointer(_uses),
             concentric: Default::default(),

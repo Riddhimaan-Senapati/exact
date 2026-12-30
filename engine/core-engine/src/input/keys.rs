@@ -80,7 +80,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             #[cfg(any(exact_host_appkit, exact_key_routes))]
             if engine.view.sites.key_capture
                 || engine.view.sites.key_release
-                || !engine.view.sites.bubbling_keys.is_empty()
+                || !engine.view.sites.bubbling_keys().is_empty()
             {
                 return engine.dispatch_routed_key(target, id, up, event, writes);
             }
