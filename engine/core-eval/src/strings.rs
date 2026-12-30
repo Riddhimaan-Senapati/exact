@@ -365,7 +365,11 @@ pub(crate) fn replace_all_opt(
 /// non-empty needle is well formed, so its matches begin on character
 /// boundaries: the same first match as in UTF-16, found in UTF-8.
 pub fn index_of(s: &str, needle: &str) -> f64 {
-    match s.find(needle) {
+    let found = match needle.chars().next() {
+        Some(c) if c.len_utf8() == needle.len() => s.find(c),
+        _ => s.find(needle),
+    };
+    match found {
         Some(at) => length(&s[..at]) as f64,
         None => -1.0,
     }
