@@ -55,6 +55,11 @@ fn a_list_count_does_not_retain_the_items() {
   derive copies = [1].map(tag => tags).length
   derive many = tags.length > 1
   derive any = ids.length != 0
+  derive alias = tags.at(0) ?? 0
+  derive second = tags.at(1) ?? 0
+  derive last = tags.at(-1) ?? 0
+  derive dynamic = tags.at(tags.length) ?? 0
+  derive nested = first([1].map(i => tags)) ?? []
   action add:
     tags = tags.concat([2])
   view:
@@ -88,6 +93,13 @@ fn a_list_count_does_not_retain_the_items() {
     assert_eq!(read(&[6]), ["s0"]);
     assert_eq!(read(&[7]), ["s0?.length"]);
     assert_eq!(read(&[8]), ["d3('')?.length>0"]);
+    assert_eq!(read(&[2, 9]), ["s0?.[0]"]);
+    assert_eq!(read(&[5]), ["d3('')?.[0]"]);
+    assert_eq!(read(&[10]), ["s0?.[1]"]);
+    assert_eq!(read(&[2, 10]), ["s0"]);
+    assert_eq!(read(&[11]), ["s0"]);
+    assert_eq!(read(&[12]), ["s0"]);
+    assert_eq!(read(&[13]), ["s0"]);
 }
 
 #[test]
@@ -1390,8 +1402,9 @@ if(read([['Door',2]]).join()!=="4,5,lb2") throw Error("stale unit");"#,
 }
 
 #[test]
-fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
+fn a_reply_projection_is_read_only_by_the_visits_that_show_it() {
     for (read, input) in [
+        ("next.at(1) ?? 0", "?undefined:d0('')?.[1]"),
         ("next.length", "?undefined:d0('')?.length"),
         ("next.isEmpty()", "?undefined:d0('')?.length>0"),
     ] {

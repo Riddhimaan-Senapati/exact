@@ -631,9 +631,13 @@ fn version_inputs(
         values.insert("!!liveReader".to_owned());
     }
     let mut router = navigation && plan.router.is_some();
-    let mut counts = BTreeMap::new();
-    // One exact count anywhere in the view needs the full length.
-    let mut record_count = |value, presence| *counts.entry(value).or_insert(true) &= presence;
+    let mut lists = BTreeMap::<String, crate::derive::ListInput>::new();
+    let mut record_list = |value, input| {
+        lists
+            .entry(value)
+            .and_modify(|old| old.merge(input))
+            .or_insert(input);
+    };
     let mut slots = BTreeMap::new();
     let mut comparisons = BTreeMap::new();
     let mut choices = Vec::new();
@@ -647,25 +651,29 @@ fn version_inputs(
         let mut ops = exact_plan::bytecode::instructions(plan.code(code))
             .map(Result::unwrap)
             .peekable();
-        // At a callback boundary a length call can count the mapped list.
+        // After a callback a list operation can apply to its result.
         let mut callback = false;
         while let Some(i) = ops.next() {
             callback |= matches!(i.op, Opcode::Map | Opcode::Filter);
             let id = i.args[0] as u32;
-            let count = if kind != Version::Resource
+            let projection = if kind != Version::Resource
                 && !callback
-                && matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive)
-            {
-                crate::derive::count_input(&mut ops)
+                && match i.op {
+                    Opcode::LoadSlot => {
+                        plan.type_(plan.slots[id as usize].ty).kind == TypeKind::List
+                    }
+                    Opcode::LoadDerive => {
+                        plan.type_(plan.derives[id as usize].ty).kind == TypeKind::List
+                    }
+                    _ => false,
+                } {
+                Some(crate::derive::list_input(&mut ops).unwrap_or(crate::derive::ListInput::Whole))
             } else {
                 None
             };
             if i.op == Opcode::LoadDerive {
-                if let Some(presence) = count.filter(|_| {
-                    plan.type_(plan.derives[id as usize].ty).kind == TypeKind::List
-                        && crate::derive::validates(plan, id)
-                }) {
-                    record_count(crate::derive::call(plan, id, scope)?, presence);
+                if let Some(input) = projection.filter(|_| crate::derive::validates(plan, id)) {
+                    record_list(crate::derive::call(plan, id, scope)?, input);
                     continue;
                 }
                 if !derives.insert(id) {
@@ -713,11 +721,10 @@ fn version_inputs(
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
                         format!("$bv[{index}]")
-                    } else if let Some(presence) = count.filter(|_| {
-                        plan.slots[id as usize].owner.is_none()
-                            && plan.type_(plan.slots[id as usize].ty).kind == TypeKind::List
-                    }) {
-                        record_count(format!("s{index}"), presence);
+                    } else if let Some(input) =
+                        projection.filter(|_| plan.slots[id as usize].owner.is_none())
+                    {
+                        record_list(format!("s{index}"), input);
                         continue;
                     } else {
                         // Avoid watching unrelated fields. For wide or complete
@@ -728,9 +735,7 @@ fn version_inputs(
                         // Equality and inequality against the same text change
                         // together. A second literal needs the original value.
                         if let Some(text) = ops
-                            .next_if(|i| {
-                                root && !callback && count.is_none() && i.op == Opcode::Str
-                            })
+                            .next_if(|i| root && !callback && i.op == Opcode::Str)
                             .filter(|_| {
                                 ops.peek()
                                     .is_some_and(|i| matches!(i.op, Opcode::Eq | Opcode::Ne))
@@ -802,13 +807,13 @@ fn version_inputs(
             ));
         }
     }
-    // A whole-list read covers the count. Membership also reuses a whole
-    // list from the visible view so its inputs stay a suffix of that view.
-    for (value, presence) in counts {
-        if matches!(kind, Version::Membership(view) if view.contains(&value)) {
+    // A whole-list read also covers any projection in a hidden view.
+    for (mut value, input) in lists {
+        if !values.contains(&value) {
+            if !matches!(kind, Version::Membership(view) if view.contains(&value)) {
+                input.project(&mut value);
+            }
             values.insert(value);
-        } else if !values.contains(&value) {
-            values.insert(format!("{value}{}", crate::derive::count_field(presence)));
         }
     }
     // A direct read anywhere in the subtree already invalidates the row on every move.
@@ -884,11 +889,11 @@ fn visit_inputs(
         }
     }
     for dep in &mut deps.values {
-        // A count or an empty test follows the reply of its list.
-        let list = [true, false]
-            .into_iter()
-            .find_map(|presence| dep.strip_suffix(crate::derive::count_field(presence)));
-        if let Some(names) = excluded.get(list.unwrap_or(dep)) {
+        // A projection follows the reply of its list.
+        if let Some(names) = excluded.get(dep).or_else(|| {
+            let (source, _) = dep.rsplit_once("?.")?;
+            excluded.get(source)
+        }) {
             // Replace can change the name while keeping the visit's key.
             let guard = names
                 .iter()

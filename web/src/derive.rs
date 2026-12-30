@@ -370,34 +370,66 @@ fn check_read(plan: &Plan, id: u32) -> bool {
             && lower_scalar().map_or(true, |lowered| !lowered.value.finite_by_construction())
 }
 
-// A direct length comparison with zero observes only whether the list is empty.
-// Consume only the count and an optional zero. Neither reads another input.
-pub(crate) fn count_input(
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ListInput {
+    Presence,
+    Length,
+    Item(u32),
+    Whole,
+}
+
+impl ListInput {
+    // A count also answers an empty test. Keep the list for mixed reads.
+    pub(crate) fn merge(&mut self, other: Self) {
+        use ListInput::*;
+        *self = match (*self, other) {
+            (Presence, Length) | (Length, Presence) => Length,
+            (a, b) if a == b => a,
+            _ => Whole,
+        };
+    }
+
+    pub(crate) fn project(self, value: &mut String) {
+        match self {
+            Self::Presence => value.push_str("?.length>0"),
+            Self::Length => value.push_str("?.length"),
+            Self::Item(index) => value.push_str(&format!("?.[{index}]")),
+            Self::Whole => (),
+        }
+    }
+}
+
+// Only consume calls and literals. The subtree walk still needs every
+// input to a dynamic index or a callback.
+pub(crate) fn list_input(
     ops: &mut std::iter::Peekable<impl Iterator<Item = Instruction>>,
-) -> Option<bool> {
-    let call = ops.next_if(|i| {
-        i.op == Opcode::Call
-            && matches!(
-                Stdlib::from_wire(i.args[0] as u8),
-                Some(Stdlib::Length | Stdlib::IsEmpty)
-            )
-    })?;
-    Some(
-        call.args[0] == Stdlib::IsEmpty as u64
-            || ops
+) -> Option<ListInput> {
+    use ListInput::*;
+    if let Some(index) = ops.next_if(|i| i.op == Opcode::Number) {
+        return (index.number == f64::from(index.number as u32)
+            && ops
+                .next_if(|i| i.op == Opcode::Call && i.args[0] == Stdlib::At as u64)
+                .is_some())
+        .then_some(Item(index.number as u32));
+    }
+    let op = ops.peek()?;
+    if op.op != Opcode::Call {
+        return None;
+    }
+    match Stdlib::from_wire(op.args[0] as u8)? {
+        Stdlib::First => Some(Item(0)),
+        Stdlib::IsEmpty => Some(Presence),
+        Stdlib::Length => {
+            ops.next();
+            let empty = ops
                 .next_if(|i| i.op == Opcode::Number && i.number == 0.0)
                 .is_some()
                 && ops.peek().is_some_and(|i| {
                     matches!(i.op, Opcode::Gt | Opcode::Le | Opcode::Eq | Opcode::Ne)
-                }),
-    )
-}
-
-pub(crate) fn count_field(presence: bool) -> &'static str {
-    if presence {
-        "?.length>0"
-    } else {
-        "?.length"
+                });
+            Some(if empty { Presence } else { Length })
+        }
+        _ => None,
     }
 }
 
@@ -416,24 +448,12 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> String
         return value;
     }
     let stack = value == "nav" && reads.next_if(|i| calls(i, Stdlib::Stack)).is_some();
-    let field = if let Some(presence) = count_input(&mut reads) {
-        count_field(presence)
-    } else if reads.next_if(|i| calls(i, Stdlib::First)).is_some() {
-        "?.[0]"
-    } else {
-        let Some(i) = reads.next() else { return value };
-        if i.op != Opcode::Number
-            || i.number != f64::from(i.number as u32)
-            || !reads.next().is_some_and(|op| calls(&op, Stdlib::At))
-        {
-            return value;
+    if let Some(input) = list_input(&mut reads) {
+        if stack {
+            value.push_str(".stack");
         }
-        &format!("?.[{}]", i.number as u32)
-    };
-    if stack {
-        value.push_str(".stack");
+        input.project(&mut value);
     }
-    value.push_str(field);
     value
 }
 
