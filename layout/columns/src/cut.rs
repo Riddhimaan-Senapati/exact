@@ -805,16 +805,12 @@ pub(super) enum CutPurpose {
     /// An unbounded cut between forced breaks.
     Measure,
     Balance,
-    Place {
-        balanced_tracks: bool,
-    },
-    PlaceNaturalSequential,
-    PlaceDefiniteSequential,
+    Place(ColumnPlacement),
 }
 
 impl CutPurpose {
     fn placing(self) -> bool {
-        !matches!(self, Self::Measure | Self::Balance)
+        matches!(self, Self::Place(_))
     }
 }
 

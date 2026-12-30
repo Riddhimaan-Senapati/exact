@@ -420,6 +420,27 @@ impl ColumnTable for HashMap<NodeKey, Rc<ColumnRecord>> {
     }
 }
 
+/// Placement rules that can change with the layout offer even when the
+/// column width and height stay the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnPlacement {
+    NaturalSequential,
+    DefiniteSequential,
+    BalancedTracks,
+    Standard,
+}
+
+/// Inputs to a column cut that an ancestor edit can change without
+/// changing the column container's own style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnCutContext {
+    pub placement: ColumnPlacement,
+    pub parent_display: Option<crate::Display>,
+    /// A different limit can move a constrained block to another column
+    /// even when the balanced height stays the same.
+    pub constrained_maximum: Option<LayoutUnit>,
+}
+
 /// What a multi-column container's last layout cut, kept so the next
 /// layout of the same container can take back the columns an edit left
 /// alone. A cache, never a source of truth: a solver takes a column back
@@ -434,11 +455,7 @@ pub struct ColumnRecord {
     pub content: FragmentId,
     pub column_width: LayoutUnit,
     pub block_size: LayoutUnit,
-    /// A leading margin can occupy a column of its own under balanced fill.
-    pub fill: crate::ColumnFill,
-    /// A change to the height limit can move a constrained block to
-    /// another column even when the balanced height stays the same.
-    pub constrained_maximum: Option<LayoutUnit>,
+    pub context: ColumnCutContext,
     pub columns: Vec<RecordedColumn>,
 }
 

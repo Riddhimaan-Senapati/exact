@@ -74,7 +74,7 @@ impl Pieces<'_, '_> {
         if self.stop_forced
             && holds_break
             && style.display == Display::Block
-            && self.purpose == CutPurpose::PlaceNaturalSequential
+            && self.purpose == CutPurpose::Place(ColumnPlacement::NaturalSequential)
             && self.ctx.tree.parent(self.ctx.node).is_some_and(|n| {
                 matches!(
                     self.ctx.tree.style(n).display,
@@ -288,7 +288,7 @@ impl Pieces<'_, '_> {
     /// A block-end opportunity is past the last line or child. The
     /// single-item flex box has no parallel row to divide independently.
     fn empty_flex_tail(&self, frag: &Fragment, parent: NodeKey) -> bool {
-        self.purpose == CutPurpose::PlaceDefiniteSequential
+        self.purpose == CutPurpose::Place(ColumnPlacement::DefiniteSequential)
             && parent == self.ctx.node
             && frag.children.len() == 1
             && self.stop_at.is_some_and(|at| {
@@ -411,10 +411,7 @@ impl Pieces<'_, '_> {
             && continues
             && self.first
             && style.display == Display::Flex
-            && self.purpose
-                == (CutPurpose::Place {
-                    balanced_tracks: true,
-                })
+            && self.purpose == CutPurpose::Place(ColumnPlacement::BalancedTracks)
             && frag.size.height > self.end - self.start
             && self
                 .stop_at

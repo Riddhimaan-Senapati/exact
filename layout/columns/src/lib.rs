@@ -479,6 +479,31 @@ impl Columns {
         }
     }
 
+    fn placement(&self, style: &BoxStyle) -> ColumnPlacement {
+        match style.column_style().fill {
+            ColumnFill::Auto if self.metrics.inner(1).is_none() => {
+                ColumnPlacement::NaturalSequential
+            }
+            ColumnFill::Auto
+                if self.metrics.definite[1] && self.segment + 1 == self.segments.len() =>
+            {
+                ColumnPlacement::DefiniteSequential
+            }
+            ColumnFill::Balance if self.tracks.as_ref().unwrap().count > 1 => {
+                ColumnPlacement::BalancedTracks
+            }
+            _ => ColumnPlacement::Standard,
+        }
+    }
+
+    fn cut_context(&self, ctx: &StepContext<'_>) -> ColumnCutContext {
+        ColumnCutContext {
+            placement: self.placement(ctx.tree.style(ctx.node)),
+            parent_display: ctx.tree.parent(ctx.node).map(|p| ctx.tree.style(p).display),
+            constrained_maximum: self.row_block.as_ref().map(|b| b.maximum),
+        }
+    }
+
     /// The row's block size is known: its columns are cut from `start`.
     fn begin_columns(&mut self, ctx: &StepContext<'_>, block: U, start: Resume) -> FrameStep {
         if self.segments.len() != 1 && alignment_divisor(ctx.tree.style(ctx.node)) != 0 {
@@ -491,8 +516,8 @@ impl Columns {
         if self.segments.len() == 1 {
             let content = ctx.arena.borrow(self.content.unwrap());
             let width = self.tracks.as_ref().unwrap().width;
-            let maximum = self.row_block.as_ref().map(|b| b.maximum);
-            self.retained = record::Retained::new(ctx, &content, width, block, maximum);
+            self.retained =
+                record::Retained::new(ctx, &content, width, block, self.cut_context(ctx));
         }
         FrameStep::Continue
     }
@@ -948,8 +973,7 @@ impl Columns {
             content: self.content.unwrap(),
             column_width: self.tracks.as_ref().unwrap().width,
             block_size: self.available_block,
-            fill: style.column_style().fill,
-            constrained_maximum: self.row_block.as_ref().map(|b| b.maximum),
+            context: self.cut_context(ctx),
             columns: std::mem::take(&mut self.record),
         });
         // The record is this frame's own and names only fragments it holds.
@@ -1071,21 +1095,7 @@ impl SolverFrame for Columns {
                     self.available_block,
                     segment,
                     self.row_block.as_ref(),
-                    if self.metrics.inner(1).is_none()
-                        && style.column_style().fill == ColumnFill::Auto
-                    {
-                        cut::CutPurpose::PlaceNaturalSequential
-                    } else if self.metrics.definite[1]
-                        && style.column_style().fill == ColumnFill::Auto
-                        && self.segment + 1 == self.segments.len()
-                    {
-                        cut::CutPurpose::PlaceDefiniteSequential
-                    } else {
-                        cut::CutPurpose::Place {
-                            balanced_tracks: style.column_style().fill == ColumnFill::Balance
-                                && self.tracks.as_ref().unwrap().count > 1,
-                        }
-                    },
+                    cut::CutPurpose::Place(self.placement(style)),
                 );
                 let column = match column {
                     Ok(column) => column,

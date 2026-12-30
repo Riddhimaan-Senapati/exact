@@ -460,6 +460,63 @@ fn contained(height: f32) -> BoxStyle {
     style
 }
 
+fn columns_with_a_positioned_flex_child(
+    width: f32,
+    fill: ColumnFill,
+    margin: f32,
+) -> (SimpleTree, NodeKey, NodeKey) {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, common::sized(width, 100.));
+    let mut style = block();
+    style.size[1] = LengthValue::Px(50.);
+    let columns = style.column_style_mut();
+    columns.width = Some(px(100));
+    columns.gap = LengthValue::Px(0.);
+    columns.fill = fill;
+    let container = tree.insert(Some(root), style);
+    let mut row = block();
+    row.display = Display::Flex;
+    row.position = Position::Relative;
+    row.margin[0] = LengthValue::Px(margin);
+    let parent = tree.insert(Some(container), row);
+    tree.insert(Some(parent), common::sized(50., 100. - margin));
+    let mut child = common::sized(20., 30.);
+    child.position = Position::Absolute;
+    child.inset[0] = LengthValue::Px(10.);
+    child.inset[3] = LengthValue::Px(0.);
+    tree.insert(Some(parent), child);
+    tree.insert(Some(container), common::sized(100., 20. - margin));
+    (tree, root, container)
+}
+
+#[test]
+fn a_column_edit_that_clips_overflow_keeps_the_positioned_child() {
+    edited_equals_fresh(
+        || columns_with_a_positioned_flex_child(300., ColumnFill::Auto, 0.),
+        |tree, node| restyle(tree, node, |s| s.overflow = [Overflow::Hidden; 2]),
+    );
+}
+
+#[test]
+fn a_column_edit_that_keeps_the_used_height_can_change_positioning() {
+    edited_equals_fresh(
+        || columns_with_a_positioned_flex_child(300., ColumnFill::Auto, 0.),
+        |tree, node| restyle(tree, node, |s| s.size[1] = LengthValue::Percent(0.5)),
+    );
+}
+
+#[test]
+fn a_column_edit_can_add_a_track_without_changing_track_width() {
+    edited_equals_fresh(
+        || {
+            let (tree, root, _) =
+                columns_with_a_positioned_flex_child(100., ColumnFill::Balance, 10.);
+            (tree, root, root)
+        },
+        |tree, root| restyle(tree, root, |s| s.size[0] = LengthValue::Px(200.)),
+    );
+}
+
 #[test]
 fn a_change_of_fill_reconsiders_an_empty_leading_column() {
     fn make(fill: ColumnFill) -> (SimpleTree, NodeKey, NodeKey) {

@@ -60,20 +60,24 @@ impl Retained {
         new: &Fragment,
         column_width: U,
         block_size: U,
-        constrained_maximum: Option<U>,
+        context: ColumnCutContext,
     ) -> Option<Self> {
         let record = ctx.arena.column_record(ctx.node)?;
         if record.node != ctx.node
             || record.column_width != column_width
             || record.block_size != block_size
-            || record.fill != ctx.tree.style(ctx.node).column_style().fill
-            || record.constrained_maximum != constrained_maximum
+            || record.context != context
             || !ctx.arena.contains(record.content)
         {
             return None;
         }
         let old = ctx.arena.get(record.content);
-        if old.node != ctx.node || record.columns.iter().any(|c| resume(&c.next).is_none()) {
+        // The container's overflow and authored height decide whether
+        // positioned descendants stay in the cut or are placed separately.
+        if old.node != ctx.node
+            || ctx.tree.style_epoch(ctx.node) > old.key.1
+            || record.columns.iter().any(|c| resume(&c.next).is_none())
+        {
             return None;
         }
         let (new_len, old_len) = (new.children.len(), old.children.len());
