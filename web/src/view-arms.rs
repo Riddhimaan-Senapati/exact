@@ -80,9 +80,7 @@ fn unused_tab(plan: &Plan, scope: &Scope, visit: RegionsId) -> bool {
         && !plan.derives.iter().any(|derive| inherited(derive.owner))
 }
 
-// A key and body reading only a group label need not compare the entire
-// list of siblings once per row. Project the group once, outside the loop.
-fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
+fn group_field(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<(u64, u64)> {
     use exact_plan::Opcode;
     let subject = plan.region(row).subject;
     let (base, offset) = match crate::plan::direct(plan, subject) {
@@ -96,7 +94,37 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
     if load.op != Opcode::LoadItem || field.op != Opcode::Field {
         return None;
     }
-    let depth = load.args[0] + u64::from(offset);
+    Some((load.args[0] + u64::from(offset), field.args[0]))
+}
+
+// A separate list of rows can still capture a large list in its parent.
+// Skip conditional arms and look for a list field worth leaving out.
+fn parent_list(plan: &Plan, scope: &Scope) -> Option<(u64, u64)> {
+    use exact_plan::{Opcode, TypeKind};
+    let mut depth = 0;
+    while plan.region(scope.frame_region(depth)?).kind == RegionKind::When {
+        depth += 1;
+    }
+    let parent = plan.region(scope.frame_region(depth)?);
+    let load = crate::plan::direct(plan, parent.subject)?;
+    let id = load.args[0] as usize;
+    let ty = match load.op {
+        Opcode::LoadDerive => plan.derives[id].ty,
+        Opcode::LoadSlot => plan.slots[id].ty,
+        _ => return None,
+    };
+    let item = plan.type_(plan.type_(ty).elem?);
+    let field = item
+        .fields
+        .iter()
+        .position(|id| plan.type_(plan.field(id).ty).kind == TypeKind::List)?;
+    Some((depth, field as u64))
+}
+
+// A key and body reading only a group label need not compare the entire
+// list of siblings once per row. Project the group once, outside the loop.
+fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
+    let (depth, list) = group_field(plan, scope, row).or_else(|| parent_list(plan, scope))?;
     let group = scope.frame_region(depth)?;
     if plan.region(group).kind != RegionKind::Each
         || crate::route_scroll::visits(plan, row).is_some()
@@ -108,9 +136,7 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
     }
     let value = match plan.facts.outer_item_reads.borrow().get(&(group, row)) {
         None => "undefined".into(),
-        Some(fields) if fields.contains(&None) || fields.contains(&Some(field.args[0])) => {
-            return None
-        }
+        Some(fields) if fields.contains(&None) || fields.contains(&Some(list)) => return None,
         Some(fields) => {
             let used = fields
                 .iter()
