@@ -40,7 +40,7 @@ enum Seek {
     Smooth,
 }
 
-fn physical_max(index: &SizeIndex, port: &exact_core::layout_seam::ScrollPort) -> f64 {
+pub(super) fn physical_max(index: &SizeIndex, port: &exact_core::layout_seam::ScrollPort) -> f64 {
     (extent(index, port) - f64::from(port.height)).max(0.0)
 }
 
@@ -742,16 +742,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let index = list.index.borrow();
         let uikit = self.state.as_ref()?.region.as_ref()?.uikit;
-        // A replacement can have a shorter estimated range while its mounted
-        // rows still cover the clip. Measure there before publishing.
-        let placement = &list.placement;
-        if uikit && list.port.is_some() && !placement.revealed {
-            let at = placement
-                .planner
-                .host_offset()
-                .unwrap_or(list.observed_offset);
-            let top = at.min(port.maximum);
-            if top > list.offset + index.leading() && top > physical_max(&index, &port) {
+        if uikit {
+            if let Some(top) = list.replacement_top(&index, &port) {
                 return Some((top, WindowTarget::Prepare(Some(top))));
             }
         }
@@ -768,7 +760,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         {
             return None;
         }
-        if cfg!(exact_host_appkit) && list.port.is_none() && !placement.revealed {
+        if cfg!(exact_host_appkit) && list.port.is_none() && !list.placement.revealed {
             if let Some(top) = self.list_top(id) {
                 let top = f64::from(top);
                 let offset = top.clamp(0., physical_max(&index, &port));
@@ -1224,7 +1216,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 let offset = (at + shift).clamp(-leading, index.max_offset(height));
                 restored = placement::Restored::moved(offset, shift);
             }
-            if !anchor.follows_end && offset <= previous_leading {
+            // A replacement's estimated rows never occupied the host clip.
+            // Their growth cannot displace the reader.
+            let absolute = region.uikit && matches!(target, WindowTarget::Prepare(Some(_)));
+            if absolute || !anchor.follows_end && offset <= previous_leading {
                 next.offset = (offset.max(0.0) - leading).min(index.max_offset(height));
             } else if matches!(target, WindowTarget::NativeEnd { .. }) {
                 // Use the restored row to select the next window. Sending its
