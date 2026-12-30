@@ -801,7 +801,7 @@ fn counted_actions_share_one_list_loop_and_keep_their_own_budgets() {
     items = items.concat(items).map(x => x + 1)
   action search:
     let entries = items.concat([0])
-    total = entries.includes(2) ? entries.indexOf(2) : -1
+    total = (entries.includes(2) ? entries.indexOf(2) : -1) + range(kept).length
   view:
     column:
       button "Run" press=run(2)
@@ -812,8 +812,7 @@ fn counted_actions_share_one_list_loop_and_keep_their_own_budgets() {
     let page = crate::expr_tests::build(source).unwrap();
     assert_eq!(page.matches("function $ae(").count(), 1);
     assert_eq!(page.matches("$ae($step,").count(), 2);
-    assert_eq!(page.matches("function $search(").count(), 1);
-    assert_eq!(page.matches("$search($step,").count(), 2);
+    assert_eq!(page.matches("a.length<=s(0)").count(), 2);
 
     let compiled = contract::compile(source).unwrap();
     let plan = Plan::new(&compiled);
@@ -855,6 +854,12 @@ expect(search, '', [[2, 1]]);
 s0.push(1);
 expect(search, 'IterationLimit', []);
 s0[0] = 2;
-expect(search, '', [[2, 0]]);"#
+expect(search, '', [[2, 0]]);
+// Each fast search spends two steps, leaving exactly enough for the range.
+s0 = [1, 2, 2];
+s3 = 65528;
+expect(search, '', [[2, 65529]]);
+s3++;
+expect(search, 'IterationLimit', []);"#
     ));
 }

@@ -26,8 +26,18 @@ impl Helper {
             Helper::Styled => ("$styled", r#"formatNumber(count, "percent")"#),
             // A development page alone reaches it.
             Helper::ListSteps => return None,
-            // Only counted expressions call these.
-            Helper::ActionEach | Helper::CountedSearch => return None,
+            // Only an action or a development page that counts its list steps calls these.
+            Helper::ActionEach
+            | Helper::CountedRange
+            | Helper::CountedJoin
+            | Helper::CountedSum
+            | Helper::CountedConcat
+            | Helper::CountedFlat
+            | Helper::CountedSplit
+            | Helper::CountedGraphemes
+            | Helper::CountedSlice
+            | Helper::CountedIncludes
+            | Helper::CountedIndexOf => return None,
             // A component call in a page with qualified keys reaches it.
             Helper::UseKey => return None,
             // `$graphemes` and `$segments` call its method.
