@@ -1091,7 +1091,7 @@ check("A");
 }
 
 #[test]
-fn a_joined_row_forwards_its_record_and_list_without_comparing_them() {
+fn a_joined_row_shares_the_record_and_list_it_forwards() {
     let compiled = contract::compile(
         r#"type Book = { title: string, pages: number[] }
 component App:
@@ -1113,14 +1113,19 @@ component App:
     define(&plan, 1).unwrap();
     crate::tests::run_js(&format!(
         r#"{}{}
-for (const pages of [[1,2],[1,2],[1,3],[]]) {{
-    const items = [["A",pages]];
-    if (!cacheEqual(d0("A",items),items[0]) || !cacheEqual(d1("A",items),pages))
-        throw Error("stale row");
+const pages = [1,2], book = ["A",pages];
+if (d0("A",[book]) !== book || d1("A",[book]) !== pages) throw Error("copied row");
+const copy = ["A",[1,2]];
+if (d0("A",[copy]) !== book || d1("A",[copy]) !== pages) throw Error("lost identity");
+for (const entry of deriveCache.values()) {{
+    if (entry.inputs !== copy && entry.inputs !== copy[1]) throw Error("wrapped input");
 }}
-if (deriveCache.size) throw Error("cached a forwarded field");
+for (const changed of [[1,3],[]]) {{
+    const next = ["A",changed];
+    if (d0("A",[next]) !== next || d1("A",[next]) !== changed) throw Error("stale row");
+}}
 "#,
         prelude(&plan),
-        runtime(false, false, false)
+        for_page(&plan, false, false, false)
     ));
 }

@@ -49,18 +49,28 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, true)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    // A split transaction defines some of its readers after the cache.
+    let forwarded = plan.facts.forwarded_rows.get()
+        || plan.facts.tx_split && !plan.facts.development && !plan.facts.test_hooks;
+    cache_runtime(scoped, journal, root_only, group_lists(plan), forwarded)
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn cache_runtime(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    groups: bool,
+    forwarded: bool,
+) -> String {
     select(
         include_str!("derive.js"),
         &[
             ("groups", groups),
+            ("forwarded", forwarded),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
@@ -659,15 +669,19 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             })
             && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
         let scalar = release_scalar && (field || direct || row_scalar(plan, d.body, &mut 64));
-        // A forwarded row already holds its result. Keep its cache if
-        // validating the result would visit its fields on every read.
+        // A forwarded row is both the input and the result. Check it on
+        // a miss if validation would visit its fields on every read.
         let forwarded = release_row
             && direct
             && source.is_some_and(|op| op.op == Opcode::LoadItem)
             && matches!(plan.type_(d.ty).kind, TypeKind::Record | TypeKind::List)
             && !finite_writes::checks_parts(plan, id);
-        if literal || scalar || forwarded {
-            if scalar || forwarded {
+        if forwarded {
+            finite_writes::finish_derive(plan, id, &mut body, true);
+            plan.facts.forwarded_rows.set(true);
+            definition.push_str(&format!("return derived({id},k,{body});"));
+        } else if literal || scalar {
+            if scalar {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
             definition.push_str(&format!("return {body};"));
