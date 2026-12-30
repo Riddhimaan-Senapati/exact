@@ -1245,10 +1245,10 @@ fn development_counts_a_refused_derive_before_its_check() {
 
 #[test]
 fn table_callers_can_read_their_callees_by_id() {
-    let mut source = String::from("component App:\n  state n = 2\n");
+    let mut source = String::from("component App:\n  state n = 2\n  derive shared = n + 3\n");
     for i in 0..32 {
         source.push_str(&format!(
-            "  derive inner{i} = n + 3\n  derive outer{i} = inner{i} + 4\n"
+            "  derive inner{i} = n + 3\n  derive outer{i} = inner{i} + shared\n"
         ));
     }
     source.push_str("  derive extra = inner1 + 9\n  action inc:\n    n = n + 1\n  view:\n    button(outer0.toString(), press=inc)\n");
@@ -1256,15 +1256,15 @@ fn table_callers_can_read_their_callees_by_id() {
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     let mut roots = String::new();
-    for id in (1..64).step_by(2) {
+    for id in (2..65).step_by(2) {
         define(&plan, id).unwrap();
         roots.push_str(&format!("d{id}(''),"));
     }
-    define(&plan, 64).unwrap();
-    let js = emit_reachable_definitions(&plan, &[&roots, "d0(''),d64('')"]);
+    define(&plan, 65).unwrap();
+    let js = emit_reachable_definitions(&plan, &[&roots, "d1(''),d65('')"]);
     assert!(js.contains("$dt") && !js.contains("var [d0,"), "{js}");
     crate::tests::run_js(&format!(
         "let s0=2;function finite(n){{return n}} function derived(id,k,d,f){{return f()}}{js}
-         if(d0('')!==5 || d64('')!==14 || [{roots}].some(v=>v!==9))throw Error('wrong reader')"
+         if(d1('')!==5 || d65('')!==14 || [{roots}].some(v=>v!==10))throw Error('wrong reader')"
     ));
 }
