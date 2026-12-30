@@ -602,7 +602,11 @@ impl Pieces<'_, '_> {
         };
         let unbroken_end = bottom(&frag, top);
         let resumed = fixed
-            && open.is_some_and(|b| leaves_tail || self.row.uses_remaining_height(b.node, b.end));
+            && open.is_some_and(|b| {
+                b.end == BlockEnd::Placed
+                    || leaves_tail
+                    || self.row.uses_remaining_height(b.node, b.end)
+            });
         let bottom = if resumed {
             piece_top + (frag.size.height - used).max(Z)
         } else {

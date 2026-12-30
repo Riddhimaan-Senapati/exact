@@ -69,11 +69,21 @@ impl Cutter<'_, '_> {
         };
         let child = self.ctx.arena.borrow(last.fragment);
         let inside = self.row.last == Some(frag.node)
-            && kind == BlockEnd::InFlow
             && end == self.start
-            && self
-                .after
-                .is_some_and(|at| at.owner == child.node && !at.forced && at.ordinal == u32::MAX);
+            && match kind {
+                BlockEnd::InFlow => self.after.is_some_and(|at| {
+                    at.owner == child.node && !at.forced && at.ordinal == u32::MAX
+                }),
+                // The child's unbroken end measures the deferred edges only
+                // when the innermost edge still starts at this break.
+                BlockEnd::Placed => {
+                    self.open
+                        .first()
+                        .is_some_and(|b| b.end == BlockEnd::Deferred)
+                        && break_before_end(self.ctx, frag.node, *last) == Some(self.start - top)
+                }
+                BlockEnd::Deferred | BlockEnd::Following => false,
+            };
         (direct || inside).then(|| end.max(bottom(&child, top + last.offset.y)))
     }
 
