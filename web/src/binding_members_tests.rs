@@ -6,11 +6,19 @@ fn covered_rows_without_locals_share_one_set_of_removed_paths() {
         "../../apps/web-fixture/navigation-shell/app.contract"
     ))
     .unwrap();
-    let runtime = scope_runtime(&Plan::new(&compiled), "", None);
+    let plan = Plan::new(&compiled);
+    plan.facts.viewport_lists.set(true).unwrap();
+    plan.facts.member_collection.set(true);
+    let runtime = scope_runtime(&plan, "", None);
     let checks = r#"
 const gone='[[1,2]]',nested='[[1,2],[3,4]]',sibling='[[1,20]]';
 const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling,'d|2|'+nested]),
              children:new Map([['n1|'+gone,{}],['n2|'+sibling,{}]])};
+const regionCache=new Map(),cacheEqual=Object.is;
+const update=keys=>scopeCovered('list',{members:[gone,sibling],memberInputs:[]},()=>[1],()=>keys);
+sets=0;
+if(update([gone,sibling]).invalid||update([nested,gone,nested,sibling]).invalid||sets)throw Error('indexed an insertion');
+if(update([sibling,gone]).invalid||!update([sibling,sibling]).invalid)throw Error('wrong removal');
 sets=0;
 const kept=scopePrune(scope,['p|'+gone]);
 if(reads!==1)throw Error('nested row checked '+reads+' times');
