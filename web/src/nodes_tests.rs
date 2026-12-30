@@ -622,6 +622,8 @@ const key=v=>v;
 const group=Object.freeze(['label','value']);
 if(each([0],key,()=>group)!==group)throw 'copied single group';
 if(each(Array(1),key,()=>{{throw 'hole'}}).length)throw 'visited hole';
+const rows=[0,,0],flat=each(rows,key,(v,k)=>{{if(rows.length===3)rows.push(v);return [k,v]}});
+if(JSON.stringify(flat)!=='["0:0",0,"0:1",0]')throw 'row order';
 const ids=each([1,1],key,()=>{{
   const first={id};
   try{{each([2],key,()=>{{if({id}===first)throw 'parent';throw 'stop'}})}}
