@@ -167,7 +167,7 @@ pub(crate) fn app_records(plan: &Plan) -> bool {
 
 // Count the paths to a record once per enclosing reader. Repeating a group
 // shares its reader, so it does not multiply the uses of its children.
-fn repeated_records(plan: &Plan, root: TypesId) -> BTreeMap<u32, String> {
+fn repeated_records(plan: &Plan, root: TypesId) -> BTreeMap<u32, (usize, String)> {
     let mut seen = BTreeSet::new();
     let mut shared = BTreeMap::new();
     let mut pending = vec![(root, 0)];
@@ -180,7 +180,7 @@ fn repeated_records(plan: &Plan, root: TypesId) -> BTreeMap<u32, String> {
             if seen.insert(ty.0) {
                 pending.extend(row.fields.iter().map(|f| (plan.field(f).ty, depth + 1)));
             } else {
-                shared.insert(ty.0, String::new());
+                shared.insert(ty.0, (0, String::new()));
             }
         } else if let Some(element) = row.elem {
             pending.push((element, depth + 1));
@@ -206,9 +206,16 @@ fn decode_reply(
         strict: bool,
         page: bool,
         app: Option<&str>,
-        readers: &mut BTreeMap<u32, String>,
+        readers: &mut BTreeMap<u32, (usize, String)>,
     ) -> Checked<String> {
         reject_if(depth > 64, "a shape nests deeper than 64")?;
+        // A use deeper than a previous one still has to check its entire path
+        // against the nesting limit. Shallower uses already passed that check.
+        if let Some((checked, columns)) = readers.get(&ty.0) {
+            if depth <= *checked && !columns.is_empty() {
+                return Ok(format!("$r{}({value})", ty.0));
+            }
+        }
         let row = plan.type_(ty);
         let mut child = |ty, v: &str, path: Option<&str>| {
             at(plan, ty, v, path, depth + 1, strict, page, app, readers)
@@ -328,7 +335,7 @@ fn decode_reply(
                     if let Some(reader) = readers.get_mut(&ty.0) {
                         // Even two uses pay for the declaration and the shared factory.
                         if columns.len() >= 100 {
-                            *reader = columns;
+                            *reader = (depth, columns);
                             return Ok(format!("$r{}({value})", ty.0));
                         }
                     }
@@ -385,14 +392,14 @@ fn decode_reply(
         app,
         &mut readers,
     )?;
-    readers.retain(|_, columns| !columns.is_empty());
+    readers.retain(|_, (_, columns)| !columns.is_empty());
     if readers.is_empty() {
         return Ok(body);
     }
     let declarations = crate::resource::comma(
         readers
             .into_iter()
-            .map(|(id, columns)| format!("$r{id}=$reader({columns})")),
+            .map(|(id, (_, columns))| format!("$r{id}=$reader({columns})")),
     );
     Ok(format!(
         "(()=>{{const $reader=(n,a,r,k,s)=>v=>$fields(v,n,a,r,k,s),{declarations};return {body}}})()"
