@@ -1117,7 +1117,7 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
             id,
             DeriveEntry::Structured(std::sync::Arc::new(StructuredDerive {
                 params: "items".into(),
-                joined_frames: true,
+                frame_bindings: "const v=items[0];".into(),
                 direct: false,
                 unsettled: false,
                 list_steps: false,
@@ -1194,5 +1194,51 @@ if(seen.join()!=="a0,a1,b0,b1,b0,b1")throw Error("lost local");
 if(deriveCache.size)throw Error("cached label");"#,
         runtime(false, false, false),
         prelude(&plan),
+    ));
+}
+
+#[test]
+fn nested_derived_values_share_the_enclosing_row() {
+    let compiled = contract::compile(
+        r#"component App:
+  view:
+    column:
+      for group in [2, 3] key=group:
+        let unit = group
+        let tax = group + 1
+        let fee = group - 1
+        for row in [1, 2] key=row:
+          let price = unit + tax + row
+          let cost = fee + tax + row
+          text price.toString()
+          text cost.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let scope = Scope::at_arm(&plan, plan.derives[3].owner);
+    let price = call(&plan, 3, &scope).unwrap();
+    let cost = call(&plan, 4, &scope).unwrap();
+    let source = prelude(&plan);
+    crate::tests::run_js(&format!(
+        r#"{source}{}
+let slices=0;
+class Frame extends Array {{
+    slice(offset){{slices++;return super.slice(offset)}}
+}}
+function check(k,row,group,expected){{
+    const items=new Frame(row,group);
+    if({price}!==expected+1||{cost}!==expected)throw Error("stale enclosing row");
+}}
+check('a',1,2,5);
+check('b',1,3,7);
+check('a',2,3,8);
+if(slices!==6)throw Error("expected two enclosing rows per miss, got "+slices);
+check('a',2,3,8);
+if(slices!==7)throw Error("only price checks the row on a hit");
+"#,
+        runtime(false, false, false)
     ));
 }

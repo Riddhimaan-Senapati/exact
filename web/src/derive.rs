@@ -666,6 +666,44 @@ fn row_field(plan: &Plan, body: Code) -> bool {
     direct && ops.next().is_none() && !effects(plan, body).instance
 }
 
+// A caller needs the same immutable suffix for each marked outer-row read.
+// Keep a read that first occurs in the calculation behind the cache check.
+fn joined_bindings(deps: &mut String, body: &mut String) -> std::borrow::Cow<'static, str> {
+    const FRAME: &str = "const v=items[0];";
+    const READ: &str = "\0(k,items.slice(";
+    const LOCALS: &str = "(()=>{var ";
+    let (deferred, tail) = if let Some((_, tail)) = deps.split_once(READ) {
+        (false, tail)
+    } else {
+        // Ordered expressions save the first required call in l0.
+        let Some((callee, tail)) = body
+            .strip_prefix(LOCALS)
+            .and_then(|s| s.strip_prefix("l0=\0"))
+            .and_then(|s| s.split_once(READ))
+        else {
+            return FRAME.into();
+        };
+        if callee.parse::<usize>().is_err() {
+            return FRAME.into();
+        }
+        (true, tail)
+    };
+    let (at, rest) = tail.split_once(')').expect("frame offset");
+    let call = format!("{READ}{at})");
+    if !rest.contains(&call) && (deferred || !body.contains(&call)) {
+        return FRAME.into();
+    }
+    let parent = format!("$u=items.slice({at})");
+    *body = body.replace(&call, "\0(k,$u");
+    if deferred {
+        body.insert_str(LOCALS.len(), &format!("{parent},"));
+        FRAME.into()
+    } else {
+        *deps = deps.replace(&call, "\0(k,$u");
+        format!("const v=items[0],{parent};").into()
+    }
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -709,7 +747,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             route_slots: Vec::new(),
         }));
         declared.derive_callees = Some(callee_cap.clone());
-        let body_template = crate::expr::lower(plan, d.body, &declared)?;
+        let mut body_template = crate::expr::lower(plan, d.body, &declared)?;
         // A literal has no input that could change it. Development still counts its evaluation.
         let literal = !plan.facts.development
             && !d.unsettled
@@ -774,7 +812,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             entry.insert(DeriveEntry::Raw(definition.into()));
             continue;
         }
-        let deps_template = if direct {
+        let mut deps_template = if direct {
             "[$input]".to_owned()
         } else {
             crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
@@ -784,10 +822,15 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let cap = callee_cap.borrow();
         if !cap.ambiguous {
             let check_fn = finite_writes::derive_check_fn(plan, id, true);
+            let frame_bindings = if joined && frames {
+                joined_bindings(&mut deps_template, &mut body_template)
+            } else {
+                "".into()
+            };
             entry.insert(DeriveEntry::Structured(std::sync::Arc::new(
                 StructuredDerive {
                     params: params.into_boxed_str(),
-                    joined_frames: joined && frames,
+                    frame_bindings,
                     direct,
                     unsettled: d.unsettled,
                     list_steps,
