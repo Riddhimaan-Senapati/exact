@@ -90,12 +90,16 @@ impl Condition {
         }
     }
 
-    pub(super) fn branch(&self, yes: &str, no: &str) -> String {
+    pub(super) fn branch(&self, out: &mut String, yes: &str, no: &str) {
+        use std::fmt::Write;
+        if let Some(s) = &self.subject {
+            write!(out, "{{const {}={};", s.name, s.argument).unwrap();
+        }
         let between = if no.is_empty() { "" } else { "}else{" };
-        let body = ["if(", &self.js, "){", yes, between, no, "}"].concat();
-        match &self.subject {
-            Some(s) => ["{const ", &s.name, "=", &s.argument, ";", &body, "}"].concat(),
-            None => body,
+        out.reserve(6 + self.js.len() + yes.len() + between.len() + no.len());
+        write!(out, "if({}){{{yes}{between}{no}}}", self.js).unwrap();
+        if self.subject.is_some() {
+            out.push('}');
         }
     }
 }
