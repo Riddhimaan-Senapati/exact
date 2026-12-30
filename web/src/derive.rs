@@ -970,33 +970,35 @@ pub(crate) fn effects(plan: &Plan, code: Code) -> Effects {
 
 fn summarize(plan: &Plan, code: Code) -> Effects {
     let mut e = Effects::default();
-    for i in crate::active::walk(plan, vec![code]) {
-        if literal_op(i.op) {
-            continue;
-        }
-        e.nonliteral = true;
-        match i.op {
-            _ if arithmetic(&i) => e.arithmetic = true,
-            Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => e.frames = true,
-            Opcode::LoadParam | Opcode::NativeProps => {
-                e.frames = true;
-                e.instance = true;
+    crate::active::visit(plan, vec![code], |ops, _| {
+        for i in ops {
+            if literal_op(i.op) {
+                continue;
             }
-            Opcode::LoadSlot => e.instance |= plan.slots[i.args[0] as usize].owner.is_some(),
-            Opcode::Concat => e.concat = true,
-            Opcode::Call => match Stdlib::from_wire(i.args[0] as u8) {
-                Some(Stdlib::PerformanceNow) => {
+            e.nonliteral = true;
+            match i.op {
+                _ if arithmetic(i) => e.arithmetic = true,
+                Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => e.frames = true,
+                Opcode::LoadParam | Opcode::NativeProps => {
                     e.frames = true;
                     e.instance = true;
                 }
-                Some(Stdlib::Range) => e.range = true,
-                Some(Stdlib::ToFixed) => e.to_fixed = true,
-                Some(f) => e.lengthens |= stdlib_checks_string_extent(f),
-                None => (),
-            },
-            op => e.resource |= crate::active::uses_resource(op),
+                Opcode::LoadSlot => e.instance |= plan.slots[i.args[0] as usize].owner.is_some(),
+                Opcode::Concat => e.concat = true,
+                Opcode::Call => match Stdlib::from_wire(i.args[0] as u8) {
+                    Some(Stdlib::PerformanceNow) => {
+                        e.frames = true;
+                        e.instance = true;
+                    }
+                    Some(Stdlib::Range) => e.range = true,
+                    Some(Stdlib::ToFixed) => e.to_fixed = true,
+                    Some(f) => e.lengthens |= stdlib_checks_string_extent(f),
+                    None => (),
+                },
+                op => e.resource |= crate::active::uses_resource(op),
+            }
         }
-    }
+    });
     e
 }
 
