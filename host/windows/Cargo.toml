@@ -277,8 +277,9 @@ text-export = [
 ]
 range-text = ["fields", "display/range-text"]
 slider = ["display/slider"]
-# Checkboxes, switches, sliders, selects and progress bars (LLP 1271.002 D5).
-controls = ["semantics", "slider", "toggles"]
+# Checkboxes, switches, sliders, selects, progress bars and colour inputs (LLP 1271.002 D5).
+controls = ["semantics", "slider", "toggles", "color-picker"]
+color-picker = ["display/color-picker", "windows-sys/Win32_UI_Controls_Dialogs"]
 toggles = ["display/toggles"]
 reorder-steps = ["display/reorder-steps"]
 before-unload = ["exact-core-plan/before-unload"]

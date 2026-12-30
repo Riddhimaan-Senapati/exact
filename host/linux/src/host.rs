@@ -400,6 +400,9 @@ pub struct Host<
     /// The app's own choice, over the system's.
     #[cfg(feature = "web-links")]
     scheme: Option<bool>,
+    /// The system colour chooser for a painted colour input.
+    #[cfg(feature = "color-picker")]
+    color_picker: Option<Box<dyn FnMut(u32, &str) -> Option<String>>>,
     #[cfg(feature = "text-export")]
     export: Option<Box<dyn Fn(&str, &str)>>,
     #[cfg(feature = "desktop-audio")]
@@ -1178,7 +1181,9 @@ impl<
             }
             _ if repeat => {}
             Key::Ok => match self.live_focus() {
-                Some(field) if self.editable(field) => self.ask_keyboard(field),
+                Some(field) if self.editable(field) && !self.color_input(field) => {
+                    self.ask_keyboard(field)
+                }
                 Some(focus) => self.press(focus)?,
                 None => {}
             },
@@ -1299,6 +1304,12 @@ impl<
         self.settle()
     }
 
+    /// Receive a colour input press and return the value chosen by the host dialog.
+    #[cfg(feature = "color-picker")]
+    pub fn on_color_picker(&mut self, picker: impl FnMut(u32, &str) -> Option<String> + 'static) {
+        self.color_picker = Some(Box::new(picker));
+    }
+
     fn type_text(&mut self, field: u32, text: String) {
         if self.record_text(field, &text) {
             self.posted = true;
@@ -1307,7 +1318,9 @@ impl<
     }
 
     fn record_text(&mut self, field: u32, text: &str) -> bool {
-        let read_only = |m: &TerminalNodeMeta| m.preferences.as_ref().is_some_and(|p| p.read_only);
+        let read_only = |m: &TerminalNodeMeta| {
+            !m.color_input && m.preferences.as_ref().is_some_and(|p| p.read_only)
+        };
         if !self.enabled(field)
             || self.inert(field)
             || self.companion.node(field).is_some_and(read_only)

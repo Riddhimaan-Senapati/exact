@@ -49,6 +49,8 @@ pub(crate) mod shortcut;
 
 #[cfg(feature = "appearance")]
 pub(crate) mod appearance;
+#[cfg(feature = "color-picker")]
+mod color;
 #[cfg(feature = "place")]
 mod clock;
 #[cfg(feature = "fields")]

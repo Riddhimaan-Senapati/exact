@@ -127,6 +127,8 @@ impl<
             browse: None,
             #[cfg(feature = "web-links")]
             scheme: None,
+            #[cfg(feature = "color-picker")]
+            color_picker: None,
             #[cfg(feature = "text-export")]
             export: None,
             #[cfg(feature = "desktop-audio")]

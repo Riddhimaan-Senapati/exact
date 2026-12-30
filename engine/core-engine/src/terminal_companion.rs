@@ -1134,6 +1134,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 || row.properties.has_role_token("log");
             if let Some((_, site)) = site_info {
                 let ctrl = self.view.sites.control(site);
+                meta.color_input = ctrl.is_some_and(|t| t.eq_ignore_ascii_case("color"));
                 meta.secure = ctrl.is_some_and(|t| t.eq_ignore_ascii_case("password"));
                 if site.declaration != exact_core_plan::lists::VIEW {
                     let declaration = self.plan.node(exact_plan::NodesId(site.declaration));

@@ -35,6 +35,10 @@ pub(super) fn engine<C: crate::Sources>(
         targets.clone(),
         wake.clone(),
     )?;
+    #[cfg(feature = "color-picker")]
+    display
+        .host
+        .on_color_picker(move |_, value| color::choose(handle as HWND, value));
     #[cfg(all(windows, feature = "uniform"))]
     let elsewhere = display.present_uniform(handle, wake.clone())?;
     #[cfg(not(all(windows, feature = "uniform")))]

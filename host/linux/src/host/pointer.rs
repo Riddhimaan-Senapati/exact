@@ -153,6 +153,22 @@ impl<
         if !self.enabled(node) || self.inert(node) {
             return Ok(());
         }
+        #[cfg(feature = "color-picker")]
+        if self.color_input(node) {
+            self.run(node, event)?;
+            if self.prevented || !self.enabled(node) || self.inert(node) {
+                return Ok(());
+            }
+            let current = self.field_text(node).to_owned();
+            let picked = self
+                .color_picker
+                .as_mut()
+                .and_then(|picker| picker(node, &current));
+            if let Some(value) = picked.filter(|value| value != &current) {
+                self.enter(node, value)?;
+            }
+            return Ok(());
+        }
         #[cfg(feature = "toggles")]
         if self.kind(node) == Some(exact_scene::Kind::Select) {
             self.opened = Some(node);

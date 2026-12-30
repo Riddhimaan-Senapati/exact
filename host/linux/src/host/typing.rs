@@ -462,7 +462,10 @@ impl<
         if (back || name == "Escape") && self.menu_back(repeat) {
             return Ok(self.after());
         }
-        let field = |host: &Self| host.live_focus().filter(|&focus| host.editable(focus));
+        let field = |host: &Self| {
+            host.live_focus()
+                .filter(|&focus| host.editable(focus) && !host.color_input(focus))
+        };
         let typed = field(self).is_some() && name != "Escape" && !(held.control || held.meta);
         let modifier = matches!(name, "Shift" | "Control" | "Alt" | "Meta");
         // Reordering checks the displayed frame before we request a focus repaint.

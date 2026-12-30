@@ -526,6 +526,9 @@ fn describe<C: Sources>(host: &Host<C>, node: u32) -> Option<(Kind, String)> {
         }
         visible_text(scene, node)
     };
+    if meta.is_some_and(|meta| meta.color_input) {
+        return Some((Kind::Button, label()));
+    }
     if SceneKind::of(item.kind) == Some(SceneKind::Field) {
         let secure = meta.is_some_and(|m| m.secure);
         let hint = || meta.and_then(|m| m.placeholder.clone()).unwrap_or_default();
@@ -587,4 +590,28 @@ fn describe<C: Sources>(host: &Host<C>, node: u32) -> Option<(Kind, String)> {
     // A reader follows the focus, so what can take it is there without a name too.
     let stops = meta.is_some_and(|m| m.tab_index.is_some());
     (speaks || stops).then_some((kind, name))
+}
+
+#[cfg(all(test, feature = "color-picker"))]
+mod tests {
+    use super::{Kind, describe};
+
+    #[test]
+    fn seeded_color_input_is_a_button_for_ui_automation() {
+        let plan = contract::compile(
+            r##"component App:
+  view:
+    column:
+      input id="accent" type="color" value="#123456" aria-label="Accent"
+"##,
+        )
+        .unwrap();
+        let host: crate::Host =
+            crate::Host::boot(plan, "/", (), Default::default(), (320, 160)).unwrap();
+        let node = host.find("accent").unwrap();
+        assert_eq!(
+            describe(&host, node).map(|(kind, _)| kind),
+            Some(Kind::Button)
+        );
+    }
 }

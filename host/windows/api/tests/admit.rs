@@ -915,6 +915,14 @@ fn seeded_a_command_is_accepted_only_in_the_forms_that_run() {
     assert_eq!(zoom, "Windows does not run the command `setPageZoom` yet.");
 }
 
+#[test]
+fn seeded_color_input_is_admitted_for_the_windows_chooser() {
+    assert_eq!(
+        refused(&view(r##"input type="color" value="#123456" aria-label="Accent""##)),
+        ""
+    );
+}
+
 /// The plain program names few of the characters that a person types.
 #[test]
 fn seeded_keydown_needs_the_standard_program() {

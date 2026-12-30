@@ -197,6 +197,8 @@ desktop-video = ["desktop-audio"]
 slider = ["exact-core-engine/painted-range"]
 # Checkboxes and switches for a window that paints itself (LLP 1271.002).
 toggles = ["exact-core-engine/painted-range"]
+# A painted colour input opens the host's colour chooser (LLP 1271.002 D5).
+color-picker = []
 # The system's colours in place of the app's (LLP 1271.005 D4).
 contrast = []
 # What the page does not paint stays clear, for a window over the desktop (LLP 1271.005 D9).

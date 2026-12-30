@@ -195,7 +195,7 @@ const CONTROLS: &[&str] = &[
 
 /// The single-line fields. Each edits plain text and differs in its keyboard.
 const FIELDS: &[&str] = &[
-    "text", "search", "email", "tel", "url", "number", "password",
+    "text", "search", "email", "tel", "url", "number", "password", "color",
 ];
 
 const EVENTS: &[EventKind] = {
