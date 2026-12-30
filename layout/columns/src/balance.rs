@@ -62,9 +62,66 @@ enum Stage {
         passes: u32,
         at: Resume,
         column: i64,
-        least: Option<U>,
-        violated: bool,
+        fit: Fit,
     },
+}
+
+#[derive(Default)]
+struct Fit {
+    least: Option<U>,
+    violated: bool,
+}
+
+impl Fit {
+    fn shortage(&mut self, amount: U) {
+        self.least = Some(self.least.map_or(amount, |least| least.min(amount)));
+    }
+
+    /// A bottom inset is relative to the last piece of its containing block.
+    /// Later siblings can still use the columns that the child overflows into.
+    fn bottom_insets(
+        &mut self,
+        ctx: &StepContext<'_>,
+        containers: &positioned_flow::FlowContainers,
+        column: &cut::Column,
+        height: U,
+        remaining: U,
+    ) {
+        for c in &column.children {
+            let piece = ctx.arena.borrow(c.fragment);
+            let Some(container) = containers.get(&piece.node) else {
+                continue;
+            };
+            let Some(overflow) = container.bottom_overflow else {
+                continue;
+            };
+            let origin = c.offset.y + piece.size.height;
+            if overflow == ZERO || origin + overflow <= height || column.continues(piece.node) {
+                continue;
+            }
+            self.violated |= origin + overflow > remaining;
+            let parent = ctx.arena.borrow(container.source.fragment);
+            for child in parent.children.iter() {
+                let f = ctx.arena.borrow(child.fragment);
+                let style = ctx.tree.style(f.node);
+                if !exact_layout_block::positioned(style) || !positioned_flow::from_bottom(style) {
+                    continue;
+                }
+                let top = origin + (child.offset.y - parent.size.height);
+                let end = top + f.size.height;
+                if top >= remaining || end <= height {
+                    continue;
+                }
+                // The last column edge strictly inside the child gives its
+                // smallest shortage. A child wholly past the row has none.
+                let last = (end.raw() - 1) / height.raw();
+                let edge = U::from_raw(last * height.raw()).min(remaining);
+                if top < edge {
+                    self.shortage(end - edge);
+                }
+            }
+        }
+    }
 }
 
 /// A row can include visible overflow and the extent of positioned children.
@@ -268,8 +325,7 @@ impl Balancer {
                 passes,
                 at,
                 column,
-                least,
-                violated,
+                fit,
             } => {
                 let cut = cut::column_in(
                     ctx,
@@ -282,18 +338,13 @@ impl Balancer {
                 )?;
                 let next = cut.next.clone();
                 if let Some(shortage) = cut.shortage {
-                    *least = Some(least.map_or(shortage, |l| l.min(shortage)));
+                    fit.shortage(shortage);
                 }
                 if !containers.is_empty() {
                     let remaining = unit((*count - *column).saturating_mul(i64::from(low.raw())));
-                    if let Some(shortage) =
-                        positioned_flow::bottom_shortage(ctx, containers, &cut, remaining)
-                    {
-                        *violated = true;
-                        *least = Some(least.map_or(shortage, |l| l.min(shortage)));
-                    }
+                    fit.bottom_insets(ctx, containers, &cut, *low, remaining);
                 }
-                *violated |= cut.violates;
+                fit.violated |= cut.violates;
                 cut.release(&ctx.arena);
                 *column += 1;
                 let finished = next.is_none();
@@ -303,10 +354,10 @@ impl Balancer {
                 if !finished && *column < *count {
                     return Ok(None);
                 }
-                if finished && !*violated {
+                if finished && !fit.violated {
                     return Ok(Some(*low));
                 }
-                match *least {
+                match fit.least {
                     Some(shortage) if *low + shortage < self.maximum => {
                         *passes += 1;
                         if *passes >= MAX_PASSES {
@@ -317,8 +368,7 @@ impl Balancer {
                         *low = *low + shortage;
                         *at = self.start.clone();
                         *column = 0;
-                        *least = None;
-                        *violated = false;
+                        *fit = Fit::default();
                         Ok(None)
                     }
                     // No taller column fits under the height left: the row
@@ -396,8 +446,7 @@ impl Balancer {
             passes: 0,
             at: self.start.clone(),
             column: 0,
-            least: None,
-            violated: false,
+            fit: Fit::default(),
         };
         Ok(None)
     }

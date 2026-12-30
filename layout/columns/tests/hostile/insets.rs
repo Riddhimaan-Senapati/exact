@@ -8,9 +8,22 @@ fn from_bottom(height: f32, inset: f32) -> BoxStyle {
     style
 }
 
-fn first_block() -> BoxStyle {
-    let mut style = block(Some(10.));
+fn contained(height: f32) -> BoxStyle {
+    let mut style = block(Some(height));
     style.size_containment_mut();
+    style
+}
+
+fn inset_parent(tree: &mut SimpleTree, root: NodeKey, height: f32) -> NodeKey {
+    let mut relative = block(None);
+    relative.position = Position::Relative;
+    let parent = tree.insert(Some(root), relative);
+    tree.insert(Some(parent), contained(height));
+    parent
+}
+
+fn first_block() -> BoxStyle {
+    let mut style = contained(10.);
     style.column_style_mut().breaks[1] = ColumnBreak::Force;
     style
 }
@@ -44,15 +57,13 @@ fn positioned_overflow_can_use_empty_balanced_columns() {
         let mut relative = block(None);
         relative.position = Position::Relative;
         let parent = tree.insert(Some(root), relative);
-        let mut contained = block(Some(10.));
-        contained.size_containment_mut();
         let positioned = from_bottom(15., -12.);
         let child = if before {
             let child = tree.insert(Some(parent), positioned);
-            tree.insert(Some(parent), contained);
+            tree.insert(Some(parent), contained(10.));
             child
         } else {
-            tree.insert(Some(parent), contained);
+            tree.insert(Some(parent), contained(10.));
             tree.insert(Some(parent), positioned)
         };
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
@@ -80,9 +91,7 @@ fn a_block_moved_whole_must_still_fit_its_bottom_inset() {
         relative.position = Position::Relative;
         let parent = tree.insert(Some(root), relative);
         let child = tree.insert(Some(parent), from_bottom(5., inset));
-        let mut contained = block(Some(10.));
-        contained.size_containment_mut();
-        tree.insert(Some(parent), contained);
+        tree.insert(Some(parent), contained(10.));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
         let w = 300 * 64;
@@ -104,15 +113,10 @@ fn a_bottom_inset_can_outgrow_the_columns_after_a_finished_block() {
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(count, None, ColumnFill::Balance));
-        let mut contained = block(Some(10.));
-        contained.size_containment_mut();
-        tree.insert(Some(root), contained.clone());
-        let mut relative = block(None);
-        relative.position = Position::Relative;
-        let parent = tree.insert(Some(root), relative);
-        tree.insert(Some(parent), contained.clone());
+        tree.insert(Some(root), contained(10.));
+        let parent = inset_parent(&mut tree, root, 10.);
         let child = tree.insert(Some(parent), from_bottom(5., inset));
-        tree.insert(Some(root), contained);
+        tree.insert(Some(root), contained(10.));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
         let w = 600 * 64 / i32::from(count);
@@ -123,6 +127,91 @@ fn a_bottom_inset_can_outgrow_the_columns_after_a_finished_block() {
             [(0, 600 * 64 - w, y, 20 * 64, 5 * 64)]
         );
     }
+}
+
+#[test]
+fn a_child_past_the_last_column_leaves_the_next_break_to_in_flow_boxes() {
+    for (count, inset, height, parent_x, parent_y, x, y) in [
+        (3, -19., 19, 200, 0, 400, 10),
+        (3, -20., 25, 0, 10, 200, 15),
+        (3, -24., 25, 0, 10, 200, 19),
+        (4, -35., 25, 0, 10, 300, 5),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(10.));
+        let parent = inset_parent(&mut tree, root, 15.);
+        let child = tree.insert(Some(parent), from_bottom(5., inset));
+        tree.insert(Some(root), contained(10.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, parent_x * 64, parent_y * 64, w, 15 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, x * 64, y * 64, 20 * 64, 5 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_shorter_bottom_overflow_can_set_the_next_balanced_height() {
+    for (count, inset, second_height, height, x, y, second_y) in
+        [(3, -16., 4, 19, 400, 9, 12), (4, -35., 12, 20, 450, 7, 3)]
+    {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(8.));
+        let parent = inset_parent(&mut tree, root, 15.);
+        let first = tree.insert(Some(parent), from_bottom(3., inset));
+        let mut other = from_bottom(second_height as f32, -20.);
+        other.inset[3] = LengthValue::Px(20.);
+        let second = tree.insert(Some(parent), other);
+        tree.insert(Some(root), contained(10.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, first),
+            [(0, x * 64, y * 64, 20 * 64, 3 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, second),
+            [(
+                0,
+                2 * w + 20 * 64,
+                second_y * 64,
+                20 * 64,
+                second_height * 64
+            )]
+        );
+    }
+}
+
+#[test]
+fn an_earlier_block_can_supply_the_smallest_shortage() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let a = inset_parent(&mut tree, root, 10.);
+    let first = tree.insert(Some(a), from_bottom(12., -8.));
+    let b = inset_parent(&mut tree, root, 15.);
+    let second = tree.insert(Some(b), from_bottom(5., -20.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    assert_eq!(job.arena().get(id).size.height.raw(), 18 * 64);
+    assert_eq!(
+        geometry(&job, id, first),
+        [(0, 0, 6 * 64, 20 * 64, 12 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, second),
+        [(0, 400 * 64, 12 * 64, 20 * 64, 5 * 64)]
+    );
 }
 
 #[test]

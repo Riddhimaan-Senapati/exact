@@ -76,29 +76,6 @@ pub(super) struct FlowContainer {
     pub last_end: Option<(u32, U)>,
 }
 
-/// The last piece of each containing block sets its child's bottom
-/// inset, even when later siblings need another column.
-pub(super) fn bottom_shortage(
-    ctx: &StepContext<'_>,
-    containers: &FlowContainers,
-    column: &cut::Column,
-    remaining: U,
-) -> Option<U> {
-    column
-        .children
-        .iter()
-        .filter_map(|c| {
-            let piece = ctx.arena.borrow(c.fragment);
-            let overflow = containers.get(&piece.node)?.bottom_overflow?;
-            if overflow == ZERO || column.continues(piece.node) {
-                return None;
-            }
-            let end = c.offset.y + piece.size.height + overflow;
-            (end > remaining).then_some(end - remaining)
-        })
-        .max()
-}
-
 /// A forced break can reverse the order of offsets. Record the first
 /// piece of each parent and the last piece of its in-flow children in
 /// tree order, both for unbounded runs and for the final columns.
