@@ -712,6 +712,85 @@ fn a_later_sibling_cannot_hide_the_break_before_a_whole_child() {
     }
 }
 
+fn nested_end_margin(
+    tree: &mut SimpleTree,
+    root: NodeKey,
+    [outer_edge, inner_edge]: [f32; 2],
+    height: f32,
+) -> [NodeKey; 3] {
+    let parent = tree.insert(Some(root), relative_block(None, 0.));
+    let mut outer = block(None);
+    outer.padding[2] = LengthValue::Px(outer_edge);
+    let outer = tree.insert(Some(parent), outer);
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(inner_edge);
+    inner.margin[2] = LengthValue::Px(-6.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), block(Some(10.)));
+    let mut whole = contained(height);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), whole);
+    [parent, outer, inner]
+}
+
+#[test]
+fn resumed_blocks_keep_a_negative_margin_between_deferred_edges() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(10.));
+    }
+    let blocks = nested_end_margin(&mut tree, root, [4., 4.], 18.);
+    let position = tree.insert(Some(blocks[2]), at_static_position(10., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    for node in blocks {
+        assert_eq!(
+            geometry(&job, id, node),
+            [
+                (0, w, 10 * 64, w, 10 * 64),
+                (1, 2 * w, 0, w, 18 * 64),
+                (2, 3 * w, 0, w, 4 * 64),
+            ]
+        );
+    }
+    assert_eq!(
+        geometry(&job, id, position),
+        [(0, 3 * w, 0, 20 * 64, 10 * 64)]
+    );
+}
+
+#[test]
+fn a_float_follows_a_negative_margin_between_deferred_edges() {
+    for (inside, y) in [(true, 2), (false, 4)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let [parent, outer, inner] = nested_end_margin(&mut tree, root, [2., 8.], 14.);
+        let mut float = block(Some(3.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(50.);
+        let float = tree.insert(Some(if inside { outer } else { parent }), float);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        for (node, end) in [(parent, 4), (outer, 4), (inner, 8)] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [
+                    (0, 0, 0, w, 20 * 64),
+                    (1, w, 0, w, 14 * 64),
+                    (2, 2 * w, 0, w, end * 64),
+                ]
+            );
+        }
+        assert_eq!(
+            geometry(&job, id, float),
+            [(0, 2 * w, y * 64, 50 * 64, 3 * 64)]
+        );
+    }
+}
+
 #[test]
 fn a_later_sibling_uses_only_the_remaining_end_padding() {
     for (lead, height, first, last, forced) in [(10, 8., 10., 1., false), (20, 18., 15., 10., true)]

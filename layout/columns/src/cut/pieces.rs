@@ -157,13 +157,15 @@ impl Pieces<'_, '_> {
                 {
                     return Ok(piece.start + frag.padding.bottom + frag.border.bottom);
                 }
-                // A finished block or one dividing its definite height can
-                // move the break away from the child's unbroken edge.
+                // An earlier cut or an enclosing block that kept its own
+                // end can move the break away from the child's unbroken edge.
                 let shifted = open.end == BlockEnd::Deferred
                     && self.after.is_some_and(Break::leaves_tail)
-                    && self.open.last().is_some_and(|b| {
-                        b.end == BlockEnd::Placed || definite_container(self.ctx.tree.style(b.node))
-                    });
+                    && (open.index > 1
+                        || self.open.last().is_some_and(|b| {
+                            b.end == BlockEnd::Placed
+                                || definite_container(self.ctx.tree.style(b.node))
+                        }));
                 return self.last_piece_end(frag, children, piece, shifted);
             }
             return Ok(piece.end);
@@ -510,6 +512,71 @@ impl Pieces<'_, '_> {
         Ok(Some((height, strut)))
     }
 
+    // Open boxes are recorded from the inside out. A deferred edge
+    // can pass through a block with no padding.
+    fn child_defers_end(&self) -> bool {
+        self.next
+            .last()
+            .is_some_and(|b| b.end == BlockEnd::Deferred)
+    }
+
+    /// At a forced break before trailing floats or static positions,
+    /// the block can keep its end, defer it or still have space to divide.
+    fn tail_edge(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        piece: std::ops::Range<U>,
+        open: Option<OpenBox>,
+        fixed: bool,
+    ) -> Option<(BlockEnd, U)> {
+        let edge = frag.padding.bottom + frag.border.bottom;
+        let automatic = self.ctx.tree.style(frag.node).size[1].is_auto();
+        let deferred = self.child_defers_end();
+        // A negative margin can pull the unbroken end back into this
+        // column. A resumed automatic block must still follow its child.
+        if open.is_some() && automatic && deferred && piece.end <= self.end {
+            let height = children
+                .iter()
+                .rfind(|c| edges::in_flow(self.ctx, c.fragment))
+                .map_or(Z, |c| {
+                    c.offset.y + self.ctx.arena.borrow(c.fragment).size.height
+                });
+            let end = (piece.start + height).min(self.end).max(piece.start);
+            return Some((BlockEnd::Deferred, end));
+        }
+        // A resumed definite block can use part of its end decoration
+        // while a descendant defers its own.
+        let inner_break = fixed
+            && open.is_some()
+            && deferred
+            && self.stop_at.is_some_and(|at| at.owner != frag.node);
+        let reaches_edge = edge > Z && (!fixed || piece.end - edge <= self.end);
+        if piece.end > self.end
+            && !inner_break
+            && (reaches_edge || deferred)
+            && (automatic || edges::can_defer_end(self.ctx, frag))
+        {
+            let end = if !fixed && deferred && edge <= self.end - self.start {
+                self.stop.unwrap_or(self.end)
+            } else {
+                piece.end - edge
+            };
+            return Some((BlockEnd::Deferred, end.min(self.end).max(piece.start)));
+        }
+        if piece.end <= self.end || self.stop.is_some_and(|stop| stop >= piece.end) {
+            // Earlier columns can consume part of a definite height's
+            // end padding. The unbounded estimate still needs the full edge.
+            let keep = if self.purpose == CutPurpose::Measure || automatic {
+                edge
+            } else {
+                Z
+            };
+            return Some((BlockEnd::Placed, piece.end.max(piece.start + keep)));
+        }
+        None
+    }
+
     fn finish_piece(
         &mut self,
         frag: Fragment,
@@ -541,10 +608,11 @@ impl Pieces<'_, '_> {
         } else {
             unbroken_end
         };
-        // A negative margin can put the outer block's cut above the
-        // bottom of a descendant that fits in this column.
-        let ends_here =
-            tail_break && (bottom <= self.end || self.stop.is_some_and(|end| end >= bottom));
+        let tail = if tail_break {
+            self.tail_edge(&frag, &children, piece_top..bottom, open, fixed)
+        } else {
+            None
+        };
         let mut baselines = Baselines::default();
         let records = frag.lines.map(|lines| {
             let (records, kept) = line_output::cut_lines_with_baselines(
@@ -556,25 +624,6 @@ impl Pieces<'_, '_> {
             baselines = kept;
             records
         });
-        let edge = frag.padding.bottom + frag.border.bottom;
-        // Open boxes are recorded from the inside out. The child's
-        // deferred edge can pass through a block with no padding.
-        let deferred_child = self
-            .next
-            .last()
-            .is_some_and(|b| b.end == BlockEnd::Deferred);
-        // A definite block can still have content space to divide before
-        // the edge. Only the column that reaches the edge can defer it.
-        let reaches_edge = edge > Z && (!fixed || bottom - edge <= self.end);
-        // A descendant can defer its padding while this block still
-        // consumes the rest of the column, including part of its own edge.
-        let inner_break =
-            resumed && deferred_child && self.stop_at.is_some_and(|at| at.owner != frag.node);
-        let pending_end = tail_break
-            && !inner_break
-            && bottom > self.end
-            && (reaches_edge || deferred_child)
-            && (style.size[1].is_auto() || edges::can_defer_end(self.ctx, &frag));
         // The first unbounded run shares the definite height across
         // columns. The next run adds only its own in-flow content.
         let piece_bottom = if self.purpose == CutPurpose::Measure && nested_break {
@@ -584,27 +633,13 @@ impl Pieces<'_, '_> {
             && self.after.is_some_and(Break::leaves_tail)
         {
             piece_top + edges::run_height(self.ctx, &frag, &children, true, None)?
-        } else if pending_end {
-            let end = if !fixed && deferred_child && edge <= self.end - self.start {
-                self.stop.unwrap_or(self.end)
-            } else {
-                bottom - edge
-            };
-            end.min(self.end).max(piece_top)
-        } else if ends_here {
-            // Earlier columns can consume part of a definite height's
-            // end padding. The unbounded estimate still needs the full edge.
-            let edge = if self.purpose == CutPurpose::Measure || style.size[1].is_auto() {
-                edge
-            } else {
-                Z
-            };
-            bottom.max(piece_top + edge)
+        } else if let Some((_, end)) = tail {
+            end
         } else {
             // A definite height can continue past the child's break.
             let end = if !continues {
                 bottom
-            } else if !fixed && deferred_child && leaves_tail {
+            } else if !fixed && leaves_tail && self.child_defers_end() {
                 self.stop.unwrap_or(self.end).min(self.end)
             } else if resumed || fixed && nested_break {
                 bottom.min(self.end)
@@ -660,6 +695,7 @@ impl Pieces<'_, '_> {
         }
         let empty_tail =
             index > 0 && size.height == Z && self.after.is_some_and(Break::leaves_tail);
+        let ends_here = matches!(tail, Some((BlockEnd::Placed, _)));
         if empty_tail
             || band.map_or(continues && !ends_here, |b| {
                 b.exhausted || (continues && piece_bottom < b.border_end)
@@ -671,10 +707,8 @@ impl Pieces<'_, '_> {
             self.next.push(OpenBox {
                 node: frag.node,
                 index: index + 1,
-                end: if pending_end {
-                    BlockEnd::Deferred
-                } else if ends_here {
-                    BlockEnd::Placed
+                end: if let Some((state, _)) = tail {
+                    state
                 } else if nested_break || following || fixed && leaves_tail {
                     BlockEnd::Following
                 } else {
