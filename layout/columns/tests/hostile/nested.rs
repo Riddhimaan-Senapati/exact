@@ -217,3 +217,53 @@ fn a_block_above_the_first_column_can_still_defer_its_end_padding() {
         [(0, w, 11 * 64, w, 10 * 64), (1, 2 * w, 0, w, 18 * 64)]
     );
 }
+
+#[test]
+fn a_whole_sibling_lifted_above_the_column_stays_with_the_preceding_leaf() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(1.);
+    let parent = tree.insert(Some(root), padded);
+    let mut first = block(Some(11.));
+    first.margin[2] = LengthValue::Px(-13.);
+    tree.insert(Some(parent), first);
+    let whole = tree.insert(Some(parent), contained(1.));
+    let mut next = contained(20.);
+    next.margin[0] = LengthValue::Px(1.);
+    let next = tree.insert(Some(root), next);
+    let last = tree.insert(Some(root), contained(2.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, 22 * 64)]);
+    assert_eq!(geometry(&job, id, parent), [(0, 0, 0, w, 64)]);
+    assert_eq!(geometry(&job, id, whole), [(0, 0, -2 * 64, w, 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, 0, 2 * 64, w, 20 * 64)]);
+    assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 2 * 64)]);
+}
+
+#[test]
+fn a_lifted_child_under_a_maximum_keeps_the_room_for_its_end_padding() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(9.);
+    padded.max_size[1] = LengthValue::Px(15.);
+    let parent = tree.insert(Some(root), padded);
+    let mut first = block(Some(6.));
+    first.margin[2] = LengthValue::Px(-8.);
+    tree.insert(Some(parent), first);
+    let whole = tree.insert(Some(parent), contained(6.));
+    let next = tree.insert(Some(root), block(Some(20.)));
+    tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 3 * w, 13 * 64)]);
+    assert_eq!(geometry(&job, id, whole), [(0, 0, -2 * 64, w, 6 * 64)]);
+    assert_eq!(
+        geometry(&job, id, next),
+        [(0, w, 0, w, 13 * 64), (1, 2 * w, 0, w, 7 * 64)]
+    );
+}

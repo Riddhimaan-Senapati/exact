@@ -158,7 +158,8 @@ impl Cutter<'_, '_> {
         let previous = ctx.arena.borrow(previous);
         let edge = parent.padding.bottom + parent.border.bottom;
         let whole = monolithic(ctx.tree, previous.node);
-        let starts_here = fit - previous.size.height == self.start;
+        let previous_top = fit - previous.size.height;
+        let starts_here = previous_top == self.start;
         // An oversized whole box can leave room for a sibling that
         // a negative margin lifts into this column.
         if whole
@@ -169,15 +170,19 @@ impl Cutter<'_, '_> {
         {
             return SiblingCut::KeepTogether;
         }
+        // A negative margin can lift the entire sibling above the
+        // column. A split leaf or a maximum can still need a break
+        // at the preceding edge.
+        let unsplit = next.limit == U::MAX && previous_top >= self.start;
         if parent.node != ctx.node
-            && top >= self.start
+            && (top >= self.start || unsplit)
             && end <= fit.min(self.end)
             && monolithic(ctx.tree, child.node)
         {
             // A divisible leaf can keep its full height while the
             // enclosing piece ends at the adjoining negative margin.
             if fit <= self.end && leading::divisible(ctx, &previous) {
-                return if end + edge > self.end {
+                return if top >= self.start && end + edge > self.end {
                     SiblingCut::Cut { pos: top, fit: top }
                 } else {
                     SiblingCut::KeepTogether
