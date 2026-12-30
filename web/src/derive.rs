@@ -679,14 +679,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let d = &plan.derives[id as usize];
         let joined = d.owner.is_some() && crate::routes::joined(plan);
         let thunk = crate::expr::capture_thunk(plan, d);
-        let release_scalar = joined
-            && !thunk
-            && !plan.facts.development
-            && !plan.facts.test_hooks
-            && matches!(
-                plan.type_(d.ty).kind,
+        let release = joined && !thunk && !plan.facts.development && !plan.facts.test_hooks;
+        let is_scalar = |ty| {
+            matches!(
+                plan.type_(ty).kind,
                 TypeKind::Bool | TypeKind::String | TypeKind::Number
-            );
+            )
+        };
+        let release_scalar = release && is_scalar(d.ty);
         let field = release_scalar && row_field(plan, d.body);
         let mut declared = Scope::at_arm(plan, d.owner);
         declared.turns = true;
@@ -758,11 +758,19 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 }
             }
         }
-        if literal || scalar {
+        // The row already holds this record. Keep sharing wide or nested records
+        // so their readers need not each compare the same fields after a refresh.
+        let ty = plan.type_(d.ty);
+        let record = release
+            && direct
+            && ty.kind == TypeKind::Record
+            && ty.fields.len <= 16
+            && ty.fields.iter().all(|f| is_scalar(plan.field(f).ty));
+        if literal || scalar || record {
             let cap = callee_cap.borrow();
             let mut body = instantiate_callees(&body_template, &cap.callees, &cap.route_slots);
-            if scalar {
-                finite_writes::finish_derive(plan, id, &mut body, true);
+            if scalar || record {
+                finite_writes::finish_derive(plan, id, &mut body, false);
             }
             let mut definition = format!("function d{id}(k{comma}{params}){{");
             definition.push_if(joined && frames, "const v=items[0];");
