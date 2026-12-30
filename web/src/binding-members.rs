@@ -248,32 +248,17 @@ pub(super) fn tree(
                 } else {
                     frame(Some(&key), "v", "x")
                 };
-                // Extend the encoded path once. A leaf needs no child frame.
-                let owner = if nested {
-                    "k.slice(0,-1)+','"
-                } else {
-                    "(k?.length>2?k.slice(0,-1)+',':'[')"
-                };
-                let path = format!("{owner}+JSON.stringify([{id},key])+']'");
-                let emit = match a {
-                    None | Some("[]") => format!("['p|'+{path}]"),
-                    Some(a) => {
-                        let body = format!("['p|'+k,...{a}]");
-                        if joined && indexed {
-                            format!("((items,k)=>{body})([v,x,...items],{path})")
-                        } else if joined {
-                            format!("((items,k)=>{body})([v,...items],{path})")
-                        } else {
-                            format!("(k=>{body})({path})")
-                        }
-                    }
+                let children = match a {
+                    None => String::new(),
+                    Some(a) if joined => format!(",(items,k)=>{a},items"),
+                    Some(a) => format!(",({row},k)=>{a}"),
                 };
                 let read = if indexed {
                     format!("({row})=>{key}")
                 } else {
                     format!("{row}=>{key}")
                 };
-                format!("each({subject},{read},({row},key)=>{emit})")
+                format!("memberRows({subject},{read},k,{id}{children})")
             }
         };
         rows.push(format!("...{value}"));

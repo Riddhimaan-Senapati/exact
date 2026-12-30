@@ -1,3 +1,11 @@
+/*members{*/function memberRows(rows,key,k,id,children,items){
+const prefix=(k?.length>2?k.slice(0,-1)+',':'[')+'['+id+',';
+return each(rows,key,(row,token)=>{
+const k=prefix+JSON.stringify(token)+']]';
+if(!children)return ['p|'+k];
+return ['p|'+k,...children(items?[/*indexed{*/row[0],row[1]/*}else{*/row/*}indexed*/,...items]:row,k)];
+});
+}/*}else{*//*}members*/
 function scopeCovered(identity,old,version,members/*flat{*/,site,key/*}else{*//*}flat*/){if(!old)return old;const inputs=version(/*flat{*/site,key/*narrow{*/,true/*}else{*//*}narrow*//*}else{*//*narrow{*/true/*}else{*//*}narrow*//*}flat*/);if(/*flat{*/shapeSameInputs(inputs,old.memberInputs/*narrow{*/.slice(old.memberInputs.length-inputs.length)/*}else{*//*}narrow*/)/*}else{*//*narrow{*/inputs.every((v,i)=>cacheEqual(v,old.memberInputs[old.memberInputs.length-inputs.length+i]))/*}else{*/cacheEqual(inputs,old.memberInputs)/*}narrow*//*}flat*/)/*narrow{*/{cacheMembership(old,inputs);return old;}/*}else{*/return old;/*}narrow*/const next=members(/*flat{*/site,key/*}else{*//*}flat*/),live=new Set(next),removed=old.members.filter(key=>!live.has(key));const entry={...old,memberInputs:inputs,members:next,invalid:old.invalid||removed.length>0,scope:removed.length&&old.scope?scopePrune(old.scope,removed):old.scope};regionCache.set(identity,entry);return entry;}
 function scopePrune(scope,removed){/*locals{*/const paths=new Set(),locals=new Set(),path=k=>k.slice(k.indexOf('|')+1),owner=k=>k.slice(k.indexOf(',')+1,-1);for(const k of removed)(k.startsWith('p')?paths:locals).add(path(k));const cache=new Set(paths);for(const k of locals)cache.add(owner(k));/*}else{*/
 const paths=new Set(),path=k=>k.slice(k.indexOf('|')+1);
