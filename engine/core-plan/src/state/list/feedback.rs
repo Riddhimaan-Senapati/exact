@@ -736,26 +736,39 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn window_preparation(&self, id: SlotId) -> Option<(f64, WindowTarget)> {
         let list = self.list(id)?;
         let port = self.list_port(id)?;
+        let height = f64::from(port.height);
+        if list.len() == 0 || port.width <= 0. || height <= 0. {
+            return None;
+        }
         let index = list.index.borrow();
+        let uikit = self.state.as_ref()?.region.as_ref()?.uikit;
+        // A replacement can have a shorter estimated range while its mounted
+        // rows still cover the clip. Measure there before publishing.
+        let placement = &list.placement;
+        if uikit && list.port.is_some() && !placement.revealed {
+            let at = placement
+                .planner
+                .host_offset()
+                .unwrap_or(list.observed_offset);
+            let top = at.min(port.maximum);
+            if top > list.offset + index.leading() && top > physical_max(&index, &port) {
+                return Some((top, WindowTarget::Prepare(Some(top))));
+            }
+        }
         // Android has no separate measurement callback. UIKit can keep its
         // offset unchanged when a shorter row exposes more rows.
         let remeasure = if cfg!(exact_android_canvas) {
             PLACES && (list.remeasure || self.rows_resized(list, &index))
         } else {
-            (cfg!(exact_host_appkit) && PLACES || self.state.as_ref()?.region.as_ref()?.uikit)
-                && self.rows_resized(list, &index)
+            (cfg!(exact_host_appkit) && PLACES || uikit) && self.rows_resized(list, &index)
         };
-        let height = f64::from(port.height);
-        if list.len() == 0
-            || port.width <= 0.
-            || height <= 0.
-            || (!remeasure
-                && list.port == Some((height, row_width(&port), self.core.body_font()))
-                && self.spacing_stands(list, &index, id, &port))
+        if !remeasure
+            && list.port == Some((height, row_width(&port), self.core.body_font()))
+            && self.spacing_stands(list, &index, id, &port)
         {
             return None;
         }
-        if cfg!(exact_host_appkit) && list.port.is_none() && !list.placement.revealed {
+        if cfg!(exact_host_appkit) && list.port.is_none() && !placement.revealed {
             if let Some(top) = self.list_top(id) {
                 let top = f64::from(top);
                 let offset = top.clamp(0., physical_max(&index, &port));

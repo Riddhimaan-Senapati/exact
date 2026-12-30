@@ -1080,3 +1080,48 @@ fn a_long_step_away_from_either_edge_covers_the_next_step() {
         assert_eq!(mounted_rows(&s, id).len(), 104);
     }
 }
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_keeps_the_viewport_when_switching_between_rows_and_a_single_card() {
+    let source = r#"component App
+  state rows = range(128)
+  action replace(next: number[])
+    rows = next
+  view
+    list virtualized=true listStyle="none" height=200 width=120 estimated-item-height=40 testId="window"
+      for i in rows key=i
+        view height=(i == 128 ? 5120 : 40) testId=`row-${i}`
+"#;
+    for places in [false, true] {
+        let (mut s, id) = uikit_list(source, 200);
+        settle(&mut s, id, 0.);
+        // The scene must cover the clip even before a placement answer.
+        if places {
+            s.publish_list(id, 0.5, false);
+            s.report_list(id, 2600., 4920., false, 0.5);
+        }
+        settle(&mut s, id, 2600.);
+        if places {
+            s.publish_list(id, 0.5, false);
+        }
+        for rows in [128..129, 0..128] {
+            let items = Value::list(rows.map(|i| Value::Number(i.into())).collect());
+            s.action(ActionsId(0), &[items]).unwrap();
+            let mut preparation = s.window_preparation(id);
+            if places {
+                preparation = s.list_preparation(id).or(preparation);
+            }
+            if let Some((at, target)) = preparation {
+                s.measure_window(id, at, target).unwrap();
+            }
+            assert_eq!(s.window_position(id), Some((2600., 4920.)));
+            assert!(s.window_preparation(id).is_none());
+            drain(&mut s);
+            if places {
+                s.publish_list(id, 0.5, false);
+            }
+        }
+        assert!((65..70).all(|i| s.target(&format!("row-{i}")).is_some()));
+    }
+}
