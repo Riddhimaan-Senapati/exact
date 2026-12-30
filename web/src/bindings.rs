@@ -830,6 +830,10 @@ fn version_inputs(
         values.insert(index, "nav".into());
         index
     });
+    // Sibling rows often differ at the same input when one shared value changes.
+    if values.len() >= 256 {
+        plan.facts.wide_versions.set(true);
+    }
     Ok(VersionInputs { values, router })
 }
 
@@ -1221,6 +1225,7 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            ("wide", shaped && facts.wide_versions.get()),
             ("shaped", shaped),
             (
                 "frame",

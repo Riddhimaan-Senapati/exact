@@ -1415,3 +1415,33 @@ fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
         );
     }
 }
+
+#[test]
+fn wide_inputs_check_the_last_difference_first_without_skipping_other_changes() {
+    let source = crate::tests::form(RUNTIME, &["shaped", "wide"]);
+    let checks = r#"
+let reads=0;
+const cacheEqual=(a,b)=>{reads++;return Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b))};
+const a=Array(512).fill(0), b=a.slice();
+b[500]=1;
+if(keptSameInputs(a,b))throw Error("late change");
+reads=0;
+if(keptSameInputs(a,b)||reads!==1)throw Error("repeated change");
+b[500]=0;
+let seen=0;
+Object.defineProperty(a,500,{get(){seen++;return 0}});
+if(!keptSameInputs(a,b)||seen!==1)throw Error("repeated read");
+reads=0;b[511]=1;
+if(keptSameInputs(a,b)||reads!==2)throw Error("neighboring change");
+b[511]=0;
+const inner=a.slice();
+a[2]=[inner];b[2]=[inner.slice()];
+if(!keptSameInputs(a,b))throw Error("equal nested inputs");
+inner[300]=1;
+if(keptSameInputs(a,b))throw Error("earlier change");
+inner[300]=0;b[511]=-0;
+if(keptSameInputs(a,b))throw Error("later change");
+if(!keptSameInputs(a.slice(0,256),b.slice(0,256))||keptSameInputs(a,a.concat(0))||keptSameInputs([],[1]))throw Error("different lengths");
+"#;
+    crate::tests::run_js(&format!("{source}{checks}"));
+}
