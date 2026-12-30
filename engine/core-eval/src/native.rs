@@ -147,6 +147,7 @@ fn apply<const FILTER: bool>(
     } else {
         Value::list(out)
     };
+    f.fuel.sizes.completed(&f.stack[at], size);
     f.next = end;
     Some(())
 }

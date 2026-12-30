@@ -50,21 +50,29 @@ fn scalar(v: &Value) -> Size {
 #[derive(Default)]
 pub(super) struct Sizes {
     largest: Option<(Items, Size)>,
-    completed: Option<(Items, Size)>,
+    wrappable: Option<Items>,
 }
 
 impl Sizes {
-    // A callback has already charged each row. Keep its result separate so
-    // that wrapping the output does not evict a shared input.
+    // A callback has charged every item. An option adds one level and
+    // no nodes or bytes. Keep the shared input in its own entry.
     pub(super) fn completed(&mut self, value: &Value, size: Size) {
-        if size.nodes >= 64 {
-            if let Value::List(items) = value {
-                self.completed = Some((items.clone(), size));
+        self.wrappable = match value {
+            Value::List(xs) if size.nodes >= 64 && size.depth < MAX_VALUE_DEPTH as usize => {
+                Some(xs.clone())
             }
-        }
+            _ => None,
+        };
     }
 
     pub(super) fn check(&mut self, value: &Value, pc: usize) -> Result<(), Trap> {
+        if let (Some(held), Value::Option(Some(inner))) = (self.wrappable.take(), value) {
+            if let Value::List(xs) = &**inner {
+                if Items::ptr_eq(&held, xs) {
+                    return Ok(());
+                }
+            }
+        }
         self.size(value, pc).map(|_| ())
     }
     pub(super) fn charge(
@@ -78,12 +86,12 @@ impl Sizes {
     fn size(&mut self, value: &Value, pc: usize) -> Result<Size, Trap> {
         match value {
             Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
-                let warm = self.largest.is_some() || self.completed.is_some();
+                let warm = self.largest.is_some();
                 let result = self.measure(value, 0, false, &mut BTreeMap::new(), pc);
                 // A hit can skip entries in the local map. If two limits
                 // fail, the original walk determines which one to report.
                 if warm && result.is_err() {
-                    *self = Self::default();
+                    self.largest = None;
                     return self.measure(value, 0, false, &mut BTreeMap::new(), pc);
                 }
                 result
@@ -109,7 +117,7 @@ impl Sizes {
                 out.add(self.measure(inner, level + 1, true, seen, pc)?, pc)?;
             }
             Value::List(xs) | Value::Record(xs) => {
-                for (held, size) in self.largest.iter().chain(&self.completed) {
+                if let Some((held, size)) = &self.largest {
                     if Items::ptr_eq(held, xs) && level + size.depth <= MAX_VALUE_DEPTH as usize {
                         return Ok(*size);
                     }
