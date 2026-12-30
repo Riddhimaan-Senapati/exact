@@ -1028,6 +1028,45 @@ fn a_whole_first_child_can_overflow_its_maximum_from_its_own_start() {
 }
 
 #[test]
+fn a_float_cannot_delay_a_sibling_beside_an_overflowing_child() {
+    for limit in [13., 31., 32.] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(35.));
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        let mut inner = block(None);
+        inner.max_size[1] = LengthValue::Px(limit);
+        inner.padding[2] = LengthValue::Px(4.);
+        let inner = tree.insert(Some(parent), inner);
+        tree.insert(Some(inner), block(Some(10.)));
+        let mut child = block(Some(30.));
+        child.margin[2] = LengthValue::Px(8.);
+        child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), child);
+        let mut float = block(Some(4.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(22.);
+        tree.insert(Some(parent), float);
+        let sibling = tree.insert(Some(root), contained(5.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if limit == 32. {
+            assert_eq!(
+                geometry(&job, result.unwrap(), sibling),
+                [(0, 450 * 64, 0, 150 * 64, 5 * 64)]
+            );
+        } else {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overflow across a following column sibling"
+                ))
+            );
+        }
+    }
+}
+
+#[test]
 fn a_forced_break_cannot_hide_a_division_beside_a_following_sibling() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, None, ColumnFill::Balance));

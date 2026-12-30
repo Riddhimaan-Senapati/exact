@@ -220,6 +220,14 @@ impl Pieces<'_, '_> {
             && bounds.start >= self.start
             && bounds.end <= self.end;
         if tail {
+            // The sibling may already have started beside the child
+            // while only the float or static position waits for a break.
+            if bounds.end <= self.start
+                && self.row.last != Some(frag.node)
+                && self.open.iter().any(|b| b.remaining_max == Some(Z))
+            {
+                return Err(refuse("overflow across a following column sibling"));
+            }
             self.check_nested_overflow(frag, bounds.start, first)?;
         }
         if !(direct && self.single_row) {
