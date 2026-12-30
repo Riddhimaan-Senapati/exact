@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn a_float_follows_the_nonzero_remainder_of_a_capped_block() {
+    for (margin, gap, end, y) in [(0., 0., 0., 11), (-2., 3., 2., 12), (3., -2., 2., 12)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(25.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(5.));
+        let parent = tree.insert(Some(root), relative_block(None, end));
+        let mut inner = block(None);
+        inner.max_size[1] = LengthValue::Px(21.);
+        inner.padding[2] = LengthValue::Px(10.);
+        inner.margin[2] = LengthValue::Px(gap);
+        let inner = tree.insert(Some(parent), inner);
+        tree.insert(Some(inner), block(Some(15.)));
+        let whole = tree.insert(Some(inner), contained(30.));
+        let mut float = block(Some(4.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(22.);
+        float.margin[0] = LengthValue::Px(margin);
+        let float = tree.insert(Some(parent), float);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        let first = (0, 0, 5 * 64, w, 20 * 64);
+        assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 30 * 64)]);
+        assert_eq!(geometry(&job, id, inner), [first, (1, w, 0, w, 11 * 64)]);
+        assert_eq!(geometry(&job, id, float), [(0, w, y * 64, 22 * 64, 4 * 64)]);
+        let remaining = if gap > 0. { 16 } else { 11 };
+        assert_eq!(
+            geometry(&job, id, parent),
+            [first, (1, w, 0, w, remaining * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_static_position_cannot_pull_a_following_sibling_above_its_column() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));

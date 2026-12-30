@@ -14,10 +14,17 @@ impl Pieces<'_, '_> {
             .any(|b| b.node == node && b.end == BlockEnd::Deferred)
     }
 
-    pub(super) fn exhausted(&self, piece: &Fragment) -> bool {
-        piece.size.height == Z
+    fn spent_maximum(&self, piece: &Fragment) -> bool {
+        // Moving a sibling whole can spend more height than its
+        // unbroken offset. A later piece can use the rest of the limit.
+        let moved = self
+            .after
+            .is_some_and(|at| !at.forced && at.ordinal != u32::MAX && at.owner == piece.node);
+        (piece.size.height == Z || moved)
             && self.open.iter().any(|b| {
-                b.node == piece.node && b.end == BlockEnd::InFlow && b.remaining_max == Some(Z)
+                b.node == piece.node
+                    && b.end == BlockEnd::InFlow
+                    && b.remaining_max == Some(piece.size.height)
             })
     }
 
@@ -51,10 +58,14 @@ impl Pieces<'_, '_> {
             {
                 return Ok(None);
             }
-            // After a soft cut, a child that spent its maximum can
-            // finish at the column start while its content overflows.
-            if self.exhausted(&piece) {
-                return Ok(Some(piece_top + p.offset.y - bottom(&child, last.offset.y)));
+            // A float follows the placed border edge. While the block
+            // still divides, a float can need its own continuation.
+            let divides = self
+                .stop_at
+                .is_some_and(|at| at.boundary(self.ctx, frag).is_some());
+            if self.spent_maximum(&piece) && (piece.size.height == Z || !divides) {
+                let end = bottom(&piece, piece_top + p.offset.y);
+                return Ok(Some(end - bottom(&child, last.offset.y)));
             }
             let edge = piece.border.bottom + piece.padding.bottom;
             if self.purpose.placing()
@@ -198,14 +209,19 @@ impl Pieces<'_, '_> {
                         }))
                     && at.in_last_child(ctx, frag.node)
             });
-            let margin = if (shifted || self.exhausted(&child) || capped || lifted)
+            let spent = self.spent_maximum(&child);
+            let margin = if (shifted || spent || capped || lifted)
                 && ctx.tree.style(frag.node).size[1].is_auto()
             {
-                Some(if decoration > Z && self.deferred(child.node) {
-                    margins::with_end_strut(margins::end_margin(ctx, frag, child.node)?, &child)
-                } else {
-                    Z
-                })
+                Some(
+                    if decoration > Z
+                        && (self.deferred(child.node) || spent && child.size.height > Z)
+                    {
+                        margins::with_end_strut(margins::end_margin(ctx, frag, child.node)?, &child)
+                    } else {
+                        Z
+                    },
+                )
             } else {
                 margins::collapsed_end_margin(ctx, frag, c.fragment)?
             };
