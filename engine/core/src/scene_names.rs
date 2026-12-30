@@ -226,7 +226,14 @@ impl Names {
 // Split by entry count so that long gaps between live host numbers cost
 // no space. Cloning the directory shares each sorted run until it changes.
 const NUMBER_PAGE: usize = 256;
-type NumberPage<T> = Arc<Vec<(u32, T)>>;
+
+// Keep the largest key beside the page pointer so a binary search
+// touches only the directory until it reaches the candidate page.
+#[derive(Clone, Debug)]
+struct NumberPage<T> {
+    last: u32,
+    entries: Arc<Vec<(u32, T)>>,
+}
 
 #[derive(Clone, Debug)]
 struct NumberIndex<T>(Vec<NumberPage<T>>);
@@ -237,12 +244,14 @@ impl<T> Default for NumberIndex<T> {
     }
 }
 
+impl<T> NumberIndex<T> {
+    fn entries(&self) -> impl Iterator<Item = &(u32, T)> {
+        self.0.iter().flat_map(|p| p.entries.iter())
+    }
+}
 impl<T: PartialEq> PartialEq for NumberIndex<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.0
-            .iter()
-            .flat_map(|p| p.iter())
-            .eq(other.0.iter().flat_map(|p| p.iter()))
+        self.entries().eq(other.entries())
     }
 }
 
@@ -254,7 +263,7 @@ fn shrink_vec<T>(v: &mut Vec<T>) {
 
 impl<T: Copy> NumberIndex<T> {
     fn page(&self, key: u32) -> usize {
-        self.0.partition_point(|p| p.last().unwrap().0 < key)
+        self.0.partition_point(|p| p.last < key)
     }
 
     // Consecutive numbers need no search. Verify the candidate because
@@ -271,7 +280,7 @@ impl<T: Copy> NumberIndex<T> {
     }
 
     fn get(&self, key: u32) -> Option<T> {
-        let entries = self.0.get(self.page(key))?;
+        let entries = &self.0.get(self.page(key))?.entries;
         let i = Self::position(entries, key).ok()?;
         Some(entries[i].1)
     }
@@ -279,13 +288,19 @@ impl<T: Copy> NumberIndex<T> {
     fn insert(&mut self, key: u32, value: T) -> Option<T> {
         let page = self.page(key);
         if page == self.0.len() {
-            if self.0.last().is_none_or(|p| p.len() == NUMBER_PAGE) {
-                self.0.push(Arc::default());
+            if let Some(tail) = self.0.last_mut().filter(|p| p.entries.len() < NUMBER_PAGE) {
+                Arc::make_mut(&mut tail.entries).push((key, value));
+                tail.last = key;
+            } else {
+                self.0.push(NumberPage {
+                    last: key,
+                    entries: Arc::new(alloc::vec![(key, value)]),
+                });
             }
-            Arc::make_mut(self.0.last_mut().unwrap()).push((key, value));
             return None;
         }
-        let entries = Arc::make_mut(&mut self.0[page]);
+        let run = &mut self.0[page];
+        let entries = Arc::make_mut(&mut run.entries);
         let i = match Self::position(entries, key) {
             Ok(i) => return Some(core::mem::replace(&mut entries[i].1, value)),
             Err(i) => i,
@@ -300,7 +315,14 @@ impl<T: Copy> NumberIndex<T> {
             } else {
                 right.insert(i - middle, (key, value));
             }
-            self.0.insert(page + 1, Arc::new(right));
+            let last = core::mem::replace(&mut run.last, entries.last().unwrap().0);
+            self.0.insert(
+                page + 1,
+                NumberPage {
+                    last,
+                    entries: Arc::new(right),
+                },
+            );
         }
         None
     }
@@ -309,25 +331,29 @@ impl<T: Copy> NumberIndex<T> {
         Self(
             items
                 .chunks(NUMBER_PAGE)
-                .map(|c| Arc::new(c.to_vec()))
+                .map(|c| NumberPage {
+                    last: c.last().unwrap().0,
+                    entries: Arc::new(c.to_vec()),
+                })
                 .collect(),
         )
     }
 
     fn remove(&mut self, key: u32) {
         let page = self.page(key);
-        let Some(entries) = self.0.get_mut(page) else {
+        let Some(run) = self.0.get_mut(page) else {
             return;
         };
-        let Ok(i) = Self::position(entries, key) else {
+        let Ok(i) = Self::position(&run.entries, key) else {
             return;
         };
-        if entries.len() == 1 {
+        if run.entries.len() == 1 {
             self.0.remove(page);
             shrink_vec(&mut self.0);
         } else {
-            let entries = Arc::make_mut(entries);
+            let entries = Arc::make_mut(&mut run.entries);
             entries.remove(i);
+            run.last = entries.last().unwrap().0;
             if entries.len() < entries.capacity() / 4 {
                 entries.shrink_to(entries.len() * 2);
             }
@@ -608,10 +634,11 @@ impl NodeNumbers {
     fn prune_unmounted(&mut self, reader: &ReaderProjection) {
         let live = |id: SlotId| reader.current(id.slot) == Some(id);
         if let Some(reused) = &self.reused {
-            let entries = || reused.rebound.0.iter().flat_map(|p| p.iter());
-            if entries().any(|&(_, (id, _))| !live(id)) {
+            if reused.rebound.entries().any(|&(_, (id, _))| !live(id)) {
                 let (mut rebound, mut by_number) = (Vec::new(), Vec::new());
-                for &(slot, (id, number)) in entries().filter(|&&(_, (id, _))| live(id)) {
+                for &(slot, (id, number)) in
+                    reused.rebound.entries().filter(|&&(_, (id, _))| live(id))
+                {
                     rebound.push((slot, (id, number)));
                     by_number.push((number, id));
                 }

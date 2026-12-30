@@ -136,3 +136,20 @@ fn published_positions_distinguish_overlapping_generations_after_recycling() {
         [(first.bits(), 0), (old.bits(), 1), (next.bits(), 2)]
     );
 }
+
+#[test]
+fn page_bounds_follow_splits_and_retirements() {
+    let keys: Vec<_> = (1..=NUMBER_PAGE as u32).map(|k| (k * 2, k)).collect();
+    let held = NumberIndex::from_sorted(&keys);
+    let mut index = held.clone();
+    let end = keys.last().unwrap().0;
+    index.insert(end - 1, 0);
+    assert_eq!(index.page(end), 1);
+    index.remove(end);
+    assert_eq!(index.page(end), 2);
+    assert_eq!(index.get(end - 1), Some(0));
+    index.insert(u32::MAX, 3);
+    assert_eq!(index.get(u32::MAX), Some(3));
+    assert_eq!(held.get(end), Some(end / 2));
+    assert_eq!(held.get(end - 1), None);
+}

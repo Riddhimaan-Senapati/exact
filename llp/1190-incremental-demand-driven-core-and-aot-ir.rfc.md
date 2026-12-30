@@ -1875,6 +1875,9 @@ both directions of its reused slot’s host number mapping. A whole
 projection checks each retained slot against the reader’s generation
 and drops stale mappings and offsets from the staged copy. The previous
 projection keeps its own mappings until publication succeeds.
+Each index keeps the largest key of each page beside its pointer.
+A lookup searches those keys before opening one page. A split or
+retirement updates the bounds in the staged directory.
 
 A delta removing at least 64 nodes or navigation entries in total
 settles the shown snapshot during publication. Smaller removals can wait
