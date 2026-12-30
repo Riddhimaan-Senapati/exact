@@ -1116,6 +1116,50 @@ check("A");
 }
 
 #[test]
+fn a_row_projection_reuses_only_its_own_scope_and_input() {
+    let compiled = contract::compile(
+        r#"type Detail = { title: string, note: string }
+type Row = { id: number, detail: Detail }
+component App:
+  state rows = [Row(id=1, detail=Detail(title="A", note="N"))]
+  view:
+    column:
+      for row in rows key=row.id:
+        let detail = row.detail
+        text detail.title
+        text (row.id + 1).toString()
+        text detail.note
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.binding_graph.set(true);
+    plan.facts.joined.set(true).unwrap();
+    define(&plan, 0).unwrap();
+    let script = format!(
+        r#"{}{}
+let routeSeen={{}}, registrations=0;
+function scopeUse() {{ registrations++; }}
+projection={{}};
+const a=["A","N"], b=["B","N"], copy=["B","N"], read=(key,x)=>d0(key, [[1,x]]);
+if(read("x",a)!==a || read("x",a)!==a || registrations!==1) throw Error("repeated read");
+if(read("x",b)!==b || read("x",copy)!==b) throw Error("changed record");
+routeSeen={{}};
+read("x",copy);
+read("y",copy);
+if(registrations!==5 || deriveCache.size!==2) throw Error("missing owner");
+"#,
+        prelude(&plan),
+        for_page(&plan, true, false, false),
+    );
+    crate::tests::run_js(&script);
+    for guard in ["last.scope===routeSeen&&", "last.input===input&&"] {
+        assert!(!execute(&script.replace(guard, "")), "missed {guard}");
+    }
+}
+
+#[test]
 fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
     let compiled = exact_plan::Plan::default();
     let plan = Plan::new(&compiled);
@@ -1162,7 +1206,8 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
             const [v,label]=f('',[3]);
             if(v!==11*i+3||label!=='field#'+i||$work.derives[i]!==1)throw Error(i);
         }}
-        {js}{roots}"#
+        {}{js}{roots}"#,
+        crate::expr::Helper::DeriveWork.source()
     );
     assert!(execute(&script));
     let one = emit_reachable_definitions(&plan, &["d1('',[3]);obj.d2();$d3();"]);
@@ -1206,45 +1251,38 @@ if(deriveCache.size)throw Error("cached label");"#,
 }
 
 #[test]
-fn a_row_projection_reuses_only_its_own_scope_and_input() {
+fn development_counts_a_refused_derive_before_its_check() {
     let compiled = contract::compile(
-        r#"type Detail = { title: string, note: string }
-type Row = { id: number, detail: Detail }
-component App:
-  state rows = [Row(id=1, detail=Detail(title="A", note="N"))]
+        r#"component App:
+  state n = 1
+  derive inverse = 1 / n
+  derive result = inverse + 1
+  action reset:
+    n = 0
   view:
-    column:
-      for row in rows key=row.id:
-        let detail = row.detail
-        text detail.title
-        text (row.id + 1).toString()
-        text detail.note
+    text result.toString()
 "#,
     )
     .unwrap();
-    let plan = Plan::new(&compiled);
-    plan.facts.derive_cache.set(true);
-    plan.facts.binding_graph.set(true);
-    plan.facts.joined.set(true).unwrap();
-    define(&plan, 0).unwrap();
-    let script = format!(
-        r#"{}{}
-let routeSeen={{}}, registrations=0;
-function scopeUse() {{ registrations++; }}
-projection={{}};
-const a=["A","N"], b=["B","N"], copy=["B","N"], read=(key,x)=>d0(key, [[1,x]]);
-if(read("x",a)!==a || read("x",a)!==a || registrations!==1) throw Error("repeated read");
-if(read("x",b)!==b || read("x",copy)!==b) throw Error("changed record");
-routeSeen={{}};
-read("x",copy);
-read("y",copy);
-if(registrations!==5 || deriveCache.size!==2) throw Error("missing owner");
-"#,
-        prelude(&plan),
-        for_page(&plan, true, false, false),
-    );
-    crate::tests::run_js(&script);
-    for guard in ["last.scope===routeSeen&&", "last.input===input&&"] {
-        assert!(!execute(&script.replace(guard, "")), "missed {guard}");
+    for cached in [false, true] {
+        let mut plan = Plan::new(&compiled);
+        plan.facts.development = true;
+        plan.facts.derive_cache.set(cached);
+        let read = crate::expr::lower(&plan, plan.derives[1].body, &Scope::default()).unwrap();
+        crate::tests::run_js(&format!(
+            r#"{}
+            const $work={{derives:{{}}}};
+            let s0=1;
+            {}
+            if ({read}!==2 || $work.derives[0]!==1) throw Error("first read");
+            s0=0;
+            let failure;
+            try {{ {read} }} catch (e) {{ failure=e }}
+            if (!failure?.message.includes("NonFiniteValue")) throw Error("missing refusal");
+            if ($work.derives[0]!==2) throw Error("missed evaluation");
+            "#,
+            prelude(&plan),
+            runtime(false, false, false)
+        ));
     }
 }
