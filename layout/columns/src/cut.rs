@@ -69,6 +69,24 @@ pub(super) enum BlockEnd {
     Deferred = 1,
     /// Only out-of-flow children remain. The previous piece kept the end.
     Placed = 2,
+    /// A descendant broke before its out-of-flow children. Later siblings
+    /// can overflow the remaining height of this containing block.
+    Following = 3,
+}
+
+/// A forced break before trailing floats or static positions belongs to
+/// the inner block if a sibling follows it inside an unfinished ancestor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TailPath {
+    Enclosed,
+    BeforeSibling,
+    Overflowing,
+}
+
+fn definite_container(style: &BoxStyle) -> bool {
+    style.position == Position::Relative
+        && style.float == FloatSide::None
+        && !style.size[1].is_auto()
 }
 
 /// A break's identity, which its position alone does not give when boxes
@@ -465,21 +483,21 @@ impl<'a, 'b> Cutter<'a, 'b> {
     /// Gathers the break points of a box at `top` in document order, until
     /// the first whose content does not fit. During balancing, `attached`
     /// carries the enclosing block's start and end lengths that stay with
-    /// this box. `None` disables that accounting. `fits_end` means the
-    /// box and its enclosing blocks can finish in this column.
+    /// this box. `None` disables that accounting. `tail` tracks which
+    /// enclosing blocks must fit to break before out-of-flow children.
     fn scan(
         &mut self,
         frag: &Fragment,
         top: U,
         avoid: bool,
         attached: Option<[U; 2]>,
-        fits_end: bool,
+        tail: TailPath,
     ) -> Result<(), LayoutRefusal> {
         if self.depth >= MAX_DEPTH {
             return Err(refuse("boxes nested deeper than a cut visits"));
         }
         self.depth += 1;
-        let result = self.scan_box(frag, top, avoid, attached, fits_end);
+        let result = self.scan_box(frag, top, avoid, attached, tail);
         self.depth -= 1;
         result
     }
@@ -605,7 +623,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         top: U,
         avoid: bool,
         attached: Option<[U; 2]>,
-        fits_end: bool,
+        tail: TailPath,
     ) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
         if let Some(lines) = frag.lines {
@@ -652,6 +670,11 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     .max(lead + frag.size.height + trail);
             }
         }
+        let last_flow = if frag.node == ctx.node || tail == TailPath::BeforeSibling {
+            None
+        } else {
+            edges::last_in_flow_index(ctx, frag)
+        };
         for (index, c) in frag.children.iter().enumerate().skip(start) {
             if frag.node == ctx.node && !self.segment.contains(&index) {
                 continue;
@@ -740,13 +763,21 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     self.tallest = self.tallest.max(child.size.height);
                 }
                 let avoid = avoid || style.column_style().avoid_inside;
-                let fits = fits_end
-                    && (frag.node == ctx.node || child_bottom <= bottom(frag, top))
-                    && self.fits_before_tail(&child, child_top);
+                let path =
+                    if tail == TailPath::BeforeSibling || last_flow.is_some_and(|i| index < i) {
+                        TailPath::BeforeSibling
+                    } else if tail == TailPath::Enclosed
+                        && (frag.node == ctx.node || child_bottom <= bottom(frag, top))
+                        && self.fits_before_tail(&child, child_top)
+                    {
+                        TailPath::Enclosed
+                    } else {
+                        TailPath::Overflowing
+                    };
                 // A float's parallel flow cannot consume a sibling break.
                 let adjoining = self.adjoining.take_if(|_| float);
                 let resume_tail = float && std::mem::take(&mut self.resume_tail);
-                self.scan(&child, child_top, avoid, kept, fits)?;
+                self.scan(&child, child_top, avoid, kept, path)?;
                 if float {
                     self.adjoining = adjoining;
                     self.resume_tail = resume_tail;
@@ -774,7 +805,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
         }
         if let Some(previous) = previous {
-            self.trailing_break(frag, top, previous, fits_end);
+            self.trailing_break(frag, top, previous, tail != TailPath::Overflowing);
         }
         self.block_end(frag, top, content_end, avoid);
         Ok(())
@@ -793,7 +824,13 @@ pub fn balance_floor(
 ) -> Result<U, LayoutRefusal> {
     let mut cutter = Cutter::new(ctx, segment, (row_start, U::MAX), None, 0);
     cutter.tallest = share;
-    cutter.scan(content, Z, false, Some([Z - row_start, Z]), true)?;
+    cutter.scan(
+        content,
+        Z,
+        false,
+        Some([Z - row_start, Z]),
+        TailPath::Enclosed,
+    )?;
     if cutter.nested {
         return Err(refuse("a nested multi-column container in a balanced row"));
     }
@@ -909,7 +946,10 @@ impl Cutter<'_, '_> {
         if let Some(forced) = fitting().find(|(_, c)| c.forced) {
             return Some(forced);
         }
-        if content_end <= self.end {
+        // A definite block can fit while an inner forced break still
+        // lies beyond this column. Take the earlier cut to reach it.
+        let pending = self.candidates.last().is_some_and(|c| c.at.leaves_tail());
+        if content_end <= self.end && !pending {
             return None;
         }
         fitting()
@@ -954,7 +994,7 @@ pub fn column_in(
     );
     let band = block.map(|b| b.band(ctx, resume, limit));
     cutter.band = band;
-    cutter.scan(content, Z, false, None, true)?;
+    cutter.scan(content, Z, false, None, TailPath::Enclosed)?;
     let content_end = cutter.content_end(content, resume);
     let chosen = cutter.choose(content_end);
     // Balancing stretches past a broken break-avoidance rule, not past a

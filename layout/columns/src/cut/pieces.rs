@@ -110,6 +110,9 @@ impl Pieces<'_, '_> {
                 if open.end == BlockEnd::Placed {
                     return Ok(piece.start);
                 }
+                if open.end == BlockEnd::Following {
+                    return Ok(piece.end);
+                }
                 return edges::last_piece_end(self.ctx, frag, children, piece);
             }
             return Ok(piece.end);
@@ -125,17 +128,10 @@ impl Pieces<'_, '_> {
             let height = edges::run_height(self.ctx, frag, children, keeps, None)?;
             return Ok(piece.start + (start_edge + end_edge).max(height));
         }
-        // A continuing piece extends to the bottom of any indivisible
-        // child it holds. A fixed-height block can finish before its child.
-        let held = children
-            .iter()
-            .map(|p| p.offset.y + self.ctx.arena.borrow(p.fragment).size.height)
-            .chain(lines.iter().map(|line| line.origin.y + line.height))
-            .max()
-            .map_or(piece.start, |end| piece.start + end);
         // The inner decoration can fit while the outer one still needs
         // another column. Stop at the cut between the two edges.
-        let end = if open.is_some_and(|b| b.end == BlockEnd::Deferred)
+        let following = open.is_some_and(|b| b.end == BlockEnd::Following);
+        let end = if (following || open.is_some_and(|b| b.end == BlockEnd::Deferred))
             && self
                 .stop_at
                 .is_some_and(|at| at.owner == frag.node && at.ordinal == u32::MAX && !at.forced)
@@ -144,6 +140,17 @@ impl Pieces<'_, '_> {
         } else {
             piece.end
         };
+        // A definite block can finish before the sibling that follows
+        // the break. Other pieces extend to hold an indivisible child.
+        if following {
+            return Ok(end.min(piece.end));
+        }
+        let held = children
+            .iter()
+            .map(|p| p.offset.y + self.ctx.arena.borrow(p.fragment).size.height)
+            .chain(lines.iter().map(|line| line.origin.y + line.height))
+            .max()
+            .map_or(piece.start, |end| piece.start + end);
         Ok(end.max(held))
     }
 
@@ -400,19 +407,18 @@ impl Pieces<'_, '_> {
         } = cut;
         let index = open.map_or(0, |b| b.index);
         let style = self.ctx.tree.style(frag.node);
-        let fixed = self.depth == 0
-            && self.band.is_none()
-            && self.purpose != CutPurpose::Measure
-            && style.position == Position::Relative
-            && style.float == FloatSide::None
-            && !style.size[1].is_auto();
+        let definite = self.depth == 0 && self.band.is_none() && definite_container(style);
+        let fixed = definite && self.purpose != CutPurpose::Measure;
+        let following = open.is_some_and(|b| b.end == BlockEnd::Following);
+        let leaves_tail = self.stop_at.is_some_and(Break::leaves_tail);
+        let nested_break = definite && continues && leaves_tail && !tail_break;
         let used = if fixed && open.is_some() {
             self.used
         } else {
             Z
         };
         let unbroken_end = bottom(&frag, top);
-        let bottom = if fixed && tail_break && open.is_some() {
+        let bottom = if fixed && (leaves_tail || following) && open.is_some() {
             piece_top + (frag.size.height - used).max(Z)
         } else {
             unbroken_end
@@ -449,7 +455,16 @@ impl Pieces<'_, '_> {
             && bottom > self.end
             && (edge > Z || deferred_child)
             && (style.size[1].is_auto() || edges::can_defer_end(self.ctx, &frag));
-        let piece_bottom = if pending_end {
+        // The first unbounded run shares the definite height across
+        // columns. The next run adds only its own in-flow content.
+        let piece_bottom = if self.purpose == CutPurpose::Measure && nested_break {
+            piece_top + frag.size.height
+        } else if self.purpose == CutPurpose::Measure
+            && following
+            && self.after.is_some_and(Break::leaves_tail)
+        {
+            piece_top + edges::run_height(self.ctx, &frag, &children, true, None)?
+        } else if pending_end {
             let end = if deferred_child && edge <= self.end - self.start {
                 self.stop.unwrap_or(self.end)
             } else {
@@ -470,18 +485,25 @@ impl Pieces<'_, '_> {
             // deferred its edge, this piece ends at the child's break.
             let end = if !continues {
                 bottom
-            } else if deferred_child && self.stop_at.is_some_and(Break::leaves_tail) {
+            } else if deferred_child && leaves_tail {
                 self.stop.unwrap_or(self.end).min(self.end)
+            } else if fixed && (nested_break || following) {
+                bottom.min(self.end)
             } else {
                 self.end
             };
-            self.piece_end(
+            let drawn = self.piece_end(
                 &frag,
                 &children,
                 records.as_deref().unwrap_or_default(),
                 piece_top..end.max(piece_top),
                 cut,
-            )?
+            )?;
+            if fixed && nested_break {
+                drawn.min(bottom)
+            } else {
+                drawn
+            }
         };
         let band = self.band.filter(|b| b.node == frag.node);
         let size = LayoutSize {
@@ -528,6 +550,8 @@ impl Pieces<'_, '_> {
                     BlockEnd::Deferred
                 } else if ends_here {
                     BlockEnd::Placed
+                } else if nested_break || following {
+                    BlockEnd::Following
                 } else {
                     BlockEnd::InFlow
                 },

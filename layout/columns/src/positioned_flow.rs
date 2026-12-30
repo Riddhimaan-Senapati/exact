@@ -240,15 +240,15 @@ impl PositionedRuns {
         &mut self,
         ctx: &StepContext<'_>,
         containers: &FlowContainers,
-        start: U,
+        from: &cut::Resume,
         children: &[PlacedChild],
     ) {
         let index = self.origins.len() as u32;
-        self.origins.push(start);
+        self.origins.push(from.start());
         for &c in children {
             let f = ctx.arena.borrow(c.fragment);
             if let Some(container) = containers.get(&f.node) {
-                if container.bottom_insets.is_some() {
+                if container.bottom_insets.is_some() || from.continues_after_tail(f.node) {
                     self.ends
                         .insert((f.node, index), c.offset.y + f.size.height);
                 }
@@ -281,10 +281,12 @@ impl PositionedRuns {
                 let top = if automatic(style) {
                     local
                 } else if from_bottom(style) {
-                    // The inset stays relative to the end of this piece.
-                    // A definite height loses the space used by earlier runs.
-                    let end = if container.bottom_insets.is_some() {
-                        self.ends.get(&(node, run)).copied().unwrap_or(ZERO)
+                    // After a nested break the preceding run already
+                    // includes the containing block's definite height.
+                    let end = if let Some(&end) = self.ends.get(&(node, run)) {
+                        end
+                    } else if container.bottom_insets.is_some() {
+                        ZERO
                     } else {
                         let bottom = c.offset.y + parent.size.height;
                         self.origins

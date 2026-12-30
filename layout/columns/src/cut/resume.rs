@@ -30,6 +30,11 @@ impl Resume {
         self.after.is_some_and(|at| at.forced)
     }
 
+    pub(crate) fn continues_after_tail(&self, node: NodeKey) -> bool {
+        self.after.is_some_and(Break::leaves_tail)
+            && self.forced_end(node) == Some(BlockEnd::Following)
+    }
+
     pub(crate) fn forced_end(&self, node: NodeKey) -> Option<BlockEnd> {
         if !self.forced() {
             return None;
@@ -105,6 +110,7 @@ impl Resume {
                             0 => BlockEnd::InFlow,
                             1 => BlockEnd::Deferred,
                             2 => BlockEnd::Placed,
+                            3 => BlockEnd::Following,
                             _ => return None,
                         },
                     })
@@ -186,7 +192,12 @@ impl Resume {
 
 #[test]
 fn a_saved_break_preserves_each_open_blocks_end() {
-    for end in [BlockEnd::InFlow, BlockEnd::Deferred, BlockEnd::Placed] {
+    for end in [
+        BlockEnd::InFlow,
+        BlockEnd::Deferred,
+        BlockEnd::Placed,
+        BlockEnd::Following,
+    ] {
         let saved = Resume {
             open: vec![OpenBox {
                 node: NodeKey::default(),

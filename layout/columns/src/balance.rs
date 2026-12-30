@@ -296,7 +296,7 @@ impl Balancer {
                         let positions = positions.get_or_insert_with(|| {
                             Box::new(positioned_flow::PositionedRuns::new(ctx, containers))
                         });
-                        positions.record(ctx, containers, from.start(), &column.children);
+                        positions.record(ctx, containers, &from, &column.children);
                     }
                     column.release(&ctx.arena);
                     runs.push(height?);

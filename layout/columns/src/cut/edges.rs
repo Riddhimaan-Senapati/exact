@@ -18,9 +18,28 @@ pub(super) fn indivisible_contents(ctx: &StepContext<'_>, frag: &Fragment) -> bo
 }
 
 impl Cutter<'_, '_> {
+    /// Outside a constrained band, only the outermost open containing
+    /// block can have spent part of its definite height in earlier columns.
+    fn remaining_end(&self, frag: &Fragment) -> Option<(BlockEnd, U)> {
+        if self.band.is_some() || self.used <= Z {
+            return None;
+        }
+        let open = self.open.last()?;
+        (open.node == frag.node && definite_container(self.ctx.tree.style(frag.node)))
+            .then(|| (open.end, self.start + (frag.size.height - self.used).max(Z)))
+    }
+
     /// Overflow of a whole box at the column start leaves room for
     /// siblings that a negative margin lifts into the same column.
     pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
+        if let Some((BlockEnd::Following, end)) = self.remaining_end(frag) {
+            // The last sibling may still need a cut after the containing
+            // block has used its entire height.
+            return last_in_flow(self.ctx, frag).map_or(end, |last| {
+                let child = self.ctx.arena.borrow(last.fragment);
+                end.max(bottom(&child, top + last.offset.y))
+            });
+        }
         let end = bottom(frag, top);
         // A deferred edge that fills the column overflows in one piece.
         // A negative margin can still lift the next sibling into this column.
@@ -82,7 +101,11 @@ impl Cutter<'_, '_> {
             return;
         }
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
-        let end = bottom(frag, top);
+        let following = match self.remaining_end(frag) {
+            Some((BlockEnd::Following, end)) => Some(end),
+            _ => None,
+        };
+        let end = following.unwrap_or_else(|| bottom(frag, top));
         if floor >= self.end {
             // A later forced break can be the only candidate even
             // though the first block had no room to start. Include its
@@ -125,6 +148,17 @@ impl Cutter<'_, '_> {
         }
         if content_end <= self.end && self.end < ceiling {
             self.push_division(frag.node, self.end, avoid);
+        } else if following.is_some()
+            && self.start < ceiling
+            && content_end <= self.end
+            && self.end < end
+        {
+            // If the sibling reaches the padding there is no free space
+            // to cut. Try to fit the entire end edge before separating it.
+            if content_end >= ceiling {
+                self.required_growth = Some(end - self.end);
+            }
+            self.push_division(frag.node, ceiling, avoid);
         } else if end > ceiling
             && self.candidates.is_empty()
             && (self.end == ceiling && content_end <= self.end
@@ -535,20 +569,18 @@ pub(super) struct Sibling {
 
 impl Cutter<'_, '_> {
     pub(super) fn fits_before_tail(&self, frag: &Fragment, top: U) -> bool {
-        let mut end = bottom(frag, top);
         // A soft break can leave unused space before the next child.
-        // It consumes the full piece of a definite containing block,
-        // but the child itself must still fit in the new column.
-        if self.used > Z
-            && self.band.is_none()
-            && !self.after.is_some_and(|at| at.forced)
-            && self.open.last().is_some_and(|b| b.node == frag.node)
-            && last_in_flow(self.ctx, frag).is_some_and(|c| {
-                top + c.offset.y + self.ctx.arena.borrow(c.fragment).size.height <= self.end
+        // The piece of a definite block consumes that space. The child
+        // must still fit in the new column.
+        let end = self
+            .remaining_end(frag)
+            .filter(|_| {
+                !self.after.is_some_and(|at| at.forced)
+                    && last_in_flow(self.ctx, frag).is_some_and(|c| {
+                        top + c.offset.y + self.ctx.arena.borrow(c.fragment).size.height <= self.end
+                    })
             })
-        {
-            end = self.start + (frag.size.height - self.used).max(Z);
-        }
+            .map_or_else(|| bottom(frag, top), |(_, end)| end);
         end <= self.end
             || end - frag.padding.bottom - frag.border.bottom <= self.end
                 && can_defer_end(self.ctx, frag)
@@ -770,6 +802,14 @@ impl Cutter<'_, '_> {
                 self.tallest = self.tallest.max(kept + child.size.height);
             }
             if let Some(index) = shared {
+                if measuring
+                    && parent.node != ctx.node
+                    && definite_container(ctx.tree.style(parent.node))
+                {
+                    self.tallest = self
+                        .tallest
+                        .max(parent.border.bottom + parent.padding.bottom);
+                }
                 self.candidates[index].pos = self.run_start;
             } else {
                 self.push(

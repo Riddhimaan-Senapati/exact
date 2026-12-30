@@ -49,6 +49,167 @@ fn from_top(height: f32, top: f32, left: f32) -> BoxStyle {
     style
 }
 
+fn nested_break(
+    columns: BoxStyle,
+    relative: BoxStyle,
+    inset: BoxStyle,
+    height: f32,
+) -> (
+    LiveJob<SimpleTree, LayoutReleases>,
+    FragmentId,
+    [NodeKey; 4],
+) {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, columns);
+    let parent = tree.insert(Some(root), relative);
+    let inner = tree.insert(Some(parent), block(None));
+    tree.insert(Some(inner), first_block());
+    let child = tree.insert(Some(inner), inset);
+    let sibling = tree.insert(Some(parent), block(Some(height)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    (job, id, [parent, inner, child, sibling])
+}
+
+#[test]
+fn a_nested_break_before_an_absolute_child_moves_the_next_sibling() {
+    for bottom in [false, true] {
+        let inset = if bottom {
+            from_bottom(5., 0.)
+        } else {
+            from_top(5., 0., 0.)
+        };
+        let (job, id, [parent, inner, child, sibling]) = nested_break(
+            container(3, Some(20.), ColumnFill::Auto),
+            relative_block(Some(22.), 0.),
+            inset,
+            4.,
+        );
+        let w = 200 * 64;
+        assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 4 * 64)]);
+        assert_eq!(
+            geometry(&job, id, inner),
+            [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 0)]
+        );
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, 20 * 64), (1, w, 0, w, 2 * 64)]
+        );
+        if bottom {
+            assert_eq!(
+                geometry(&job, id, child),
+                [(0, 0, 17 * 64, 20 * 64, 3 * 64), (1, w, 0, 20 * 64, 2 * 64)]
+            );
+        } else {
+            assert_eq!(geometry(&job, id, child), [(0, 0, 0, 20 * 64, 5 * 64)]);
+        }
+    }
+}
+
+#[test]
+fn a_nested_break_shares_the_definite_height_before_counting_the_sibling() {
+    for (height, first) in [(4, 37 * 64 / 2), (24, 24 * 64)] {
+        let (job, id, [parent, _, child, sibling]) = nested_break(
+            container(3, None, ColumnFill::Balance),
+            relative_block(Some(37.), 0.),
+            from_bottom(5., 0.),
+            height as f32,
+        );
+        let w = 200 * 64;
+        let rest = 37 * 64 - first;
+        assert_eq!(job.arena().get(id).size.height.raw(), first);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, first), (1, w, 0, w, rest)]
+        );
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, w, rest - 5 * 64, 20 * 64, 5 * 64)]
+        );
+        assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, height * 64)]);
+    }
+}
+
+#[test]
+fn a_nested_break_leaves_room_for_the_sibling_and_the_end_padding() {
+    for height in [4, 24] {
+        let (job, id, [parent, _, child, sibling]) = nested_break(
+            container(3, Some(20.), ColumnFill::Auto),
+            relative_block(Some(37.), 6.),
+            from_bottom(5., 0.),
+            height as f32,
+        );
+        let w = 200 * 64;
+        let (middle, end) = if height == 4 { (17, 6) } else { (20, 3) };
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 0, w, 20 * 64),
+                (1, w, 0, w, middle * 64),
+                (2, 2 * w, 0, w, end * 64),
+            ]
+        );
+        let next = geometry(&job, id, sibling);
+        if height == 4 {
+            assert_eq!(next, [(0, w, 0, w, 4 * 64)]);
+        } else {
+            assert_eq!(next, [(0, w, 0, w, 20 * 64), (1, 2 * w, 0, w, 4 * 64)]);
+        }
+        assert_eq!(
+            geometry(&job, id, child),
+            [
+                (0, w, 18 * 64, 20 * 64, 2 * 64),
+                (1, 2 * w, 0, 20 * 64, 3 * 64),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_nested_break_survives_an_earlier_cut_in_the_containing_block() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let parent = tree.insert(Some(root), relative_block(Some(12.), 0.));
+    tree.insert(Some(parent), block(Some(5.)));
+    let inner = tree.insert(Some(parent), block(None));
+    let whole = tree.insert(Some(inner), first_block());
+    tree.insert(Some(inner), from_top(5., 0., 0.));
+    let sibling = tree.insert(Some(parent), block(Some(12.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 10 * 64)]);
+    assert_eq!(geometry(&job, id, sibling), [(0, 2 * w, 0, w, 12 * 64)]);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 12 * 64), (1, w, 0, w, 0), (2, 2 * w, 0, w, 0)]
+    );
+}
+
+#[test]
+fn a_nested_break_keeps_the_last_sibling_clear_of_the_end_padding() {
+    let w = 120 * 64;
+    for (height, padding, first, pieces) in [
+        (22., 12., 12, &[12 * 64, 10 * 64, 12 * 64][..]),
+        (15., 12., 15, &[15 * 64, 12 * 64]),
+        (15., 11., 15, &[15 * 64, 11 * 64]),
+    ] {
+        let (job, id, [parent, _, _, sibling]) = nested_break(
+            container(5, None, ColumnFill::Balance),
+            relative_block(Some(height), padding),
+            from_top(5., 0., 0.),
+            4.,
+        );
+        assert_eq!(job.arena().get(id).size.height.raw(), first * 64);
+        let heights: Vec<_> = geometry(&job, id, parent)
+            .into_iter()
+            .map(|r| r.4)
+            .collect();
+        assert_eq!(heights, pieces);
+        assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 4 * 64)]);
+    }
+}
+
 #[test]
 fn a_top_inset_counts_unused_space_before_deferred_padding() {
     for (height, padding) in [(Some(15.), 6.), (None, 12.)] {
