@@ -35,7 +35,7 @@ pub(crate) struct StructuredDerive {
     pub(crate) direct: bool,
     pub(crate) unsettled: bool,
     pub(crate) list_steps: bool,
-    pub(crate) nested: bool,
+    pub(crate) sharing: &'static str,
     pub(crate) development: bool,
     pub(crate) check_fn: Option<&'static str>,
     pub(crate) label: Box<str>,
@@ -275,9 +275,7 @@ impl StructuredDerive {
         if self.list_steps {
             len += 1;
         }
-        if self.nested {
-            len += ",1".len();
-        }
+        len += self.sharing.len();
         len += 1;
         if self.list_steps {
             len += 1;
@@ -354,9 +352,7 @@ impl StructuredDerive {
         if self.list_steps {
             out.push(')');
         }
-        if self.nested {
-            out.push_str(",1");
-        }
+        out.push_str(self.sharing);
         out.push(')');
         if self.list_steps {
             out.push(')');
@@ -448,9 +444,7 @@ impl StructuredDerive {
         if self.list_steps {
             len += 1;
         }
-        if self.nested {
-            len += ",1".len();
-        }
+        len += self.sharing.len();
         len += 1;
         if self.list_steps {
             len += 1;
@@ -548,9 +542,7 @@ impl StructuredDerive {
         if self.list_steps {
             out.push(')');
         }
-        if self.nested {
-            out.push_str(",1");
-        }
+        out.push_str(self.sharing);
         out.push(')');
         if self.list_steps {
             out.push(')');
@@ -889,7 +881,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                 t.direct,
                 t.unsettled,
                 t.list_steps,
-                t.nested,
+                t.sharing,
                 t.development,
                 t.check_fn,
                 &t.deps_template,

@@ -22,26 +22,41 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
-// When a map rebuilds a record, every row that captures it would otherwise
-// compare its entire nested list again, even if only a label changed.
-fn mapped_groups(plan: &Plan, d: &exact_plan::DerivesRow) -> bool {
+// A record rebuilt with a new label can repeat a long list. Share that
+// list once before each consumer compares the record with its prior value.
+fn sharing_arg(plan: &Plan, d: &exact_plan::DerivesRow) -> &'static str {
     use exact_plan::TypeKind::{List, Record};
+    if d.owner.is_some() {
+        return "";
+    }
     let ty = plan.type_(d.ty);
-    d.owner.is_none()
-        && ty.kind == List
-        && ty.elem.is_some_and(|id| {
-            let record = plan.type_(id);
-            record.kind == Record
-                && record
-                    .fields
-                    .iter()
-                    .any(|f| plan.type_(plan.field(f).ty).kind == List)
-        })
-        && instructions(plan.code(d.body)).any(|op| op.unwrap().op == Opcode::Map)
+    let has_list = |row: &exact_plan::TypesRow| {
+        row.kind == Record
+            && row
+                .fields
+                .iter()
+                .any(|f| plan.type_(plan.field(f).ty).kind == List)
+    };
+    let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);
+    if ty.kind == List
+        && ty.elem.is_some_and(|id| has_list(plan.type_(id)))
+        && ops.any(|i| i.op == Opcode::Map)
+    {
+        return ",1";
+    }
+    // A router has a host representation instead of a positional record.
+    if has_list(ty)
+        && plan.router.is_none_or(|id| plan.slot(id).ty != d.ty)
+        && ops.any(|i| matches!(i.op, Opcode::Map | Opcode::Filter))
+        && ops.any(|i| i.op == Opcode::Record && i.args[0] == u64::from(d.ty.0))
+    {
+        return ",0";
+    }
+    ""
 }
 
 fn group_lists(plan: &Plan) -> bool {
-    let eligible = |id: usize| mapped_groups(plan, &plan.derives[id]);
+    let eligible = |id: usize| !sharing_arg(plan, &plan.derives[id]).is_empty();
     if plan.facts.tx_split {
         (0..plan.derives.len()).any(eligible)
     } else {
@@ -780,7 +795,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
         };
         let list_steps = crate::expr::Helper::ListSteps.needed(plan);
-        let nested = mapped_groups(plan, d);
+        let sharing = sharing_arg(plan, d);
         let cap = callee_cap.borrow();
         if !cap.ambiguous {
             let check_fn = finite_writes::derive_check_fn(plan, id, true);
@@ -791,7 +806,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     direct,
                     unsettled: d.unsettled,
                     list_steps,
-                    nested,
+                    sharing,
                     development: plan.facts.development,
                     check_fn,
                     label: crate::resource::quote(plan.str(d.name)).into_boxed_str(),
@@ -817,7 +832,6 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 }
             }
             finite_writes::finish_derive(plan, id, &mut body, true);
-            let nested_arg = if nested { ",1" } else { "" };
             let close = if list_steps {
                 definition.push_str(&format!("return $derive('{id}|'+k,{},$run=>", d.unsettled));
                 body = format!("$run(()=>{body})");
@@ -827,7 +841,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 ""
             };
             definition.push_str(&format!(
-                "derived({id},k,{deps},()=>{body}{nested_arg}){close};}}"
+                "derived({id},k,{deps},()=>{body}{sharing}){close};}}"
             ));
             entry.insert(DeriveEntry::Raw(definition.into()));
         }

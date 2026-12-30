@@ -787,6 +787,7 @@ fn changing_a_group_keeps_its_equal_rows() {
 component App:
   state stamp = 0
   derive groups = range(2).map(g => Group(cards=[g, g * stamp], stamp=stamp))
+  derive catalog = Group(cards=range(3).map(i => i + stamp % 2), stamp=stamp)
   action tick:
     stamp = stamp + 1
   view:
@@ -797,16 +798,21 @@ component App:
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     let expr = call(&plan, 0, &Scope::default()).unwrap();
+    let catalog = call(&plan, 1, &Scope::default()).unwrap();
     let prelude = prelude(&plan);
     let check = |cache| {
         execute(&format!(
             r#"{prelude}{cache}
 let s0=0;
-const before={expr};
+const before={expr}, first={catalog};
 s0++;
-const after={expr};
+const after={expr}, second={catalog};
 if(before[0][1]!==0||after[0][1]!==1||before[0][0]!==after[0][0])process.exit(1);
-if(before[1][0][1]!==0||after[1][0][1]!==1)process.exit(2);"#
+if(before[1][0][1]!==0||after[1][0][1]!==1)process.exit(2);
+s0=3;
+const third={catalog};
+if(first[0][2]!==2||second[0][2]!==3)process.exit(3);
+if(second[0]!==third[0]||second[1]!==1||third[1]!==3)process.exit(4);"#
         ))
     };
     assert!(check(for_page(&plan, false, false, false)));
@@ -1121,7 +1127,7 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
                 direct: false,
                 unsettled: false,
                 list_steps: false,
-                nested: false,
+                sharing: "",
                 development: true,
                 check_fn: Some("check"),
                 label: format!("\"field#{id}\"").into(),
