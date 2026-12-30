@@ -562,7 +562,7 @@ impl StructuredDerive {
         }
     }
 
-    fn write_callee_arg(c: u32, tabled_ids: &BTreeSet<u32>, out: &mut String) {
+    fn write_callee_arg(c: u32, tabled_ids: &HashSet<u32>, out: &mut String) {
         use std::fmt::Write;
         out.push(',');
         if tabled_ids.contains(&c) {
@@ -593,7 +593,7 @@ impl StructuredDerive {
         id: u32,
         tpl_idx: usize,
         label_prefix: Option<&str>,
-        tabled_ids: &BTreeSet<u32>,
+        tabled_ids: &HashSet<u32>,
         out: &mut String,
     ) {
         use std::fmt::Write;
@@ -785,20 +785,18 @@ fn table_len(
         + digits_len(tpl_idx)
 }
 
+type Member<'a> = (u32, &'a StructuredDerive);
+
 fn compute_callee_modes(
-    ids: &[u32],
+    members: &[Member<'_>],
     callee_count: usize,
-    entries: &BTreeMap<u32, DeriveEntry>,
-    tabled_ids: &BTreeSet<u32>,
+    tabled_ids: &HashSet<u32>,
 ) -> (Vec<CalleeMode>, usize) {
     if callee_count == 0 || tabled_ids.is_empty() {
         return (vec![CalleeMode::AllRaw; callee_count], 0);
     }
     let mut counts = vec![0; callee_count];
-    for &id in ids {
-        let DeriveEntry::Structured(t) = &entries[&id] else {
-            unreachable!()
-        };
+    for &(_, t) in members {
         for (count, callee) in counts.iter_mut().zip(t.callees.iter()) {
             *count += usize::from(tabled_ids.contains(callee));
         }
@@ -808,7 +806,7 @@ fn compute_callee_modes(
         .into_iter()
         .map(|n| match n {
             0 => CalleeMode::AllRaw,
-            _ if n == ids.len() => CalleeMode::AllFactored,
+            _ if n == members.len() => CalleeMode::AllFactored,
             _ => CalleeMode::Mixed,
         })
         .collect();
@@ -834,7 +832,11 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
         .chain(retained.iter().flatten().copied());
     // Start with the unshared size and subtract only the savings that survive selection.
     let mut predicted_len = 0;
-    let mut groups: HashMap<_, (u32, Vec<u32>, usize)> =
+    enum Members<'a> {
+        One(Member<'a>),
+        Many(Vec<Member<'a>>),
+    }
+    let mut groups: HashMap<_, (Members, usize)> =
         HashMap::with_capacity(retained.as_ref().map_or(entries.len(), Vec::len) / 4);
     for (&id, entry) in definitions.clone() {
         let len = entry.raw_len(id);
@@ -855,25 +857,27 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
                 &t.route_slot_decls,
             );
             // A single derive needs no group allocation.
-            let (first, ids, raw) = groups.entry(key).or_insert((id, Vec::new(), 0));
+            let (members, raw) = groups.entry(key).or_insert((Members::One((id, t)), 0));
             *raw += len;
-            if *first != id {
-                if ids.is_empty() {
-                    ids.push(*first);
-                }
-                ids.push(id);
+            match members {
+                Members::One(first) if first.0 == id => {}
+                Members::One(first) => *members = Members::Many(vec![*first, (id, t)]),
+                Members::Many(group) => group.push((id, t)),
             }
         }
     }
     let mut multi: Vec<_> = groups
         .into_values()
-        .filter_map(|(_, ids, raw)| (!ids.is_empty()).then_some((ids, raw)))
+        .filter_map(|(members, raw)| match members {
+            Members::One(_) => None,
+            Members::Many(group) => Some((group, raw)),
+        })
         .collect();
-    multi.sort_unstable_by_key(|(ids, _)| ids[0]);
+    multi.sort_unstable_by_key(|(members, _)| members[0].0);
 
     struct FactoredGroup<'a> {
         tpl_idx: usize,
-        ids: Vec<u32>,
+        members: Vec<Member<'a>>,
         raw_bytes: usize,
         row_bytes: usize,
         emitted_bytes: usize,
@@ -885,29 +889,20 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
     }
 
     let mut selected: Vec<FactoredGroup<'_>> = Vec::new();
-    for (ids, raw_bytes) in multi {
-        let DeriveEntry::Structured(first) = &entries[&ids[0]] else {
-            continue;
-        };
+    for (members, raw_bytes) in multi {
+        let (_, first) = members[0];
         let label_prefix = if first.check_fn.is_some() {
             split_numeric_label(&first.label).and_then(|(pfx, _)| {
-                ids.iter()
-                    .all(|&id| match &entries[&id] {
-                        DeriveEntry::Structured(t) => {
-                            split_numeric_label(&t.label).is_some_and(|(p, _)| p == pfx)
-                        }
-                        DeriveEntry::Raw(_) => false,
-                    })
+                members
+                    .iter()
+                    .all(|&(_, t)| split_numeric_label(&t.label).is_some_and(|(p, _)| p == pfx))
                     .then_some(pfx)
             })
         } else {
             None
         };
         let mut row_bytes = 0;
-        for &id in &ids {
-            let DeriveEntry::Structured(t) = &entries[&id] else {
-                unreachable!()
-            };
+        for &(id, t) in &members {
             row_bytes += t.row_len(id, label_prefix);
         }
         let param_arity = if first.params.is_empty() {
@@ -920,9 +915,9 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
         let ti = selected.len();
         let raw_modes = vec![CalleeMode::AllRaw; first.callees.len()];
         let tpl_bytes = first.template_len(ti, label_prefix, &raw_modes);
-        let wrap_bytes = wrappers_len(row_bytes, ids.len(), ti, &first.params);
+        let wrap_bytes = wrappers_len(row_bytes, members.len(), ti, &first.params);
         let dt_bytes = if can_table {
-            table_len(row_bytes, ids.len(), ti, param_arity, extra_arity)
+            table_len(row_bytes, members.len(), ti, param_arity, extra_arity)
         } else {
             usize::MAX
         };
@@ -931,7 +926,7 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
         }
         selected.push(FactoredGroup {
             tpl_idx: ti,
-            ids,
+            members,
             raw_bytes,
             row_bytes,
             emitted_bytes: 0,
@@ -944,7 +939,7 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
     }
 
     // Monotonic fixed-point pass: groups only transition `tabled -> unbatched -> raw`.
-    let mut tabled_ids: BTreeSet<u32> = BTreeSet::new();
+    let mut tabled_ids = HashSet::new();
     loop {
         for (ti, g) in selected.iter_mut().enumerate() {
             g.tpl_idx = ti;
@@ -952,26 +947,29 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
         tabled_ids.clear();
         for g in &selected {
             if g.use_table {
-                tabled_ids.extend(g.ids.iter().copied());
+                tabled_ids.extend(g.members.iter().map(|&(id, _)| id));
             }
         }
         let mut changed = false;
         let mut save_by_arity: HashMap<(usize, usize), usize> = HashMap::new();
         for g in &mut selected {
-            let DeriveEntry::Structured(first) = &entries[&g.ids[0]] else {
-                unreachable!()
-            };
+            let (_, first) = g.members[0];
             let (modes, numeric) =
-                compute_callee_modes(&g.ids, first.callees.len(), &entries, &tabled_ids);
+                compute_callee_modes(&g.members, first.callees.len(), &tabled_ids);
             g.callee_modes = modes;
             // A tabled callee contributes its numeric ID without the leading d.
             let rows = g.row_bytes - numeric;
             let template = first.template_len(g.tpl_idx, g.label_prefix, &g.callee_modes);
-            let wrap_bytes = wrappers_len(rows, g.ids.len(), g.tpl_idx, &first.params);
+            let wrap_bytes = wrappers_len(rows, g.members.len(), g.tpl_idx, &first.params);
             g.emitted_bytes = template + wrap_bytes;
             if g.use_table {
-                let dt_bytes =
-                    table_len(rows, g.ids.len(), g.tpl_idx, g.param_arity, g.extra_arity);
+                let dt_bytes = table_len(
+                    rows,
+                    g.members.len(),
+                    g.tpl_idx,
+                    g.param_arity,
+                    g.extra_arity,
+                );
                 if dt_bytes >= wrap_bytes {
                     g.use_table = false;
                     changed = true;
@@ -1011,14 +1009,15 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
     }
 
     let mut needed_helpers: BTreeSet<(usize, usize)> = BTreeSet::new();
-    let mut wrapper_lookup: HashMap<u32, (usize, bool)> = HashMap::new();
+    let wrapper_count = selected.iter().map(|g| g.members.len()).sum();
+    let mut wrapper_lookup = HashMap::with_capacity(wrapper_count);
     for (gi, g) in selected.iter().enumerate() {
         predicted_len -= g.raw_bytes - g.emitted_bytes;
         if g.use_table {
             needed_helpers.insert((g.param_arity, g.extra_arity));
         }
-        for (i, &id) in g.ids.iter().enumerate() {
-            wrapper_lookup.insert(id, (gi, i == 0));
+        for &(id, _) in &g.members {
+            wrapper_lookup.insert(id, gi);
         }
     }
 
@@ -1038,16 +1037,16 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
         }
     }
     for (&id, entry) in definitions {
-        if let Some(&(gi, is_first)) = wrapper_lookup.get(&id) {
+        if let Some(&gi) = wrapper_lookup.get(&id) {
             let g = &selected[gi];
             let DeriveEntry::Structured(t) = entry else {
                 unreachable!()
             };
-            if is_first {
+            if g.members[0].0 == id {
                 t.write_template(g.tpl_idx, g.label_prefix, &g.callee_modes, &mut out);
                 if g.use_table {
                     out.push_str("var [");
-                    for (idx, &mid) in g.ids.iter().enumerate() {
+                    for (idx, &(mid, _)) in g.members.iter().enumerate() {
                         if idx > 0 {
                             out.push(',');
                         }
@@ -1058,13 +1057,10 @@ pub(crate) fn emit_reachable_definitions(plan: &Plan, root_scripts: &[&str]) -> 
                         "]=$dt{}_{}($df{},[",
                         g.param_arity, g.extra_arity, g.tpl_idx
                     );
-                    for (idx, &mid) in g.ids.iter().enumerate() {
+                    for (idx, &(mid, mt)) in g.members.iter().enumerate() {
                         if idx > 0 {
                             out.push(',');
                         }
-                        let DeriveEntry::Structured(mt) = &entries[&mid] else {
-                            unreachable!()
-                        };
                         let _ = write!(out, "{mid}");
                         if mt.check_fn.is_some() {
                             out.push(',');
