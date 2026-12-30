@@ -1,11 +1,13 @@
-type Setting = { id: string, title: string }
+type Note = { id: string, title: string, updatedAt: number }
+type Clock = { epochAtZero: number }
 type Account = { state: string, subject: string, error: string }
 type Outcome = { ok: bool, code: string, message: string, retryable: bool }
-collection notes: Setting key id origin:
-  order (id)
+collection notes: Note key id origin:
+  order (updatedAt desc)
   partition account keep-sealed
 
 component Settings:
+  resource wall = exactTime() as shape Clock
   resource account = exactAccount() as shape Account
   mutation login as shape Outcome
   mutation logout as shape Outcome
@@ -21,7 +23,8 @@ component Settings:
     send logout = exactSignOut()
   action save:
     let folder = match selected { case some(id) => id, case none => "-" }
-    write saved = notes.add(Setting(title=`${alerts}/${preview}/${sort}/${volume}/${folder}`))
+    let summary = `${alerts}/${preview}/${sort}/${volume}/${folder}`
+    write saved = notes.add(Note(title=summary, updatedAt=(wall.epochAtZero + performanceNow())))
   view:
     column gap=8:
       if account.state == "signed-in":

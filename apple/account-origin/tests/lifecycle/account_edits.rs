@@ -251,3 +251,25 @@ fn controls_write_only_to_the_account_that_displayed_them() {
     let mut reopened = world.launch(Startup::Active);
     assert_eq!(reopened.notes(), expected);
 }
+
+#[test]
+fn settings_example_reopens_existing_notes() {
+    let mut world = World::local();
+    let mut notes = signed_out_cold(&world);
+    notes.sign_in("acct-a");
+    notes.add("original");
+    assert_eq!(notes.notes(), ["original"]);
+    drop(notes);
+    world.let_go();
+
+    let source = include_str!("../../../../host/macos/tests/account/controls.contract");
+    world.app = compile_with_strings(world.port, source.into(), &[]);
+    let mut settings = world.launch(Startup::Active);
+    assert_eq!(
+        settings.phase(),
+        Some(Phase::Inside),
+        "{:?}",
+        settings.origin.refusal()
+    );
+    assert_eq!(settings.notes(), ["original"]);
+}
