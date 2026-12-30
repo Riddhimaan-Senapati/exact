@@ -56,10 +56,11 @@ impl InstanceSlots<'_> {
             };
             depths.push(depth);
         }
+        let framed_slots = depths.contains(&-1);
         // Four root calls save more bytes than the turn-local path table.
         let cache = !development
             && plan.router.is_none()
-            && depths.contains(&-1)
+            && framed_slots
             && plan.keyed_fills().is_empty()
             && plan
                 .component_uses
@@ -67,7 +68,19 @@ impl InstanceSlots<'_> {
                 .filter(|u| plan.caller_arm(u).is_none())
                 .nth(3)
                 .is_some();
-        InstancePaths { depths, cache }
+        let siblings = !development
+            && !framed_slots
+            && plan.direct_local_defaults()
+            && reached.iter().zip(&depths).any(|(&id, &depth)| {
+                depth > 0
+                    && plan.slots[id as usize]
+                        .owner
+                        .is_some_and(|owner| plan.local_slots(owner).len() > 1)
+            });
+        InstancePaths {
+            depths,
+            cache: cache || siblings,
+        }
     }
 }
 
@@ -116,9 +129,11 @@ pub(crate) fn instances(
             .iter()
             .zip(depths)
             .all(|(&id, &depth)| depth < 0 || plan.slots[id as usize].owner.is_none());
+    if paths.cache {
+        head.push_str("let paths;");
+    }
     if framed_slots {
         let path = if paths.cache {
-            head.push_str("let paths;");
             "(paths||{})[key]??=JSON.parse(key||'[]')"
         } else {
             "JSON.parse(key||'[]')"
@@ -133,6 +148,18 @@ pub(crate) fn instances(
             (false, false) => format!("(p=>routeDepth[slot]<0?p:p.slice(0,routeDepth[slot]))({path})"),
         };
         runtime.patch("JSON.parse(key||'[]').slice(0,routeDepth[slot])", &prefix)?;
+    } else if paths.cache {
+        // Sibling slots share the last decoded row key in a turn. A child may
+        // read several ancestors, each with a different owner depth.
+        head.push_str(concat!(
+            "function ownerPath(key,d){const p=paths||{};",
+            "if(!p.parts||p.key!==key){p.parts=JSON.parse(key||'[]');p.key=key;p.prefixes=[];}",
+            "return p.prefixes[d]??=JSON.stringify(p.parts.slice(0,d));}"
+        ));
+        runtime.patch(
+            "JSON.stringify([slot,JSON.parse(key||'[]').slice(0,routeDepth[slot])])",
+            "'['+slot+','+ownerPath(key,routeDepth[slot])+']'",
+        )?;
     }
     if initializers {
         if own {

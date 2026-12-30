@@ -156,3 +156,51 @@ component Editor:
     );
     assert!(html.contains("function routeLocal(slot,key){"));
 }
+
+#[test]
+fn wide_rows_share_owner_paths_but_not_cells() {
+    let source = r#"component App:
+  view:
+    column:
+      for item in [1, 2] key=item:
+        Counter()
+component Counter:
+  state count = 7
+  state step = 1
+  action increment:
+    count = count + step
+    step = step + 1
+  view:
+    button count.toString() press=increment
+"#;
+    let page = publish_with_fields(510, source);
+    let start = page.find("function ownerPath(").unwrap();
+    let end = start + page[start..].find("const routeDepth=").unwrap();
+    let helper = &page[start..end];
+    let start = page.find("function routeLocal(").unwrap();
+    let end = start + page[start..].find("function routeWrite(").unwrap();
+    let local = &page[start..end];
+    assert!(page.contains("finally{paths=p}"));
+    crate::tests::run_js(&format!(
+        r#"
+        let paths={{}},calls=0;
+        const parse=JSON.parse;
+        JSON.parse=s=>{{calls++;return parse(s)}};
+        const routeDepth=[1,2],routeSeen={{}},routeLocals=new Map();
+        {helper}
+        {local}
+        for(const name of ['a', 'b],[', 'a']) {{
+          const key=JSON.stringify([[0,name],[1,"child"]]);
+          for(const slot of [0,1,0,1]) {{
+            const id=JSON.stringify([slot,parse(key).slice(0,routeDepth[slot])]);
+            const cell=routeLocal(slot,key,()=>0);
+            if(routeLocals.get(id)!==cell||!routeSeen.locals.has(id))throw Error(id);
+            cell.value++;
+          }}
+        }}
+        if(calls!==3||routeLocals.size!==4)throw Error(calls);
+        routeLocals.clear();
+        if(routeLocal(0,'[[0,"a"]]',()=>7).value!==7)throw Error("stale");
+        "#
+    ));
+}
