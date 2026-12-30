@@ -45,6 +45,7 @@ impl Hasher for FnvHasher {
 pub(crate) const MAX_SHARED_DEPTH: usize = 48;
 
 pub(super) struct Sharing<'a> {
+    pub(super) let_reads: std::cell::OnceCell<HashMap<usize, bool>>,
     pub(super) mutation_arms: BTreeSet<u32>,
     thunks: &'a [Thunk],
     by_inst_span: HashMap<(u32, Span), Vec<usize>, FnvBuildHasher>,
@@ -104,6 +105,7 @@ impl<'a> Sharing<'a> {
         let max_bucket = by_inst_span.values().map(Vec::len).max().unwrap_or(0);
         Self {
             svg_fold: SvgFold::default(),
+            let_reads: Default::default(),
             mutation_arms: BTreeSet::new(),
             thunks,
             by_inst_span,

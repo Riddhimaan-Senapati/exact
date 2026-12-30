@@ -746,7 +746,15 @@ impl Lowerer<'_> {
         parent_tag: Option<&str>,
     ) -> Result<(), LowerError> {
         let mut inner = scope.clone();
-        if !nodes_read_name(body, name) {
+        let reads = self
+            .sharing
+            .let_reads
+            .get_or_init(|| read_lets(&self.root.view));
+        let used = reads
+            .get(&std::ptr::from_ref(value).addr())
+            .copied()
+            .unwrap_or_else(|| nodes_read_name(body, name));
+        if !used {
             // Still compile once to preserve any lowering-time expression validation,
             // without adding a dead derive row to the plan (`P9`).
             let _ = self.typed_code(value, scope, locals)?;
@@ -826,6 +834,61 @@ impl Lowerer<'_> {
     }
 }
 
+// A run of lets can enclose the same rows. Resolve all their reads in one
+// walk of the expanded view. Its immutable expressions live for the whole
+// lowering pass. Their addresses distinguish copies of a single source span.
+fn read_lets(nodes: &[Node]) -> std::collections::HashMap<usize, bool> {
+    #[derive(Default)]
+    struct Reads<'a> {
+        bound: Vec<(&'a str, Option<usize>)>,
+        used: std::collections::HashMap<usize, bool>,
+    }
+
+    impl<'a> Reads<'a> {
+        fn expr(&mut self, expr: &'a Expr) {
+            if let Expr::Ident(name, _) = expr {
+                if let Some((_, Some(id))) = self.bound.iter().rev().find(|(v, _)| v == name) {
+                    self.used.insert(*id, true);
+                }
+                return;
+            }
+            for (operand, binds) in expr.scoped_operands() {
+                let before = self.bound.len();
+                self.bound.extend(binds.iter().map(|name| (name, None)));
+                self.expr(operand);
+                self.bound.truncate(before);
+            }
+        }
+
+        fn nodes(&mut self, nodes: &'a [Node]) {
+            for node in nodes {
+                if !self.bound.is_empty() {
+                    for e in node.exprs() {
+                        self.expr(e);
+                    }
+                }
+                let id = if let Node::Let { value, .. } = node {
+                    let key = std::ptr::from_ref(value).addr();
+                    self.used.insert(key, false);
+                    Some(key)
+                } else {
+                    None
+                };
+                for (body, binds) in node.scoped_child_lists() {
+                    let before = self.bound.len();
+                    self.bound.extend(binds.iter().map(|name| (name, id)));
+                    self.nodes(body);
+                    self.bound.truncate(before);
+                }
+            }
+        }
+    }
+
+    let mut reads = Reads::default();
+    reads.nodes(nodes);
+    reads.used
+}
+
 /// Does the body read the binding outside a scope that shadows it?
 fn nodes_read_name(nodes: &[Node], name: &str) -> bool {
     nodes.iter().any(|node| {
@@ -872,4 +935,41 @@ impl Lowerer<'_> {
             _ => unreachable!(),
         }
     }
+}
+
+#[test]
+fn let_reads_follow_the_binding_through_shadowed_names() {
+    let source = r#"component App:
+  state values = [1, 2, 3]
+  view:
+    column:
+      let fee = 3
+      let net = fee + 1
+      let item = 42
+      let tax = 55
+      for item in values key=item:
+        text `Item ${item} ${net}`
+      text `Count ${values.map(tax => tax + 3).length}`
+      column:
+        let price = 3
+        text `Price ${price}`
+      column:
+        let price = 4
+        text "No charge"
+"#;
+    let file = contract_syntax::parse(source).unwrap();
+    let view = contract_syntax::expand(&file).unwrap().root.view;
+    let reads = read_lets(&view);
+    let mut flags = Vec::new();
+    for node in Node::walk(&view) {
+        if let Node::Let {
+            name, value, body, ..
+        } = node
+        {
+            let used = reads[&std::ptr::from_ref(value).addr()];
+            assert_eq!(used, nodes_read_name(body, name));
+            flags.push(used);
+        }
+    }
+    assert_eq!(flags, [true, true, false, false, true, false]);
 }
