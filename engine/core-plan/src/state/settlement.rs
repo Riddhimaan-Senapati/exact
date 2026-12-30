@@ -670,7 +670,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         }
                         Destination::Derive(slot, ty, id) => {
                             let v = value.ok_or(CoreFault::TypeMismatch)?;
-                            check_derive(&self.plan, ty, id, &v, pc)
+                            let committed = &state.graph.slots[slot.0 as usize].value;
+                            check_derive(&self.plan, ty, id, committed, &v, pc)
                                 .map_err(|cause| refuse(cause, CoreFault::TypeMismatch))?;
                             staging.stage(turn, slot.0 as usize, v)?;
                         }

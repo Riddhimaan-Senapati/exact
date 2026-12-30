@@ -106,14 +106,44 @@ impl State {
     }
 }
 
+// Mount and every commit checked this derive against the same type.
+// Use the old value only at the same field or list position. Keep ordinary
+// lists on the bulk path, including short lists of scalar records.
+fn conforms_after(plan: &Plan, ty: exact_plan::TypesId, old: &Value, new: &Value) -> bool {
+    if exact_core_eval::same(old, new) {
+        return true;
+    }
+    let grouped = |items: &[Value]| {
+        matches!(items.first(),
+            Some(Value::Record(row)) if row.iter().any(|v| matches!(v, Value::List(_)))
+        )
+    };
+    match (old, new) {
+        (Value::Record(a), Value::Record(b)) if a.len() == b.len() => plan
+            .type_(ty)
+            .fields
+            .iter()
+            .zip(a.iter().zip(b.iter()))
+            .all(|(field, (x, y))| conforms_after(plan, plan.field(field).ty, x, y)),
+        (Value::List(a), Value::List(b)) if a.len() == b.len() && b.len() <= 16 && grouped(b) => {
+            let elem = plan.type_(ty).elem.expect("checked list");
+            a.iter()
+                .zip(b.iter())
+                .all(|(x, y)| conforms_after(plan, elem, x, y))
+        }
+        _ => new.conforms(plan, ty),
+    }
+}
+
 pub(super) fn check_derive(
     plan: &Plan,
     ty: exact_plan::TypesId,
     id: DerivesId,
+    old: &Value,
     v: &Value,
     pc: usize,
 ) -> Result<(), ActionError> {
-    if v.conforms(plan, ty) {
+    if conforms_after(plan, ty, old, v) {
         return Ok(());
     }
     if v.typed(plan, ty) {
@@ -154,5 +184,37 @@ pub(in crate::state) fn region_refusal(plan: &Plan, e: Trap) -> ActionError {
             ActionError::write(cause, plan.str(plan.slots[slot].name))
         }
         e => ActionError::Trap(e),
+    }
+}
+
+#[test]
+fn sharing_a_list_still_checks_the_other_fields() {
+    use exact_plan::{builder::PlanBuilder, TypeKind};
+    let mut b = PlanBuilder::new(0, 0);
+    let n = b.primitive(TypeKind::Number);
+    let values = b.list(n);
+    let row = b.record("Row", &[("values", values), ("total", n)]);
+    let rows = b.list_with_maximum(row, std::num::NonZeroU32::new(1));
+    let list = Value::list(vec![Value::Number(1.); 64]);
+    let item = |v| Value::record(vec![list.clone(), v]);
+    let old = Value::list(vec![item(Value::Number(1.))]);
+    let plan = b.plan();
+    assert!(old.conforms(plan, rows));
+    for changed in [
+        Value::list(vec![item(Value::Number(2.))]),
+        Value::list(vec![item(Value::Number(f64::INFINITY))]),
+        Value::list(vec![item(list.clone())]),
+        Value::list(vec![Value::record(vec![
+            Value::list(vec![Value::Bool(true)]),
+            Value::Number(1.),
+        ])]),
+        Value::list(vec![Value::record(vec![list.clone()])]),
+        Value::list(vec![item(Value::Number(1.)); 2]),
+        Value::record(vec![item(Value::Number(1.))]),
+    ] {
+        assert_eq!(
+            conforms_after(plan, rows, &old, &changed),
+            changed.conforms(plan, rows)
+        );
     }
 }
