@@ -296,7 +296,7 @@ fn nested_choices_keep_their_results_until_the_writes_run() {
   state label = ""
   action adjust:
     let old = price
-    price = first ? (second ? old / 3 : old / 6) : old / 2
+    price = first ? (second ? old / 3 + 1 : old / 6 + 1) : old / 2
     total = second ? old / 4 : (first ? old / 3 : old / 6)
     label = label + "!"
   view:
@@ -309,8 +309,8 @@ fn nested_choices_keep_their_results_until_the_writes_run() {
     let mut scope = Scope::default();
     scope.turns = true;
     let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
-    // Each choice declares its result in both arms. The label takes one more name.
-    assert_eq!(body.matches("var ").count(), 5, "{body}");
+    // One declaration per outer choice, plus one for the label.
+    assert_eq!(body.matches("var ").count(), 3, "{body}");
     crate::tests::run_js(&format!(
         r#"const s0 = 12, s4 = "", finite = x => x;
 for (const s2 of [true, false]) for (const s3 of [true, false]) {{
@@ -323,7 +323,7 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
         if (e.message !== "stop" || writes.length) throw e;
     }}
     run((a,b) => a+b);
-    const expected = [[0, s2 ? (s3 ? 4 : 2) : 6], [1, s3 ? 3 : (s2 ? 4 : 2)], [4, "!"]];
+    const expected = [[0, s2 ? (s3 ? 5 : 3) : 6], [1, s3 ? 3 : (s2 ? 4 : 2)], [4, "!"]];
     if (JSON.stringify(writes) !== JSON.stringify(expected)) throw Error(writes);
 }}"#
     ));
