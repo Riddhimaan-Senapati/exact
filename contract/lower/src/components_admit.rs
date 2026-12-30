@@ -623,9 +623,8 @@ fn shared_constant(called: &[Component], keep: &BTreeSet<String>) -> bool {
 }
 
 impl Prepared {
-    /// Sharing can put a parameter back in place of a literal argument. A second
-    /// lowering needs a constant condition in the page or a body it still uses.
-    pub(crate) fn can_prune(&self) -> bool {
+    /// A shared body reads a parameter where the full expansion saw a literal.
+    pub(crate) fn has_constant_condition(&self) -> bool {
         has_constant_arm(&self.expanded.root) || shared_constant(&self.called, &self.keep)
     }
 }
