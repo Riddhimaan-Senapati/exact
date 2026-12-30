@@ -900,6 +900,28 @@ if($work.derives[2]!==5)throw Error(JSON.stringify($work));
 }
 
 #[test]
+fn conditional_inputs_survive_repeated_walks() {
+    let compiled = contract::compile(
+        r#"component App:
+  state price = 12
+  state units = 2
+  derive average = price / units
+  derive total = units > 0 ? average + average : 0
+  view:
+    text total.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let read = |id: usize| inputs(&plan, plan.derives[id].body, &Scope::default()).unwrap();
+    assert_eq!(read(1), ["s0", "s1"]);
+    for _ in 1..u8::MAX {
+        assert_eq!(read(0), ["s0", "s1"]);
+    }
+    assert_eq!(read(1), ["s0", "s1"]);
+}
+
+#[test]
 fn a_nested_reader_tracks_the_outer_index_across_a_condition() {
     let compiled = contract::compile(
         r#"type Rate = { unit: number, fee: number }

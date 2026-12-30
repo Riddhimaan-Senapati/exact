@@ -226,7 +226,13 @@ pub(crate) fn binding_inputs(
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut lexical = false;
     let mut pending = Vec::new();
-    let mut seen = BTreeSet::new();
+    // A nested walk gets its own buffer. Clear all marks before reusing a
+    // walk number, including those of derives skipped on recent walks.
+    let (mut seen, previous) = plan.facts.input_walk.take();
+    let walk = previous.checked_add(1).unwrap_or_else(|| {
+        seen.fill(0);
+        1
+    });
     let expand = root.conditional || scope.component_def.is_some();
     let mut first = Some((code, 0, &root));
     while let Some((code, offset, body)) = first.take().or_else(|| pending.pop()) {
@@ -273,7 +279,10 @@ pub(crate) fn binding_inputs(
                     if expand || page_derive(plan, id as usize).is_some() || lazy_input(plan, id) {
                         // Each derive has one declaring arm, so every path to it
                         // from this caller uses the same offset.
-                        if !seen.insert(id) {
+                        if seen.is_empty() {
+                            seen.resize(plan.derives.len(), 0);
+                        }
+                        if std::mem::replace(&mut seen[id as usize], walk) == walk {
                             continue;
                         }
                         let owner = plan.derives[id as usize].owner;
@@ -303,6 +312,7 @@ pub(crate) fn binding_inputs(
             inputs.insert(value);
         }
     }
+    plan.facts.input_walk.set((seen, walk));
     // A direct reader outside a cached derive needs the whole frame.
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
