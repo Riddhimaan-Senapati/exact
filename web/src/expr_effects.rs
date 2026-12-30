@@ -181,6 +181,7 @@ pub(super) fn shared_action(
         instances: scope.instances,
         guarded_resource: scope.guarded_resource,
         qualified_keys: scope.qualified_keys,
+        timer_clock: crate::admission::clock::reads(plan, callee.body),
         ..Scope::default()
     };
     functions.borrow_mut().insert(id, String::new());
@@ -188,6 +189,7 @@ pub(super) fn shared_action(
         functions.borrow_mut().remove(&id);
     })?;
     let mut decl = format!("function _a{id}(k,$stores");
+    decl.push_str(pick(inner.timer_clock, ",$clockAt"));
     for i in 0..callee.params.len {
         write!(decl, ",p{i}").unwrap();
     }

@@ -622,7 +622,7 @@ impl Lowerer<'_> {
                         && self.actions[i] != action
                         && self.b.plan().action(self.actions[i]).params.len as usize == args.len()
                         && calls::size(body) >= 16
-                        && shareable(body, 8)
+                        && self.shareable(i, body)
                 }) {
                     let params =
                         &self.types.components[self.components.active_component].actions[i];
@@ -1109,19 +1109,47 @@ fn arguments(count: usize, span: Span) -> Result<u16, LowerError> {
     })
 }
 
-// Keep commands at their handler site for event, element and result binding.
-// Inline the outer links of long chains so direct calls fit the engine's
-// frame limit even when reached through a component callback.
-fn shareable(body: &[Stmt], depth: usize) -> bool {
-    let branch = |body: &[Stmt]| shareable(body, depth);
-    body.iter().all(|stmt| match stmt {
-        Stmt::Command { .. } => false,
-        Stmt::Call { body, .. } => depth > 1 && shareable(body, depth - 1),
-        Stmt::If {
-            then, otherwise, ..
-        } => branch(then) && branch(otherwise),
-        Stmt::Match { some, none, .. } => branch(&some.1) && branch(none),
-        Stmt::MatchArms { arms, .. } => arms.iter().all(|a| branch(&a.body)),
-        _ => true,
-    })
+const OPTIONAL_EVENTS: [&str; 4] = ["FocusEvent", "KeyboardEvent", "MouseEvent", "PointerEvent"];
+
+impl Lowerer<'_> {
+    /// Whether the body of the root action at `index` can run apart from its callers. A host
+    /// finds the commands, requests and event reads of a handler in the handler's own body.
+    fn shareable(&self, index: usize, body: &[Stmt]) -> bool {
+        let root = &self.types.components[self.components.active_component];
+        let carries = |types: &[Ty]| {
+            types.iter().any(|ty| {
+                let shapes = &self.types.shapes;
+                OPTIONAL_EVENTS
+                    .iter()
+                    .any(|event| crate::sites::carries(event, ty, shapes))
+            })
+        };
+        !carries(&root.actions[index])
+            && !*self.saves_events.get_or_init(|| carries(&root.slots))
+            && self.writes_only(body, 8)
+    }
+
+    // Expand the outer links of long chains so direct calls fit the engine's frame limit even
+    // when reached through a component callback.
+    fn writes_only(&self, body: &[Stmt], depth: usize) -> bool {
+        let branch = |body: &[Stmt]| self.writes_only(body, depth);
+        body.iter().all(|stmt| match stmt {
+            Stmt::Let { .. } => true,
+            // A write to a mutation belongs to its send.
+            Stmt::Assign { target, .. } => {
+                !matches!(self.slot_names.get(target.as_str()), Some(Err(_)))
+            }
+            Stmt::Call { body, .. } => depth > 1 && self.writes_only(body, depth - 1),
+            Stmt::If {
+                then, otherwise, ..
+            } => branch(then) && branch(otherwise),
+            Stmt::Match { some, none, .. } => branch(&some.1) && branch(none),
+            Stmt::MatchArms { arms, .. } => arms.iter().all(|a| branch(&a.body)),
+            Stmt::Command { .. }
+            | Stmt::Send { .. }
+            | Stmt::Refresh { .. }
+            | Stmt::More { .. }
+            | Stmt::Retry { .. } => false,
+        })
+    }
 }

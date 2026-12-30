@@ -120,12 +120,13 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
         pc: usize,
     ) -> Result<(), Trap> {
         let (plan, _) = self.allowed.ok_or(Trap::Malformed { pc })?;
+        let bound = plan.component_action_prop(prop).is_some();
         if const { SELECT & crate::COMPONENTS == 0 }
             && (!cfg!(any(
                 exact_action_calls,
                 exact_update_kinds,
                 exact_core_dynamic
-            )) || plan.component_action_prop(prop).is_some())
+            )) || bound)
         {
             return Err(Trap::Malformed { pc });
         }
@@ -144,7 +145,13 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
         callee.turn = core::mem::take(&mut self.turn);
         callee.call_depth = self.call_depth + 1;
         let (action, args) = resolve_action_prop(plan, &mut callee, prop, args).map_err(trap)?;
-        let call = actions::Call::new(plan, action, &args).map_err(trap)?;
+        // A direct call is a block of its caller. Its arguments are locals, which can hold a
+        // number that no state can.
+        let call = if bound {
+            actions::Call::new(plan, action, &args).map_err(trap)?
+        } else {
+            actions::Call::within(action, &args)
+        };
         callee.evaluate(plan, call).map_err(trap)?;
         self.turn = callee.turn;
         Ok(())

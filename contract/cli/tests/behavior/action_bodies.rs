@@ -726,27 +726,85 @@ fn shared_action_calls_survive_compaction_and_deep_forwarding() {
         .any(|a| plan.str(a.name).starts_with("unused")));
 }
 
+/// Statements that make an action long enough to share.
+fn padding() -> String {
+    (0..16).map(|i| format!("    let n{i} = {i}\n")).collect()
+}
+
 #[test]
-fn shared_action_calls_forward_event_reads_to_the_handler() {
+fn a_shared_action_takes_a_number_that_no_state_can_hold() {
     let source = format!(
-        r#"component App:
+        "component App:\n  state count = 0\n  state seen = \"\"\n  action inner(v: number):\n{0}    seen = v > 3 ? \"large\" : \"small\"\n  action add(v: number):\n{0}    inner(v * 2)\n  action go:\n    add(1 / count)\n  view:\n    button \"Go\" press=go testId=\"go\"\n",
+        padding()
+    );
+    let mut runner = boot(contract::compile(&source).unwrap());
+    press(&mut runner, "go");
+    assert_eq!(runner.slot("seen"), Some(&Value::str("large")));
+}
+
+/// Hosts and tools read these from the body of the handler.
+#[test]
+fn commands_requests_and_events_stay_in_the_handler() {
+    let shares = |parameter: &str, statement: &str| {
+        let source = format!(
+            r#"source rows() -> string[]:
+  url "https://example.com/rows"
+source save(id: string) -> string:
+  url "https://example.com/save/{{id}}"
+  method "POST"
+component App:
   state count = 0
-  action add(e: MouseEvent):
-{}    count = e.detail
-  action click(e: MouseEvent):
-    add(e)
+  mutation saved as shape string
+  resource items = rows() as shape string[] else empty()
+  action far({parameter}):
+{}{statement}  action go({parameter}):
+    far({})
   view:
     column:
-      button "Click" press=click
-      Stepper(go=click)
-      Stepper(go=click)
-component Stepper(go: action(MouseEvent)):
-  view:
-    button "Go" press=go
+      button "Go" press=go testId="go"
+      text items.length
+      text (saved ?? "")
 "#,
-        (0..14)
-            .map(|i| format!("    let n{i} = {i}\n"))
-            .collect::<String>()
+            padding(),
+            parameter.split(':').next().unwrap()
+        );
+        let plan = contract::compile(&source).unwrap();
+        let go = plan.action(plan.handlers[0].action);
+        let called =
+            instructions(plan.code(go.body)).any(|op| plan.direct_call(&op.unwrap()).is_some());
+        called
+    };
+    assert!(shares("", "    count = 1\n"));
+    for (parameter, statement) in [
+        ("", "    send saved = save(\"a\")\n"),
+        ("", "    saved = none\n"),
+        ("", "    refresh items\n"),
+        ("", "    haptic(\"success\")\n"),
+        ("e: MouseEvent", "    count = e.detail\n"),
+    ] {
+        assert!(!shares(parameter, statement), "{statement}");
+    }
+}
+
+#[test]
+fn a_saved_event_keeps_the_fields_that_a_called_action_reads() {
+    let source = format!(
+        r#"component App:
+  state seen: FocusEvent[] = []
+  state inside = false
+  action keep(e: FocusEvent):
+    seen = seen.concat([e])
+  action inspect(e: FocusEvent):
+{}    inside = e.within
+  action enter(e: FocusEvent):
+    inspect(e)
+  view:
+    column focusin=keep:
+      for s in seen key=s.target:
+        button "Enter" press=enter(s)
+      text `${{inside}}`
+"#,
+        padding()
     );
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/form.contract");
     let (plan, map) = contract::SourceMap::compile_path_source_capturing(
@@ -755,11 +813,14 @@ component Stepper(go: action(MouseEvent)):
         contract_lower::CaptureSites::Admission,
     )
     .unwrap();
-    assert!(!plan.component_use_actions.is_empty());
     let map = map.unwrap();
-    let read = &map.event_fields()["MouseEvent.detail"];
-    for handler in &plan.handlers {
-        assert!(read.actions.contains(&handler.action));
+    let read = &map.event_fields()["FocusEvent.within"];
+    for name in ["keep", "enter"] {
+        let id = plan.actions.iter().position(|a| plan.str(a.name) == name);
+        assert!(
+            read.actions
+                .contains(&exact_plan::ActionsId(id.unwrap() as u32)),
+            "{name}"
+        );
     }
-    assert!(!read.forwarded.contains_key(&plan.handlers[0].action));
 }

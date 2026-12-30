@@ -64,12 +64,7 @@ pub(super) fn lower_ops(
     let mut calls = if counted && !ordered { &[] } else { calls };
     let budget = counted.then_some(scope.page);
     let mut each = scope.page;
-    let direct = ops.iter().any(|i| {
-        i.op == Opcode::CallActionProp
-            && plan
-                .component_action_prop(exact_plan::ActionsId(i.args[0] as u32))
-                .is_none()
-    });
+    let direct = ops.iter().any(|i| plan.direct_call(i).is_some());
     let defer_writes = scope.shared_stores
         || direct
         || action && analysis::defer_writes(plan, code, ops, ordered, transactional);
@@ -1137,6 +1132,11 @@ pub(super) fn lower_ops(
                         effects::shared_action(plan, target, transactional, scope, traps)?;
                         statements
                             .push_str(&format!("_a{id}(typeof k==='undefined'?null:k,$stores"));
+                        if crate::admission::clock::reads(plan, plan.action(target).body) {
+                            // Both bodies read the time of the turn once.
+                            let clock = choose(scope.timer_clock, "$clockAt", "actionElapsed()");
+                            statements.push_str(&format!(",{clock}"));
+                        }
                         for arg in args {
                             statements.push(',');
                             statements.push_str(&arg);

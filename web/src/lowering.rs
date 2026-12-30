@@ -541,14 +541,7 @@ pub(crate) fn extended(plan: &Plan, code: Code) -> bool {
 
 fn known_refusal(plan: &Plan, i: &Instruction, live: bool) -> Option<String> {
     match i.op {
-        Opcode::CallActionProp
-            if live
-                && plan
-                    .component_action_prop(exact_plan::ActionsId(i.args[0] as u32))
-                    .is_none() =>
-        {
-            None
-        }
+        Opcode::CallActionProp if live && plan.direct_call(i).is_some() => None,
         Opcode::Number if !i.number.is_finite() => Some("nonfinite literal".into()),
         Opcode::LoadSlot | Opcode::StoreSlot if !scalar_slot(plan, i.args[0] as u32) => {
             Some("non-scalar or persisted active state".into())
@@ -1002,7 +995,7 @@ fn lower_at(
     reject_if(!skip_other.is_empty(), "unclosed fixed branch")?;
     let value = match (&frame.stack[..], &choices[..], &joins[..]) {
         ([v], [], []) => (**v).clone(),
-        ([], [], []) if !writes.is_empty() => Expr::Unit,
+        ([], [], []) if specialize || !writes.is_empty() => Expr::Unit,
         _ => return Err("one expression result required".into()),
     };
     let body = Body {

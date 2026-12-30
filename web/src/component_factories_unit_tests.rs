@@ -1099,3 +1099,89 @@ if (!walk(root).includes('1 56 1')) throw Error(walk(root));
 "#,
     );
 }
+
+/// Each page says the same with the call as with the statements of the action in its place.
+#[test]
+fn a_shared_action_call_keeps_the_page_that_its_statements_need() {
+    let app = r#"{"app":{"name":"Calls","id":"dev.example.calls"}}"#;
+    let steps: String = (0..16).map(|i| format!("    let n{i} = {i}\n")).collect();
+    let same = |source: &str| {
+        let page = component_page(app, &source.replace("STEPS", &steps));
+        assert_eq!(page, component_page(app, &source.replace("STEPS", "")));
+    };
+    same("component App:\n  state count = 1\n  state most = 1\n  action clamp(v: number):\nSTEPS    if v > 100:\n      most = v\n  action go:\n    clamp(3)\n    count = count + 1\n  view:\n    column:\n      button \"Go\" press=go\n      text `${count} ${most}`\n");
+    // A plain link opens each page, so the site has no script.
+    same(
+        r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+  notfound render=build
+component App:
+  action goTo(url: string):
+STEPS    nav = push(nav, url)
+  action follow(url: string):
+    goTo(url)
+  view:
+    column navigationKey=`${top(nav).id}` navigate=follow:
+      link "Home" href="/"
+      link "About" href="/about"
+      text top(nav).name
+"#,
+    );
+}
+
+#[test]
+fn a_shared_action_call_takes_a_turn_beside_a_request() {
+    let app = r#"{"app":{"name":"Calls","id":"dev.example.calls"}}"#;
+    let steps: String = (0..16).map(|i| format!("    let n{i} = {i}\n")).collect();
+    let page = component_page(
+        app,
+        &format!(
+            r#"source rows() -> string[]:
+  url "https://example.com/rows"
+component App:
+  state count = 0
+  resource items = rows() as shape string[] else empty()
+  action add(v: number):
+{steps}    count = count + v
+  action go:
+    add(2)
+  view:
+    column:
+      button "Go" press=go
+      text `${{count}} ${{items.length}}`
+"#
+        ),
+    );
+    assert!(page.contains("$stores.push("));
+}
+
+#[test]
+fn a_shared_action_reads_the_time_of_the_task_that_calls_it() {
+    let app = r#"{"app":{"name":"Calls","id":"dev.example.calls"}}"#;
+    let steps: String = (0..16).map(|i| format!("    let n{i} = {i}\n")).collect();
+    let page = component_page(
+        app,
+        &format!(
+            r#"component App:
+  state first = 0
+  state second = 1
+  action stamp:
+{steps}    second = performanceNow()
+  action beat:
+    first = performanceNow()
+    stamp()
+  task ticks mount:
+    every(frame, beat)
+  view:
+    text `${{first}} ${{second}}`
+"#
+        ),
+    );
+    let js = extract_scripts(&page);
+    super::component_dom::run(
+        &js,
+        "frame(40);if(!walk(root).includes('40 40'))throw Error(walk(root));",
+    );
+    assert!(js.contains(",$stores,$clockAt)"), "{js}");
+}

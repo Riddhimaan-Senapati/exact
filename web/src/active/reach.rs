@@ -237,13 +237,7 @@ fn reach(plan: &Plan, unread: Vec<Code>) -> Reached {
                 // Resource inputs are already roots of this walk.
                 pending.extend(live.iter().filter_map(|i| match i.op {
                     Opcode::LoadDerive => Some(plan.derives[i.args[0] as usize].body),
-                    Opcode::CallActionProp => {
-                        let aid = exact_plan::ActionsId(i.args[0] as u32);
-                        plan.component_action_prop(aid)
-                            .is_none()
-                            .then(|| plan.action(aid).body)
-                    }
-                    _ => None,
+                    _ => plan.direct_call(i).map(|id| plan.action(id).body),
                 }));
                 return;
             }

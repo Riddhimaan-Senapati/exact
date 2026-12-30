@@ -2,7 +2,7 @@
 
 use crate::Sites;
 use exact_plan::{bytecode::instructions, ActionsId, Opcode, Plan};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 fn targets(plan: &mut Plan) -> impl Iterator<Item = &mut ActionsId> {
     plan.handlers
@@ -24,10 +24,10 @@ fn targets(plan: &mut Plan) -> impl Iterator<Item = &mut ActionsId> {
 
 // A framed action can pass the event to a prop whose caller supplies the reader.
 pub(super) fn event_readers(plan: &mut Plan, sites: &mut Sites) {
-    if sites.event_fields.is_empty() {
+    if sites.event_fields.is_empty() || plan.component_use_actions.is_empty() {
         return;
     }
-    let mut callers = BTreeMap::<ActionsId, Vec<(ActionsId, Option<u32>)>>::new();
+    let mut callers = BTreeMap::<ActionsId, Vec<(ActionsId, u32)>>::new();
     for frame in &plan.component_use_frames {
         let Some(def) = plan.def_frame(plan.component_use(frame.use_id).def) else {
             continue;
@@ -41,16 +41,18 @@ pub(super) fn event_readers(plan: &mut Plan, sites: &mut Sites) {
             callers
                 .entry(plan.component_use_action(arg).target)
                 .or_default()
-                .push((prop, Some(slot as u32)));
+                .push((prop, slot as u32));
         }
     }
-    for (index, row) in plan.actions.iter().enumerate() {
-        let action = ActionsId(index as u32);
-        for op in instructions(plan.code(row.body)) {
+    for action in targets(plan).map(|id| *id).collect::<BTreeSet<_>>() {
+        for op in instructions(plan.code(plan.action(action).body)) {
             let op = op.expect("lowered action");
             if op.op == Opcode::CallActionProp && op.args[1] != 0 {
                 let prop = ActionsId(op.args[0] as u32);
-                let slot = plan.component_action_prop(prop).map(|(_, slot)| slot);
+                // Contract expands a call that passes an event to a named action.
+                let Some((_, slot)) = plan.component_action_prop(prop) else {
+                    continue;
+                };
                 callers.entry(prop).or_default().push((action, slot));
             }
         }
@@ -61,16 +63,10 @@ pub(super) fn event_readers(plan: &mut Plan, sites: &mut Sites) {
             for &(action, slot) in callers.get(&id).into_iter().flatten() {
                 if read.actions.insert(action) {
                     pending.push(action);
-                    if slot.is_some() {
-                        read.forwarded.entry(action).or_default();
-                    }
+                    read.forwarded.entry(action).or_default();
                 }
-                if let Some(slot) = slot {
-                    if let Some(slots) = read.forwarded.get_mut(&action) {
-                        slots.insert(slot);
-                    }
-                } else {
-                    read.forwarded.remove(&action);
+                if let Some(slots) = read.forwarded.get_mut(&action) {
+                    slots.insert(slot);
                 }
             }
         }
