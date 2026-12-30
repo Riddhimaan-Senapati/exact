@@ -1370,3 +1370,38 @@ fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
         );
     }
 }
+
+#[test]
+fn repeated_binding_inputs_share_code_but_keep_their_own_values() {
+    let compiled = contract::compile(include_str!("../tests/workloads/routes.contract")).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.flat_view.set(true);
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let mut census = crate::census::Census::default();
+    let mut reads = Vec::new();
+    for i in 0..5 {
+        let inputs = crate::derive::BindingInputs {
+            values: (0..9).map(|n| format!("items[{n}]")).collect(),
+            separate_frame: i % 2 == 0,
+        };
+        let binding = ValueBinding {
+            js: format!("items[8]+{i}"),
+            cache: Some((BindingsId(i), inputs)),
+        };
+        reads.push(binding.emit(&plan, &scope, &mut census));
+    }
+    let functions = census.view_functions.take();
+    let script = format!(
+        r#"{EQUALITY}{}{functions}
+const read=(k,n)=>{{const items=Array(9).fill(n);return [{}].join()}};
+if(read('a',1)!=='1,2,3,4,5'||read('a',2)!=='2,3,4,5,6'||read('b',3)!=='3,4,5,6,7')
+    throw Error('stale or missing row');
+"#,
+        cache_runtime(&plan, false, false, false, false),
+        reads.join(",")
+    );
+    assert!(script.matches("items[7]").count() < reads.len());
+    crate::tests::run_js(&script);
+}

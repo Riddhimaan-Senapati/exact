@@ -460,21 +460,43 @@ impl ValueBinding {
             return self.js;
         };
         let id = format!("\"binding:{}\"", runtime_id(plan, id));
-        // The inputs already include any forwarded values. Only a miss can
-        // need the enclosing rows, and only if the callback refers to them.
-        if inputs.separate_frame {
-            let deps = inputs.values.join(",");
+        if !scope.flat
+            || scope.root_text
+            || !scope.uses_route_frames(plan)
+            || plan.facts.development
+        {
+            return keep(plan, scope, &id, inputs.values, &self.js, census);
+        }
+        let functions = &mut census.view_functions;
+        let (deps, compute, frame) = if inputs.separate_frame {
+            // Only a miss can need the enclosing rows.
+            let deps = format!("[{}]", inputs.values.join(","));
             let (params, frame) = if self.js.contains("items") {
                 ("items,k", ",items")
             } else {
                 ("_,k", "")
             };
-            let compute = census
-                .view_functions
-                .declare(params, &format!("return {}", self.js));
-            return format!("kept({id},k,[{deps}],{compute}{frame})");
+            let compute = functions.declare(params, &format!("return {}", self.js));
+            (deps, compute, frame)
+        } else {
+            let deps = crate::shapes::inputs(plan, scope, inputs.values);
+            let compute = functions.callback(plan, scope, &census.css_sheet, &self.js);
+            (deps, compute, "")
+        };
+        // Share the code for a repeated input list wide enough to pay for a
+        // function. Each call still reads fresh inputs for its own cache entry.
+        if deps.len() >= 64
+            && scope.visit.is_none()
+            && deps.contains("items")
+            && !functions.binding_reads.insert(deps.clone())
+        {
+            let read = functions.declare(
+                "id,k,f,items",
+                &format!("return kept(id,k,{deps},f{frame})"),
+            );
+            return format!("{read}({id},k,{compute},items)");
         }
-        keep(plan, scope, &id, inputs.values, &self.js, census)
+        format!("kept({id},k,{deps},{compute}{frame})")
     }
 }
 
