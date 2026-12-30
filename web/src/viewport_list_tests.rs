@@ -441,3 +441,36 @@ component App:
         assert_eq!(scripts.contains("viewportList(1,"), extra);
     }
 }
+
+#[test]
+fn wide_list_rows_share_their_revision_but_keep_their_item_frame() {
+    let slots: String = (0..64).map(|i| format!("  state n{i} = {i}\n")).collect();
+    let fields: String = (0..64).map(|i| format!(" ${{n{i}}}")).collect();
+    let source = r#"type Screen = { width: number }
+routes nav:
+  tab home "/" render=client
+  tab more "/more" render=client
+  notfound render=client
+component App:
+  resource screen = exactViewport() as shape Screen
+SLOTS  action step:
+    n0 = n0 + 1
+  view:
+    main navigationKey=top(nav).url:
+      button "Advance" press=step
+      for i in range(48) key=i:
+        column:
+          text `${i} ${screen.width}FIELDS`
+      for i in [n0] key=i:
+        column:
+          text `${i} ${screen.width}FIELDS`
+"#
+    .replace("SLOTS", &slots)
+    .replace("FIELDS", &fields);
+    let (_dir, mut request) = crate::regressions_tests::fixture(&source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let page = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert_eq!(page.matches("??=kept('binding:g").count(), 1);
+    assert!(page.contains(",Symbol),items]"));
+}

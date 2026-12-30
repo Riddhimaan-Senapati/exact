@@ -294,7 +294,26 @@ pub(crate) fn enter_row(
         && !development
         && fast.is_empty();
     let constant = deps.is_empty() && fast.is_empty();
-    // The same script compares a child with its parent and guards the row at runtime.
+    // Only a wide row can repay an extra cache lookup. The list passes one
+    // fresh site to every sibling. Its key (k) and item frame (items) are
+    // the only row-dependent reads in a joined route's version.
+    let share = keyed
+        && deps.len() >= 64
+        && scope.enclosing_list.is_some()
+        && scope.uses_route_frames(plan)
+        && plan.node(exact_plan::NodesId(id as u32)).parent.is_none()
+        && scope.frame_region(0).is_some_and(|row| {
+            let subject = plan.region(row).subject;
+            crate::list_hint::literal_range_count(plan, subject)
+                .or_else(|| crate::list_hint::literal_list_count(plan, subject))
+                .is_none_or(|count| count > 1)
+        })
+        && deps
+            .iter()
+            .all(|read| !read.contains('k') && !read.contains("items"));
+    let shared = share.then(|| deps.join(","));
+    // Compare children against the original version, even when siblings
+    // share a revision for its common inputs at runtime.
     let inputs = crate::shapes::inputs(plan, scope, deps);
     if keyed {
         if scope.enclosing_kept.as_deref() == Some(&inputs) {
@@ -303,6 +322,13 @@ pub(crate) fn enter_row(
         let inputs: std::rc::Rc<str> = inputs.into();
         let mut inner = scope.clone();
         inner.enclosing_kept = Some(inputs.clone());
+        let inputs = match shared {
+            Some(common) => format!(
+                "[$siblings.s{id}??=kept('binding:g{id}',parentKey,[{common}],Symbol),items]"
+            )
+            .into(),
+            None => inputs,
+        };
         return Ok((Some(RowPlan::Shared(inputs)), Some(inner)));
     }
     let rp = RowPlan::Local(inputs, fast);

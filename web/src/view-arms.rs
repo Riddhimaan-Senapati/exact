@@ -320,8 +320,13 @@ pub(super) fn emit(
             );
             let arm = arm.as_deref().unwrap_or("[]");
             let mut row_function = |value: &str| {
+                let site = if joined && value.contains("$siblings.s") {
+                    format!("$siblings,[parentKey{layout}]=$siblings")
+                } else {
+                    format!("[parentKey{layout}]")
+                };
                 census.view_functions.declare(
-                    &format!("{pattern},key,[parentKey{layout}]"),
+                    &format!("{pattern},key,{site}"),
                     &format!("const k={instance};{frames}{parent_key}return {value}"),
                 )
             };
