@@ -5,16 +5,36 @@
 use super::*;
 use exact_plan::bytecode::CheckedInputs;
 
-/// Only a body with its own call or callback warrants a lookup. Follow its
-/// inputs through lazy component arguments, which can refuse navigation.
-fn candidate(plan: &Plan, derive: u32, checked: &mut CheckedInputs) -> bool {
+enum Readers {
+    Checked(bool),
+    Unchecked { repeated: bool },
+}
+
+impl Readers {
+    fn shares(&mut self, plan: &Plan, derive: u32, checked: &mut CheckedInputs) -> bool {
+        match *self {
+            Self::Checked(answer) => answer,
+            Self::Unchecked { repeated } => {
+                let answer = candidate(plan, derive, checked, repeated);
+                *self = Self::Checked(answer);
+                answer
+            }
+        }
+    }
+}
+
+/// Two readers can expand the same branch and all the derives it calls.
+/// A call or callback can repay the lookup even at a single loop site.
+fn candidate(plan: &Plan, derive: u32, checked: &mut CheckedInputs, repeated: bool) -> bool {
     use exact_plan::bytecode::instructions;
     use Opcode::*;
     let Option::Some(row) = plan.unsettled_body(derive) else {
         return false;
     };
     let code = plan.code_at(row.body);
-    if !instructions(&code).any(|s| s.is_ok_and(|s| matches!(s.op, Call | Map | Filter))) {
+    if !instructions(&code).any(|s| {
+        s.is_ok_and(|s| matches!(s.op, Call | Map | Filter) || repeated && s.op == JumpIfFalse)
+    }) {
         return false;
     }
     checked.check(plan, &code, |step| match step.op {
@@ -38,7 +58,7 @@ fn repeatable(call: Stdlib) -> bool {
 
 /// A lone load in an ordinary binding cannot reuse its result. A load in
 /// a callback, an arm or another derive can run again at the same site.
-fn readers(plan: &Plan) -> Vec<Option<bool>> {
+fn readers(plan: &Plan) -> Vec<Readers> {
     use exact_core::vm::KeyTable;
     use exact_plan::{bytecode::instructions, Code};
     let mut loads = alloc::vec![0u8; plan.derives.len()];
@@ -82,7 +102,10 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
     }
     loads
         .into_iter()
-        .map(|n| (n == 0).then_some(false))
+        .map(|n| match n {
+            0 => Readers::Checked(false),
+            _ => Readers::Unchecked { repeated: n > 1 },
+        })
         .collect()
 }
 
@@ -91,9 +114,9 @@ pub fn shares(plan: &Plan) -> bool {
     let mut checked = CheckedInputs::default();
     plan.derives.iter().any(|d| d.unsettled)
         && readers(plan)
-            .iter()
+            .into_iter()
             .enumerate()
-            .any(|(i, v)| v.is_none() && candidate(plan, i as u32, &mut checked))
+            .any(|(i, mut v)| v.shares(plan, i as u32, &mut checked))
 }
 
 #[cfg(exact_shared_derives)]
@@ -115,7 +138,7 @@ mod cache {
     pub struct Shareable(RefCell<Option<Box<Eligibility>>>);
 
     struct Eligibility {
-        found: Vec<Option<bool>>,
+        found: Vec<Readers>,
         checked: CheckedInputs,
     }
 
@@ -130,7 +153,7 @@ mod cache {
                     })
                 })
                 .as_mut();
-            *found[derive as usize].get_or_insert_with(|| candidate(plan, derive, checked))
+            found[derive as usize].shares(plan, derive, checked)
         }
     }
 

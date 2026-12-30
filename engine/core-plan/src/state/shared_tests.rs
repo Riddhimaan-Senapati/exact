@@ -103,6 +103,20 @@ fn a_child_derive_runs_once_for_its_rows() {
 }
 
 #[test]
+fn a_guarded_derive_is_shared_by_the_rows_that_read_it() {
+    for tier in TIERS {
+        let source = child(
+            "component Child(n: number):\n  derive value = n < 4 ? n : 8\n  view:\n    column:\n      for i in range(4) key=i:\n        text `${value + value + i}` testId=`t${i}`\n",
+            "      if on:\n        Child(n=n)",
+        );
+        let mut pair = Pair::new(&source, tier);
+        assert_eq!(pair.text("t1"), "7");
+        assert_eq!(pair.action("more"), [1, 8], "{tier:?}");
+        assert_eq!(pair.text("t1"), "17");
+    }
+}
+
+#[test]
 fn a_hundred_readers_share_a_computed_prop() {
     for tier in TIERS {
         let source = child(
