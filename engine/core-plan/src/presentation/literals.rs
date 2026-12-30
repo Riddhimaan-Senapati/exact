@@ -243,8 +243,7 @@ pub fn optional_sidebar(plan: &Plan, b: &exact_plan::BindingsRow) -> bool {
         return false;
     }
     let aside = plan.nodes.iter().any(|n| {
-        super::node_bindings(plan, &n)
-            .any(|p| p.kind == b.kind && p.id == b.id && p.expr == b.expr)
+        super::node_bindings(plan, &n).any(|p| p.kind == b.kind && p.id == b.id && p.expr == b.expr)
             && super::node_bindings(plan, &n)
                 .any(|p| p.is_prop(PropId::SemanticTag) && p.direct_text(plan) == Some("aside"))
     });

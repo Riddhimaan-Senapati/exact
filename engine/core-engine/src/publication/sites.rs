@@ -1,5 +1,6 @@
 //! What the plan says about an authored or a repeated site: its kind, control, caption and image.
 use super::*;
+use exact_core_plan::BindingKey;
 
 #[cfg(any(
     exact_native,
@@ -40,6 +41,7 @@ pub(crate) struct Sites<const SELECT: u32> {
     pub(super) unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
     pub drawn_bars: bool,
+    pub(crate) custom_sidebar: bool,
     pub(crate) uikit: bool,
     #[cfg(exact_dynamic_slider_text)]
     pub(super) slider_text: bool,
@@ -216,6 +218,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,
             drawn_bars: false,
+            custom_sidebar: plan
+                .bindings
+                .iter()
+                .any(|b| b.is_prop(exact_schema::PropId::ToolbarPlacement)),
             uikit,
             #[cfg(exact_dynamic_slider_text)]
             slider_text: (cfg!(exact_slider_text) || uikit)

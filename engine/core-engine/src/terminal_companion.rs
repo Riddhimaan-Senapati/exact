@@ -258,6 +258,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let Some(session) = self.session.as_ref() else {
             return false;
         };
+        if self.view.sites.custom_sidebar
+            && self.selected_custom_sidebar() != previous.custom_sidebar
+        {
+            return true;
+        }
         let reader = session.style_reader();
         #[cfg_attr(not(exact_translate_math), allow(unused_mut))]
         let Some(mut updates) = reader
@@ -1046,7 +1051,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             meta.value = string(row, StringProperty::Value);
             meta.image_source = string(row, StringProperty::ImageSource);
             meta.semantic_tag = string(row, StringProperty::SemanticTag);
-            meta.custom_sidebar = crate::viewport::owner::is_custom_sidebar_aside(row);
             #[cfg(feature = "desktop-audio")]
             if matches!(site_info, Some((exact_scene::Kind::Video, _))) {
                 if let Some(track) = self.track(node_num, row) {
@@ -1276,6 +1280,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 Arc::make_mut(meta).height_owner = true;
             }
         }
+        companion.custom_sidebar = self.selected_custom_sidebar();
         companion
     }
 }

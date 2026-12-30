@@ -57,29 +57,16 @@ impl<const SELECT: u32> Sites<SELECT> {
             .sides
             .tab_bar_items
             .retain(|_, (item, _)| item.flags != CUSTOM_SIDEBAR_FLAG);
-        if self.drawn_bars || !projection.tables.sides.tab_bars.is_empty() {
+        if !self.custom_sidebar || self.drawn_bars {
             return;
         }
-        let rows = TabRows {
-            reader: &core.reader(),
-            numbers,
-            positions: &projection.rows,
-        };
-        let mut stack: Vec<u32> = projection.tables.roots.iter().rev().copied().collect();
-        while let Some(id) = stack.pop() {
-            let Some(idx) = rows.index(id) else { continue };
-            let Some(row) = rows.get(id) else { continue };
-            if row.layout.is_some_and(|l| l.display == Display::None) {
-                continue;
-            }
-            if crate::viewport::owner::is_custom_sidebar_aside(&row) {
-                side(
-                    &mut projection.tables.sides,
-                    TabBarItem::new(id, 0, 0, CUSTOM_SIDEBAR_FLAG),
-                );
-                return;
-            }
-            stack.extend(projection.tables.items[idx].children.iter().rev().copied());
+        if let Some(id) =
+            crate::viewport::owner::select_custom_sidebar_aside(core, numbers, projection)
+        {
+            side(
+                &mut projection.tables.sides,
+                TabBarItem::new(id, 0, 0, CUSTOM_SIDEBAR_FLAG),
+            );
         }
     }
 
@@ -91,6 +78,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         last: &Projection,
         built: &super::publication::Built,
     ) -> bool {
+        if !self.custom_sidebar {
+            return true;
+        }
         let has_current = |node: u32| {
             last.tables
                 .sides

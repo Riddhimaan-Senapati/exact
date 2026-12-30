@@ -110,18 +110,18 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             .or_else(|| scene.row::<Paint>(id));
         (effect(id), paint.map(|r| &r.0))
     };
-    let aside = view.sidebar_host.and_then(|_| {
-        view.companion
-            .nodes
-            .iter()
-            .find_map(|(&id, m)| m.custom_sidebar.then_some(id))
-    });
+    #[cfg(feature = "custom-sidebar")]
+    let aside = view
+        .sidebar_host
+        .and_then(|_| view.companion.custom_sidebar);
+    #[cfg(feature = "custom-sidebar")]
     let main_offset = match (view.sidebar_host, aside) {
         (Some(sidebar), Some(_)) if !sidebar.separated => {
             (sidebar.width as i32).min(view.size.0 as i32)
         }
         _ => 0,
     };
+    #[cfg(feature = "custom-sidebar")]
     let main_from = if main_offset > 0 {
         Inherited {
             origin: (main_offset as f32, 0.0),
@@ -136,6 +136,8 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     } else {
         whole
     };
+    #[cfg(not(feature = "custom-sidebar"))]
+    let main_from = whole;
     lift::<HARDWARE>(&mut out.frame, &[], &mut batch, native);
     for &root in scene.roots() {
         node::<HARDWARE>(
@@ -143,6 +145,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             previous,
         );
     }
+    #[cfg(feature = "custom-sidebar")]
     if let (Some(sidebar), Some(aside_id)) = (view.sidebar_host, aside) {
         if sidebar.width > 0 {
             let sw = sidebar.width as i32;
@@ -168,30 +171,80 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
                 }
                 out.frame
                     .fill(div_rect, SQUARE, Clip::to(div_rect), divider);
+                let sidebar_from = Inherited {
+                    palette: palette.at(scene, view.companion, scene.parent(aside_id)),
+                    origin: (0.0, 0.0),
+                    clip: Clip::to(Rect::new(0, 0, pane_w, sh)),
+                    ..whole
+                };
+                node::<HARDWARE>(
+                    view,
+                    &mut out,
+                    aside_id,
+                    sidebar_from,
+                    true,
+                    navigation,
+                    native,
+                    &mut batch,
+                    sample,
+                    None,
+                );
+            } else if native.separates_sidebar() {
+                // Walk into an empty scratch target so a separated host (GTK 4) projects sidebar
+                // widgets without painting onto or adding controls to the main frame.
+                let mut sidebar_out = Painted {
+                    frame: Frame {
+                        width: 0,
+                        height: 0,
+                        pixels: Vec::new(),
+                        #[cfg(feature = "drawn-tiles")]
+                        drawn: Default::default(),
+                    },
+                    controls: Vec::new(),
+                    #[cfg(feature = "toggles")]
+                    labels: Vec::new(),
+                    scrollers: Vec::new(),
+                    #[cfg(feature = "poses")]
+                    posed: Vec::new(),
+                    #[cfg(feature = "pointing")]
+                    hovers: Vec::new(),
+                    #[cfg(feature = "pointer-events")]
+                    pointers: Vec::new(),
+                    #[cfg(feature = "places")]
+                    places: Vec::new(),
+                    anchors: Vec::new(),
+                    #[cfg(feature = "native-fields")]
+                    covers: None,
+                    #[cfg(feature = "pages")]
+                    pages: Vec::new(),
+                    #[cfg(feature = "desktop-video")]
+                    video: None,
+                    #[cfg(feature = "dialogs")]
+                    card: None,
+                    visited: 0,
+                    rows: None,
+                };
+                let sidebar_from = Inherited {
+                    palette: palette.at(scene, view.companion, scene.parent(aside_id)),
+                    origin: (0.0, 0.0),
+                    clip: Clip::to(Rect::new(0, 0, sw, sh)),
+                    ..whole
+                };
+                native.set_sidebar(true);
+                node::<HARDWARE>(
+                    view,
+                    &mut sidebar_out,
+                    aside_id,
+                    sidebar_from,
+                    true,
+                    navigation,
+                    native,
+                    &mut None,
+                    sample,
+                    None,
+                );
+                native.set_sidebar(false);
             }
-            let clip_w = if sidebar.separated {
-                sw
-            } else {
-                (sw - 1).max(0)
-            };
-            let sidebar_from = Inherited {
-                palette: palette.at(scene, view.companion, scene.parent(aside_id)),
-                origin: (0.0, 0.0),
-                clip: Clip::to(Rect::new(0, 0, clip_w, sh)),
-                ..whole
-            };
-            node::<HARDWARE>(
-                view,
-                &mut out,
-                aside_id,
-                sidebar_from,
-                true,
-                navigation,
-                native,
-                &mut batch,
-                sample,
-                None,
-            );
         }
     }
     let dialogs = open_dialogs(view.companion).map(|id| (id, None));

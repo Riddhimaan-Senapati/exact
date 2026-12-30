@@ -1123,7 +1123,8 @@ impl<
             #[cfg(feature = "places")]
             places: self.places,
             size: self.size,
-            sidebar_host: self.sidebar_host,
+            #[cfg(feature = "custom-sidebar")]
+            sidebar_host: self.sidebar_host(),
         }
     }
 

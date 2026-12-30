@@ -281,7 +281,6 @@ pub struct TerminalNodeMeta {
     pub image_source: Option<String>,
     pub object_fit: u32,
     pub semantic_tag: Option<String>,
-    pub custom_sidebar: bool,
     pub aria_keyshortcuts: Option<String>,
     pub secure: bool,
     pub role_log: bool,
@@ -548,6 +547,8 @@ pub struct TerminalCompanion {
     /// gets the host's own margins.
     pub insets: BTreeMap<u32, [f32; 4]>,
     pub scopes: Option<Box<BTreeMap<u32, exact_core_plan::paint::ColourScope>>>,
+    /// Single engine-chosen `aside toolbarPlacement="sidebar"` node for this revision, if visible.
+    pub custom_sidebar: Option<u32>,
 }
 
 impl TerminalCompanion {

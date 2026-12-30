@@ -31,9 +31,56 @@ pub(crate) fn is_custom_sidebar_aside(row: &exact_core::scene_delta::TextNode) -
         && !row.layout.is_some_and(|l| l.appearance & 0x0b == 10)
 }
 
+/// Choose the single active custom sidebar `aside` in document preorder: the first visible
+/// eligible `aside` (skipping `Display::None` subtrees), yielding to an existing native tab
+/// sidebar.
+pub(crate) fn select_custom_sidebar_aside(
+    core: &exact_core::CoreSession,
+    numbers: &exact_core::scene_names::NodeNumbers,
+    projection: &crate::publication::Projection,
+) -> Option<u32> {
+    #[cfg(exact_native)]
+    if !projection.tables.sides.tab_bars.is_empty() {
+        return None;
+    }
+    let reader = core.reader();
+    let mut stack: alloc::vec::Vec<u32> = projection.tables.roots.iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        let Some(slot) = numbers.id(id) else { continue };
+        let Some(idx) = projection.rows.index(slot) else {
+            continue;
+        };
+        let Some(row) = reader.get(slot) else {
+            continue;
+        };
+        if row
+            .layout
+            .is_some_and(|l| l.display == exact_core::style_ir::Display::None)
+        {
+            continue;
+        }
+        if is_custom_sidebar_aside(&row) {
+            return Some(id);
+        }
+        stack.extend(projection.tables.items[idx].children.iter().rev().copied());
+    }
+    None
+}
+
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
+    /// Single engine-chosen custom sidebar `aside` for the currently published revision.
+    #[cfg(not(exact_core_no_std))]
+    pub(crate) fn selected_custom_sidebar(&self) -> Option<u32> {
+        if !self.view.sites.custom_sidebar {
+            return None;
+        }
+        let session = self.session.as_ref()?;
+        let projection = self.view.last.as_ref()?;
+        select_custom_sidebar_aside(session.core(), &self.view.numbers, projection)
+    }
+
     /// Requested UIKit view measurements. Bit zero selects layout regions,
     /// bit one selects the readable content guide. Bits two through five
     /// restrict regions to the requested families when nonzero. Bit six selects
@@ -603,7 +650,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
         };
         #[cfg(not(exact_native))]
-        let custom_sidebar = is_custom_sidebar_aside(&row);
+        let custom_sidebar = self.view.sites.custom_sidebar
+            && self.view.last.as_ref().and_then(|projection| {
+                select_custom_sidebar_aside(session.core(), &self.view.numbers, projection)
+            }) == Some(owner.node);
         #[cfg(exact_native)]
         let mounted = mounted
             || sidebar

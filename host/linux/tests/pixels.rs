@@ -1001,7 +1001,8 @@ fn custom_sidebar_clears_mica_resizes_and_unmounts_cleanly() {
         "main content fills right edge after remount"
     );
 
-    // Linux mode (`separated: true`): main content keeps full viewport width and does not shift.
+    // Linux mode (`separated: true`): main content keeps full viewport width and does not shift,
+    // and the software main frame does not paint the separated sidebar on top of main controls.
     host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost {
         width: 200,
         height: 200,
@@ -1011,8 +1012,139 @@ fn custom_sidebar_clears_mica_resizes_and_unmounts_cleanly() {
     let frame = host.frame().unwrap().clone();
     assert!(host.has_custom_sidebar());
     assert_eq!(
+        frame.pixel(10, 10),
+        Some(0xffff_ffff),
+        "separated mode leaves main button at (10, 10) instead of painting sidebar swatch over it"
+    );
+    assert_eq!(
         frame.pixel(250, 100),
         Some(0xff11_2233),
         "separated mode keeps full main canvas"
+    );
+}
+
+#[test]
+fn custom_sidebar_display_none_keeps_body_full_width() {
+    let plan = contract::compile(
+        r##"component App:
+  state show = false
+  action toggle:
+    show = !show
+  view:
+    row width="100%" height="100%":
+      aside toolbarPlacement="sidebar" aria-label="Sidebar" width=160 display=(show ? "flex" : "none"):
+        column width=40 height=20 background-color="#ff0000" testId="swatch"
+      column flex=1 height="100%" background-color="#112233" testId="body":
+        button press=toggle width=40 height=20 testId="toggle":
+          text "T"
+"##,
+    )
+    .unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (500, 200)).unwrap();
+    host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost {
+        width: 160,
+        height: 0,
+        separated: false,
+    }))
+    .unwrap();
+    assert!(!host.has_custom_sidebar());
+    let frame = host.frame().unwrap().clone();
+    assert_eq!(
+        frame.pixel(10, 150),
+        Some(0xff11_2233),
+        "display=none aside must not clear the left pane to transparent"
+    );
+
+    // Showing the aside activates the sidebar pane and Mica clear.
+    host.press(host.find("toggle").unwrap()).unwrap();
+    assert!(host.has_custom_sidebar());
+    let frame = host.frame().unwrap().clone();
+    assert_eq!(frame.pixel(10, 10), Some(0xffff_0000));
+    assert_eq!(frame.pixel(10, 150), Some(0x0000_0000));
+    assert_eq!(frame.pixel(159, 100), Some(0xffe0_e0e0));
+
+    // Hiding the aside with display=none restores full body width.
+    host.press(host.find("toggle").unwrap()).unwrap();
+    assert!(!host.has_custom_sidebar());
+    let frame = host.frame().unwrap().clone();
+    assert_eq!(frame.pixel(10, 150), Some(0xff11_2233));
+}
+
+#[test]
+fn custom_sidebar_projects_first_visible_aside_and_leaves_second_inline() {
+    let plan = contract::compile(
+        r##"component App:
+  state showFirst = true
+  state hit = ""
+  action toggle:
+    showFirst = !showFirst
+  action hitFirst:
+    hit = "first"
+  action hitSecond:
+    hit = "second"
+  view:
+    row width="100%" height="100%":
+      aside toolbarPlacement="sidebar" aria-label="First" width=100 height=100 background-color="#ff0000" display=(showFirst ? "flex" : "none"):
+        button press=hitFirst width=40 height=20 testId="first-btn":
+          text "1"
+      aside toolbarPlacement="sidebar" aria-label="Second" width=100 height=100 background-color="#00ff00":
+        button press=hitSecond width=40 height=20 testId="second-btn":
+          text "2"
+      column flex=1 height="100%" background-color="#112233" testId="body":
+        button press=toggle width=40 height=20 testId="toggle":
+          text "T"
+        text hit testId="hit"
+"##,
+    )
+    .unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (500, 200)).unwrap();
+    host.set_custom_sidebar(Some(exact_linux::paint::SidebarHost {
+        width: 160,
+        height: 0,
+        separated: false,
+    }))
+    .unwrap();
+    assert!(host.has_custom_sidebar());
+    let frame = host.frame().unwrap().clone();
+    assert_eq!(
+        frame.pixel(50, 60),
+        Some(0xffff_0000),
+        "first visible aside renders in the sidebar pane on row 60"
+    );
+    assert_eq!(
+        frame.pixel(210, 60),
+        Some(0xff00_ff00),
+        "second aside stays inline in the main frame on row 60"
+    );
+    assert_eq!(
+        frame.pixel(300, 60),
+        Some(0xff11_2233),
+        "body renders beside the inline second aside"
+    );
+
+    // Pointer clicks hit the projected first aside at sidebar coords and the inline second aside
+    // at main-frame coords.
+    host.pointer_down(20.0, 10.0).unwrap();
+    host.pointer_up(20.0, 10.0).unwrap();
+    host.frame().unwrap();
+    assert_eq!(host.text("hit").as_deref(), Some("first"));
+    host.pointer_down(180.0, 10.0).unwrap();
+    host.pointer_up(180.0, 10.0).unwrap();
+    host.frame().unwrap();
+    assert_eq!(host.text("hit").as_deref(), Some("second"));
+
+    // Hiding the first aside promotes the second aside to become the single sidebar owner.
+    host.press(host.find("toggle").unwrap()).unwrap();
+    assert!(host.has_custom_sidebar());
+    let frame = host.frame().unwrap().clone();
+    assert_eq!(
+        frame.pixel(50, 60),
+        Some(0xff00_ff00),
+        "second aside becomes the sidebar owner when first is display=none"
+    );
+    assert_eq!(
+        frame.pixel(210, 60),
+        Some(0xff11_2233),
+        "main body fills the content pane once second aside moves to sidebar"
     );
 }

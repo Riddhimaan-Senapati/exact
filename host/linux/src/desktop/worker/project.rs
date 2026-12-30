@@ -172,13 +172,8 @@ pub(super) fn project<const MOTION: bool>(
         .view
         .sidebar_host
         .filter(|s| s.separated)
-        .and_then(|_| {
-            companion
-                .nodes
-                .iter()
-                .find_map(|(&id, m)| m.custom_sidebar.then_some(id))
-        });
-    let mut in_sidebar = false;
+        .and_then(|_| companion.custom_sidebar);
+    let in_sidebar = std::cell::Cell::new(false);
     let mut controls = Vec::new();
     let mut delegated = std::collections::HashSet::new();
     let mut groups = HashMap::new();
@@ -252,13 +247,11 @@ pub(super) fn project<const MOTION: bool>(
             .row::<Authored>(node)
             .map(|(r, _)| *r)
             .unwrap_or_default();
-        if Some(node) == sidebar_root {
-            in_sidebar = true;
+        if in_sidebar.get() && Some(node) == sidebar_root {
             blends.set(true);
             return true;
         }
         if meta.semantic_tag.as_deref() == Some("dialog") {
-            in_sidebar = false;
             in_dialog = true;
             if top == Some(node) {
                 let motion = meta.motion.take().filter(|_| MOTION);
@@ -404,7 +397,7 @@ pub(super) fn project<const MOTION: bool>(
             && matches!(kind, Kind::Box | Kind::Scroll)
             && (MOTION || !item.children.is_empty())
             && (meta.opacity < 1. || meta.opacity_varies);
-        blends.set(fades || lifted || in_sidebar);
+        blends.set(fades || lifted || in_sidebar.get());
         moving |= hovered || fades || lifted;
         if motion.is_some() || hovered || fades || lifted {
             movers.insert(node);
@@ -425,7 +418,7 @@ pub(super) fn project<const MOTION: bool>(
         let background = palette.box_paint(scene, node).filter(|p| {
             whole
                 || in_port
-                || in_sidebar
+                || in_sidebar.get()
                 || (CANVASES && kind == Kind::Canvas)
                 || material(palette, &meta).is_some()
                 || moving
@@ -888,7 +881,7 @@ pub(super) fn project<const MOTION: bool>(
             group,
             passive,
             modal: in_dialog,
-            sidebar: in_sidebar,
+            sidebar: in_sidebar.get(),
             font,
             ink,
             language: spoken.map_or_else(Default::default, |id| text::language(scene, id)),
@@ -935,6 +928,7 @@ pub(super) fn project<const MOTION: bool>(
         &mut paint::Scoped {
             composes: whole && positions.is_none(),
             blends: &blends,
+            sidebar: &in_sidebar,
             delegate: |id, kind, rect, palette| {
                 positions.is_none() && native(id, kind, rect, palette)
             },

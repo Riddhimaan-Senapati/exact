@@ -385,6 +385,7 @@ pub(crate) fn paint_static<const HARDWARE: bool>(
 
 /// Native host sidebar layout state shared by Linux GTK 4 (`separated: true`) and
 /// Windows Win32 (`separated: false`).
+#[cfg(feature = "custom-sidebar")]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SidebarHost {
     /// Logical width of the native sidebar pane (`0` when collapsed).
@@ -430,6 +431,7 @@ pub struct View<'a> {
     #[cfg(feature = "places")]
     pub places: bool,
     pub size: (u32, u32),
+    #[cfg(feature = "custom-sidebar")]
     pub sidebar_host: Option<SidebarHost>,
 }
 
@@ -672,7 +674,10 @@ fn node<'scene, const HARDWARE: bool>(
     let meta = view.companion.node(id);
     let menu = meta.is_some_and(|m| m.popover.is_some()) && view.companion.menu_root(id);
     let dialog = meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"));
-    let custom_sidebar = view.sidebar_host.is_some() && meta.is_some_and(|m| m.custom_sidebar);
+    #[cfg(feature = "custom-sidebar")]
+    let custom_sidebar = view.sidebar_host.is_some() && view.companion.custom_sidebar == Some(id);
+    #[cfg(not(feature = "custom-sidebar"))]
+    let custom_sidebar = false;
     // The paint walk stops at hidden ancestors. A lifted layer starts a new walk.
     let hidden = if top_root {
         navigation.covered(snapshot, id)

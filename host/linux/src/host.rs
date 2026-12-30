@@ -513,10 +513,8 @@ pub struct Host<
     dialogs: Option<Box<dialogs::Dialogs>>,
     /// The finger on the display.
     contact: Option<pointer::Contact>,
-    /// Native host sidebar state (`Some` when GTK 4 or Win32 hosts `aside toolbarPlacement="sidebar"`).
-    sidebar_host: Option<crate::paint::SidebarHost>,
-    /// Last applied `(node, generation, width, height)` passed to `engine.update_owner`.
-    sidebar_owner: Option<(u32, u32, u32, u32)>,
+    #[cfg(feature = "custom-sidebar")]
+    sidebar: Option<Box<sidebar::State>>,
 }
 
 #[cfg(feature = "loopback")]
@@ -727,16 +725,7 @@ impl<
     }
 
     pub(crate) fn set_viewport(&mut self, size: (u32, u32), text_scale: f32) {
-        self.size = size;
-        let engine_size = self.engine_viewport_size(size);
-        self.engine.resize(Viewport {
-            font: font::SIZE * text_scale,
-            ..viewport(engine_size)
-        });
-        if self.sidebar_host.is_some() {
-            self.sync_custom_sidebar();
-        }
-        self.stale = true;
+        self.resize_viewport(size, text_scale);
     }
 
     /// Run every turn that is ready, answer the calls and the HTTP work they release, do

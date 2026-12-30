@@ -66,6 +66,7 @@ surfaces = ["pointers", "display/app-surfaces", "exact-core-link/desktop"]
 koma = ["global-shortcuts", "screen-capture", "dep:exact-grants", "baked", "file-picker"]
 shell = [
     "display/clear-ground",
+    "display/custom-sidebar",
     "display/dialogs",
     "display/pointing",
     "display/sized-buttons",
