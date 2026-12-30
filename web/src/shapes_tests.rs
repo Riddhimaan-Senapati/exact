@@ -61,6 +61,35 @@ fn live_choices_share_their_colours_across_different_conditions() {
 }
 
 #[test]
+fn repeated_decorative_symbols_share_their_art_and_keep_each_style() {
+    let page = document(
+        &app(r#"component App:
+  state large = false
+  action toggle:
+    large = !large
+  view:
+    column:
+      button "Resize" press=toggle
+      if large:
+        column:
+          image "symbol:star" width=(large ? 12 : 8) aria-hidden=true
+          image "symbol:star" width=(large ? 16 : 8) aria-hidden=true
+          image "symbol:star" width=(large ? 20 : 8) aria-hidden=true
+          image "symbol:star" width=(large ? 24 : 8) aria-hidden=true
+          image "symbol:star" width=28 alt="Favorite"
+"#),
+        false,
+    );
+    let js = crate::component_factories::component_dom::extract_scripts(&page);
+    assert_eq!(js.matches("role:'img','data-symbol':").count(), 3);
+    for width in [12, 16, 20, 24] {
+        assert!(js.contains(&format!("width:{width}px")));
+    }
+    assert!(js.contains("Favorite"));
+    assert!(!page.contains('\0'));
+}
+
+#[test]
 fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
     let source = r#"component App:
   state label = ""
@@ -472,30 +501,4 @@ component App:
         assert_eq!(page.matches("(p0);})(1);").count(), 1);
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
-}
-
-#[test]
-fn repeated_decorative_symbols_share_their_art_and_keep_each_style() {
-    let page = document(
-        &app(r#"component App:
-  state large = false
-  action toggle:
-    large = !large
-  view:
-    column:
-      button "Resize" press=toggle
-      if large:
-        column:
-          image "symbol:star" width=(large ? 12 : 8) aria-hidden=true
-          image "symbol:star" width=(large ? 16 : 8) aria-hidden=true
-          image "symbol:star" width=(large ? 20 : 8) aria-hidden=true
-          image "symbol:star" width=(large ? 24 : 8) aria-hidden=true
-          image "symbol:star" width=28 alt="Favorite"
-"#),
-        false,
-    );
-    let js = crate::component_factories::component_dom::extract_scripts(&page);
-    assert_eq!(js.matches("role:'img','data-symbol':").count(), 3);
-    assert!(js.contains("Favorite"));
-    assert!(!page.contains('\0'));
 }
