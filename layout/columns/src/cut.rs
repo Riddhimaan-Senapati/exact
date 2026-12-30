@@ -1211,10 +1211,9 @@ struct Pieces<'a, 'b> {
 }
 
 impl Pieces<'_, '_> {
-    // With two tracks and no height limit, the whole child sets the
-    // minimum trial height. If the earlier boxes and padding fit at
-    // that height, the gap before the child can spend part of the
-    // maximum in the first column.
+    // In a two-track row the gap before a whole child can spend part
+    // of the maximum if the earlier boxes and padding fit within the
+    // child's height. The trial already accounts for the row limit.
     fn finishes_with_padding(&self, bottom: U, edge: U) -> bool {
         let Some(whole) = self.whole_end else {
             return false;
@@ -1224,11 +1223,8 @@ impl Pieces<'_, '_> {
             CutPurpose::Balance { pair: true, .. }
                 | CutPurpose::Place(ColumnPlacement::BalancedTracks { pair: true })
         );
-        let style = self.ctx.tree.style(self.ctx.node);
         let height = whole.bottom - self.next_start;
         pair && self.single_row
-            && style.size[1].is_auto()
-            && style.max_size[1].is_auto()
             && whole.bottom > self.end
             && whole.bottom + edge == bottom
             && self.next_start - self.start + edge <= height

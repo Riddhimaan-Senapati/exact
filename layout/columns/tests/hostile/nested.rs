@@ -382,12 +382,24 @@ fn a_negative_end_margin_lifts_the_start_of_deferred_padding() {
 
 #[test]
 fn a_padded_block_keeps_only_its_remaining_height_beside_a_whole_child() {
-    for by_width in [false, true] {
+    use LengthValue::{Auto, Percent, Px};
+    let w = 300 * 64;
+    for (by_width, height, maximum, outer, remaining, tail) in [
+        (false, Auto, Auto, 30, 9, (w, 22)),
+        (true, Auto, Auto, 30, 9, (w, 22)),
+        (false, Percent(1.), Auto, 30, 9, (w, 22)),
+        (true, Auto, Percent(1.), 30, 9, (w, 22)),
+        (false, Px(39.), Auto, 39, 9, (w, 22)),
+        (false, Px(26.), Auto, 26, 13, (2 * w, 0)),
+        (true, Auto, Px(26.), 26, 13, (2 * w, 0)),
+    ] {
         let mut tree = SimpleTree::default();
         let mut columns = container(2, None, ColumnFill::Balance);
+        columns.size[1] = height;
+        columns.max_size[1] = maximum;
         if by_width {
             columns.column_style_mut().count = None;
-            columns.column_style_mut().width = Some(LayoutUnit::from_raw(300 * 64));
+            columns.column_style_mut().width = Some(LayoutUnit::from_raw(w));
         }
         let root = tree.insert(None, columns);
         tree.insert(Some(root), contained(6.));
@@ -401,15 +413,21 @@ fn a_padded_block_keeps_only_its_remaining_height_beside_a_whole_child() {
         let last = tree.insert(Some(root), contained(8.));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
-        let w = 300 * 64;
-        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, 30 * 64)]);
+        let first = 33 - remaining;
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, outer * 64)]);
         assert_eq!(
             geometry(&job, id, parent),
-            [(0, 0, 6 * 64, w, 24 * 64), (1, w, 0, w, 9 * 64)]
+            [(0, 0, 6 * 64, w, first * 64), (1, w, 0, w, remaining * 64)]
         );
         assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 25 * 64)]);
-        assert_eq!(geometry(&job, id, next), [(0, w, 9 * 64, w, 13 * 64)]);
-        assert_eq!(geometry(&job, id, last), [(0, w, 22 * 64, w, 8 * 64)]);
+        assert_eq!(
+            geometry(&job, id, next),
+            [(0, w, remaining * 64, w, 13 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, last),
+            [(0, tail.0, tail.1 * 64, w, 8 * 64)]
+        );
     }
 }
 
