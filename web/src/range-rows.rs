@@ -29,9 +29,19 @@ fn single_read(plan: &Plan) -> bool {
         && !super::sources::keyed(plan)
 }
 
-// A finite number or boolean acquires its JSON spelling when the ordinal
-// is appended. Strings require quotes and escaping, including at adoption.
-fn plain_key(plan: &Plan, row: &exact_plan::RegionsRow) -> bool {
+// Each passes the encoded ID, a colon and an ordinal. Numbers and booleans
+// need no escaping when quoted inside the row path.
+pub(crate) fn quoted_key(plan: &Plan, row: &exact_plan::RegionsRow) -> &'static str {
+    if plain_key(plan, row, true) {
+        r#""'+key+'""#
+    } else {
+        "'+JSON.stringify(key)+'"
+    }
+}
+
+// Without the first encoding, only finite numbers and booleans can take
+// their JSON spelling from concatenation with the ordinal.
+fn plain_key(plan: &Plan, row: &exact_plan::RegionsRow, encoded: bool) -> bool {
     use exact_plan::TypeKind;
     let direct = crate::plan::direct(plan, row.key);
     if direct.is_some_and(|op| matches!(op.op, Opcode::Number | Opcode::Bool | Opcode::LoadIndex)) {
@@ -60,7 +70,11 @@ fn plain_key(plan: &Plan, row: &exact_plan::RegionsRow) -> bool {
         };
         let ty = field.map_or(Some(item), |field| plan.field_type(item, field));
         // A number inside a list or record can be infinite. JSON spells it as null.
-        return ty.is_some_and(|ty| plan.type_(ty).kind == TypeKind::Bool);
+        return ty.is_some_and(|ty| match plan.type_(ty).kind {
+            TypeKind::Bool => true,
+            TypeKind::Number => encoded,
+            _ => false,
+        });
     }
     field.is_none() && (crate::list_hint::literal_range_count(plan, row.subject).is_some()
         || ops(plan, row.subject).is_some_and(|ops| matches!(ops.as_slice(), [values @ .., list, _] if list.op == Opcode::List && values.iter().all(|i| matches!(i.op, Opcode::Number | Opcode::Bool)))))
@@ -76,7 +90,7 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
     let primitive = !plan.facts.development
         && plan.router.is_none()
         && rows.peek().is_some()
-        && rows.all(|row| plain_key(plan, row));
+        && rows.all(|row| plain_key(plan, row, false));
     if flat && !scoped {
         if !plan.facts.development && crate::tx_opt::fast_scopes(plan) {
             let (counts, out, id) = if primitive {

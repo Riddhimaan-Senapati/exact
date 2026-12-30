@@ -254,7 +254,8 @@ pub(super) fn tree(
                 } else {
                     "(k?.length>2?k.slice(0,-1)+',':'[')"
                 };
-                let path = format!("{owner}+JSON.stringify([{id},key])+']'");
+                let quoted = crate::resource::range_rows::quoted_key(plan, region);
+                let path = format!("{owner}+'[{id},{quoted}]]'");
                 let emit = match a {
                     None | Some("[]") => format!("['p|'+{path}]"),
                     Some(a) => {

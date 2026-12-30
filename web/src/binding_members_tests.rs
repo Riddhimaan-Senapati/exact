@@ -247,6 +247,7 @@ fn covered_keys_use_row_arguments_and_keep_the_parent_index() {
     let rows = members::tree(&plan, None, None, &Scope::default(), &mut membership).unwrap();
     let code = rows.join(",");
     assert!(!code.contains("((items)=>"), "{code}");
+    assert!(!code.contains("JSON.stringify(["), "{code}");
     crate::tests::run_js(&format!(
         "const items=[],k='[]',s0=true,keys=[];
          function each(rows,key,emit){{return rows.flatMap(row=>{{

@@ -1037,6 +1037,7 @@ component App:
     assert!(!html.contains("JSON.parse(parentKey"));
     assert!(!html.contains("mutations["));
     assert!(!html.contains("JSON.stringify(key("));
+    assert!(!html.contains("JSON.stringify(key)"));
 }
 
 #[test]
@@ -1344,4 +1345,5 @@ fn routed_lists_keep_only_observed_positions() {
     let page = crate::expr_tests::build(&source).unwrap();
     assert_eq!(page.matches(".map((v,i)=>[v,i])").count(), 2);
     assert!(page.contains("const items=[v,0,...a]"));
+    assert_eq!(page.matches("JSON.stringify(key)").count(), 2);
 }

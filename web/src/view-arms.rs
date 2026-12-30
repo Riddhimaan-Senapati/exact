@@ -300,6 +300,7 @@ pub(super) fn emit(
             };
             let compared = plan.facts.compared_rows.borrow();
             let instance = if scope.qualified_keys {
+                let quoted = super::range_rows::quoted_key(plan, &plan.regions[id]);
                 if compared.contains_key(&id) {
                     // A root item supplies the complete key. Its numeric spelling
                     // and occurrence count need no further JSON escaping.
@@ -307,7 +308,7 @@ pub(super) fn emit(
                         r#"typeof {item}==='number'?'[[{id},"'+key+'"]]':JSON.stringify([[{id},key]])"#
                     )
                 } else if compact && scope.component_def.is_some() {
-                    format!("parentKey.slice(0,-1)+',[{id},'+JSON.stringify(key)+']]'")
+                    format!("parentKey.slice(0,-1)+',[{id},{quoted}]]'")
                 } else if compact
                     && (plan.facts.release_single_session || !plan.component_uses.is_empty())
                     && plan.keyed_fills().is_empty()
@@ -316,13 +317,14 @@ pub(super) fn emit(
                         .into_iter()
                         .any(|(_, region)| plan.region(region).kind == RegionKind::Each)
                 {
-                    format!("'[[{id},'+JSON.stringify(key)+']]'")
-                } else if plan.facts.tx_split || plan.facts.release_single_session {
-                    format!(
-                        "(parentKey?parentKey.slice(0,-1)+',':'[')+'[{id},'+JSON.stringify(key)+']]'"
-                    )
+                    format!("'[[{id},{quoted}]]'")
                 } else {
-                    format!("JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]])")
+                    let parent = choose(
+                        plan.facts.tx_split || plan.facts.release_single_session,
+                        "parentKey",
+                        "parentKey?.length>2",
+                    );
+                    format!("({parent}?parentKey.slice(0,-1)+',':'[')+'[{id},{quoted}]]'")
                 }
             } else {
                 format!("'r{id}:'+key")
