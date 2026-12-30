@@ -109,7 +109,10 @@ impl Cutter<'_, '_> {
                 if kind.uses_remaining_height(self.ctx, frag, self.row_last, self.after) =>
             {
                 // A pending forced break already carries the end decoration.
-                (end, kind == BlockEnd::Following || self.adjoining.is_none())
+                (
+                    end,
+                    kind == BlockEnd::Following || self.pending_tail.is_none(),
+                )
             }
             _ => (bottom(frag, top), false),
         };
@@ -737,7 +740,8 @@ impl Cutter<'_, '_> {
     }
 
     fn adjoining_tail(&self, edge: U) -> Option<usize> {
-        self.adjoining.filter(|&i| self.candidates[i].pos == edge)
+        self.pending_tail
+            .filter(|&i| self.candidates[i].pos == edge)
     }
 
     fn break_before_tail(&mut self, owner: NodeKey, fit: U, holds_content: bool) {
@@ -806,7 +810,7 @@ impl Cutter<'_, '_> {
                 .remaining_end(frag)
                 .is_some_and(|(_, rest)| rest <= self.end)
             {
-                if let Some(i) = self.adjoining {
+                if let Some(i) = self.pending_tail {
                     self.candidates[i].pos = end;
                 }
             }
@@ -963,7 +967,7 @@ impl Cutter<'_, '_> {
             let index = self
                 .adjoining_tail(fit)
                 .filter(|_| next.float_end.is_none());
-            self.adjoining = None;
+            self.pending_tail = None;
             index
         };
         let forced =
@@ -978,7 +982,7 @@ impl Cutter<'_, '_> {
         {
             // A descendant may already have forced this break before
             // end padding that will move with the float.
-            if self.adjoining.is_none() {
+            if self.pending_tail.is_none() {
                 self.break_before_tail(parent.node, fit, holds_content);
             }
             return Ok(leading);

@@ -164,8 +164,28 @@ impl Pieces<'_, '_> {
         let style = self.ctx.tree.style(frag.node);
         let direct = parent == self.ctx.node
             && crate::positioned_flow::can_place(style, self.ctx.tree.style(self.ctx.node));
-        let static_tail = direct && self.static_continuation(frag, &bounds, cut)?;
+        let placed = cut.open.is_some_and(|b| b.end == BlockEnd::Placed);
+        let tail = direct
+            && !placed
+            && self
+                .stop_at
+                .is_some_and(|at| at.owner == frag.node && at.leaves_tail());
+        let sequential = direct
+            && !self.single_row
+            && self.purpose == CutPurpose::Place(ColumnPlacement::DefiniteSequential)
+            && style.display == Display::Block
+            && style.size[1].is_auto();
+        let first = tail
+            && sequential
+            && cut.open.is_none()
+            && bounds.start >= self.start
+            && bounds.end <= self.end;
+        if tail {
+            self.check_nested_overflow(frag, bounds.start, first)?;
+        }
         if !(direct && self.single_row) {
+            let static_tail =
+                sequential && placed || first && self.static_continuation(frag, bounds.start);
             if frag.children.iter().any(|p| {
                 let child = self.ctx.arena.borrow(p.fragment);
                 positioned(self.ctx.tree.style(child.node))
@@ -192,43 +212,33 @@ impl Pieces<'_, '_> {
         Ok(())
     }
 
-    // A forced break can leave only static positions in the next column.
-    // Even in a single row, a nested float can need a piece of its own.
-    fn static_continuation(
+    // A direct float can resume independently of the static position.
+    fn static_continuation(&self, frag: &Fragment, start: U) -> bool {
+        frag.children.iter().all(|p| {
+            let child = self.ctx.arena.borrow(p.fragment);
+            let style = self.ctx.tree.style(child.node);
+            positioned(style)
+                || style.float == FloatSide::None
+                    && start + p.offset.y + child.overflow_for_parent(style).y >= self.start
+        })
+    }
+
+    // Visible overflow such as a nested float can need another piece
+    // even in a single row.
+    fn check_nested_overflow(
         &self,
         frag: &Fragment,
-        bounds: &std::ops::Range<U>,
-        cut: ChildCut,
-    ) -> Result<bool, LayoutRefusal> {
-        let style = self.ctx.tree.style(frag.node);
-        let eligible = !self.single_row
-            && self.purpose == CutPurpose::Place(ColumnPlacement::DefiniteSequential)
-            && style.display == Display::Block
-            && style.size[1].is_auto();
-        if cut.open.is_some_and(|b| b.end == BlockEnd::Placed) {
-            return Ok(eligible);
-        }
-        if !self
-            .stop_at
-            .is_some_and(|at| at.owner == frag.node && at.leaves_tail())
-        {
-            return Ok(false);
-        }
-        let first =
-            eligible && cut.open.is_none() && bounds.start >= self.start && bounds.end <= self.end;
-        let mut fits = first;
+        start: U,
+        first: bool,
+    ) -> Result<(), LayoutRefusal> {
         for p in frag.children.iter() {
             let child = self.ctx.arena.borrow(p.fragment);
             let style = self.ctx.tree.style(child.node);
-            if positioned(style) {
-                continue;
-            }
-            if style.float != FloatSide::None {
-                fits = false;
+            if positioned(style) || style.float != FloatSide::None {
                 continue;
             }
             let visible = child.overflow_for_parent(style);
-            let origin = bounds.start + p.offset.y;
+            let origin = start + p.offset.y;
             let top = origin + visible.y;
             // A child whose border box fits here can bypass recursive
             // placement even when its parent resumed in this column.
@@ -241,9 +251,8 @@ impl Pieces<'_, '_> {
                     "nested overflow before a static position in another column",
                 ));
             }
-            fits &= top >= self.start;
         }
-        Ok(fits)
+        Ok(())
     }
 
     // A whole box at the column start may extend below the column.

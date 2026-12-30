@@ -223,9 +223,10 @@ struct Cutter<'a, 'b> {
     start: U,
     end: U,
     candidates: Vec<Candidate>,
-    /// Only the first in-flow sibling shares the break before a float
-    /// or absolute child. An empty sibling can leave the same offset.
-    adjoining: Option<usize>,
+    /// The forced break on the last in-flow path can carry end padding
+    /// through enclosing blocks. Floats preserve it. The next in-flow
+    /// sibling consumes it even if that sibling leaves the offset unchanged.
+    pending_tail: Option<usize>,
     band: Option<Band>,
     done: bool,
     tallest: U,
@@ -335,7 +336,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             depth: 0,
             used: resume.map_or(Z, |r| r.used),
             candidates: Vec::with_capacity(cap),
-            adjoining: None,
+            pending_tail: None,
             band: None,
             segment,
             row_last,
@@ -399,7 +400,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         {
             self.done = true;
         }
-        self.adjoining = candidate.at.leaves_tail().then_some(self.candidates.len());
+        self.pending_tail = candidate.at.leaves_tail().then_some(self.candidates.len());
         self.candidates.push(candidate);
     }
 
@@ -789,11 +790,11 @@ impl<'a, 'b> Cutter<'a, 'b> {
                         TailPath::Overflowing
                     };
                 // A float's parallel flow cannot consume a sibling break.
-                let adjoining = self.adjoining.take_if(|_| float);
+                let pending_tail = self.pending_tail.take_if(|_| float);
                 let resume_tail = float && std::mem::take(&mut self.resume_tail);
                 self.scan(&child, child_top, avoid, kept, path)?;
                 if float {
-                    self.adjoining = adjoining;
+                    self.pending_tail = pending_tail;
                     self.resume_tail = resume_tail;
                 }
                 if self.done {
