@@ -21,5 +21,5 @@ if(b?.children)for(const [id,s]of b.children)if(!a?.children?.has(id))/*fast{*/f
 }
 /*blur{*/for(const scope of cacheUndo?.via||[]){walk(old,scope);old=scope}/*}else{*//*}blur*//*fast{*/final=true;/*}else{*//*}fast*/walk(old,next);
 /*locals{*/for(const [k,n]of locals){const c=(scopeRefs.get(k)||0)+n;if(c)scopeRefs.set(k,c);else{scopeRefs.delete(k);routeLocals.delete(k);}}
-/*}else{*//*}locals*/for(const [k,n]of entries){const c=(cacheRefs.get(k)||0)+n;if(c)cacheRefs.set(k,c);else{cacheRefs.delete(k);/*binding-only{*/bindingCache.delete(k);/*}else{*/(k[0]==='|'?regionCache:k[0]>'9'?bindingCache:deriveCache).delete(k[0]==='|'?k.slice(1):k);/*}binding-only*//*viewport{*/if(k.startsWith('viewport-list:'))viewportForget(k);/*}else{*//*}viewport*/}}
+/*}else{*//*}locals*/for(const [k,n]of entries){const c=(cacheRefs.get(k)||0)+n;if(c)cacheRefs.set(k,c);else{cacheRefs.delete(k);/*binding-only{*/bindingCache.delete(k);/*}else{*/k[0]==='|'?regionCache.delete(k.slice(1)):k[0]>'9'?bindingCache.delete(k):deriveCache.delete(k);/*}binding-only*//*viewport{*/if(k.startsWith('viewport-list:'))viewportForget(k);/*}else{*//*}viewport*/}}
 }
