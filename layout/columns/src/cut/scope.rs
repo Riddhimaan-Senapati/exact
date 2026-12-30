@@ -487,22 +487,13 @@ impl Pieces<'_, '_> {
             {
                 return Err(refuse("uncut end decoration around a whole child"));
             }
-            // A whole first child may overflow from its block's start.
-            if parent.size[1].is_auto()
-                && !parent.max_size[1].is_auto()
+            let crosses = parent.size[1].is_auto()
                 && style.float == FloatSide::None
-                && bottom(&child, y) > self.end
-                && (if whole { y > top.max(self.start) } else { fits })
+                && bottom(&child, y) > self.end;
+            let below_start = y > top.max(self.start);
+            if crosses && !parent.max_size[1].is_auto() && (if whole { below_start } else { fits })
             {
                 return Err(refuse("in-flow overflow across an uncut maximum height"));
-            }
-            if parent.size[1].is_auto()
-                && fits
-                && y < self.end
-                && bottom(&child, y) > self.end
-                && leading::divisible(self.ctx, &child)
-            {
-                return Err(refuse("in-flow overflow across an uncut column end"));
             }
             if style.float != FloatSide::None && whole {
                 self.check_whole_float(frag, &child, style, y)?;
@@ -511,6 +502,15 @@ impl Pieces<'_, '_> {
             }
             if !whole {
                 self.check_uncut_flow(&child, y, depth + 1)?;
+            }
+            // A negative margin can hide a child's break. A whole box
+            // can overflow from the start through its enclosing blocks.
+            if crosses
+                && fits
+                && y < self.end
+                && (below_start || !whole && !edges::starts_with_whole(self.ctx, &child))
+            {
+                return Err(refuse("in-flow overflow across an uncut column end"));
             }
         }
         Ok(())

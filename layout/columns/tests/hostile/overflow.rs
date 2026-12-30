@@ -1,0 +1,153 @@
+use super::*;
+
+#[test]
+fn a_negative_margin_cannot_hide_a_split_inside_a_decorated_or_nested_block() {
+    for wrapped in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        let [_, _, _, first, _] = lifted_child(&mut tree, root, 10., 2.);
+        let mut style = tree.style(first).clone();
+        if wrapped {
+            style.size[1] = LengthValue::Auto;
+            tree.insert(Some(first), block(Some(16.)));
+        } else {
+            style.size[1] = LengthValue::Px(15.);
+            style.padding[0] = LengthValue::Px(1.);
+        }
+        tree.set_style(first, style);
+        tree.insert(Some(root), contained(5.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        assert_eq!(
+            run(&mut job, root).0,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "in-flow overflow across an uncut column end"
+            ))
+        );
+    }
+}
+
+#[test]
+fn a_negative_margin_cannot_keep_an_oversized_second_child_in_the_column() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+    let [_, _, inner, first, lifted] = lifted_child(&mut tree, root, 10., 2.);
+    tree.set_style(first, block(Some(2.)));
+    let mut whole = contained(16.);
+    whole.margin[2] = LengthValue::Px(-6.);
+    tree.set_style(lifted, whole);
+    tree.insert(Some(inner), contained(2.));
+    tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "in-flow overflow across an uncut column end"
+        ))
+    );
+}
+
+fn lifted_child(tree: &mut SimpleTree, root: NodeKey, limit: f32, height: f32) -> [NodeKey; 5] {
+    let outer = tree.insert(Some(root), block(None));
+    let mut capped = relative_block(None, 0.);
+    capped.max_size[1] = LengthValue::Px(limit);
+    let parent = tree.insert(Some(outer), capped);
+    let inner = tree.insert(Some(parent), block(None));
+    let mut first = block(Some(16.));
+    first.margin[2] = LengthValue::Px(-5.);
+    let first = tree.insert(Some(inner), first);
+    let lifted = tree.insert(Some(inner), contained(height));
+    [outer, parent, inner, first, lifted]
+}
+
+#[test]
+fn an_empty_continuation_cannot_lift_its_following_sibling() {
+    for (limit, gap, y) in [(10., 0., 0), (15., 0., 0), (15., 2., 0), (16., 2., 2)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        let [outer, parent, inner, first, lifted] = lifted_child(&mut tree, root, limit, 2.);
+        let mut sibling = contained(5.);
+        sibling.margin[0] = LengthValue::Px(gap);
+        let last = tree.insert(Some(root), sibling);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if limit == 10. {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "in-flow overflow across an uncut column end"
+                ))
+            );
+            continue;
+        }
+        let id = result.unwrap();
+        let w = 150 * 64;
+        assert_eq!(
+            geometry(&job, id, first),
+            [(0, 0, 0, w, 15 * 64), (1, w, 0, w, 64)]
+        );
+        assert_eq!(geometry(&job, id, lifted), [(0, w, -4 * 64, w, 2 * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, w, y * 64, w, 5 * 64)]);
+        for node in [outer, parent, inner] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [(0, 0, 0, w, 15 * 64), (1, w, 0, w, 0)]
+            );
+        }
+    }
+}
+
+#[test]
+fn shifting_an_empty_piece_cannot_change_the_column_of_a_sibling() {
+    for (limit, gap, height, lifted, extra) in [
+        (10., 0., 5., 2., true),
+        (15., 0., 14., 2., true),
+        (15., 2., 14., 5., false),
+        (16., 2., 14., 2., false),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        lifted_child(&mut tree, root, limit, lifted);
+        let mut sibling = contained(height);
+        sibling.margin[0] = LengthValue::Px(gap);
+        tree.insert(Some(root), sibling);
+        if extra {
+            tree.insert(Some(root), contained(3.));
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        assert_eq!(
+            run(&mut job, root).0,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "overflow across a following column sibling"
+            ))
+        );
+    }
+}
+
+#[test]
+fn a_discarded_margin_can_move_a_later_sibling_across_a_soft_break() {
+    for height in [2, 8, 12] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        lifted_child(&mut tree, root, 15., 2.);
+        let mut sibling = contained(5.);
+        sibling.margin[0] = LengthValue::Px(6.);
+        let sibling = tree.insert(Some(root), sibling);
+        let last = tree.insert(Some(root), contained(height as f32));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        if height == 8 {
+            assert_eq!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overflow across a following column sibling"
+                ))
+            );
+        } else {
+            let id = result.unwrap();
+            let w = 150 * 64;
+            assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 5 * 64)]);
+            let (x, y) = if height == 2 { (w, 5 * 64) } else { (2 * w, 0) };
+            assert_eq!(geometry(&job, id, last), [(0, x, y, w, height * 64)]);
+        }
+    }
+}
