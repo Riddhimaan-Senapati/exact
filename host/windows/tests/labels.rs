@@ -150,32 +150,33 @@ mod native {
     }
 
     #[test]
-    fn seeded_text_transform_reaches_the_directwrite_layout() {
-        let source = r##"component App:
+    fn seeded_text_transform_draws_as_text_written_in_that_case() {
+        let open = |transform: &str, [title, one, two]: [&str; 3]| {
+            let source = format!(
+                r##"component App:
   view:
-    column width=300:
-      text "Straße and a title" text-transform="uppercase" testId="upper"
-"##;
-        let program = compile(source).with_directwrite();
-        let mut display = Display::open(&program, (300, 100), 96, || {}).unwrap();
-        display.dispatch(Expose, |frame, _| Ok(frame)).unwrap();
-        assert_eq!(
-            display.host.text("upper").as_deref(),
-            Some("STRASSE AND A TITLE")
-        );
-        let transformed = display.host.presented().unwrap().frame.clone();
-
-        let plain = compile(
-            r##"component App:
-  view:
-    column width=300:
-      text "Straße and a title" testId="upper"
-"##,
-        )
-        .with_directwrite();
-        let mut display = Display::open(&plain, (300, 100), 96, || {}).unwrap();
-        display.dispatch(Expose, |frame, _| Ok(frame)).unwrap();
-        assert_ne!(transformed, display.host.presented().unwrap().frame);
+    column align-items="flex-start" text-transform="{transform}":
+      text "{title}" testId="title"
+      text:
+        text "{one} "
+        strong "{two}"
+      button "{title}"
+"##
+            );
+            let program = compile(&source).with_directwrite();
+            let mut display = Display::open(&program, (300, 160), 96, || {}).unwrap();
+            let frame = show(&mut display, Expose).frame.clone();
+            (display.host.text("title"), frame)
+        };
+        for (transform, written) in [
+            ("uppercase", ["STRASSE AND A TITLE", "ONE", "TWO"]),
+            ("lowercase", ["straße and a title", "one", "two"]),
+            ("capitalize", ["Straße And A Title", "One", "TWo"]),
+        ] {
+            let shown = open(transform, ["Straße and a title", "one", "tWo"]);
+            assert_eq!(shown.0.as_deref(), Some(written[0]));
+            assert!(shown == open("none", written), "{transform}");
+        }
     }
 
     #[test]

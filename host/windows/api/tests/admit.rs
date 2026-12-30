@@ -415,7 +415,7 @@ fn seeded_what_the_window_does_not_perform_is_refused() {
 }
 
 #[test]
-fn seeded_text_transform_is_admitted_for_directwrite() {
+fn seeded_text_transform_is_admitted() {
     for transform in ["none", "uppercase", "lowercase", "capitalize"] {
         let plan = view(&format!(
             "text \"Straße and a title\" text-transform=\"{transform}\""
