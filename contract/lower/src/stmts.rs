@@ -230,7 +230,7 @@ impl Lowerer<'_> {
                 let ty = expr::compile(self, asm, expr, &scope, locals)?;
                 asm.bind_local();
                 let at = crate::next_local(locals, expr.span())?;
-                scope.push(vec![(name.clone(), Ref::Local(u32::from(at)), ty)]);
+                scope.bind_action_let(name, u32::from(at), ty);
                 bound += 1;
                 continue;
             }

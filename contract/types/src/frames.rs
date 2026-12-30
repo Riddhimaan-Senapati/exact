@@ -38,6 +38,21 @@ impl Scope {
     pub fn push_let(&mut self, name: &str, index: u32, ty: Ty) {
         self.push(vec![(name.to_string(), Ref::Local(index), ty)]);
     }
+
+    /// Add a local to a cloned action block. The block drops its whole scope
+    /// on exit, so adjacent declarations can share a frame and its name index.
+    pub fn bind_action_let(&mut self, name: &str, index: u32, ty: Ty) {
+        let binding = (name.to_owned(), Ref::Local(index), ty);
+        if let Some(frame) = self.frames.last_mut().and_then(std::sync::Arc::get_mut) {
+            // Regions affect depth. A duplicate still shadows its earlier
+            // declaration while the checker recovers from the error.
+            if !frame.region && frame.find(name).is_none() {
+                frame.push_name(binding);
+                return;
+            }
+        }
+        self.push(vec![binding]);
+    }
 }
 
 impl Shapes {
@@ -51,4 +66,22 @@ impl Shapes {
             _ => None,
         }
     }
+}
+
+#[test]
+fn block_locals_preserve_regions_captures_and_shadowing() {
+    let mut scope = Scope::default();
+    scope.push_each("item", None, Ty::Number);
+    for i in 0..32 {
+        scope.bind_action_let(&format!("n{i}"), i, Ty::Number);
+    }
+    assert_eq!(scope.frames.len(), 2);
+    let captured = scope.clone();
+    scope.bind_action_let("next", 32, Ty::Number);
+    scope.bind_action_let("next", 33, Ty::Bool);
+    scope.push_none();
+    assert_eq!(scope.lookup("item").unwrap().0, Ref::Item(1));
+    assert_eq!(scope.lookup("n21").unwrap().0, Ref::Local(21));
+    assert_eq!(scope.lookup("next"), Some((Ref::Local(33), &Ty::Bool)));
+    assert_eq!(captured.lookup("next"), None);
 }

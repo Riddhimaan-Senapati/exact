@@ -840,7 +840,7 @@ fn each_call<'b>(
         match stmt {
             Stmt::Let { name, expr, .. } => {
                 let ty = infer(expr, &scope, shapes).unwrap_or(Ty::Unknown);
-                scope.push(vec![(name.clone(), Ref::Local(0), ty)]);
+                scope.bind_action_let(name, 0, ty);
             }
             Stmt::If {
                 then, otherwise, ..

@@ -9,7 +9,7 @@ use contract_syntax::{Action, Component, Expr, Span, Stmt};
 #[derive(Clone, Default)]
 struct Lets<'a> {
     bound: Vec<(&'a str, Span)>,
-    later: Vec<(&'a str, Span)>,
+    later: std::collections::VecDeque<(&'a str, Span)>,
     patterns: Vec<(&'a str, Span)>,
 }
 
@@ -152,14 +152,19 @@ impl Cx<'_, '_> {
     fn block<'a>(&mut self, stmts: &'a [Stmt], scope: &Scope, outer: &Lets<'a>) {
         let mut scope = scope.clone();
         let mut lets = outer.clone();
-        let mut here: Vec<(&str, Span)> = Vec::new();
-        for (i, stmt) in stmts.iter().enumerate() {
-            lets.later = outer.later.clone();
-            lets.later
-                .extend(stmts[i + 1..].iter().filter_map(|s| match s {
-                    Stmt::Let { name, span, .. } => Some((name.as_str(), *span)),
-                    _ => None,
-                }));
+        let mut here = std::collections::BTreeMap::new();
+        // Keep the enclosing declarations first for diagnostics. Consume this
+        // block's declarations in order, including statements that fail.
+        let first = outer.later.len();
+        lets.later
+            .extend(stmts.iter().filter_map(|stmt| match stmt {
+                Stmt::Let { name, span, .. } => Some((name.as_str(), *span)),
+                _ => None,
+            }));
+        for stmt in stmts {
+            if matches!(stmt, Stmt::Let { .. }) {
+                lets.later.remove(first);
+            }
             if let Some(e) = read_too_early(stmt, &scope, &lets) {
                 self.sink.push(e);
                 continue;
@@ -174,8 +179,8 @@ impl Cx<'_, '_> {
                 let ty = self.sink.keep(infer(expr, &scope, self.shapes));
                 // A refused `let` still binds, so what reads it is not
                 // refused again as an unknown name.
-                scope.push(vec![(name.clone(), Ref::Local(0), ty)]);
-                here.push((name, *span));
+                scope.bind_action_let(name, 0, ty);
+                here.entry(name.as_str()).or_insert(*span);
                 lets.bound.push((name, *span));
                 continue;
             }
@@ -194,10 +199,10 @@ impl Cx<'_, '_> {
         &self,
         name: &str,
         span: Span,
-        here: &[(&str, Span)],
+        here: &std::collections::BTreeMap<&str, Span>,
         scope: &Scope,
     ) -> Result<(), TypeError> {
-        if let Some((_, first)) = here.iter().find(|(n, _)| *n == name) {
+        if let Some(first) = here.get(name) {
             return err(
                 "type-let-duplicate",
                 format!(
@@ -631,8 +636,11 @@ fn read_too_early(stmt: &Stmt, scope: &Scope, lets: &Lets<'_>) -> Option<TypeErr
         Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {}
     }
     reads.into_iter().find_map(|(name, span)| {
+        if scope.lookup(name).is_some() {
+            return None;
+        }
         let (_, at) = lets.later.iter().find(|(n, _)| *n == name)?;
-        scope.lookup(name).is_none().then(|| TypeError::new("type-let-before-declaration", format!(
+        Some(TypeError::new("type-let-before-declaration", format!(
                 "`{name}` is read before the `let` on line {} declares it: a local is visible only to the statements after it",
                 at.line
             ), span))
