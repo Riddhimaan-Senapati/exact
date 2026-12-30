@@ -319,10 +319,11 @@ pub(super) fn emit(
                 {
                     format!("'[[{id},{quoted}]]'")
                 } else {
+                    // Only a nonempty encoded path has a third character.
                     let parent = choose(
                         plan.facts.tx_split || plan.facts.release_single_session,
                         "parentKey",
-                        "parentKey?.length>2",
+                        "parentKey?.[2]",
                     );
                     format!("({parent}?parentKey.slice(0,-1)+',':'[')+'[{id},{quoted}]]'")
                 }

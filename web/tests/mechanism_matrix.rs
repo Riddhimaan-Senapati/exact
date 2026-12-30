@@ -373,7 +373,7 @@ fn seeded_short_repeat_in_a_holder_document_is_refused() {
     let html = fs::read_to_string(out.join("index.html")).unwrap();
     assert_eq!(html.matches(HOLDER).count(), 1);
     check_inline(&html).unwrap();
-    let keys = "const k=(parentKey?.length>2?parentKey.slice(0,-1)+',':'[')+'[";
+    let keys = "const k=(parentKey?.[2]?parentKey.slice(0,-1)+',':'[')+'[";
     let suffix = ",'+JSON.stringify(key)+']]';";
     // The outer board repeat is printed after the view functions it calls.
     let (_, rest) = html.rsplit_once(keys).expect("qualified enclosing repeat");
