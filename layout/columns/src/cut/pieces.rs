@@ -1055,7 +1055,8 @@ impl Pieces<'_, '_> {
             last.is_some_and(|c| {
                 let child = self.ctx.arena.borrow(c.fragment);
                 piece.start + c.offset.y + child.size.height >= end
-                    && edges::starts_with_whole(self.ctx, &child)
+                    && (monolithic(self.ctx.tree, child.node)
+                        || edges::starts_with_whole(self.ctx, &child))
             })
         };
         if edge == Z && !deferred && piece.end > self.end && held(piece.end) {
@@ -1074,7 +1075,16 @@ impl Pieces<'_, '_> {
             && (automatic || edges::can_defer_end(self.ctx, frag))
         {
             let end = if !fixed && deferred && edge <= self.end - self.start {
-                self.stop.unwrap_or(self.end)
+                // The break's resume offset can already include the
+                // deferred padding. Follow the child's placed edge.
+                last.filter(|c| {
+                    self.next
+                        .last()
+                        .is_some_and(|b| self.ctx.arena.borrow(c.fragment).node == b.node)
+                })
+                .map_or(self.stop.unwrap_or(self.end), |c| {
+                    piece.start + c.offset.y + self.ctx.arena.borrow(c.fragment).size.height
+                })
             } else {
                 piece.end - edge
             };

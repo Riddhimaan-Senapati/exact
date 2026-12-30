@@ -338,6 +338,33 @@ impl RowEnd {
     }
 }
 
+struct Sibling {
+    index: usize,
+    fragment: FragmentId,
+    top: U,
+    limit: U,
+    float_end: Option<U>,
+}
+
+impl Sibling {
+    /// Only the float directly before this sibling can share its
+    /// break. A float that fits before the cut stays in that piece.
+    fn float_starts_at(&self, ctx: &StepContext<'_>, parent: &Fragment, pos: U) -> bool {
+        let Some(end) = self.float_end.filter(|&end| end > pos) else {
+            return false;
+        };
+        let Some(c) = self
+            .index
+            .checked_sub(1)
+            .and_then(|i| parent.children.get(i))
+        else {
+            return false;
+        };
+        let float = ctx.arena.borrow(c.fragment);
+        ctx.tree.style(float.node).float != FloatSide::None && end - float.size.height == pos
+    }
+}
+
 struct CappedEnd {
     decorated: U,
     limit: U,
@@ -910,7 +937,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
             let enclosing = attached.filter(|_| !float);
             let keeps_edges = enclosing.is_some() && style.size_containment().is_some();
-            let next = edges::Sibling {
+            let next = Sibling {
                 index,
                 fragment: c.fragment,
                 top: child_top,

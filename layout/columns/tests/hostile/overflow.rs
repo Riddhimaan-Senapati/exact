@@ -332,6 +332,61 @@ fn a_placed_block_keeps_its_sibling_at_the_lifted_edge_of_a_static_break() {
 }
 
 #[test]
+fn a_forced_static_break_keeps_the_inner_edge_when_a_negative_margin_shortens_the_box() {
+    for fits in [true, false] {
+        let mut tree = SimpleTree::default();
+        let count = if fits { 3 } else { 4 };
+        let root = tree.insert(None, container(count, Some(15.), ColumnFill::Auto));
+        if !fits {
+            tree.insert(Some(root), contained(20.));
+        }
+        let mut capped = relative_block(None, if fits { 2. } else { 0. });
+        capped.max_size[1] = LengthValue::Px(if fits { 48. } else { 80. });
+        let outer = tree.insert(Some(root), capped);
+        let parent = if fits {
+            tree.insert(Some(outer), block(None))
+        } else {
+            outer
+        };
+        let mut padded = block(None);
+        padded.padding[2] = LengthValue::Px(if fits { 8. } else { 1. });
+        let inner = tree.insert(Some(parent), padded);
+        let mut first = contained(if fits { 16. } else { 30. });
+        first.margin[2] = LengthValue::Px(if fits { -10. } else { -5. });
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), first);
+        let absolute = tree.insert(Some(inner), at_static_position(5., 0.));
+        let mut next = contained(if fits { 15. } else { 10. });
+        next.margin[0] = LengthValue::Px(-2.);
+        let next = tree.insert(Some(root), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        let (x, h, tail, end, y, height) = if fits {
+            (0, 14, 0, 2, 0, 15)
+        } else {
+            (w, 25, 1, 1, -1, 10)
+        };
+        assert_eq!(
+            geometry(&job, id, inner),
+            [(0, x, 0, w, h * 64), (1, x + w, 0, w, tail * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, outer),
+            [(0, x, 0, w, h * 64), (1, x + w, 0, w, end * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, absolute),
+            [(0, x + w, 0, 20 * 64, 5 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, next),
+            [(0, x + w, y * 64, w, height * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_placed_block_leaves_inner_padding_with_the_static_position() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, None, ColumnFill::Balance));

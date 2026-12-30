@@ -1,6 +1,6 @@
 //! Adjoining margins across column breaks and spanners (CSS Fragmentation 3 §5.2).
 use super::*;
-use edges::{in_flow, Sibling};
+use edges::in_flow;
 
 pub(super) fn content_width(frag: &Fragment) -> U {
     frag.size.width - frag.padding.left - frag.padding.right - frag.border.left - frag.border.right
