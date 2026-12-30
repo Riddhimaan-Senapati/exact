@@ -666,12 +666,12 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
         let i = i.unwrap();
         let cheap = match i.op {
             LoadSlot | LoadItem | LoadIndex | Field | Bool | Number | Str | Not | BindLocal
-            | LoadLocal | DropLocal | Jump | JumpIfFalse | Return => true,
+            | LoadLocal | DropLocal | Jump | JumpIfFalse | Neg | Add | Sub | Mul | Return => true,
             Eq | Ne | Lt | Gt | Le | Ge => numeric,
             LoadDerive => {
                 let child = &plan.derives[i.args[0] as usize];
                 child.owner.is_some()
-                    && plan.type_(child.ty).kind == TypeKind::Bool
+                    && matches!(plan.type_(child.ty).kind, TypeKind::Bool | TypeKind::Number)
                     && row_scalar(plan, child.body, remaining)
             }
             _ => false,
