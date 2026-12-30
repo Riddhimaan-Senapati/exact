@@ -171,33 +171,35 @@ mod rows {
             self.values.push(row);
         }
 
+        #[inline(always)]
         fn intern(&mut self, row: BindingsRow) -> Option<u16> {
-            // Bound work on colliding input. Only full row equality permits reuse.
-            for pos in Self::probes(row, self.slots.len()) {
-                let slot = &mut self.slots[pos];
-                if *slot == u16::MAX {
-                    if self.values.len() == self.limit {
-                        return None;
+            loop {
+                // Bound work on colliding input. Only full row equality permits reuse.
+                for pos in Self::probes(row, self.slots.len()) {
+                    let slot = &mut self.slots[pos];
+                    if *slot == u16::MAX {
+                        if self.values.len() == self.limit {
+                            return None;
+                        }
+                        let id = self.values.len() as u16;
+                        *slot = id;
+                        self.values.push(row);
+                        if self.values.len() * 2 >= self.slots.len()
+                            && self.slots.len() < self.max_slots
+                        {
+                            self.grow_slots()?;
+                        }
+                        return Some(id);
                     }
-                    let id = self.values.len() as u16;
-                    *slot = id;
-                    self.values.push(row);
-                    if self.values.len() * 2 >= self.slots.len()
-                        && self.slots.len() < self.max_slots
-                    {
-                        self.grow_slots()?;
+                    if self.values[*slot as usize] == row {
+                        return Some(*slot);
                     }
-                    return Some(id);
                 }
-                if self.values[*slot as usize] == row {
-                    return Some(*slot);
+                if self.slots.len() == self.max_slots {
+                    return None;
                 }
-            }
-            if self.slots.len() < self.max_slots {
                 self.grow_slots()?;
-                return self.intern(row);
             }
-            None
         }
 
         pub(super) fn finish(self) -> Rows<BindingsRow> {
