@@ -450,6 +450,25 @@ pub(crate) struct ValueBinding {
     cache: Option<(BindingsId, crate::derive::BindingInputs)>,
 }
 
+// A label with a literal prefix or suffix can read its value from the
+// cache probe. Keep the literal intact even when it contains the input text.
+fn row_label(js: &str, inputs: &[String]) -> Option<String> {
+    let [input] = inputs else { return None };
+    input
+        .strip_prefix('d')?
+        .strip_suffix("(k,items)")?
+        .parse::<u32>()
+        .ok()?;
+    let sum = js.strip_prefix('(')?.strip_suffix(')')?;
+    if let Some(prefix) = sum.strip_suffix(input).and_then(|s| s.strip_suffix('+')) {
+        serde_json::from_str::<String>(prefix).ok()?;
+        return Some(format!("{prefix}+a[0]"));
+    }
+    let suffix = sum.strip_prefix(input)?.strip_prefix('+')?;
+    serde_json::from_str::<String>(suffix).ok()?;
+    Some(format!("a[0]+{suffix}"))
+}
+
 impl ValueBinding {
     fn plain(js: String) -> Self {
         Self { js, cache: None }
@@ -464,14 +483,17 @@ impl ValueBinding {
         // need the enclosing rows, and only if the callback refers to them.
         if inputs.separate_frame {
             let deps = inputs.values.join(",");
-            let (params, frame) = if self.js.contains("items") {
-                ("items,k", ",items")
+            let label = row_label(&self.js, &inputs.values);
+            let (params, frame, body) = if let Some(label) = label {
+                ("_,k,a", "", label)
+            } else if self.js.contains("items") {
+                ("items,k", ",items", self.js)
             } else {
-                ("_,k", "")
+                ("_,k", "", self.js)
             };
             let compute = census
                 .view_functions
-                .declare(params, &format!("return {}", self.js));
+                .declare(params, &format!("return {body}"));
             return format!("kept({id},k,[{deps}],{compute}{frame})");
         }
         keep(plan, scope, &id, inputs.values, &self.js, census)

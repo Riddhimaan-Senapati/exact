@@ -1454,3 +1454,44 @@ assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
 "#,
     );
 }
+
+#[test]
+fn joined_row_labels_use_the_input_once_and_keep_the_affix_on_its_side() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Rows\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.flat_view.set(true);
+    let mut census = crate::census::Census::default();
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let mut read = |i, js: &str| {
+        ValueBinding {
+            js: js.into(),
+            cache: Some((
+                BindingsId(i),
+                crate::derive::BindingInputs {
+                    values: vec!["d0(k,items)".into()],
+                    separate_frame: true,
+                },
+            )),
+        }
+        .emit(&plan, &scope, &mut census)
+    };
+    let prefix = read(0, r#"("d0(k,items):"+d0(k,items))"#);
+    let suffix = read(1, r#"(d0(k,items)+" units")"#);
+    let mixed = read(2, r#"("a"+d0(k,items)+"b"+d0(k,items))"#);
+    crate::tests::run_js(&format!(
+        r#"{EQUALITY}{}{}
+const assert=require('node:assert/strict');
+let calls=0;
+const d0=(_,items)=>{{calls++;return items[0]}},k='row';
+const label=items=>[{prefix},{suffix}];
+assert.deepEqual(label(['7']),['d0(k,items):7','7 units']);
+assert.deepEqual(label(['7']),['d0(k,items):7','7 units']);
+assert.deepEqual(label(['3']),['d0(k,items):3','3 units']);
+assert.equal(calls,6);
+const items=["3"];
+assert.equal({mixed},'a3b3');"#,
+        cache_runtime(&plan, false, false, false, false),
+        census.view_functions.take(),
+    ));
+}
