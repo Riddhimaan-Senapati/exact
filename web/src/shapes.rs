@@ -63,7 +63,17 @@ pub(crate) fn shared_constants<'a>(
     (declarations, names)
 }
 
+#[path = "reader_shapes.rs"]
+mod reader_shapes;
+
 impl ViewFunctions {
+    pub fn take_session(&mut self, plan: &Plan) -> String {
+        if plan.facts.release_single_session && !plan.facts.tx_split {
+            reader_shapes::share(&mut self.bodies);
+        }
+        self.take()
+    }
+
     // Quoted JS strings escape NUL, so only a marked argument can delimit a literal.
     pub fn literal(&mut self, value: &str) -> String {
         self.literals = true;

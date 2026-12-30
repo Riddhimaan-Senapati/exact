@@ -481,7 +481,7 @@ pub(crate) fn script(
     let adopt_windows = page.window_baked || continued;
     let component_keys = !census.emitted_component_defs.is_empty();
     census.emitted_component_defs.clear();
-    let view_functions = census.view_functions.take();
+    let view_functions = census.view_functions.take_session(plan);
     let mut view = view?;
     let direct_ranges = plan.facts.range_selection.get()
         || plan.facts.fixed_text_range.get()

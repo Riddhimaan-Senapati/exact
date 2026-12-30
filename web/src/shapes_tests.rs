@@ -564,3 +564,40 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn readers_keep_their_keys_and_lazy_derive_calls() {
+    let mut readers = ViewFunctions::default();
+    let mut cases = String::new();
+    for i in 0..12 {
+        let body = format!(
+            r#"return {{tag:'div',key:'n{i}'+k,attrs:{{title:"j77(d55)"}},text:items?kept("binding:{i}",k,[items,j1{i}0],d{i}):d{i}(k)}}"#
+        );
+        let name = readers.declare("items,k", &body);
+        cases.push_str(&format!(
+            r#"
+            const j1{i}0 = {i};
+            function d{i}(k) {{ if (k==='!') throw Error('eager'); return '{i}'+k }}
+            check({name}, {i});
+        "#
+        ));
+    }
+    let raw = readers.bodies.iter().map(String::len).sum::<usize>();
+    super::reader_shapes::share(&mut readers.bodies);
+    let packed = readers.take();
+    assert!(packed.len() < raw);
+    assert_eq!(packed.matches("j77(d55)").count(), 1);
+    crate::tests::run_js(&format!(
+        r#"
+        {packed}
+        function kept(id,k,[item,n],read) {{ return id+n+k+item }}
+        function check(read,i) {{
+            const row=read('x','!');
+            if (row.key!=='n'+i+'!' || row.attrs.title!=='j77(d55)' ||
+                row.text!=='binding:'+i+i+'!x' || read(null,'?').text!==i+'?')
+                throw Error(i);
+        }}
+        {cases}
+    "#
+    ));
+}
