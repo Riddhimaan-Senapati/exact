@@ -258,8 +258,20 @@ pub(crate) fn binding_inputs(
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
     }
+    // The cache compares records and lists by value. In sorted order a
+    // whole input precedes its projections, even if we read a field first.
+    let mut values: Vec<String> = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        if input
+            .split_once("?.[")
+            .is_some_and(|(base, _)| values.binary_search_by(|v| v.as_str().cmp(base)).is_ok())
+        {
+            continue;
+        }
+        values.push(input);
+    }
     Ok(BindingInputs {
-        values: inputs.into_iter().collect(),
+        values,
         separate_frame: !lexical
             && scope.flat
             && !scope.root_text

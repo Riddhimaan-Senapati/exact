@@ -1089,3 +1089,26 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn a_record_input_already_covers_its_fields() {
+    let compiled = contract::compile(
+        r#"type Range = { start: number, end: number }
+type Label = { range: Range, start: number }
+component App:
+  state bounds = Range(start=10, end=20)
+  derive label = Label(range=bounds, start=bounds.start)
+  derive first = bounds.start
+  view:
+    text label.start.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let scope = Scope::default();
+    assert_eq!(inputs(&plan, plan.derives[0].body, &scope).unwrap(), ["s0"]);
+    assert_eq!(
+        inputs(&plan, plan.derives[1].body, &scope).unwrap(),
+        ["s0?.[0]"]
+    );
+}
