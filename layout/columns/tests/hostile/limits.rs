@@ -27,13 +27,17 @@ fn a_static_position_cannot_pull_a_following_sibling_above_its_column() {
 
 #[test]
 fn a_static_position_shares_the_break_with_the_next_in_flow_sibling() {
-    for (limit, leading, nested, height, margin, before) in [
-        (LengthValue::Auto, true, false, 30., -5., 25),
-        (LengthValue::Px(1000.), false, false, 30., -5., 25),
-        (LengthValue::Px(1000.), true, true, 30., -5., 25),
-        (LengthValue::Auto, false, true, 30., -5., 25),
-        (LengthValue::Auto, true, true, 21., -5., 16),
-        (LengthValue::Auto, true, true, 5., -8., 12),
+    for (limit, leading, nested, height, margin, before, remaining) in [
+        (LengthValue::Auto, true, false, 30., -5., 25, 3),
+        (LengthValue::Px(1000.), false, false, 30., -5., 25, 3),
+        (LengthValue::Px(1000.), true, true, 30., -5., 25, 8),
+        (LengthValue::Auto, false, true, 30., -5., 25, 8),
+        (LengthValue::Auto, true, true, 21., -5., 16, 8),
+        (LengthValue::Auto, true, true, 5., -8., 12, 8),
+        (LengthValue::Auto, false, true, 21., 5., 21, 8),
+        (LengthValue::Auto, false, false, 21., -8., 16, 0),
+        (LengthValue::Auto, true, false, 21., -5., 19, 0),
+        (LengthValue::Px(21.), false, false, 21., -5., 19, 0),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
@@ -54,7 +58,7 @@ fn a_static_position_shares_the_break_with_the_next_in_flow_sibling() {
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
         let w = 200 * 64;
-        let last = if nested { 8 * 64 } else { 3 * 64 };
+        let last = remaining * 64;
         let parts = geometry(&job, id, outer);
         let x = if leading && height > 20. {
             assert_eq!(
@@ -71,7 +75,7 @@ fn a_static_position_shares_the_break_with_the_next_in_flow_sibling() {
             2 * w
         };
         assert_eq!(geometry(&job, id, position), [(0, x, 0, 20 * 64, 5 * 64)]);
-        let y = if nested { 0 } else { 3 * 64 };
+        let y = if nested { 0 } else { last };
         assert_eq!(geometry(&job, id, sibling), [(0, x, y, w, 5 * 64)]);
     }
 }

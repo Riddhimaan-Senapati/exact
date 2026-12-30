@@ -33,8 +33,7 @@ pub(super) fn lifted_end(
 }
 
 impl Cutter<'_, '_> {
-    /// A soft break after deferred padding discards the next child's
-    /// margin. The padding still has to fit in the preceding column.
+    /// A soft break after deferred padding discards the next child's margin.
     pub(super) fn sibling_origin(&self, previous: FragmentId, top: U, fit: U, forced: bool) -> U {
         if forced || top >= fit {
             return top;
@@ -59,16 +58,22 @@ impl Cutter<'_, '_> {
         parent: &Fragment,
         top: U,
         index: usize,
+        margin: MarginStrut,
+        child_bottom: U,
     ) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
         let Some(cut) = self.candidates.last_mut().filter(|cut| {
-            cut.at.leaves_tail()
-                && cut.pos < cut.fit
-                && cut.fit > self.end
-                && edges::absolute_tail(ctx, cut.at.owner)
+            cut.at.leaves_tail() && cut.fit > self.end && edges::absolute_tail(ctx, cut.at.owner)
         }) else {
             return Ok(());
         };
+        // A negative margin can leave room for the enclosing padding.
+        // Count it before the break only if this piece kept it.
+        let lifted = cut.pos < cut.fit && (margin.negative < Z || child_bottom <= self.end);
+        let collapsed = cut.pos == cut.fit && margin.positive > Z;
+        if !lifted && !collapsed {
+            return Ok(());
+        }
         let end = if parent.node == ctx.node {
             self.segment.end
         } else {
