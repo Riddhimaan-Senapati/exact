@@ -217,6 +217,77 @@ fn deferred_inner_padding_keeps_the_sibling_at_the_outer_edge() {
 }
 
 #[test]
+fn a_nested_whole_child_can_move_before_the_break_in_a_fitting_parent() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(15.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(20.), 0.));
+    let earlier = tree.insert(Some(parent), from_top(50., 20., 0.));
+    let inner = tree.insert(Some(parent), block(None));
+    tree.insert(Some(inner), block(Some(10.)));
+    let mut last = contained(15.);
+    last.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let whole = tree.insert(Some(inner), last);
+    let later = tree.insert(Some(inner), at_static_position(1., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    let h = (3 * 15 + 20 + 50) * 64;
+    let column = (h + 2) / 3;
+    assert_eq!(job.arena().get(id).size.height.raw(), column);
+    assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 15 * 64)]);
+    assert_eq!(geometry(&job, id, later), [(0, 3 * w, 0, 20 * 64, 64)]);
+    assert_eq!(
+        geometry(&job, id, inner),
+        [
+            (0, w, 15 * 64, w, column - 15 * 64),
+            (1, 2 * w, 0, w, 15 * 64),
+            (2, 3 * w, 0, w, 0)
+        ]
+    );
+    assert_eq!(
+        geometry(&job, id, earlier),
+        [
+            (0, w, 35 * 64, 20 * 64, column - 35 * 64),
+            (1, 2 * w, 0, 20 * 64, column),
+            (2, 3 * w, 0, 20 * 64, 85 * 64 - 2 * column)
+        ]
+    );
+}
+
+#[test]
+fn a_nested_break_after_two_children_can_leave_only_free_space() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(15.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(30.), 0.));
+    let inner = tree.insert(Some(parent), block(None));
+    tree.insert(Some(inner), block(Some(10.)));
+    let child = position_after(&mut tree, inner, contained(15.), 50.);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 40 * 64);
+    for (node, rest) in [(parent, 5), (inner, 0)] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, w, 15 * 64, w, 25 * 64), (1, 2 * w, 0, w, rest * 64)]
+        );
+    }
+    assert_eq!(
+        geometry(&job, id, child),
+        [
+            (0, 2 * w, 0, 20 * 64, 40 * 64),
+            (1, 3 * w, 0, 20 * 64, 10 * 64)
+        ]
+    );
+}
+
+#[test]
 fn a_definite_block_can_keep_empty_space_before_deferred_padding() {
     for (height, margin, limit) in [(15., -15., 20), (25., -19., 30)] {
         let mut tree = SimpleTree::default();

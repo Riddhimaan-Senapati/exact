@@ -248,6 +248,7 @@ struct Cutter<'a, 'b> {
     /// The content's top-level children this cut may take: the run between
     /// two column spanners.
     segment: std::ops::Range<usize>,
+    last_block: Option<NodeKey>,
 }
 
 fn refuse(reason: &'static str) -> LayoutRefusal {
@@ -316,12 +317,18 @@ fn first_reaching(
 impl<'a, 'b> Cutter<'a, 'b> {
     fn new(
         ctx: &'a StepContext<'b>,
+        content: &Fragment,
         segment: std::ops::Range<usize>,
         (start, end): (U, U),
         resume: Option<&'a Resume>,
-        cap: usize,
     ) -> Self {
         let after = resume.and_then(|r| r.after);
+        let cap = resume.map_or(0, |_| segment.len().min(128));
+        let last_block = segment
+            .clone()
+            .next_back()
+            .and_then(|i| content.children.get(i))
+            .map(|c| ctx.arena.borrow(c.fragment).node);
         Self {
             depth: 0,
             used: resume.map_or(Z, |r| r.used),
@@ -329,6 +336,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             adjoining: None,
             band: None,
             segment,
+            last_block,
             ctx,
             start,
             end,
@@ -772,12 +780,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     if tail == TailPath::BeforeSibling || last_flow.is_some_and(|i| index < i) {
                         TailPath::BeforeSibling
                     } else if tail == TailPath::Enclosed
-                        && self.encloses_before_tail(frag, top, &child, child_bottom)
-                        && self.fits_before_tail(
-                            &child,
-                            child_top,
-                            frag.node == ctx.node && index + 1 == self.segment.end,
-                        )
+                        && self.can_break_in_child(frag, top, &child, child_top)
                     {
                         TailPath::Enclosed
                     } else {
@@ -831,7 +834,7 @@ pub fn balance_floor(
     row_start: U,
     share: U,
 ) -> Result<U, LayoutRefusal> {
-    let mut cutter = Cutter::new(ctx, segment, (row_start, U::MAX), None, 0);
+    let mut cutter = Cutter::new(ctx, content, segment, (row_start, U::MAX), None);
     cutter.tallest = share;
     cutter.scan(
         content,
@@ -993,13 +996,7 @@ pub fn column_in(
     }
     let start = resume.start;
     let end = start + limit;
-    let mut cutter = Cutter::new(
-        ctx,
-        segment.clone(),
-        (start, end),
-        Some(resume),
-        segment.len().min(128),
-    );
+    let mut cutter = Cutter::new(ctx, content, segment.clone(), (start, end), Some(resume));
     let band = block.map(|b| b.band(ctx, resume, limit));
     cutter.band = band;
     cutter.scan(content, Z, false, None, TailPath::Enclosed)?;
