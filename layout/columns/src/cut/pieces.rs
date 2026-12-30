@@ -165,6 +165,18 @@ impl Pieces<'_, '_> {
                 .stop_at
                 .is_some_and(|at| at.boundary(self.ctx, frag).is_some());
             if self.spent_maximum(&piece) && (piece.size.height == Z || !divides) {
+                // Earlier pieces may have spent the limit before the
+                // last whole child moved. The float can start beside
+                // the preceding piece while the child continues alone.
+                if self.purpose.placing()
+                    && piece.index > 1
+                    && piece.size.height == Z
+                    && self
+                        .after
+                        .is_some_and(|at| at.moved_child(self.ctx, &child).is_some())
+                {
+                    return Err(refuse("overflow across a following column sibling"));
+                }
                 let end = bottom(&piece, piece_top + p.offset.y);
                 return origin(end, piece.size.height == Z);
             }
@@ -337,11 +349,10 @@ impl Pieces<'_, '_> {
                     piece.shift
                 };
             }
-            // Discarding the margin can make a later sibling fit
-            // before the chosen break. Only a whole box that still
-            // crosses the column end needs the same soft break.
+            // A shifted sibling can fit before the chosen break even
+            // when the float after it still needs a separate column.
             if self.purpose.placing()
-                && shift < Z
+                && shift != Z
                 && stop == Some(Boundary::Before(i))
                 && !self.stop_forced
             {

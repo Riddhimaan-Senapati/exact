@@ -649,6 +649,37 @@ fn a_float_and_a_divisible_sibling_follow_the_remaining_border_edge() {
 }
 
 #[test]
+fn a_float_can_stay_in_the_column_where_a_continuing_block_spent_its_maximum() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(12.));
+    let outer = tree.insert(Some(root), block(None));
+    let inner = tree.insert(Some(outer), block(None));
+    let mut capped = block(None);
+    capped.max_size[1] = LengthValue::Px(18.);
+    capped.padding[0] = LengthValue::Px(1.);
+    let parent = tree.insert(Some(inner), capped);
+    let mut first = block(Some(21.));
+    first.margin[2] = LengthValue::Px(-4.);
+    tree.insert(Some(parent), first);
+    tree.insert(Some(parent), contained(21.));
+    let mut float = block(Some(3.));
+    float.float = FloatSide::Left;
+    float.size[0] = LengthValue::Px(10.);
+    tree.insert(Some(inner), float);
+    let mut next = contained(17.);
+    next.margin[0] = LengthValue::Px(2.);
+    tree.insert(Some(inner), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "overflow across a following column sibling"
+        ))
+    );
+}
+
+#[test]
 fn a_nested_limit_cannot_separate_a_float_and_an_adjoining_sibling() {
     for limit in [14., 12., 10.] {
         let mut tree = SimpleTree::default();
@@ -865,6 +896,28 @@ fn a_later_float_follows_the_start_margin_kept_by_its_preceding_block() {
             [(0, w, (y + 2 + gap) * 64, 10 * 64, 3 * 64)]
         );
     }
+}
+
+#[test]
+fn a_float_can_need_a_separate_break_after_a_shifted_block_that_still_fits() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+    lifted_child(&mut tree, root, 16., 2.);
+    let mut next = contained(8.);
+    next.margin[0] = LengthValue::Px(6.);
+    tree.insert(Some(root), next);
+    let mut float = block(Some(3.));
+    float.float = FloatSide::Left;
+    float.size[0] = LengthValue::Px(10.);
+    float.margin[0] = LengthValue::Px(3.);
+    tree.insert(Some(root), float);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "overflow across a following column sibling"
+        ))
+    );
 }
 
 #[test]
