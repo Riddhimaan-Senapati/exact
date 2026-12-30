@@ -56,6 +56,17 @@ impl Sizes {
             .map(|(items, _)| items)
     }
 
+    // Map and filter have already charged every element they kept. Reuse
+    // that measurement without evicting a shared input of another callback.
+    pub(super) fn finish_list(&mut self, value: Value, size: Size) -> Value {
+        if size.nodes >= 64 && self.largest.is_none() {
+            if let Value::List(items) = &value {
+                self.largest = Some((items.clone(), size));
+            }
+        }
+        value
+    }
+
     fn scalar(&mut self, v: &Value) -> Size {
         if let Value::Number(n) = v {
             self.saw_nan |= n.is_nan();
