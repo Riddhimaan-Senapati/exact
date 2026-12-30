@@ -544,6 +544,13 @@ pub(super) fn lower_ops(
                         && scope.component_def.is_none()
                         && !capture_thunk(plan, &plan.derives[id as usize]) =>
                 {
+                    if let Some(source) = ops
+                        .get(at + 1)
+                        .filter(|i| i.op == Opcode::Field)
+                        .and_then(|i| crate::derive::field_source(plan, id, i.args[0] as usize))
+                    {
+                        return Ok(Some(entry(source, false)));
+                    }
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
                     let mut read = crate::derive::call(plan, id, scope)?;

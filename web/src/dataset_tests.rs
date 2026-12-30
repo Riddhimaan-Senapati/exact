@@ -24,6 +24,8 @@ impl Helper {
             Helper::Units => ("$units", "formatDecimal(count, 2)"),
             Helper::Decimal => ("$decimal", r#"formatNumber(count, "decimal")"#),
             Helper::Styled => ("$styled", r#"formatNumber(count, "percent")"#),
+            // A field copied from a resource needs a source on the page.
+            Helper::SourceValue => return None,
             // A development page alone reaches it.
             Helper::ListSteps => return None,
             // Only an action that counts its list steps calls it.

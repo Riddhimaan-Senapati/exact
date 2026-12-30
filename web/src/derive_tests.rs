@@ -281,6 +281,65 @@ if([0,1,2].some(id=>$work.derives[id]!==3))process.exit(1);
 }
 
 #[test]
+fn a_record_update_tracks_the_resource_fields_it_keeps() {
+    let compiled = contract::compile(
+        r#"type Stock = { title: string, available: bool, group: string }
+type Order = { ready: bool }
+source inventory() -> Stock:
+  url "https://example.org/stock"
+source order() -> Order:
+  url "https://example.org/order"
+component App:
+  resource entry = inventory() as shape Stock else empty()
+  resource status = order() as shape Order else empty()
+  derive ready = status.ready
+  derive item = true ? (entry with { available: ready }) : entry
+  derive title = item.title
+  derive available = item.available
+  derive group = item.group
+  derive quote = Stock(title=entry.title, available=ready, group=entry.group)
+  derive description = quote.title
+  state enabled = false
+  derive changed = enabled ? (entry with { title: "Waiting" }) : entry
+  derive dynamic = changed.title
+  view:
+    text (available ? title : group)
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let read = |id: usize| {
+        let code = plan.derives[id].body;
+        let scope = Scope::default();
+        let value = crate::expr::lower(&plan, code, &scope).unwrap();
+        let key = inputs(&plan, code, &scope).unwrap();
+        format!("check({value},{})", key.join(","))
+    };
+    let [title, available, group, description, dynamic] = [2, 3, 4, 6, 8].map(read);
+    let script = format!(
+        r#"{}{}
+const resources=[{{value:["Cup",false,"Home"]}},{{value:[true]}}];
+let s0=false;
+function check(value,...inputs) {{
+  if(inputs.length!==1||inputs[0]!==value)throw Error("different input");
+  return value;
+}}
+if({title}!=="Cup"||{group}!=="Home"||{description}!=="Cup")process.exit(1);
+resources[0].value=["Tea",false,"Food"];
+if({title}!=="Tea"||{group}!=="Food"||{description}!=="Tea")process.exit(2);
+if(deriveCache.size)process.exit(3);
+if(!{available}||{dynamic}!=="Tea")process.exit(4);
+resources[1].value=[false];s0=true;
+if({available}||{dynamic}!=="Waiting")process.exit(5);
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    );
+    assert!(execute(&script));
+}
+
+#[test]
 fn a_route_summary_tracks_only_the_first_visit_and_the_stack_length() {
     let compiled = contract::compile(
         r#"routes nav:

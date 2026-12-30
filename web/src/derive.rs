@@ -170,7 +170,7 @@ pub(crate) struct BindingInputs {
 // component arguments in the caller.
 struct InputBody {
     conditional: bool,
-    reads: Vec<(Opcode, u64, String)>,
+    reads: Vec<(Opcode, u64, Option<u16>, String)>,
 }
 
 impl InputBody {
@@ -197,7 +197,11 @@ impl InputBody {
                 if nav { "nav".into() } else { String::new() },
                 direct && collection,
             );
-            reads.push((i.op, i.args[0], suffix));
+            let field = ops
+                .get(at + 1)
+                .filter(|i| i.op == Field)
+                .map(|i| i.args[0] as u16);
+            reads.push((i.op, i.args[0], field, suffix));
         }
         Self { conditional, reads }
     }
@@ -220,7 +224,7 @@ pub(crate) fn binding_inputs(
         if !seen.insert((code.offset, code.len, offset)) {
             continue;
         }
-        for &(op, operand, ref suffix) in &body.reads {
+        for &(op, operand, field, ref suffix) in &body.reads {
             let id = operand as u32;
             let depth = || operand + u64::from(offset);
             let mut value = match op {
@@ -273,7 +277,11 @@ pub(crate) fn binding_inputs(
                         pending.push((body, offset, reads));
                         continue;
                     }
-                    call(plan, id, scope)?
+                    if let Some(read) = field.and_then(|f| field_source(plan, id, f as usize)) {
+                        read
+                    } else {
+                        call(plan, id, scope)?
+                    }
                 }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,
@@ -310,6 +318,99 @@ pub(crate) struct BodyChecks {
     read: std::cell::OnceCell<bool>,
     candidate: std::cell::OnceCell<bool>,
     inputs: std::cell::OnceCell<InputBody>,
+    sources: std::cell::OnceCell<Option<Box<[Option<u32>]>>>,
+}
+
+// Keep the Field instruction intact. The renderer and the cache comparison
+// may both substitute the resource only at the very same field offset.
+pub(crate) fn field_source(plan: &Plan, id: u32, field: usize) -> Option<String> {
+    if plan.facts.development
+        || plan.facts.test_hooks
+        || plan.facts.tx_constant_derives.contains_key(&id)
+    {
+        return None;
+    }
+    let source = checks(plan, id)
+        .sources
+        .get_or_init(|| record_sources(plan, id))
+        .as_ref()?
+        .get(field)
+        .copied()??;
+    crate::expr::Helper::SourceValue.require(plan);
+    Some(format!("$rv({source})"))
+}
+
+fn record_sources(plan: &Plan, id: u32) -> Option<Box<[Option<u32>]>> {
+    use Opcode::{
+        BindLocal, Bool, DropLocal, Field, Jump, JumpIfFalse, LoadDerive, LoadLocal, LoadResource,
+        Number, Record, Return, Str,
+    };
+    let d = &plan.derives[id as usize];
+    let ty = plan.type_(d.ty);
+    if ty.kind != TypeKind::Record || !settled_root(plan, id as usize) {
+        return None;
+    }
+    // A record can be assembled directly or by updating a bound resource.
+    // The compiler also leaves a choice with a literal condition around some updates.
+    let code = crate::plan::guard_ops(plan, d.body)?;
+    let body = match code.as_slice() {
+        [(Bool, 1), (JumpIfFalse, _), body @ .., (Jump, _), (LoadResource, _), (Return, _)] => body,
+        [body @ .., (Return, _)] => body,
+        _ => return None,
+    };
+    let (base, values) = match body {
+        [(LoadResource, id), (BindLocal, _), values @ .., (Record, _), (DropLocal, _)] => {
+            (Some(*id), values)
+        }
+        [values @ .., (Record, _)] => (None, values),
+        _ => return None,
+    };
+    let mut fields = Vec::new();
+    let mut values = values.iter().copied();
+    for field in ty.fields.iter() {
+        let (source, offset) = match values.next()? {
+            (LoadLocal, 0) => (base?, values.next()?),
+            (LoadResource, r) => (r, values.next()?),
+            (LoadDerive, n) if settled_root(plan, n as usize) => {
+                let child = &plan.derives[n as usize];
+                let [read, projection] = crate::plan::pair(plan, child.body)?;
+                // Preserve scalar finite checks unless the browser supplies the number.
+                if read.op != LoadResource
+                    || (plan.type_(child.ty).kind == TypeKind::Number
+                        && plan.str(plan.resources[read.args[0] as usize].source)
+                            != exact_plan_analysis::viewport::SOURCE)
+                {
+                    return None;
+                }
+                (read.args[0], (projection.op, projection.args[0]))
+            }
+            (Bool | Str | Number | Opcode::None, _) => {
+                fields.push(None);
+                continue;
+            }
+            _ => return None,
+        };
+        let (Field, index) = offset else { return None };
+        let value = plan.type_(plan.field(field).ty);
+        let value = if value.kind == TypeKind::Option {
+            plan.type_(value.elem?)
+        } else {
+            value
+        };
+        let scalar = matches!(
+            value.kind,
+            TypeKind::Bool | TypeKind::Number | TypeKind::String
+        );
+        fields.push(
+            (scalar
+                && index == fields.len() as u64
+                && plan
+                    .pagination(exact_plan::ResourcesId(source as u32))
+                    .is_none())
+            .then_some(source as u32),
+        );
+    }
+    (values.next().is_none() && !lazy_input(plan, id)).then(|| fields.into_boxed_slice())
 }
 
 /// Cache only checks of the declared body. Route selection still decides if it validates.

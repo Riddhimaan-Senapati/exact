@@ -127,6 +127,7 @@ helpers! {
     ),
     Range => range_source(false, false),
     RangeLimit => range_source(false, true),
+    SourceValue => "function $rv(i){return resources[i].value}",
     // A development page stops where the native hosts stop. It counts each outermost
     // list call with what its callback does, so it never stops at work that they accept.
     ListSteps => include_str!("list-steps.js"),
