@@ -721,8 +721,8 @@ fn version_inputs(
                         let slot = &plan.slots[id as usize];
                         let root = slot.owner.is_none();
                         let field = ops.next_if(|i| root && i.op == Opcode::Field);
-                        // Equality and inequality against the same text change
-                        // together. A second literal needs the original value.
+                        // A change between two unmatched modes leaves the view
+                        // alone. Beyond two tests keep the original value.
                         if let Some(text) = ops
                             .next_if(|i| {
                                 root && !callback && count.is_none() && i.op == Opcode::Str
@@ -734,7 +734,8 @@ fn version_inputs(
                         {
                             let test = exact_plan::StrId(text.args[0] as u32);
                             let key = (index, field.map(|i| i.args[0]));
-                            if *comparisons.entry(key).or_insert(test) == test {
+                            let (first, second) = comparisons.entry(key).or_insert((test, None));
+                            if *first == test || *second.get_or_insert(test) == test {
                                 continue;
                             }
                         }
@@ -781,7 +782,7 @@ fn version_inputs(
         }
         values.insert(slot);
     }
-    for ((index, field), test) in comparisons {
+    for ((index, field), (first, second)) in comparisons {
         let slot = format!("s{index}");
         let input = field.map_or_else(|| slot.clone(), |k| format!("{slot}?.[{k}]"));
         if values.contains(&slot) || values.contains(&input) {
@@ -792,10 +793,12 @@ fn version_inputs(
         } else if matches!(kind, Version::Membership(view) if view.contains(&input)) {
             values.insert(input);
         } else {
-            values.insert(format!(
-                "{input}==={}",
-                crate::resource::quote(plan.str(test))
-            ));
+            for test in [Some(first), second].into_iter().flatten() {
+                values.insert(format!(
+                    "{input}==={}",
+                    crate::resource::quote(plan.str(test))
+                ));
+            }
         }
     }
     // A full text or list read covers its count. Membership reuses that

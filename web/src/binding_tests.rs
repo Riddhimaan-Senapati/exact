@@ -163,6 +163,8 @@ component App:
   derive full = settings.mode == "detail"
   derive caption = settings.mode
   derive group = settings
+  derive other = settings.mode != "large"
+  derive small = mode == "small"
   action show:
     mode = "detail"
     settings = Settings(mode="detail", stamp=1)
@@ -183,13 +185,20 @@ component App:
         let guard = vec![plan.derives[ids[0]].body];
         let members =
             version_inputs(&plan, guard, &scope, Version::Membership(&view), false).unwrap();
-        assert_eq!(members.values, view);
+        assert_eq!(members.values, view[..1]);
         view
     };
     assert_eq!(read(&[0, 1]), [r#"s0==="detail""#]);
-    assert_eq!(read(&[0, 2]), ["s0"]);
+    assert_eq!(read(&[0, 2, 1]), [r#"s0==="detail""#, r#"s0==="large""#]);
+    assert_eq!(read(&[0, 2, 8]), ["s0"]);
+    assert_eq!(read(&[0, 2, 3]), ["s0"]);
     assert_eq!(read(&[0, 3]), ["s0"]);
     assert_eq!(read(&[4]), [r#"s1?.[0]==="detail""#]);
+    assert_eq!(
+        read(&[4, 7]),
+        [r#"s1?.[0]==="detail""#, r#"s1?.[0]==="large""#]
+    );
+    assert_eq!(read(&[4, 7, 5]), ["s1?.[0]"]);
     assert_eq!(read(&[4, 5]), ["s1?.[0]"]);
     assert_eq!(read(&[4, 6]), ["s1"]);
 }
