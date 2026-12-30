@@ -708,3 +708,33 @@ fn retention_checks_numbers_inside_and_beside_a_measured_list() {
         assert!(equivalent(&exact_core_eval::one_nan(raw), &retained));
     }
 }
+
+#[test]
+fn partial_slice_allocates_only_the_result_and_charges_its_contents() {
+    let (plan, slot, _) = test_plan();
+    let mut wire = Asm::new();
+    wire.load_slot(slot).number(1.).number(-1.);
+    let pc = wire.position() as usize;
+    wire.call(Stdlib::Slice);
+    let steps = lower(&wire.finish()).unwrap();
+    let slice = |row: Vec<Value>| {
+        let mut list = vec![Value::Unit];
+        list.extend(row);
+        list.push(Value::Unit);
+        let mut scope = TestScope::new(vec![Value::list(list)]);
+        let mut scratch = Scratch::default();
+        let _ = scratch.run(&steps, &plan, &mut scope);
+        allocations::measure(|| scratch.run(&steps, &plan, &mut scope))
+    };
+    let label = Value::str("a shared label outside the inline range");
+    for row in [vec![label.clone()], vec![label, Value::Bool(true)]] {
+        let (result, count, _, _) = slice(row.clone());
+        assert_eq!(result.unwrap(), Value::list(row));
+        assert_eq!(count, 1);
+    }
+    let large = Value::list(vec![Value::str(&"x".repeat(1 << 16)); 513]);
+    assert!(slice(vec![large.clone()]).0.is_ok());
+    assert!(
+        matches!(slice(vec![large.clone(), large]).0, Err(Trap::ValueTooLarge { pc: at }) if at == pc)
+    );
+}

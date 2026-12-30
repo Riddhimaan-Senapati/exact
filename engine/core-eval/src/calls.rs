@@ -231,7 +231,10 @@ impl Args<'_> {
         Ok(self.routing()?.entry_value(entry))
     }
     fn keep_list(&mut self, items: Vec<Value>) -> Result<Value, Trap> {
-        let v = Value::list(items);
+        self.checked_list(items.into())
+    }
+    fn checked_list(&mut self, items: exact_plan::Items) -> Result<Value, Trap> {
+        let v = Value::List(items);
         self.fuel.sizes.check(&v, self.pc)?;
         Ok(v)
     }
@@ -579,7 +582,14 @@ impl Args<'_> {
         if let Value::List(xs) = &self.values[0] {
             let kept = lists::slice(xs, start, end);
             self.step(kept.len())?;
-            self.keep_list(kept.to_vec())
+            // Build short rows without a temporary vector. Longer slices
+            // copy faster through Vec than through a shared array iterator.
+            self.checked_list(match kept {
+                [] => exact_plan::Items::default(),
+                [a] => [a.clone()].into(),
+                [a, b] => [a.clone(), b.clone()].into(),
+                _ => kept.to_vec().into(),
+            })
         } else {
             let text = self.text(0)?;
             if !text.is_ascii() {
