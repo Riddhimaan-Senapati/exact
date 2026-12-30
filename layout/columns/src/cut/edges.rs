@@ -673,10 +673,9 @@ impl Cutter<'_, '_> {
         Ok(())
     }
 
-    /// A cut in the last child's trailing space leaves its descendants
-    /// in earlier pieces. Until the end fits, the cut can still move.
-    /// Once it fits, propagate breaks from that child and its ancestors
-    /// only. Descendant breaks belonged to the earlier piece.
+    /// Once a cut in trailing space fits, descendant breaks belong to the
+    /// earlier piece. A break before out-of-flow children instead resumes
+    /// at the first such child, even if the offsets coincide.
     fn break_after_piece(&self, id: FragmentId, end: U) -> ColumnBreak {
         let through = self
             .after

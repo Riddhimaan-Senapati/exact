@@ -817,6 +817,13 @@ impl CutPurpose {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ChildCut {
+    open: Option<OpenBox>,
+    whole: bool,
+    continues: bool,
+}
+
 struct Pieces<'a, 'b> {
     single_row: bool,
     ctx: &'a StepContext<'b>,

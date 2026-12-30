@@ -90,9 +90,11 @@ impl Pieces<'_, '_> {
         children: &[PlacedChild],
         lines: &[LineRecord],
         piece: std::ops::Range<U>,
-        open: Option<OpenBox>,
-        continues: bool,
+        cut: ChildCut,
     ) -> Result<U, LayoutRefusal> {
+        let ChildCut {
+            open, continues, ..
+        } = cut;
         if let Some(band) = self.band.filter(|b| b.node == frag.node) {
             let end = if continues {
                 band.piece_end
@@ -253,8 +255,13 @@ impl Pieces<'_, '_> {
         if whole && before_start {
             return Ok(None);
         }
+        let cut = ChildCut {
+            open,
+            whole,
+            continues,
+        };
         if self.purpose.placing() && bottom > self.end && top < self.end {
-            self.check_column_end(&frag, style, (parent, index), top, whole, continues)?;
+            self.check_column_end(&frag, style, (parent, index), top, cut)?;
         }
         if !before_start && (whole || !continues) && open.is_none() {
             if self.purpose.placing()
@@ -265,45 +272,25 @@ impl Pieces<'_, '_> {
                     "positioned inline overflow in a later scrolling column",
                 ));
             }
-            let mut fragment = c.fragment;
-            if self.purpose.placing()
+            let fragment = if self.purpose.placing()
                 && parent == self.ctx.node
                 && style.establishes_columns()
                 && style.column_style().fill == ColumnFill::Auto
                 && style.size[1] == LengthValue::Auto
                 && !style.is_scroll_container()
             {
-                // The empty inner track consumes the rest of this outer
-                // fragmentainer for overflow only. Its border box stays natural.
-                let extent = (self.end.max(self.start + U::from_raw(64)) - top).max(Z);
-                if inner_flow(self.ctx.tree, frag.node) {
-                    if frag.overflow.y + frag.overflow.height < extent {
-                        return Err(refuse(
-                            "unfilled sequential track inside a populated column",
-                        ));
-                    }
-                } else if extent <= frag.size.height
-                    && extent > frag.size.height - frag.border.bottom
-                {
-                    return Err(refuse(
-                        "an inner column track ending in its block-end border",
-                    ));
-                }
-                if frag.overflow.y + frag.overflow.height < extent {
-                    let mut piece = (*frag).clone();
-                    drop(frag);
-                    piece.overflow.height = extent - piece.overflow.y;
-                    fragment = self.ctx.arena.insert(piece);
-                    self.inserted.push(fragment);
-                }
-            }
+                drop(frag);
+                self.inner_track(c.fragment, top)?
+            } else {
+                c.fragment
+            };
             return Ok(Some(PlacedChild {
                 offset: point(c.offset.x, top - parent_top),
                 fragment,
             }));
         }
         if self.purpose.placing() {
-            self.check_piece(&frag, parent, top..bottom, open.is_some(), continues)?;
+            self.check_piece(&frag, parent, top..bottom, cut)?;
         }
         let piece_top = if lifted {
             top
@@ -331,14 +318,41 @@ impl Pieces<'_, '_> {
             frag,
             children?,
             (top, piece_top),
-            open,
-            continues,
+            cut,
             holds_break && self.tail_only,
         )?;
         Ok(Some(PlacedChild {
             offset: point(c.offset.x, piece_top - parent_top),
             fragment: id,
         }))
+    }
+
+    /// The empty inner track consumes the rest of this outer fragmentainer
+    /// for overflow only. Its border box stays natural.
+    fn inner_track(&mut self, id: FragmentId, top: U) -> Result<FragmentId, LayoutRefusal> {
+        let frag = self.ctx.arena.borrow(id);
+        let extent = (self.end.max(self.start + U::from_raw(64)) - top).max(Z);
+        let filled = frag.overflow.y + frag.overflow.height >= extent;
+        if inner_flow(self.ctx.tree, frag.node) {
+            if !filled {
+                return Err(refuse(
+                    "unfilled sequential track inside a populated column",
+                ));
+            }
+        } else if extent <= frag.size.height && extent > frag.size.height - frag.border.bottom {
+            return Err(refuse(
+                "an inner column track ending in its block-end border",
+            ));
+        }
+        if filled {
+            return Ok(id);
+        }
+        let mut piece = (*frag).clone();
+        drop(frag);
+        piece.overflow.height = extent - piece.overflow.y;
+        let id = self.ctx.arena.insert(piece);
+        self.inserted.push(id);
+        Ok(id)
     }
 
     fn piece_overflow(
@@ -378,10 +392,12 @@ impl Pieces<'_, '_> {
         frag: Fragment,
         children: Vec<PlacedChild>,
         (top, piece_top): (U, U),
-        open: Option<OpenBox>,
-        continues: bool,
+        cut: ChildCut,
         tail_break: bool,
     ) -> Result<FragmentId, LayoutRefusal> {
+        let ChildCut {
+            open, continues, ..
+        } = cut;
         let index = open.map_or(0, |b| b.index);
         let bottom = bottom(&frag, top);
         let style = self.ctx.tree.style(frag.node);
@@ -442,8 +458,7 @@ impl Pieces<'_, '_> {
                 &children,
                 records.as_deref().unwrap_or_default(),
                 piece_top..end.max(piece_top),
-                open,
-                continues,
+                cut,
             )?
         };
         let band = self.band.filter(|b| b.node == frag.node);

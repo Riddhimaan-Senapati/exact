@@ -118,10 +118,9 @@ impl Pieces<'_, '_> {
         style: &BoxStyle,
         (parent, index): (NodeKey, u32),
         top: U,
-        whole: bool,
-        continues: bool,
+        cut: ChildCut,
     ) -> Result<(), LayoutRefusal> {
-        if whole
+        if cut.whole
             && parent == self.ctx.node
             && index == 0
             && self.first
@@ -132,10 +131,10 @@ impl Pieces<'_, '_> {
                 "leading margin and populated monolithic box across a column end",
             ));
         }
-        if !continues
+        if !cut.continues
             && self.band.is_none_or(|b| b.node != frag.node)
             && !(top == self.start && edges::indivisible_contents(self.ctx, frag))
-            && !whole
+            && !cut.whole
             && style.display == Display::Block
             && frag.children.iter().enumerate().any(|(i, c)| {
                 let child = self.ctx.arena.borrow(c.fragment);
@@ -152,7 +151,7 @@ impl Pieces<'_, '_> {
                 "uncut block containing an indivisible box across the column end",
             ));
         }
-        self.refuse_crossing(frag, style, continues)
+        self.refuse_crossing(frag, style, cut.continues)
     }
 
     pub(super) fn check_piece(
@@ -160,8 +159,7 @@ impl Pieces<'_, '_> {
         frag: &Fragment,
         parent: NodeKey,
         bounds: std::ops::Range<U>,
-        resumed: bool,
-        continues: bool,
+        cut: ChildCut,
     ) -> Result<(), LayoutRefusal> {
         let style = self.ctx.tree.style(frag.node);
         if !(self.single_row
@@ -177,16 +175,16 @@ impl Pieces<'_, '_> {
                 "positioned box outside its fragmented containing block",
             ));
         }
-        if continues
+        if cut.continues
             && style.display == Display::Block
             && self.early_inline_overflow(frag, bounds.start)
         {
             return Err(refuse("zero-height inline overflow in a divided block"));
         }
-        if style.column_style().clone_decorations && (continues || resumed) {
+        if style.column_style().clone_decorations && (cut.continues || cut.open.is_some()) {
             return Err(refuse("a cloned box decoration across a column boundary"));
         }
-        if continues && !self.stop_forced {
+        if cut.continues && !self.stop_forced {
             self.check_unforced_cut(frag, style, parent, bounds)?;
         }
         Ok(())
