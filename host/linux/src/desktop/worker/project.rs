@@ -459,6 +459,7 @@ pub(super) fn project<const MOTION: bool>(
                 || in_port
                 || in_sidebar.get()
                 || (CANVASES && kind == Kind::Canvas)
+                || kind == Kind::Video
                 || material(palette, &meta).is_some()
                 || moving
                 || (over_world
@@ -539,6 +540,8 @@ pub(super) fn project<const MOTION: bool>(
         let mut picker = None;
         #[cfg(feature = "surfaces")]
         let mut drawn = None;
+        #[cfg(feature = "videos")]
+        let mut video = None;
         let title = match kind {
             #[cfg(feature="commands")]
             Kind::Date | Kind::Time | Kind::File | Kind::Color => {
@@ -651,6 +654,15 @@ pub(super) fn project<const MOTION: bool>(
             #[cfg(feature = "canvas-trial")]
             Kind::Canvas if photo.is_some() => {
                 group = true;
+                String::new()
+            }
+            #[cfg(feature = "videos")]
+            Kind::Video => {
+                video = video::Packet::read(host.engine, scene, companion, node);
+                if video.is_none() {
+                    unsupported = Some(kind);
+                    return false;
+                }
                 String::new()
             }
             Kind::Scroll => {
@@ -913,6 +925,8 @@ pub(super) fn project<const MOTION: bool>(
                 .and_then(|d| d.packet(host, active, node, rect.w)),
             #[cfg(feature = "surfaces")]
             drawn,
+            #[cfg(feature = "videos")]
+            video,
             #[cfg(feature = "showcase")]
             region,
             port,
