@@ -1344,6 +1344,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     let facts = &plan.facts;
     let locals = slots.is_some();
     let viewport = crate::viewport_list::enabled(plan);
+    let fast = locals && !facts.development && crate::tx_opt::fast_scopes(plan);
     let source = [
         include_str!("binding-scopes.js"),
         include_str!("scope-retire.js"),
@@ -1357,10 +1358,8 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
             ("narrow", facts.member_version.get()),
             ("flat", facts.flat_view.get()),
             ("locals", locals),
-            (
-                "fast",
-                locals && !facts.development && crate::tx_opt::fast_scopes(plan),
-            ),
+            ("fast", fast),
+            ("ordered", fast && viewport),
             ("binding-only", facts.binding_only.get()),
             ("viewport", viewport),
             (

@@ -8,7 +8,7 @@ function addAll(s){
   if(s.entries)for(const k of s.entries)cacheRefs.set(k,(cacheRefs.get(k)||0)+1);
   if(s.children)for(const c of s.children.values())addAll(c);
 }/*}else{*//*}fast*/const /*locals{*/locals=new Map(),/*}else{*//*}locals*/entries=new Map();
-/*fast{*/function diff(a,b,m,sign=-1){
+/*ordered{*/function diff(a,b,m,sign=-1){
   if(a?.size<b?.size)return diff(b,a,m,1);
   const keys=b?.values();
   let key=keys?.next().value,left=b?.size;
@@ -23,7 +23,7 @@ function addAll(s){
 if(a)for(const k of a)if(!b?.has(k))m.set(k,(m.get(k)||0)-1);
 if(b)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);
 }
-/*}fast*/function walk(a,b){
+/*}ordered*/function walk(a,b){
 if(a===b)return;
 /*locals{*/diff(a?.locals,b?.locals,locals);
 /*}else{*//*}locals*/diff(a?.entries,b?.entries,entries);

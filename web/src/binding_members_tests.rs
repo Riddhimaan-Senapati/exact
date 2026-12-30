@@ -32,7 +32,6 @@ class Set extends globalThis.Set {{
 fn seeded_scopes_allocate_only_for_the_first_owner_of_each_kind() {
     let compiled =
         contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
-    let mut plan = Plan::new(&compiled);
     let source = include_str!("route-instances.js");
     let instances = crate::tests::form(source, &["graph", "route-locals", "ordinary-local"]);
     let counters = r#"
@@ -82,19 +81,25 @@ const group=keys=>({entries:new Entries(keys.map(k=>'b|'+k))});
 const start=group(['a','b']),insert=group(['a','c','b']),swap=group(['b','d','a']);
 scopeRetire(null,start);
 scopeRetire(start,insert);
-if(fast&&lookups!==1)throw Error('expected one membership check, got '+lookups);
+if(ordered&&lookups!==1)throw Error('expected one membership check, got '+lookups);
 scopeRetire(insert,swap);
 if(cacheRefs.size!==3||['a','b','d'].some(k=>cacheRefs.get('b|'+k)!==1))
   throw Error('lost reordered owner');
 scopeRetire(swap,start);
 if(cacheRefs.size!==2||cacheRefs.has('b|d'))throw Error('kept removed owner');
 "#;
-    for fast in [false, true] {
+    for (fast, viewport) in [(false, false), (true, false), (true, true)] {
+        let mut plan = Plan::new(&compiled);
+        plan.facts.viewport_lists.set(viewport).unwrap();
+        let ordered = fast && viewport;
         plan.facts.release_single_session = fast;
         let runtime = scope_runtime(&plan, &instances, Some(1));
         assert_eq!(runtime.contains("function addAll("), fast);
+        assert_eq!(runtime.contains("const keys=b?.values()"), ordered);
         let run = |source: &str| {
-            crate::tests::bun::run(&format!("const fast={fast};{counters}{source}{checks}"))
+            crate::tests::bun::run(&format!(
+                "const fast={fast},ordered={ordered};{counters}{source}{checks}"
+            ))
         };
         let result = run(&runtime);
         assert!(
