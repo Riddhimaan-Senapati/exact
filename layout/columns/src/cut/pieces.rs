@@ -240,38 +240,7 @@ impl Pieces<'_, '_> {
             return Ok(None);
         }
         if self.purpose.placing() && bottom > self.end && top < self.end {
-            if whole
-                && parent == self.ctx.node
-                && index == 0
-                && self.first
-                && top > self.start
-                && (!frag.children.is_empty() || frag.lines.is_some())
-            {
-                return Err(refuse(
-                    "leading margin and populated monolithic box across a column end",
-                ));
-            }
-            if !continues
-                && self.band.is_none_or(|b| b.node != frag.node)
-                && !(top == self.start && edges::indivisible_contents(self.ctx, &frag))
-                && !whole
-                && style.display == Display::Block
-                && frag.children.iter().enumerate().any(|(i, c)| {
-                    let child = self.ctx.arena.borrow(c.fragment);
-                    let y = top + c.offset.y;
-                    !self.after.is_some_and(|at| {
-                        at.owner == frag.node && at.ordinal != u32::MAX && i < (at.ordinal as usize)
-                    }) && !positioned(self.ctx.tree.style(child.node))
-                        && y < self.end
-                        && y + child.size.height > self.end
-                        && monolithic(self.ctx.tree, child.node)
-                })
-            {
-                return Err(refuse(
-                    "uncut block containing an indivisible box across the column end",
-                ));
-            }
-            self.refuse_crossing(&frag, style, continues)?;
+            self.check_column_end(&frag, style, (parent, index), top, whole, continues)?;
         }
         if !before_start && (whole || !continues) && open.is_none() {
             if self.purpose.placing()
@@ -319,26 +288,8 @@ impl Pieces<'_, '_> {
                 fragment,
             }));
         }
-        if self.purpose.placing()
-            && !(self.single_row
-                && parent == self.ctx.node
-                && crate::positioned_flow::can_place(style, self.ctx.tree.style(self.ctx.node)))
-            && frag.children.iter().any(|p| {
-                let child = self.ctx.arena.borrow(p.fragment);
-                positioned(self.ctx.tree.style(child.node))
-                    && (p.offset.y < Z || p.offset.y + child.size.height > frag.size.height)
-            })
-        {
-            return Err(refuse(
-                "positioned box outside its fragmented containing block",
-            ));
-        }
-        if self.purpose.placing()
-            && continues
-            && style.display == Display::Block
-            && self.early_inline_overflow(&frag, top)
-        {
-            return Err(refuse("zero-height inline overflow in a divided block"));
+        if self.purpose.placing() {
+            self.check_piece(&frag, parent, top..bottom, open.is_some(), continues)?;
         }
         let piece_top = if lifted {
             top
@@ -347,15 +298,6 @@ impl Pieces<'_, '_> {
         } else {
             top.max(self.start)
         };
-        if self.purpose.placing()
-            && style.column_style().clone_decorations
-            && (continues || open.is_some())
-        {
-            return Err(refuse("a cloned box decoration across a column boundary"));
-        }
-        if self.purpose.placing() && continues && !self.stop_forced {
-            self.check_unforced_cut(&frag, style, parent, top..bottom)?;
-        }
         // Recursive cuts insert fragments, so release the arena borrow first.
         let piece = (*frag).clone();
         drop(frag);
@@ -383,6 +325,38 @@ impl Pieces<'_, '_> {
             offset: point(c.offset.x, piece_top - parent_top),
             fragment: id,
         }))
+    }
+
+    fn piece_overflow(
+        &self,
+        size: LayoutSize,
+        lines: &[LineRecord],
+        children: &[PlacedChild],
+        baselines: &mut Baselines,
+    ) -> LayoutRect {
+        let mut overflow = LayoutRect {
+            width: size.width,
+            height: size.height,
+            ..LayoutRect::default()
+        };
+        for line in lines {
+            overflow = union(overflow, line.bounds());
+        }
+        for placed in children {
+            let child = self.ctx.arena.borrow(placed.fragment);
+            let style = self.ctx.tree.style(child.node);
+            crate::include_baselines(baselines, &child, style, placed.offset.y);
+            let rect = child.overflow_for_parent(style);
+            overflow = union(
+                overflow,
+                LayoutRect {
+                    x: rect.x + placed.offset.x,
+                    y: rect.y + placed.offset.y,
+                    ..rect
+                },
+            );
+        }
+        overflow
     }
 
     fn finish_piece(
@@ -439,6 +413,17 @@ impl Pieces<'_, '_> {
                 continues,
             )?
         };
+        let band = self.band.filter(|b| b.node == frag.node);
+        let size = LayoutSize {
+            width: frag.size.width,
+            height: piece_bottom - piece_top,
+        };
+        let overflow = self.piece_overflow(
+            size,
+            records.as_deref().unwrap_or_default(),
+            &children,
+            &mut baselines,
+        );
         let lines = records.map(|records| {
             // Cutting is outside the bound on a run: a piece's lines are interned whole.
             let (mut lookup, arena) = (LineIntern::of(records), &self.ctx.arena);
@@ -448,38 +433,6 @@ impl Pieces<'_, '_> {
                 }
             }
         });
-        let cut = lines.map(|id| self.ctx.arena.lines(id));
-        let band = self.band.filter(|b| b.node == frag.node);
-        let size = LayoutSize {
-            width: frag.size.width,
-            height: piece_bottom - piece_top,
-        };
-        // The piece's overflow is its own border box, the lines it holds
-        // and its pieces' overflow: not the whole box's.
-        let mut overflow = LayoutRect {
-            width: size.width,
-            height: size.height,
-            ..LayoutRect::default()
-        };
-        if let Some(lines) = &cut {
-            for line in lines.iter() {
-                overflow = union(overflow, line.bounds());
-            }
-        }
-        for placed in &children {
-            let child = self.ctx.arena.borrow(placed.fragment);
-            let style = self.ctx.tree.style(child.node);
-            crate::include_baselines(&mut baselines, &child, style, placed.offset.y);
-            let rect = child.overflow_for_parent(style);
-            overflow = union(
-                overflow,
-                LayoutRect {
-                    x: rect.x + placed.offset.x,
-                    y: rect.y + placed.offset.y,
-                    ..rect
-                },
-            );
-        }
         let mut border = frag.border;
         let mut padding = frag.padding;
         if index > 0 {

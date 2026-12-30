@@ -112,7 +112,87 @@ impl Pieces<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn check_unforced_cut(
+    pub(super) fn check_column_end(
+        &self,
+        frag: &Fragment,
+        style: &BoxStyle,
+        (parent, index): (NodeKey, u32),
+        top: U,
+        whole: bool,
+        continues: bool,
+    ) -> Result<(), LayoutRefusal> {
+        if whole
+            && parent == self.ctx.node
+            && index == 0
+            && self.first
+            && top > self.start
+            && (!frag.children.is_empty() || frag.lines.is_some())
+        {
+            return Err(refuse(
+                "leading margin and populated monolithic box across a column end",
+            ));
+        }
+        if !continues
+            && self.band.is_none_or(|b| b.node != frag.node)
+            && !(top == self.start && edges::indivisible_contents(self.ctx, frag))
+            && !whole
+            && style.display == Display::Block
+            && frag.children.iter().enumerate().any(|(i, c)| {
+                let child = self.ctx.arena.borrow(c.fragment);
+                let y = top + c.offset.y;
+                !self.after.is_some_and(|at| {
+                    at.owner == frag.node && at.ordinal != u32::MAX && i < (at.ordinal as usize)
+                }) && !positioned(self.ctx.tree.style(child.node))
+                    && y < self.end
+                    && y + child.size.height > self.end
+                    && monolithic(self.ctx.tree, child.node)
+            })
+        {
+            return Err(refuse(
+                "uncut block containing an indivisible box across the column end",
+            ));
+        }
+        self.refuse_crossing(frag, style, continues)
+    }
+
+    pub(super) fn check_piece(
+        &self,
+        frag: &Fragment,
+        parent: NodeKey,
+        bounds: std::ops::Range<U>,
+        resumed: bool,
+        continues: bool,
+    ) -> Result<(), LayoutRefusal> {
+        let style = self.ctx.tree.style(frag.node);
+        if !(self.single_row
+            && parent == self.ctx.node
+            && crate::positioned_flow::can_place(style, self.ctx.tree.style(self.ctx.node)))
+            && frag.children.iter().any(|p| {
+                let child = self.ctx.arena.borrow(p.fragment);
+                positioned(self.ctx.tree.style(child.node))
+                    && (p.offset.y < Z || p.offset.y + child.size.height > frag.size.height)
+            })
+        {
+            return Err(refuse(
+                "positioned box outside its fragmented containing block",
+            ));
+        }
+        if continues
+            && style.display == Display::Block
+            && self.early_inline_overflow(frag, bounds.start)
+        {
+            return Err(refuse("zero-height inline overflow in a divided block"));
+        }
+        if style.column_style().clone_decorations && (continues || resumed) {
+            return Err(refuse("a cloned box decoration across a column boundary"));
+        }
+        if continues && !self.stop_forced {
+            self.check_unforced_cut(frag, style, parent, bounds)?;
+        }
+        Ok(())
+    }
+
+    fn check_unforced_cut(
         &self,
         frag: &Fragment,
         style: &BoxStyle,
@@ -254,7 +334,7 @@ impl Pieces<'_, '_> {
                 })
     }
 
-    pub(super) fn early_inline_overflow(&self, frag: &Fragment, top: U) -> bool {
+    fn early_inline_overflow(&self, frag: &Fragment, top: U) -> bool {
         let Some(stop) = self.stop else { return false };
         let inline_end = (frag.overflow.x + frag.overflow.width).max(frag.size.width);
         frag.children.iter().any(|c| {
