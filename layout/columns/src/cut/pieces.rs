@@ -443,7 +443,10 @@ impl Pieces<'_, '_> {
             records
         });
         let edge = frag.padding.bottom + frag.border.bottom;
-        let pending_end = static_break && bottom > self.end && style.size[1].is_auto() && edge > Z;
+        let pending_end = static_break
+            && bottom > self.end
+            && edge > Z
+            && (style.size[1].is_auto() || edges::can_defer_end(self.ctx, &frag));
         let piece_bottom = if pending_end {
             (bottom - edge).min(self.end).max(piece_top)
         } else if ends_here {

@@ -735,8 +735,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 }
                 let avoid = avoid || style.column_style().avoid_inside;
                 let fits = fits_end
-                    && child_bottom <= self.end
-                    && (frag.node == ctx.node || child_bottom <= bottom(frag, top));
+                    && (frag.node == ctx.node || child_bottom <= bottom(frag, top))
+                    && (child_bottom <= self.end
+                        || child_bottom - child.padding.bottom - child.border.bottom <= self.end
+                            && edges::can_defer_end(ctx, &child));
                 self.scan(&child, child_top, avoid, kept, fits)?;
                 if self.done {
                     return Ok(());
@@ -792,7 +794,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     if end <= self.end {
                         cut.pos = end;
                         cut.fit = end;
-                    } else if edge > Z && ctx.tree.style(frag.node).size[1].is_auto() {
+                    } else if edge > Z
+                        && (ctx.tree.style(frag.node).size[1].is_auto()
+                            || edges::reaches_decoration(frag, fit - top))
+                    {
                         cut.pos = end - edge;
                         cut.fit = self.end.min(cut.pos);
                     }

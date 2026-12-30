@@ -221,11 +221,29 @@ fn last_in_flow<'a>(ctx: &StepContext<'_>, frag: &'a Fragment) -> Option<&'a Pla
         .find_map(|i| frag.children.get(i).filter(|c| in_flow(ctx, c.fragment)))
 }
 
+/// A definite block can leave its decoration for the next column when
+/// its last child reaches that edge. The cut must leave some height
+/// before the decoration, even if the child extends into the padding.
+pub(super) fn reaches_decoration(frag: &Fragment, end: U) -> bool {
+    let edge = frag.padding.bottom + frag.border.bottom;
+    let start = frag.size.height - edge;
+    edge > Z && start > Z && (start..=frag.size.height).contains(&end)
+}
+
+pub(super) fn can_defer_end(ctx: &StepContext<'_>, frag: &Fragment) -> bool {
+    last_in_flow(ctx, frag).is_some_and(|last| {
+        reaches_decoration(
+            frag,
+            last.offset.y + ctx.arena.borrow(last.fragment).size.height,
+        )
+    })
+}
+
 /// An absolute child can be placed on an ancestor of its static position.
 /// Follow the last in-flow path to find the break before that position.
 fn separates_end(ctx: &StepContext<'_>, mut parent: NodeKey, mut id: FragmentId) -> bool {
     for _ in 0..MAX_DEPTH {
-        if trailing_position(ctx, parent, false) {
+        if trailing_position(ctx, parent, true) {
             return edge_break(ctx, id, 1) == ColumnBreak::Force;
         }
         let child = ctx.arena.borrow(id);
@@ -258,10 +276,13 @@ pub(super) fn attached_end(
     };
     let style = ctx.tree.style(frag.node);
     let decoration = frag.padding.bottom + frag.border.bottom;
-    if decoration > Z && style.size[1].is_auto() && separates_end(ctx, frag.node, last.fragment) {
+    let bottom = last.offset.y + height;
+    if decoration > Z
+        && (style.size[1].is_auto() || reaches_decoration(frag, bottom))
+        && separates_end(ctx, frag.node, last.fragment)
+    {
         return Ok(None);
     }
-    let bottom = last.offset.y + height;
     let end = frag.size.height - bottom;
     // A break before the last child can truncate adjoining margins and
     // change the space left in a block with a definite height.
@@ -298,7 +319,7 @@ pub(super) fn attached_end(
 
 /// A final absolute child keeps a place after a forced break even
 /// when its fragment lives on an ancestor. A definite height must
-/// finish first. An automatic block can leave its end edge for that piece.
+/// finish its content before leaving the end edge for that piece.
 pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool) -> bool {
     let tree = ctx.tree;
     if node == ctx.node {
@@ -345,6 +366,7 @@ pub(super) fn trailing_position(ctx: &StepContext<'_>, node: NodeKey, fits_end: 
 /// (CSS Fragmentation 3 §3.1): a forced value wins, then avoid.
 pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> ColumnBreak {
     let mut value = ColumnBreak::Auto;
+    let mut enclosed = true;
     let mut frag = ctx.arena.borrow(id);
     let mut current = Some(frag.node);
     for _ in 0..MAX_DEPTH {
@@ -392,13 +414,19 @@ pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> 
                     }
                 }
             }
-            edge.map(|c| c.fragment)
+            edge.copied()
         };
-        if let Some(id) = edge {
-            if side == 1 && trailing_position(ctx, node, false) {
-                break;
+        if let Some(child) = edge {
+            let next = ctx.arena.borrow(child.fragment);
+            if side == 1 {
+                // A trailing static position takes the break inside
+                // the block only while its content fits the ancestors.
+                enclosed &= child.offset.y + next.size.height <= frag.size.height;
+                if trailing_position(ctx, node, enclosed) {
+                    break;
+                }
             }
-            frag = ctx.arena.borrow(id);
+            frag = next;
             current = Some(frag.node);
         }
     }
