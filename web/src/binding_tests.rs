@@ -1447,5 +1447,8 @@ fn a_row_tracks_a_shared_condition_and_any_direct_reads() {
         .map(|b| b.expr)
         .collect::<Vec<_>>();
     assert_eq!(inputs(&plan, vec![rows[0]], &scope).unwrap(), ["d0('')"]);
-    assert_eq!(inputs(&plan, rows, &scope).unwrap(), ["d0('')", "s0"]);
+    assert_eq!(
+        inputs(&plan, rows, &scope).unwrap(),
+        ["mutations[0].pending", "s0", "s1"]
+    );
 }

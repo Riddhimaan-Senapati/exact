@@ -620,7 +620,12 @@ fn row_choice(
 // A row can keep its view while a shared condition stays true or stays false.
 // Its key runs even for hidden branches, so it can only read initialized
 // values and use operations that cannot refuse.
-fn shared_condition(plan: &Plan, scope: &Scope, id: u32) -> bool {
+fn shared_condition(
+    plan: &Plan,
+    scope: &Scope,
+    id: u32,
+    keep_slots: impl FnOnce() -> bool,
+) -> bool {
     use Opcode::*;
     let d = &plan.derives[id as usize];
     if d.owner.is_some()
@@ -638,6 +643,7 @@ fn shared_condition(plan: &Plan, scope: &Scope, id: u32) -> bool {
         return false;
     }
     let mut conditional = false;
+    let mut state = false;
     for i in exact_plan::bytecode::instructions(plan.code(d.body)).map(Result::unwrap) {
         let id = i.args[0] as u32;
         match i.op {
@@ -645,14 +651,17 @@ fn shared_condition(plan: &Plan, scope: &Scope, id: u32) -> bool {
                 if plan.slots[id as usize].owner.is_none()
                     && plan.router.is_none_or(|r| r.0 != id)
                     && !plan.delayed_slot(id as usize)
-                    && !crate::leaf_updates::left_to_leaves(plan, id) => {}
+                    && !crate::leaf_updates::left_to_leaves(plan, id) =>
+            {
+                state = true
+            }
             JumpIfFalse => conditional = true,
             PendingMutation | FailedMutation | BindLocal | LoadLocal | DropLocal | Bool
             | Number | Str | Not | Eq | Ne | Lt | Gt | Le | Ge | Jump | Field | Return => {}
             _ => return false,
         }
     }
-    conditional
+    conditional && (!state || !keep_slots())
 }
 
 fn version_inputs(
@@ -673,10 +682,30 @@ fn version_inputs(
     let mut slots = BTreeMap::new();
     let mut comparisons = BTreeMap::new();
     let mut choices = Vec::new();
-    let mut pending = codes;
+    // A row that reads state directly may already have to redraw. Keep the
+    // same inputs as its text so they can continue to share a cache entry.
+    let direct = std::cell::LazyCell::new(|| {
+        codes.iter().any(|&code| {
+            exact_plan::bytecode::instructions(plan.code(code))
+                .any(|i| i.is_ok_and(|i| i.op == Opcode::LoadSlot))
+        })
+    });
+    let keep_slots = |id| {
+        if let Version::Membership(view) = kind {
+            return !view.contains(&format!("d{id}('')"));
+        }
+        if kind == Version::Text {
+            if let Some(parent) = scope.enclosing_kept.as_deref() {
+                return !parent.contains(&format!("d{id}('')"));
+            }
+        }
+        *direct
+    };
+    let mut initial = codes.iter().rev().copied();
+    let mut pending = Vec::new();
     let mut derives = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    while let Some(code) = pending.pop() {
+    while let Some(code) = pending.pop().or_else(|| initial.next()) {
         if !seen.insert((code.offset, code.len)) {
             continue;
         }
@@ -709,7 +738,9 @@ fn version_inputs(
                 }
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
-                if !crate::derive::validates(plan, id) && !shared_condition(plan, scope, id) {
+                if !crate::derive::validates(plan, id)
+                    && !shared_condition(plan, scope, id, || keep_slots(id))
+                {
                     if let Some((field, selection, rest)) =
                         row_choice(plan, scope, &plan.derives[id as usize], kind)
                     {
