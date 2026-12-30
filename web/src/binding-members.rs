@@ -248,17 +248,38 @@ pub(super) fn tree(
                 } else {
                     frame(Some(&key), "v", "x")
                 };
-                let children = match a {
-                    None => String::new(),
-                    Some(a) if joined => format!(",(items,k)=>{a},items"),
-                    Some(a) => format!(",({row},k)=>{a}"),
-                };
-                let read = if indexed {
-                    format!("({row})=>{key}")
+                // Indexed children share the row-pair unpacking and owner prefix.
+                // Keep the smaller inline reader for lists without positions.
+                if indexed {
+                    let children = match a {
+                        None => String::new(),
+                        Some(a) if joined => format!(",(items,k)=>{a},items"),
+                        Some(a) => format!(",({row},k)=>{a}"),
+                    };
+                    rows.push(format!(
+                        "...memberRows({subject},({row})=>{key},k,{id}{children})"
+                    ));
+                    continue;
+                }
+                // Extend the encoded path once. A leaf needs no child frame.
+                let owner = if nested {
+                    "k.slice(0,-1)+','"
                 } else {
-                    format!("{row}=>{key}")
+                    "(k?.length>2?k.slice(0,-1)+',':'[')"
                 };
-                format!("memberRows({subject},{read},k,{id}{children})")
+                let path = format!("{owner}+JSON.stringify([{id},key])+']'");
+                let emit = match a {
+                    None | Some("[]") => format!("['p|'+{path}]"),
+                    Some(a) => {
+                        let body = format!("['p|'+k,...{a}]");
+                        if joined {
+                            format!("((items,k)=>{body})([v,...items],{path})")
+                        } else {
+                            format!("(k=>{body})({path})")
+                        }
+                    }
+                };
+                format!("each({subject},{row}=>{key},({row},key)=>{emit})")
             }
         };
         rows.push(format!("...{value}"));
