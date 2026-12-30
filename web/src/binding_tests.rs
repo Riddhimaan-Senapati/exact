@@ -138,7 +138,7 @@ assert.equal(builds, 2);
 }
 
 #[test]
-fn a_list_tracks_the_result_of_a_mode_test() {
+fn a_list_tracks_the_result_of_a_display_test() {
     let raw = contract::compile(
         r#"type Settings = { mode: string, stamp: number }
 component App:
@@ -151,6 +151,11 @@ component App:
   derive full = settings.mode == "detail"
   derive caption = settings.mode
   derive group = settings
+  derive recent = settings.stamp >= 10
+  derive older = settings.stamp > 10
+  derive raw = settings.stamp
+  derive tagged = settings.stamp != 0
+  derive latest = settings.stamp >= 11
   action show:
     mode = "detail"
     settings = Settings(mode="detail", stamp=1)
@@ -180,6 +185,11 @@ component App:
     assert_eq!(read(&[4]), [r#"s1?.[0]==="detail""#]);
     assert_eq!(read(&[4, 5]), ["s1?.[0]"]);
     assert_eq!(read(&[4, 6]), ["s1"]);
+    assert_eq!(read(&[7]), ["s1?.[1]>=10"]);
+    assert_eq!(read(&[7, 8]), ["s1?.[1]"]);
+    assert_eq!(read(&[7, 9]), ["s1?.[1]"]);
+    assert_eq!(read(&[10]), ["s1?.[1]===0"]);
+    assert_eq!(read(&[7, 11]), ["s1?.[1]"]);
 }
 
 #[test]

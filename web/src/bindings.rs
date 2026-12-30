@@ -617,6 +617,27 @@ fn row_choice(
     ))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum DisplayTest {
+    Text(exact_plan::StrId),
+    Number(&'static str, f64),
+}
+
+impl DisplayTest {
+    fn new(literal: exact_plan::bytecode::Instruction, op: Opcode) -> Option<Self> {
+        use Opcode::{Eq, Ge, Gt, Le, Lt, Ne, Number, Str};
+        Some(match (literal.op, op) {
+            (Str, Eq | Ne) => Self::Text(exact_plan::StrId(literal.args[0] as u32)),
+            (Number, Eq | Ne) => Self::Number("===", literal.number),
+            (Number, Lt | Le | Gt | Ge) => Self::Number(
+                exact_plan::bytecode::js_binary_operator(op)?,
+                literal.number,
+            ),
+            _ => return None,
+        })
+    }
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -723,18 +744,16 @@ fn version_inputs(
                         let slot = &plan.slots[id as usize];
                         let root = slot.owner.is_none();
                         let field = ops.next_if(|i| root && i.op == Opcode::Field);
-                        // Equality and inequality against the same text change
-                        // together. A second literal needs the original value.
-                        if let Some(text) = ops
+                        // Equality and inequality against one literal change together.
+                        // A second threshold or a raw read needs the original value.
+                        if let Some(test) = ops
                             .next_if(|i| {
-                                root && !callback && count.is_none() && i.op == Opcode::Str
+                                root && !callback
+                                    && count.is_none()
+                                    && matches!(i.op, Opcode::Str | Opcode::Number)
                             })
-                            .filter(|_| {
-                                ops.peek()
-                                    .is_some_and(|i| matches!(i.op, Opcode::Eq | Opcode::Ne))
-                            })
+                            .and_then(|i| DisplayTest::new(i, ops.peek()?.op))
                         {
-                            let test = exact_plan::StrId(text.args[0] as u32);
                             let key = (index, field.map(|i| i.args[0]));
                             if *comparisons.entry(key).or_insert(test) == test {
                                 continue;
@@ -794,10 +813,14 @@ fn version_inputs(
         } else if matches!(kind, Version::Membership(view) if view.contains(&input)) {
             values.insert(input);
         } else {
-            values.insert(format!(
-                "{input}==={}",
-                crate::resource::quote(plan.str(test))
-            ));
+            values.insert(match test {
+                DisplayTest::Text(id) => {
+                    format!("{input}==={}", crate::resource::quote(plan.str(id)))
+                }
+                DisplayTest::Number(op, n) => {
+                    format!("{input}{op}{}", exact_plan::bytecode::js_number(n))
+                }
+            });
         }
     }
     // A whole-list read covers the count. Membership also reuses a whole
