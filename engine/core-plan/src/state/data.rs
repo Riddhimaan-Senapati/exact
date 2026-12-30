@@ -811,6 +811,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.data_mut()?.time_out(ticket, now, running)
     }
 
+    /// Share list checks only while the decoder retains the original list.
+    pub fn check_decoded(
+        &mut self,
+        decoder: &exact_plan::value::ReplyDecoder,
+        value: &Value,
+        ty: exact_plan::TypesId,
+    ) -> bool {
+        self.reply_check.follow(&self.plan, decoder);
+        self.reply_check.conforms(&self.plan, ty, value)
+    }
+
     /// The result type from the issuing record of a live app call.
     pub fn call_type(&self, cap: Capability) -> Option<exact_plan::TypesId> {
         let data = self.data()?;

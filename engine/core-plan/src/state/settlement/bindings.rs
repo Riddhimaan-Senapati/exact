@@ -107,13 +107,14 @@ impl State {
 }
 
 pub(super) fn check_derive(
-    plan: &Plan,
+    plan: &crate::PlanRef,
+    reply: &exact_plan::value::ReplyCheck,
     ty: exact_plan::TypesId,
     id: DerivesId,
     v: &Value,
     pc: usize,
 ) -> Result<(), ActionError> {
-    if v.conforms(plan, ty) {
+    if reply.conforms(plan, ty, v) {
         return Ok(());
     }
     if v.typed(plan, ty) {

@@ -262,13 +262,13 @@ impl Value {
     /// Check a value against its plan type at a data seam or in compiled data.
     /// Numbers must be finite.
     pub fn conforms(&self, plan: &Plan, ty: TypesId) -> bool {
-        self.conforms_finite(plan, ty, true)
+        self.conforms_finite(plan, ty, true, None)
     }
 
     /// Check a compiler-supplied argument or captured prop against its plan type.
     /// Infinities and NaN are allowed.
     pub fn typed(&self, plan: &Plan, ty: TypesId) -> bool {
-        self.conforms_finite(plan, ty, false)
+        self.conforms_finite(plan, ty, false, None)
     }
 
     #[inline]
@@ -282,7 +282,13 @@ impl Value {
             .any(|f| plan.str(plan.field(f).name).as_bytes() == bytes)
     }
 
-    fn conforms_finite(&self, plan: &Plan, ty: TypesId, finite: bool) -> bool {
+    fn conforms_finite(
+        &self,
+        plan: &Plan,
+        ty: TypesId,
+        finite: bool,
+        checked: Option<&replies::Checked<'_>>,
+    ) -> bool {
         let row = plan.type_(ty);
         match (row.kind, self) {
             (TypeKind::Number, Value::Number(n)) => !finite || n.is_finite(),
@@ -292,12 +298,24 @@ impl Value {
             }
             (TypeKind::Unit, Value::Unit) => true,
             (TypeKind::Option, Value::Option(None)) => true,
-            (TypeKind::Option, Value::Option(Some(v))) => {
-                row.elem.is_some_and(|e| v.conforms_finite(plan, e, finite))
-            }
+            (TypeKind::Option, Value::Option(Some(v))) => row
+                .elem
+                .is_some_and(|e| v.conforms_finite(plan, e, finite, checked)),
             (TypeKind::List, Value::List(items)) => row.elem.is_some_and(|e| {
                 if plan.list_length_violation(ty, items.len()).is_some() {
                     return false;
+                }
+                if let Some(check) = checked {
+                    if Items::ptr_eq(items, check.items) {
+                        if check.ty.get() == Some(ty) {
+                            return true;
+                        }
+                        let ok = self.conforms(plan, ty);
+                        if ok {
+                            check.ty.set(Some(ty));
+                        }
+                        return ok;
+                    }
                 }
                 let elem_row = plan.type_(e);
                 match elem_row.kind {
@@ -383,12 +401,16 @@ impl Value {
                                         plan.list_length_violation(lty, xs.len()).is_none()
                                             && xs.iter().all(Value::is_str)
                                     }
-                                    (Spec::Other(fty), _) => v.conforms_finite(plan, fty, finite),
+                                    (Spec::Other(fty), _) => {
+                                        v.conforms_finite(plan, fty, finite, checked)
+                                    }
                                     _ => false,
                                 })
                         })
                     }
-                    _ => items.iter().all(|v| v.conforms_finite(plan, e, finite)),
+                    _ => items
+                        .iter()
+                        .all(|v| v.conforms_finite(plan, e, finite, checked)),
                 }
             }),
             (TypeKind::Record, Value::Record(values)) => {
@@ -397,7 +419,7 @@ impl Value {
                     && fields
                         .iter()
                         .zip(values.iter())
-                        .all(|(f, v)| v.conforms_finite(plan, plan.field(f).ty, finite))
+                        .all(|(f, v)| v.conforms_finite(plan, plan.field(f).ty, finite, checked))
             }
             _ => false,
         }
@@ -660,7 +682,7 @@ impl Value {
 }
 
 mod replies;
-pub use replies::ReplyDecoder;
+pub use replies::{ReplyCheck, ReplyDecoder};
 
 /// One decode shares short strings, small objects and present options.
 /// Only unpaged app replies link the group reader and count retained children.

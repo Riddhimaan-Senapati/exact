@@ -1,14 +1,68 @@
 //! Share unchanged parts of a list across two app replies.
 
 use super::{Items, PlanError, Pool, Reader, Value};
-use alloc::{boxed::Box, vec::Vec};
+use crate::{input::PlanRef, Plan, TypesId};
+use alloc::{
+    rc::{Rc, Weak},
+    vec::Vec,
+};
+use core::cell::Cell;
+
+#[cfg(exact_core_no_std)]
+use alloc::rc::Weak as PlanWeak;
+#[cfg(not(exact_core_no_std))]
+use alloc::sync::Weak as PlanWeak;
 
 const GROUP: usize = 64;
 
 /// Decode successive unpaged app replies. Keep at most one list from
 /// the preceding reply. Page decoding always charges its own budgets.
 #[derive(Default)]
-pub struct ReplyDecoder(Option<Box<List>>);
+pub struct ReplyDecoder(Option<Rc<List>>);
+
+/// A successful finite check applies to one immutable list and one plan.
+/// Weak references prevent address reuse without extending either lifetime.
+#[derive(Default)]
+pub struct ReplyCheck {
+    plan: PlanWeak<Plan>,
+    list: Weak<List>,
+    ty: Cell<Option<TypesId>>,
+}
+
+pub(super) struct Checked<'a> {
+    pub items: &'a Items,
+    pub ty: &'a Cell<Option<TypesId>>,
+}
+
+impl ReplyCheck {
+    /// Follow the retained allocation, even when the reply wraps it differently.
+    pub fn follow(&mut self, plan: &PlanRef, decoder: &ReplyDecoder) {
+        if let Some(list) = &decoder.0 {
+            if self.list.as_ptr() != Rc::as_ptr(list) || self.plan.as_ptr() != PlanRef::as_ptr(plan)
+            {
+                self.list = Rc::downgrade(list);
+                self.plan = PlanRef::downgrade(plan);
+                self.ty.set(None);
+            }
+        } else {
+            *self = Self::default();
+        }
+    }
+
+    /// Check every wrapper, including the declared list type at the new position.
+    pub fn conforms(&self, plan: &PlanRef, ty: TypesId, value: &Value) -> bool {
+        if self.plan.as_ptr() == PlanRef::as_ptr(plan) {
+            if let Some(list) = self.list.upgrade() {
+                let check = Checked {
+                    items: &list.items,
+                    ty: &self.ty,
+                };
+                return value.conforms_finite(plan, ty, true, Some(&check));
+            }
+        }
+        value.conforms(plan, ty)
+    }
+}
 
 struct List {
     bytes: Vec<u8>,
@@ -97,7 +151,7 @@ impl ReplyDecoder {
         let len = r.position() - start.position();
         let items = Items::from(items);
         self.0 = (len <= 1024 * 1024 && children <= 128 * 1024).then(|| {
-            Box::new(List {
+            Rc::new(List {
                 bytes: start.bytes(len).expect("decoded list").to_vec(),
                 groups,
                 depth,

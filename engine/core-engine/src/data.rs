@@ -1218,6 +1218,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 };
                 match decoded.transpose() {
                     None => Err(WorkFailure::page_limit()),
+                    #[cfg(not(exact_core_no_std))]
+                    Some(Ok(value)) if session.check_decoded(&decoder, &value, ty) => Ok(value),
+                    #[cfg(exact_core_no_std)]
                     Some(Ok(value)) if value.conforms(&self.plan, ty) => Ok(value),
                     Some(other) => {
                         let seen = other.map_or_else(
@@ -1238,6 +1241,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                                 )
                             },
                         );
+                        let (source, _) = session.work_source(target);
                         let why = format!("{source}: the answer does not fit its type: {seen}");
                         invalid_cause = Some(why.clone());
                         Err(WorkFailure::new("shape", &why, ""))

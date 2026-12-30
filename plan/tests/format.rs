@@ -1254,3 +1254,47 @@ fn an_edit_can_move_the_bytes_of_an_unchanged_group() {
     };
     assert!(!exact_plan::Items::ptr_eq(a, c));
 }
+
+#[test]
+fn a_shared_reply_list_is_checked_for_each_plan_and_type() {
+    use exact_plan::input::PlanRef;
+    use exact_plan::value::{ReplyCheck, ReplyDecoder};
+
+    let shape = |kind| {
+        let mut b = PlanBuilder::new(1, 1);
+        let elem = b.primitive(kind);
+        let list = b.list(elem);
+        let number = b.primitive(TypeKind::Number);
+        let other = b.list(number);
+        let wrapped = b.record("Page", &[("items", list), ("count", number)]);
+        (PlanRef::new(b.finish().unwrap()), list, other, wrapped)
+    };
+    let (plan, list, other, wrapped) = shape(TypeKind::Bool);
+    let mut decoder = ReplyDecoder::default();
+    let mut check = ReplyCheck::default();
+    let bytes = Value::list(vec![Value::Bool(true); 256]).to_bytes();
+    let rows = decoder.decode(&bytes).unwrap();
+    check.follow(&plan, &decoder);
+    let page = |count| Value::record(vec![rows.clone(), count]);
+    assert!(check.conforms(&plan, wrapped, &page(Value::Number(256.))));
+    assert!(check.conforms(&plan, list, &rows));
+    assert!(!check.conforms(&plan, wrapped, &page(Value::Unit)));
+    assert!(!check.conforms(&plan, other, &rows));
+
+    let (next, same, _, _) = shape(TypeKind::Number);
+    assert_eq!(list, same);
+    assert!(!check.conforms(&next, same, &rows));
+    check.follow(&next, &decoder);
+    assert!(!check.conforms(&next, same, &rows));
+
+    check.follow(&plan, &decoder);
+    assert!(check.conforms(&plan, list, &rows));
+    let mut changed = vec![Value::Bool(true); 256];
+    changed[255] = Value::Unit;
+    let edit = decoder.decode(&Value::list(changed).to_bytes()).unwrap();
+    assert!(!check.conforms(&plan, list, &edit));
+    check.follow(&plan, &decoder);
+    assert!(!check.conforms(&plan, list, &edit));
+    drop(edit);
+    assert!(!decoder.release_unused());
+}

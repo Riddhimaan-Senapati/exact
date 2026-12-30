@@ -283,6 +283,7 @@ pub struct Session<const DATA: bool = true, const SELECT: u32 = { u32::MAX }> {
     styles: Option<Box<dyn crate::baked::Operands>>,
     /// Shared with whoever else holds it: the session borrows nothing from its caller.
     plan: crate::PlanRef,
+    reply_check: exact_plan::value::ReplyCheck,
     state: MountedState<SELECT>,
     mounted: Sites,
     pending_views: Option<Box<geometry::PendingViews>>,

@@ -142,7 +142,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     DoorVerdict::InvalidIdentity,
                 )))?;
                 let ty = data.reply_type(&self.plan, target);
-                if value.as_ref().is_ok_and(|v| !v.conforms(&self.plan, ty)) {
+                #[cfg(debug_assertions)]
+                let fits = |v: &delivered::Door<'_>| v.conforms(&self.plan, ty);
+                #[cfg(not(debug_assertions))]
+                let fits = |v: &Value| self.reply_check.conforms(&self.plan, ty, v);
+                if value.as_ref().is_ok_and(|v| !fits(v)) {
                     return Err(ActionError::Core(CoreVerdict::Door(
                         DoorVerdict::WrongClass,
                     )));
@@ -670,7 +674,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         }
                         Destination::Derive(slot, ty, id) => {
                             let v = value.ok_or(CoreFault::TypeMismatch)?;
-                            check_derive(&self.plan, ty, id, &v, pc)
+                            check_derive(&self.plan, &self.reply_check, ty, id, &v, pc)
                                 .map_err(|cause| refuse(cause, CoreFault::TypeMismatch))?;
                             staging.stage(turn, slot.0 as usize, v)?;
                         }

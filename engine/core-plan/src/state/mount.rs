@@ -77,6 +77,7 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
         inputs.body.points(),
     );
     let mut session = Session {
+        reply_check: Default::default(),
         plan: plan.clone(),
         now_ms,
         journal: Vec::new(),
