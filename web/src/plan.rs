@@ -100,6 +100,15 @@ pub(crate) fn has_prop(mut rows: impl Iterator<Item = BindingsRow>, id: PropId) 
     rows.any(|b| b.kind == BindingKind::Prop && b.id == id as u16)
 }
 
+pub(crate) fn prop_ids<'a>(
+    plan: &'a RawPlan,
+    node: &NodesRow,
+) -> impl Iterator<Item = PropId> + 'a {
+    bindings(plan, node)
+        .filter(|b| b.kind == BindingKind::Prop)
+        .filter_map(|b| PropId::from_wire(b.id))
+}
+
 pub(crate) fn bindings<'a>(
     plan: &'a RawPlan,
     node: &NodesRow,

@@ -1053,13 +1053,12 @@ pub(crate) fn expression_scoped(
 /// such as in a named button. HTML asks for an empty `alt` there.
 fn undescribed(plan: &Plan, site: usize) -> bool {
     use PropId::*;
-    ![
-        AccessibilityLabel,
-        AccessibilityLabelledBy,
-        AccessibilityElementsHidden,
-    ]
-    .into_iter()
-    .any(|id| has_prop(plan, site, id))
+    !crate::plan::prop_ids(plan, &plan.node(exact_plan::NodesId(site as u32))).any(|id| {
+        matches!(
+            id,
+            AccessibilityLabel | AccessibilityLabelledBy | AccessibilityElementsHidden
+        )
+    })
 }
 
 // An explicit loading hint wins. High priority defaults to eager loading (LLP 1240.006 D2).

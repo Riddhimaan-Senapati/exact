@@ -207,16 +207,17 @@ pub(crate) fn symbol_control(plan: &Plan, site: NodesId) -> SymbolControl {
     use SymbolControl::*;
     let node = plan.node(site);
     if node.node_type != NodeType::Image as u8
-        || [
-            AccessibilityRole,
-            AccessibilityLabel,
-            AccessibilityLabelledBy,
-            AccessibilityElementsHidden,
-            Title,
-            TabIndex,
-        ]
-        .into_iter()
-        .any(|id| has_prop(plan, site.0 as usize, id))
+        || crate::plan::prop_ids(plan, &node).any(|id| {
+            matches!(
+                id,
+                AccessibilityRole
+                    | AccessibilityLabel
+                    | AccessibilityLabelledBy
+                    | AccessibilityElementsHidden
+                    | Title
+                    | TabIndex
+            )
+        })
     {
         return Outside;
     }

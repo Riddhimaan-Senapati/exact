@@ -39,15 +39,17 @@ impl Media {
         let mut media = Self::default();
         for (site, node) in plan.view_nodes() {
             media.enabled |= node.node_type == NodeType::Video as u8;
-            media.metadata |= props::has_prop(plan, site, PropId::MediaTitle);
-            media.parts |= [PropId::StartTime, PropId::EndTime]
-                .iter()
-                .any(|id| props::has_prop(plan, site, *id));
+            for prop in crate::plan::prop_ids(plan, &node) {
+                match prop {
+                    PropId::MediaTitle => media.metadata = true,
+                    PropId::StartTime | PropId::EndTime => media.parts = true,
+                    PropId::AudiovisualBackgroundPlaybackPolicy => media.background = true,
+                    _ => {}
+                }
+            }
             media.listed |= sources(plan, site, &node).next().is_some();
             media.sounds |=
                 playback && props::direct(plan, site, PropId::SemanticTag) == Some("audio");
-            media.background |= media.sounds
-                || props::has_prop(plan, site, PropId::AudiovisualBackgroundPlaybackPolicy);
             for event in plan.events(&node) {
                 media.rate_events |= event == EventKind::Ratechange;
                 if matches!(
@@ -66,6 +68,7 @@ impl Media {
                 }
             }
         }
+        media.background |= media.sounds;
         census.media = media.clone();
         plan.facts.media = media;
     }
@@ -87,12 +90,13 @@ fn sources<'a>(
     site: usize,
     node: &NodesRow,
 ) -> impl Iterator<Item = BindingsRow> + 'a {
-    let player = node.node_type == NodeType::Video as u8;
-    plan.nodes_at(player.then_some(NodesId(site as u32)), node.arm)
-        .filter(move |(id, _)| {
-            player && props::direct(plan, *id, PropId::SemanticTag) == Some("source")
-        })
-        .filter_map(|(id, _)| props::binding(plan, id, PropId::Src))
+    (node.node_type == NodeType::Video as u8)
+        .then(|| plan.children(Some(NodesId(site as u32)), node.arm).0)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter(|&id| props::direct(plan, id, PropId::SemanticTag) == Some("source"))
+        .filter_map(|id| props::binding(plan, id, PropId::Src))
 }
 
 pub(crate) fn picture_target(
