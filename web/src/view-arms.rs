@@ -92,8 +92,12 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
         }
         _ => (subject, 0),
     };
-    let [load, field] = crate::plan::pair(plan, base)?;
-    if load.op != Opcode::LoadItem || field.op != Opcode::Field {
+    // A group can be the list itself or a record that contains it.
+    let (load, list) = match crate::plan::pair(plan, base) {
+        Some([load, field]) if field.op == Opcode::Field => (load, Some(field.args[0])),
+        _ => (crate::plan::direct(plan, base)?, None),
+    };
+    if load.op != Opcode::LoadItem {
         return None;
     }
     let depth = load.args[0] + u64::from(offset);
@@ -108,9 +112,7 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
     }
     let value = match plan.facts.outer_item_reads.borrow().get(&(group, row)) {
         None => "undefined".into(),
-        Some(fields) if fields.contains(&None) || fields.contains(&Some(field.args[0])) => {
-            return None
-        }
+        Some(fields) if fields.contains(&None) || fields.contains(&list) => return None,
         Some(fields) => {
             let used = fields
                 .iter()
