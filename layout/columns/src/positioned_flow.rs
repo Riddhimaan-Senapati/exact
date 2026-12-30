@@ -65,7 +65,14 @@ impl StaticStart {
     }
 }
 
-pub(super) type FlowContainers = std::collections::HashMap<NodeKey, PlacedChild>;
+pub(super) type FlowContainers = std::collections::HashMap<NodeKey, FlowContainer>;
+
+pub(super) struct FlowContainer {
+    pub source: PlacedChild,
+    /// Only an automatic containing block can move the bottom inset
+    /// when a forced break leaves space in the preceding column.
+    pub bottom_overflow: Option<U>,
+}
 
 /// A forced break can reverse the order of offsets. Record the first
 /// piece of each parent and the last piece of its in-flow children in
@@ -79,6 +86,10 @@ struct Anchors {
 
 fn automatic(style: &BoxStyle) -> bool {
     style.inset[0].is_auto() && style.inset[2].is_auto()
+}
+
+pub(super) fn from_bottom(style: &BoxStyle) -> bool {
+    style.inset[0].is_auto() && !style.inset[2].is_auto()
 }
 
 impl Anchors {
@@ -98,7 +109,7 @@ impl Anchors {
     fn containers(ctx: &StepContext<'_>, containers: &FlowContainers, measuring: bool) -> Self {
         let mut anchors = Self::default();
         for container in containers.values() {
-            let f = ctx.arena.borrow(container.fragment);
+            let f = ctx.arena.borrow(container.source.fragment);
             for c in f.children.iter() {
                 let node = ctx.arena.borrow(c.fragment).node;
                 let style = ctx.tree.style(node);
@@ -167,6 +178,7 @@ impl Anchors {
 pub(super) struct PositionedRuns {
     anchors: Anchors,
     origins: Vec<U>,
+    ends: std::collections::HashMap<(NodeKey, u32), U>,
 }
 
 impl PositionedRuns {
@@ -174,18 +186,26 @@ impl PositionedRuns {
         Self {
             anchors: Anchors::containers(ctx, containers, true),
             origins: Vec::new(),
+            ends: Default::default(),
         }
     }
 
-    pub(super) fn record(&mut self, ctx: &StepContext<'_>, start: U, children: &[PlacedChild]) {
+    pub(super) fn record(
+        &mut self,
+        ctx: &StepContext<'_>,
+        containers: &FlowContainers,
+        start: U,
+        children: &[PlacedChild],
+    ) {
         let index = self.origins.len() as u32;
         self.origins.push(start);
         for &c in children {
-            if self
-                .anchors
-                .first
-                .contains_key(&ctx.arena.borrow(c.fragment).node)
-            {
+            let f = ctx.arena.borrow(c.fragment);
+            if let Some(container) = containers.get(&f.node) {
+                if container.bottom_overflow.is_some() {
+                    self.ends
+                        .insert((f.node, index), c.offset.y + f.size.height);
+                }
                 self.anchors.visit(ctx, index, c);
             }
         }
@@ -198,10 +218,11 @@ impl PositionedRuns {
         runs: &mut Vec<U>,
     ) {
         let starts = self.anchors.starts(ctx);
-        for (&node, c) in containers {
+        for (&node, container) in containers {
             let Some(&Some(first)) = self.anchors.first.get(&node) else {
                 continue;
             };
+            let c = container.source;
             let parent = ctx.arena.borrow(c.fragment);
             for child in parent.children.iter() {
                 let f = ctx.arena.borrow(child.fragment);
@@ -210,8 +231,21 @@ impl PositionedRuns {
                 };
                 let (run, local) =
                     start.resolve_with(c.offset.y + child.offset.y, |k| self.origins[k]);
-                let top = if automatic(ctx.tree.style(f.node)) {
+                let style = ctx.tree.style(f.node);
+                let top = if automatic(style) {
                     local
+                } else if from_bottom(style) {
+                    // The inset stays relative to the end of this piece.
+                    // A definite height loses the space used by earlier runs.
+                    let end = if container.bottom_overflow.is_some() {
+                        self.ends.get(&(node, run)).copied().unwrap_or(ZERO)
+                    } else {
+                        let bottom = c.offset.y + parent.size.height;
+                        self.origins
+                            .get(run as usize)
+                            .map_or(ZERO, |&start| bottom - start)
+                    };
+                    end + (child.offset.y - parent.size.height)
                 } else if first == run {
                     c.offset.y - self.origins[run as usize] + child.offset.y
                 } else {
@@ -343,7 +377,7 @@ impl Columns {
             }
             return Ok(());
         }
-        let unbroken = self.flow_containers[&frag.node];
+        let unbroken = self.flow_containers[&frag.node].source;
         let next = piece.next - frag.children.len();
         let source = if frag.index == 0 {
             ctx.arena

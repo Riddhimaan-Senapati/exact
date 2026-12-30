@@ -388,9 +388,9 @@ impl Columns {
             .filter_map(|(_, c)| {
                 let f = ctx.arena.borrow(c.fragment);
                 let child_style = ctx.tree.style(f.node);
-                let (height, has_positioned) = overflow.height(ctx, &f, child_style);
-                if has_positioned {
-                    self.flow_containers.insert(f.node, *c);
+                let (height, container) = overflow.height(ctx, *c, &f, child_style);
+                if let Some(container) = container {
+                    self.flow_containers.insert(f.node, container);
                 }
                 (!exact_layout_block::positioned(child_style)).then(|| c.offset.y + height)
             })

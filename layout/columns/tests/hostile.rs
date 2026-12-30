@@ -476,6 +476,8 @@ fn balancing_grows_past_a_broken_avoid_rule() {
 mod breaks;
 #[path = "hostile/containment.rs"]
 mod containment;
+#[path = "hostile/insets.rs"]
+mod insets;
 
 #[test]
 fn a_definite_inset_needs_no_column_start_reads() {

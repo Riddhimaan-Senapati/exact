@@ -84,23 +84,35 @@ impl RowOverflow {
         height
     }
 
-    pub fn height(self, ctx: &StepContext<'_>, frag: &Fragment, style: &BoxStyle) -> (U, bool) {
-        let height = self.in_flow_height(frag, style);
+    pub fn height(
+        self,
+        ctx: &StepContext<'_>,
+        source: PlacedChild,
+        frag: &Fragment,
+        style: &BoxStyle,
+    ) -> (U, Option<positioned_flow::FlowContainer>) {
+        let mut height = self.in_flow_height(frag, style);
+        let mut container = None;
         if self.positioned && positioned_flow::can_place(style, ctx.tree.style(ctx.node)) {
-            let end = frag
-                .children
-                .iter()
-                .filter_map(|c| {
-                    let child = ctx.arena.borrow(c.fragment);
-                    exact_layout_block::positioned(ctx.tree.style(child.node))
-                        .then(|| c.offset.y + child.size.height)
-                })
-                .max();
-            if let Some(end) = end {
-                return (height.max(end), true);
+            for c in frag.children.iter() {
+                let child = ctx.arena.borrow(c.fragment);
+                let child_style = ctx.tree.style(child.node);
+                if !exact_layout_block::positioned(child_style) {
+                    continue;
+                }
+                let end = c.offset.y + child.size.height;
+                height = height.max(end);
+                let block = container.get_or_insert(positioned_flow::FlowContainer {
+                    source,
+                    bottom_overflow: None,
+                });
+                if style.size[1].is_auto() && positioned_flow::from_bottom(child_style) {
+                    let extra = block.bottom_overflow.get_or_insert(ZERO);
+                    *extra = (*extra).max(end - frag.size.height);
+                }
             }
         }
-        (height, false)
+        (height, container)
     }
 }
 
@@ -231,7 +243,7 @@ impl Balancer {
                         let positions = positions.get_or_insert_with(|| {
                             Box::new(positioned_flow::PositionedRuns::new(ctx, containers))
                         });
-                        positions.record(ctx, from.start(), &column.children);
+                        positions.record(ctx, containers, from.start(), &column.children);
                     }
                     column.release(&ctx.arena);
                     runs.push(height?);
