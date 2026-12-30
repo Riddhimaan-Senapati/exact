@@ -79,9 +79,8 @@ pub(super) fn lower_ops(
     };
     let temporary_id = |name: &str| name.strip_prefix('l')?.parse::<usize>().ok();
     let assign = |name: &str, value: &Entry, out: &mut String| {
-        use std::fmt::Write;
         if name != value.js {
-            write!(out, "var {name}={};", value.js).unwrap();
+            out.extend(["var ", name, "=", &value.js, ";"]);
         }
     };
     let save = |value: &mut Entry, out: &mut String| {
@@ -188,12 +187,12 @@ pub(super) fn lower_ops(
                                 };
                                 if yes_statements.is_empty() && no_statements.is_empty() {
                                     let value = condition.select(&yes.js, &no.js);
-                                    statements.push_str(&format!("var {names}{name}={value};"));
+                                    statements.extend(["var ", &names, &name, "=", &value, ";"]);
                                     emit_branch = false;
                                 } else {
                                     if !names.is_empty() {
                                         names.pop();
-                                        statements.push_str(&format!("var {names};"));
+                                        statements.extend(["var ", &names, ";"]);
                                     }
                                     assign(&name, &yes, &mut yes_statements);
                                     assign(&name, &no, &mut no_statements);
@@ -259,13 +258,17 @@ pub(super) fn lower_ops(
                     {
                         format!("{call}(a{at},a{})=>{})", at + 1, body.js)
                     } else {
+                        use std::fmt::Write;
                         let effects = statements.split_off(start);
-                        let callback =
-                            format!("(a{at},a{})=>{{{effects}return {};}}", at + 1, body.js);
-                        let call = format!("{call}{callback})");
                         // An effectful callback runs once even if its result is discarded.
                         let result = format!("callback{}", i.pc);
-                        statements.push_str(&format!("var {result}={call};"));
+                        write!(
+                            statements,
+                            "var {result}={call}(a{at},a{})=>{{{effects}return {};}});",
+                            at + 1,
+                            body.js
+                        )
+                        .unwrap();
                         result
                     };
                     stack.push(Entry {
