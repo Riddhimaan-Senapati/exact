@@ -366,22 +366,8 @@ impl Columns {
         // places the positioned children from the unbroken block.
         if let Some(&child) = frag.children.get(piece.next) {
             piece.next += 1;
-            let f = ctx.arena.borrow(child.fragment);
-            let style = ctx.tree.style(f.node);
-            if !exact_layout_block::positioned(style) {
-                let rect = f.overflow_for_parent(style);
-                piece.bounds = cut::union(
-                    piece.bounds,
-                    LayoutRect {
-                        x: rect.x + child.offset.x,
-                        y: rect.y + child.offset.y,
-                        ..rect
-                    },
-                );
-                drop(f);
-                drop(frag);
-                piece.append(&ctx.arena, parent.fragment, child);
-            }
+            drop(frag);
+            piece.keep_in_flow(ctx, parent.fragment, child);
             return Ok(());
         }
         let container = &self.flow_containers[&frag.node];
@@ -536,7 +522,8 @@ impl Columns {
             child.fragment
         } else {
             // Decorations and independent inner breaks need a separate continuation.
-            if (!f.children.is_empty() && aligned_leaf(ctx, &f).is_none())
+            let leaf = aligned_leaf(ctx, &f);
+            if (!f.children.is_empty() && leaf.is_none())
                 || f.lines.is_some()
                 || f.padding != LayoutSides::default()
                 || f.border != LayoutSides::default()
@@ -547,31 +534,7 @@ impl Columns {
                     "positioned contents across a column boundary",
                 ));
             }
-            let mut contents = ChildList::default();
-            if let Some(mut p) = aligned_leaf(ctx, &f) {
-                let leaf = ctx.arena.get(p.fragment);
-                let consumed = start - top;
-                if ordinal == 0 || consumed < leaf.size.height {
-                    let kept = height.min(leaf.size.height - consumed);
-                    if kept == leaf.size.height {
-                        contents.push(&ctx.arena, p);
-                    } else {
-                        p.fragment = ctx.arena.insert(Fragment {
-                            index: leaf.index + ordinal,
-                            size: LayoutSize {
-                                height: kept,
-                                ..leaf.size
-                            },
-                            overflow: LayoutRect {
-                                height: kept,
-                                ..leaf.overflow
-                            },
-                            ..(*leaf).clone()
-                        });
-                        contents.push_retained(&ctx.arena, p);
-                    }
-                }
-            }
+            let contents = slice_leaf(&ctx.arena, leaf, ordinal, start - top, height);
             ctx.arena.insert(Fragment {
                 children: contents,
                 index: f.index + ordinal,
@@ -603,6 +566,42 @@ impl Columns {
         }
         Ok((PlacedChild { fragment, offset }, done))
     }
+}
+
+fn slice_leaf(
+    arena: &FragmentArena,
+    child: Option<PlacedChild>,
+    ordinal: u32,
+    consumed: U,
+    height: U,
+) -> ChildList {
+    let mut contents = ChildList::default();
+    let Some(mut p) = child else {
+        return contents;
+    };
+    let leaf = arena.get(p.fragment);
+    if ordinal > 0 && consumed >= leaf.size.height {
+        return contents;
+    }
+    let kept = height.min(leaf.size.height - consumed);
+    if kept == leaf.size.height {
+        contents.push(arena, p);
+    } else {
+        p.fragment = arena.insert(Fragment {
+            index: leaf.index + ordinal,
+            size: LayoutSize {
+                height: kept,
+                ..leaf.size
+            },
+            overflow: LayoutRect {
+                height: kept,
+                ..leaf.overflow
+            },
+            ..(*leaf).clone()
+        });
+        contents.push_retained(arena, p);
+    }
+    contents
 }
 
 /// The column frame charges a step for each child or continuing
@@ -637,6 +636,25 @@ struct ParentPiece {
 }
 
 impl ParentPiece {
+    fn keep_in_flow(&mut self, ctx: &StepContext<'_>, parent: FragmentId, child: PlacedChild) {
+        let f = ctx.arena.borrow(child.fragment);
+        let style = ctx.tree.style(f.node);
+        if exact_layout_block::positioned(style) {
+            return;
+        }
+        let rect = f.overflow_for_parent(style);
+        self.bounds = cut::union(
+            self.bounds,
+            LayoutRect {
+                x: rect.x + child.offset.x,
+                y: rect.y + child.offset.y,
+                ..rect
+            },
+        );
+        drop(f);
+        self.append(&ctx.arena, parent, child);
+    }
+
     fn append(&mut self, arena: &FragmentArena, parent: FragmentId, child: PlacedChild) {
         self.changed |= arena.borrow(parent).children.get(self.children.len()) != Some(&child);
         self.children.push(arena, child);
