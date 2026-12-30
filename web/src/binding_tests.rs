@@ -151,6 +151,9 @@ component App:
   derive full = settings.mode == "detail"
   derive caption = settings.mode
   derive group = settings
+  derive prefix = mode.startsWith("detail")
+  derive suffix = settings.mode.endsWith("tail")
+  derive ending = mode.endsWith("detail")
   action show:
     mode = "detail"
     settings = Settings(mode="detail", stamp=1)
@@ -180,6 +183,13 @@ component App:
     assert_eq!(read(&[4]), [r#"s1?.[0]==="detail""#]);
     assert_eq!(read(&[4, 5]), ["s1?.[0]"]);
     assert_eq!(read(&[4, 6]), ["s1"]);
+    assert_eq!(read(&[7, 7]), [r#"s0.startsWith("detail")"#]);
+    assert_eq!(read(&[8]), [r#"s1?.[0].endsWith("tail")"#]);
+    assert_eq!(read(&[7, 9]), ["s0"]);
+    assert_eq!(read(&[0, 7]), ["s0"]);
+    assert_eq!(read(&[7, 3]), ["s0"]);
+    assert_eq!(read(&[8, 5]), ["s1?.[0]"]);
+    assert_eq!(read(&[8, 6]), ["s1"]);
 }
 
 #[test]

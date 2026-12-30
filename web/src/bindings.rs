@@ -2,7 +2,7 @@
 use crate::control_emission::{choose, optional, pick, select, CLAIM};
 use crate::events::Template;
 use crate::{expr::Scope, plan::Plan};
-use exact_plan::{ArmsId, BindingsId, Code, NodesId, Opcode, TypeKind};
+use exact_plan::{ArmsId, BindingsId, Code, NodesId, Opcode, Stdlib, TypeKind};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "binding-constants.rs"]
 mod constants;
@@ -725,18 +725,27 @@ fn version_inputs(
                         let slot = &plan.slots[id as usize];
                         let root = slot.owner.is_none();
                         let field = ops.next_if(|i| root && i.op == Opcode::Field);
-                        // Equality and inequality against the same text change
-                        // together. A second literal needs the original value.
-                        if let Some(text) = ops
+                        // A subtree that only asks one question about a
+                        // string changes when the answer changes. Equality
+                        // and inequality against one text change together.
+                        let test = ops
                             .next_if(|i| {
                                 root && !callback && count.is_none() && i.op == Opcode::Str
                             })
-                            .filter(|_| {
-                                ops.peek()
-                                    .is_some_and(|i| matches!(i.op, Opcode::Eq | Opcode::Ne))
-                            })
-                        {
-                            let test = exact_plan::StrId(text.args[0] as u32);
+                            .and_then(|text| {
+                                let op = ops.peek()?;
+                                let method = match op.op {
+                                    Opcode::Eq | Opcode::Ne => None,
+                                    Opcode::Call => {
+                                        Some(Stdlib::from_wire(op.args[0] as u8).filter(|f| {
+                                            matches!(f, Stdlib::StartsWith | Stdlib::EndsWith)
+                                        })?)
+                                    }
+                                    _ => return None,
+                                };
+                                Some((exact_plan::StrId(text.args[0] as u32), method))
+                            });
+                        if let Some(test) = test {
                             let key = (index, field.map(|i| i.args[0]));
                             if *comparisons.entry(key).or_insert(test) == test {
                                 continue;
@@ -785,7 +794,7 @@ fn version_inputs(
         }
         values.insert(slot);
     }
-    for ((index, field), test) in comparisons {
+    for ((index, field), (test, method)) in comparisons {
         let slot = format!("s{index}");
         let input = field.map_or_else(|| slot.clone(), |k| format!("{slot}?.[{k}]"));
         if values.contains(&slot) || values.contains(&input) {
@@ -796,10 +805,11 @@ fn version_inputs(
         } else if matches!(kind, Version::Membership(view) if view.contains(&input)) {
             values.insert(input);
         } else {
-            values.insert(format!(
-                "{input}==={}",
-                crate::resource::quote(plan.str(test))
-            ));
+            let text = crate::resource::quote(plan.str(test));
+            values.insert(match method {
+                Some(f) => format!("{input}.{}({text})", f.name()),
+                None => format!("{input}==={text}"),
+            });
         }
     }
     // A whole-list read covers the count. Membership also reuses a whole
