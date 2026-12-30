@@ -44,6 +44,7 @@ pub(super) fn lower_ops(
     let check = std::cell::Cell::new(0..0);
     let mut joins: Vec<Join> = vec![];
     let mut found_at = None;
+    let mut indexed = None;
     // Open callbacks remember the caller's stack and the start of their statements.
     let mut callbacks: Vec<(usize, Slots, String, usize, bool)> = vec![];
     // Deciding whether a page needs transactions can itself lower a derive
@@ -435,6 +436,19 @@ pub(super) fn lower_ops(
                 }
                 Opcode::Map | Opcode::Filter => {
                     let source = pop(&mut stack)?;
+                    if !counted && !plan.facts.development && scope.budget.is_none() {
+                        let boundary = joins
+                            .last()
+                            .map_or(usize::MAX, |j| j.end)
+                            .min(callbacks.last().map_or(usize::MAX, |c| c.0));
+                        if let Some(index) =
+                            printer::column_index(&ops[at..], locals.len(), boundary)
+                        {
+                            indexed = Some(index);
+                            remaining.nth(1);
+                            return Ok(Some(source));
+                        }
+                    }
                     if let Some(slot) = printer::selection_slot(
                         plan,
                         code,
@@ -894,6 +908,20 @@ pub(super) fn lower_ops(
                         checked(&mut value, &mut statements);
                     }
                     Some(value)
+                }
+                Opcode::Call if indexed.is_some_and(|(pc, _)| pc == i.pc) => {
+                    let (_, field) = indexed.take().unwrap();
+                    let key = pop(&mut stack)?.js;
+                    let rows = pop(&mut stack)?.js;
+                    let js = format!(
+                        "((a,b)=>{{for(let i=0;i<a.length;i++)if(a[i][{field}]===b)return i;return -1}})({rows},{key})"
+                    );
+                    let mut index = entry(js, true);
+                    index.style_type = Some(StyleType::Number);
+                    if ordered {
+                        checked(&mut index, &mut statements);
+                    }
+                    Some(index)
                 }
                 Opcode::Call if found_at == Some(i.pc) => {
                     let value = pop(&mut stack)?;
