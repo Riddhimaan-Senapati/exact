@@ -113,7 +113,7 @@ pub(super) fn lower_ops(
     // Keep branch, opcode and result temporaries off the stack while
     // recursively lowering the body of an uncached derive.
     let mut remaining = ops.iter().enumerate().peekable();
-    while let Some((at, i)) = remaining.next() {
+    'ops: while let Some((at, i)) = remaining.next() {
         scope.spend(stack.last().map_or(0, |e| e.js.len()))?;
         let mut close_branches = || -> Checked<()> {
             loop {
@@ -279,7 +279,8 @@ pub(super) fn lower_ops(
             }
         };
         close_branches()?;
-        if let Some(shared) = fns::Call::at(plan, &mut calls, i.pc) {
+        // An inline caller can start with a shareable call at the same instruction.
+        while let Some(shared) = fns::Call::at(plan, &mut calls, i.pc) {
             if let Some((mut value, refuses)) =
                 shared.print(plan, &locals, ordered, counted, &mut each, traps)?
             {
@@ -288,7 +289,7 @@ pub(super) fn lower_ops(
                 }
                 stack.push(value);
                 while remaining.next_if(|(_, i)| i.pc < shared.end).is_some() {}
-                continue;
+                continue 'ops;
             }
         }
         let id = i.args[0] as u32;
