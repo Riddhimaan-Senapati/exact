@@ -292,39 +292,60 @@ fn caller_inputs(p: &Plan) -> Callers {
 }
 
 fn input_order(p: &Plan, callers: Option<&Callers>) -> Vec<usize> {
-    let slot_base = p.derives.len();
-    let mut order = DependencyOrder::new(slot_base + p.slots.len());
-    let rank = |order: &mut DependencyOrder, i, expr| {
-        crate::code::Scan::default().walk(&p.code_at(expr), |step| {
-            let source = step.args[0] as usize;
-            match step.op {
-                Opcode::LoadDerive => order.reads(i, source),
-                Opcode::LoadSlot => order.reads(i, slot_base + source),
-                _ => {}
-            }
-        });
-    };
-    for (i, row) in p.derives.iter().enumerate() {
-        if let Some(args) = callers.and_then(|c| c.arguments.get(i as u128)) {
-            for &(_, expr, _) in args {
-                rank(&mut order, i, expr);
-            }
-        } else {
-            rank(&mut order, i, row.body);
+    use crate::{vocab::StyleId, BindingKey};
+
+    // Only a display or filter guard needs this second order. A filter can
+    // also read the subject of an enclosing row.
+    let mut work = Vec::new();
+    let mut filter = false;
+    for b in p.bindings.unique_iter() {
+        filter |= b.is_style(StyleId::Filter);
+        if b.is_style(StyleId::Display) || b.is_style(StyleId::Filter) {
+            work.push((None, b.expr));
         }
     }
+    if filter {
+        work.extend(p.regions.iter().map(|r| (None, r.subject)));
+    }
+
     // The renderer initializes each frame's slots in declaration order.
+    let slot_base = p.derives.len();
+    let mut order = DependencyOrder::new(slot_base + p.slots.len());
     let mut last = vec![None; p.arms.len()];
     for (i, slot) in p.slots.iter().enumerate() {
         if let Some(arm) = slot.owner {
             let id = slot_base + i;
-            rank(&mut order, id, slot.init);
+            work.push((Some(id), slot.init));
             if let Some(prev) = last[arm.0 as usize].replace(id) {
                 order.reads(id, prev);
             }
         }
     }
-    order.resolvable()
+
+    let mut needed = vec![false; slot_base];
+    while let Some((body, expr)) = work.pop() {
+        for step in crate::code::Scan::instructions(&p.code_at(expr)) {
+            let i = step.args[0] as usize;
+            let source = match step.op {
+                Opcode::LoadDerive => i,
+                Opcode::LoadSlot => slot_base + i,
+                _ => continue,
+            };
+            if let Some(id) = body {
+                order.reads(id, source);
+            }
+            if source < slot_base && !core::mem::replace(&mut needed[i], true) {
+                if let Some(args) = callers.and_then(|c| c.arguments.get(i as u128)) {
+                    work.extend(args.iter().map(|&(_, expr, _)| (Some(i), expr)));
+                } else {
+                    work.push((Some(i), p.derives[i].body));
+                }
+            }
+        }
+    }
+    let mut ordered = order.resolvable();
+    ordered.retain(|&i| i >= slot_base || needed[i]);
+    ordered
 }
 
 /// Select the smallest reader that checks every filter in every frame.
