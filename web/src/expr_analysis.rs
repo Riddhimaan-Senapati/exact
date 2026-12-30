@@ -1,7 +1,7 @@
 use super::{lower_checked, Entry, Scope};
 use crate::plan::Plan;
 use crate::visit_writes::finite_writes;
-use exact_plan::{ArmsId, Code, Opcode, RegionKind, RegionsId, Value};
+use exact_plan::{bytecode::Instruction, ArmsId, Code, Opcode, RegionKind, RegionsId, Value};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -12,7 +12,7 @@ use std::{
 pub(super) fn defer_writes(
     plan: &Plan,
     code: Code,
-    ops: &[exact_plan::bytecode::Instruction],
+    ops: &[Instruction],
     ordered: bool,
     transactional: bool,
 ) -> bool {
@@ -100,10 +100,10 @@ pub(super) fn hint_values(entry: &Entry, hints: &mut BTreeSet<String>) {
 
 // Function arguments and lexical values are strict, kept values. A use inside
 // a callback is repeated even when it occurs only once in the bytecode.
-pub(super) fn reused(ops: &[exact_plan::bytecode::Instruction], id: usize) -> bool {
+pub(super) fn reused(ops: &[Instruction], id: usize, branches: &mut Vec<u32>) -> bool {
     let (mut depth, mut reads) = (0, 0);
     let mut callbacks = Vec::new();
-    let mut branches = Vec::new();
+    branches.clear();
     for i in ops {
         callbacks.retain(|end| *end > i.pc);
         match i.op {

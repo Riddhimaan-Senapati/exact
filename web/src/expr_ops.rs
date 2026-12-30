@@ -136,6 +136,7 @@ pub(super) fn lower_ops(
     };
     let mut stack = Slots::default();
     let mut send_key = None;
+    let mut branch_depths = Vec::new();
     let mut choices: Vec<(Entry, usize, usize, usize)> = vec![];
     let mut statements = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
@@ -437,7 +438,7 @@ pub(super) fn lower_ops(
                     } else if !scope.alternatives
                         && value.value.is_none()
                         && !value.simple_read()
-                        && reused(&ops[at + 1..], locals.len())
+                        && reused(&ops[at + 1..], locals.len(), &mut branch_depths)
                     {
                         if ordered {
                             save(&mut value, &mut statements);
