@@ -345,12 +345,8 @@ pub(crate) fn prune_elements(
         return None;
     }
     // Shared bodies can fold conditions independently of the expanded root.
-    for c in called.iter().skip(1).filter(|c| keep.contains(&c.name)) {
-        if Node::walk(&c.view)
-            .any(|n| matches!(n, Node::When {cond, ..} if settled(cond).is_some()))
-        {
-            return None;
-        }
+    if crate::components_admit::shared_constant(&called, keep) {
+        return None;
     }
     let mut written = BTreeMap::new();
     for node in file.components.iter().flat_map(|c| Node::walk(&c.view)) {

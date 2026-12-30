@@ -527,6 +527,26 @@ pub(crate) struct Prepared {
     pub(crate) keyed: BTreeSet<String>,
 }
 
+fn has_constant_arm(c: &Component) -> bool {
+    Node::walk(&c.view).any(|n| {
+        matches!(n, Node::When { cond, .. } if contract_syntax::inline::settled(cond).is_some())
+    })
+}
+
+pub(crate) fn shared_constant(called: &[Component], keep: &BTreeSet<String>) -> bool {
+    called
+        .iter()
+        .skip(1)
+        .any(|c| keep.contains(&c.name) && has_constant_arm(c))
+}
+
+impl Prepared {
+    /// A shared body reads a parameter where the full expansion saw a literal.
+    pub(crate) fn has_constant_condition(&self) -> bool {
+        has_constant_arm(&self.expanded.root) || shared_constant(&self.called, &self.keep)
+    }
+}
+
 /// Select pure display components with two or more uses reachable from the entry,
 /// retaining every `(component, ContextKey)` variant with `>= 2` uses (capped at 2
 /// variants per component) while selectively inlining singleton or tainted uses.
