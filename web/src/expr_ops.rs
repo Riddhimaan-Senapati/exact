@@ -202,9 +202,12 @@ pub(super) fn lower_ops(
                             } else if pure {
                                 condition.select(&yes.js, &no.js)
                             } else {
-                                let yes = format!("{yes_statements}return {};", yes.js);
-                                let no = format!("{no_statements}return {};", no.js);
-                                format!("(()=>{{{}}})()", condition.branch(&yes, &no))
+                                yes_statements.extend(["return ", &yes.js, ";"]);
+                                no_statements.extend(["return ", &no.js, ";"]);
+                                let mut js = String::from("(()=>{");
+                                condition.branch(&mut js, &yes_statements, &no_statements);
+                                js.push_str("})()");
+                                js
                             };
                             let mut result = entry(js, yes.scalar && no.scalar);
                             result.style_type = yes.join_type(&no);
@@ -240,7 +243,7 @@ pub(super) fn lower_ops(
                         None => return Err("resource statement branch leaves a value".into()),
                     }
                     if emit_branch {
-                        statements.push_str(&condition.branch(&yes_statements, &no_statements));
+                        condition.branch(&mut statements, &yes_statements, &no_statements);
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                     check.take(); // A callback owns its own checks.

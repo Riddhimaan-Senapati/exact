@@ -101,13 +101,13 @@ impl Condition {
         }
     }
 
-    pub(super) fn branch(&self, yes: &str, no: &str) -> String {
-        let between = if no.is_empty() { "" } else { "}else{" };
-        let body = ["if(", &self.js, "){", yes, between, no, "}"].concat();
-        match &self.subject {
-            Some(s) => ["{const ", &s.name, "=", &s.argument, ";", &body, "}"].concat(),
-            None => body,
+    pub(super) fn branch(&self, out: &mut String, yes: &str, no: &str) {
+        if let Some(s) = &self.subject {
+            out.extend(["{const ", &s.name, "=", &s.argument, ";"]);
         }
+        let between = if no.is_empty() { "" } else { "}else{" };
+        let close = if self.subject.is_some() { "}}" } else { "}" };
+        out.extend(["if(", &self.js, "){", yes, between, no, close]);
     }
 }
 
