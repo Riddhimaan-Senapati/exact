@@ -1,6 +1,8 @@
-function scrollOffsets(node,attrs/*page{*/,adopting=node.isConnected&&!node._offsets/*}else{*//*}page*/){
+function scrollOffsets(node,attrs/*page{*/,adopting/*}else{*//*}page*/){
+  if(attrs.scrollLeft===undefined&&attrs.scrollTop===undefined)return;
   const behavior=node._offsets?'auto':'instant',axes=['scrollLeft','scrollTop'].filter(axis=>attrs[axis]!==undefined&&node._offsets?.[axis]!==attrs[axis]);
-  if(!axes.length)return;
+  if(!axes.length)return;/*page{*/
+  adopting??=node.isConnected&&!node._offsets;/*}else{*//*}page*/
   const offsets=node._offsets??={};
   for(const axis of axes)offsets[axis]=attrs[axis];
   const place=()=>{
