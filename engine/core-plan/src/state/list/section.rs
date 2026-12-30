@@ -155,9 +155,9 @@ impl Loop {
         self.indexed = end <= LIMIT;
     }
 
-    fn measure(&mut self, row: usize, size: f64) {
+    fn measure(&mut self, row: usize, size: f64, estimate: f64) {
         let old = self.extents[row];
-        if !old.known || old.size.to_bits() != size.to_bits() {
+        if old.height(estimate).to_bits() != size.to_bits() {
             self.indexed = false;
         } else if old.fresh && old.seen {
             return;
@@ -453,7 +453,7 @@ impl Section {
         let Some((bottom, _)) = above else {
             for each in &mut next.loops {
                 for row in each.built.clone() {
-                    each.measure(row, 0.);
+                    each.measure(row, 0., self.estimate);
                 }
             }
             return Some(next);
@@ -476,7 +476,7 @@ impl Section {
                     next.loops[at].lead += core::mem::take(&mut lead);
                 }
                 Some((at, Some(row))) => {
-                    next.loops[at].measure(row, part.size);
+                    next.loops[at].measure(row, part.size, self.estimate);
                     total += part.size;
                     shown += f64::from(u8::from(part.top.is_some()));
                 }
@@ -975,8 +975,14 @@ fn a_section_index_skips_hidden_rows_and_shares_confirmed_heights() {
             .collect(),
         runs: None,
     });
-    rows.measure(0, 40.);
-    rows.measure(1, 0.);
+    rows.measure(0, 40., ROW);
+    rows.measure(1, 0., ROW);
+    rows.index(ROW);
+    assert!(rows.indexed);
+    rows.measure(2, ROW, ROW);
+    assert!(rows.indexed && rows.extents[2].known);
+    rows.measure(3, ROW + 1., ROW);
+    assert!(!rows.indexed);
     rows.index(ROW);
     assert!(rows.indexed);
     section.loops.push(rows);
@@ -985,9 +991,9 @@ fn a_section_index_skips_hidden_rows_and_shares_confirmed_heights() {
 
     let mut next = section.clone();
     let rows = &mut next.loops[0];
-    rows.measure(0, 40.);
+    rows.measure(0, 40., ROW);
     assert!(Rc::ptr_eq(&rows.extents, &section.loops[0].extents));
-    rows.measure(0, 40.1);
+    rows.measure(0, 40.1, ROW);
     assert!(!rows.indexed);
     rows.index(ROW);
     assert!(!rows.indexed);
