@@ -163,6 +163,7 @@ pub(super) fn tree(
         };
         let v = scope.next(joined);
         let x = indexed.then(|| format!("x{}", v.trim_start_matches('v')));
+        let members = membership.codes.len();
         let mut arms = Vec::new();
         let guard = membership
             .visit
@@ -236,7 +237,16 @@ pub(super) fn tree(
                     args = args.key_arguments(plan, "items");
                 }
                 let key = crate::resource::key_expr(plan, region.key, &args)?;
-                let (subject, row) = if let Some(x) = x {
+                // A covered list only reads the key and its descendants. Keep
+                // outer frame offsets even when the row needs no position.
+                let x = x.filter(|_| {
+                    !named
+                        || plan.any_instruction(membership.codes[members..].to_vec(), |op| {
+                            op.op == Opcode::LoadIndex
+                        })
+                });
+                let position = x.as_deref().unwrap_or("0");
+                let (subject, row) = if let Some(x) = &x {
                     (format!("{subject}.map((v,i)=>[v,i])"), format!("[{v},{x}]"))
                 } else {
                     (subject, v.clone())
@@ -260,7 +270,7 @@ pub(super) fn tree(
                     Some(a) => {
                         let body = format!("['p|'+k,...{a}]");
                         if joined && indexed {
-                            format!("((items,k)=>{body})([v,x,...items],{path})")
+                            format!("((items,k)=>{body})([v,{position},...items],{path})")
                         } else if joined {
                             format!("((items,k)=>{body})([v,...items],{path})")
                         } else {

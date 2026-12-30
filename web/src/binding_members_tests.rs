@@ -238,6 +238,9 @@ fn covered_keys_use_row_arguments_and_keep_the_parent_index() {
         if open:
           for name, j in ["x", "y"] key=`${i}:${name}:${j}`:
             text name
+          for tag in ["k", "k"] key=tag:
+            for part in ["p"] key=`${title}:${tag}:${part}`:
+              text part
 "#,
     )
     .unwrap();
@@ -248,11 +251,13 @@ fn covered_keys_use_row_arguments_and_keep_the_parent_index() {
     let code = rows.join(",");
     assert!(!code.contains("((items)=>"), "{code}");
     crate::tests::run_js(&format!(
-        "const items=[],k='[]',s0=true,keys=[];
+        "const items=[],k='[]',s0=true,keys=[],pairs=[];
          function each(rows,key,emit){{return rows.flatMap(row=>{{
+            if(Array.isArray(row))pairs.push(row[0]);
             const id=key(row);keys.push(id);return emit(row,id)
          }})}}
          [{code}];
-         if(keys.join()!=='a,0:x:0,0:y:1,b,1:x:0,1:y:1')throw Error(keys);"
+         if(keys.join()!=='a,0:x:0,0:y:1,k,a:k:p,k,a:k:p,b,1:x:0,1:y:1,k,b:k:p,k,b:k:p')throw Error(keys);
+         if(pairs.join()!=='a,x,y,b,x,y')throw Error(pairs);"
     ));
 }
