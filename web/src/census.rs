@@ -51,6 +51,7 @@ pub(crate) struct Census {
     pub(crate) shared_buttons: BTreeSet<usize>,
     pub(crate) view_functions: crate::shapes::ViewFunctions,
     pub(crate) emitted_component_defs: BTreeSet<u32>,
+    pub(crate) preemitted_arms: std::collections::HashMap<exact_plan::ArmsId, String>,
     pub(crate) member_tables: Option<String>,
     pub(crate) literal_regions: bool,
     pub(crate) region_view_code: String,
@@ -196,14 +197,21 @@ pub(crate) struct WorkerCensusDelta {
     local_turn: bool,
     input: bool,
     events_multiple: bool,
+    mode_children: bool,
     editable_button_layout: bool,
     emitted_handlers: usize,
     route_selectors: BTreeMap<(String, String), usize>,
     image_requests: BTreeSet<(String, usize)>,
     refusals: BTreeMap<(String, String, Option<ActionSite>), exact_diag::Diagnostic>,
     emitted: BTreeMap<String, BTreeSet<&'static str>>,
+    document_handlers: BTreeMap<String, BTreeSet<&'static str>>,
     row_tables: BTreeSet<u32>,
     covered: BTreeSet<usize>,
+    shared_buttons: BTreeSet<usize>,
+    layout_defaults: crate::projection::styles::LayoutDefaults,
+    press_rules: Vec<(usize, String)>,
+    styles: BTreeMap<usize, String>,
+    site_patches: Vec<(usize, serde_json::Value)>,
     #[cfg(test)]
     thread: std::thread::ThreadId,
     #[cfg(test)]
@@ -330,35 +338,76 @@ impl Census {
         }
     }
 
-    /// Extract the `Send` accumulated delta produced by a worker `Census`.
-    pub(crate) fn into_worker_delta(self) -> WorkerCensusDelta {
+    fn extract_worker_delta(
+        &mut self,
+        next_sheet: crate::css_sheet::Sheet,
+        next_mixed: bool,
+    ) -> WorkerCensusDelta {
+        let styles = std::mem::take(&mut self.styles);
+        let mut site_patches = Vec::new();
+        if !self.sites.is_empty() {
+            for &id in styles.keys() {
+                if let Some(slot) = self.sites.get_mut(id) {
+                    let patch = std::mem::take(slot);
+                    if !patch.is_null() {
+                        site_patches.push((id, patch));
+                    }
+                }
+            }
+        }
         WorkerCensusDelta {
-            boots: self.boots,
-            css_sheet: self.css_sheet,
-            mixed: self.mixed,
-            scripted: self.scripted,
-            emitted_live: self.emitted_live,
-            local_turn: self.local_turn,
-            input: self.input,
-            events_multiple: self.events_multiple,
-            editable_button_layout: self.editable_button_layout,
-            emitted_handlers: self.emitted_handlers,
-            route_selectors: self.route_selectors,
-            image_requests: self.image_requests,
-            refusals: self.refusals,
-            emitted: self.emitted,
-            row_tables: self.row_tables,
-            covered: self.covered,
+            boots: std::mem::take(&mut self.boots),
+            css_sheet: std::mem::replace(&mut self.css_sheet, next_sheet),
+            mixed: std::mem::replace(&mut self.mixed, next_mixed),
+            scripted: std::mem::take(&mut self.scripted),
+            emitted_live: std::mem::take(&mut self.emitted_live),
+            local_turn: std::mem::take(&mut self.local_turn),
+            input: std::mem::take(&mut self.input),
+            events_multiple: std::mem::take(&mut self.events_multiple),
+            mode_children: std::mem::take(&mut self.mode_children),
+            editable_button_layout: std::mem::take(&mut self.editable_button_layout),
+            emitted_handlers: std::mem::take(&mut self.emitted_handlers),
+            route_selectors: std::mem::take(&mut self.route_selectors),
+            image_requests: std::mem::take(&mut self.image_requests),
+            refusals: std::mem::take(&mut self.refusals),
+            emitted: std::mem::take(&mut self.emitted),
+            document_handlers: std::mem::take(&mut self.document_handlers),
+            row_tables: std::mem::take(&mut self.row_tables),
+            covered: std::mem::take(&mut self.covered),
+            shared_buttons: std::mem::take(&mut self.shared_buttons),
+            layout_defaults: std::mem::take(&mut self.layout_defaults),
+            press_rules: std::mem::take(&mut self.press_rules),
+            styles,
+            site_patches,
             #[cfg(test)]
             thread: std::thread::current().id(),
             #[cfg(test)]
-            row_label_scans: self.publication_work.row_label_scans.get(),
+            row_label_scans: self.publication_work.row_label_scans.replace(0),
             #[cfg(test)]
-            native_route_invariants: self.publication_work.native_route_invariants.get(),
+            native_route_invariants: self.publication_work.native_route_invariants.replace(0),
         }
     }
 
-    /// Merge a completed worker delta back into the publication `Census` in route order.
+    /// Extract and reset the `Send` accumulated delta produced by a worker `Census` so the
+    /// worker can reuse immutable inputs across items.
+    pub(crate) fn take_worker_delta(
+        &mut self,
+        initial_mixed: bool,
+        base_control_paint: &BTreeMap<usize, String>,
+    ) -> WorkerCensusDelta {
+        let next_sheet = self.css_sheet.for_thread();
+        if !self.press_rules.is_empty() {
+            self.control_paint.clone_from(base_control_paint);
+        }
+        self.extract_worker_delta(next_sheet, initial_mixed)
+    }
+
+    /// Extract the `Send` accumulated delta produced by a worker `Census`.
+    pub(crate) fn into_worker_delta(mut self) -> WorkerCensusDelta {
+        self.extract_worker_delta(crate::css_sheet::Sheet::default(), false)
+    }
+
+    /// Merge a completed worker delta back into the publication `Census` in deterministic order.
     pub(crate) fn merge_worker(&mut self, other: WorkerCensusDelta, offset: usize) {
         self.boots.extend(other.boots);
         self.css_sheet.merge(other.css_sheet, offset);
@@ -368,6 +417,7 @@ impl Census {
         self.local_turn |= other.local_turn;
         self.input |= other.input;
         self.events_multiple |= other.events_multiple;
+        self.mode_children |= other.mode_children;
         self.editable_button_layout |= other.editable_button_layout;
         self.emitted_handlers += other.emitted_handlers;
         self.route_selectors.extend(other.route_selectors);
@@ -378,8 +428,38 @@ impl Census {
         for (k, classes) in other.emitted {
             self.emitted.entry(k).or_default().extend(classes);
         }
+        for (k, classes) in other.document_handlers {
+            self.document_handlers.entry(k).or_default().extend(classes);
+        }
         self.row_tables.extend(other.row_tables);
         self.covered.extend(other.covered);
+        self.shared_buttons.extend(other.shared_buttons);
+        self.layout_defaults.include(&other.layout_defaults);
+        for (site, rule) in other.press_rules {
+            self.press_rule(site, &rule);
+        }
+        if self.inspector.is_none() {
+            self.styles.extend(other.styles);
+            for (id, mut patch) in other.site_patches {
+                if let Some(site) = self.sites.get_mut(id) {
+                    if let Some(obj) = patch.as_object_mut() {
+                        if let Some(layout) = obj.remove("button_layout") {
+                            site["button_layout"] = layout;
+                        }
+                        if let Some(tuple) = obj.remove("tuple") {
+                            site["tuple"] = tuple;
+                        }
+                        if let Some(tokens) = obj
+                            .get_mut("site")
+                            .and_then(|s| s.as_object_mut())
+                            .and_then(|s| s.remove("tokens"))
+                        {
+                            site["site"]["tokens"] = tokens;
+                        }
+                    }
+                }
+            }
+        }
         #[cfg(test)]
         {
             let work = &self.publication_work;

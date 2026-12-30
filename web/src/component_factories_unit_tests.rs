@@ -1332,3 +1332,197 @@ fn a_shared_action_reads_the_time_of_the_task_that_calls_it() {
     );
     assert!(js.contains(",$stores,$clockAt)"), "{js}");
 }
+
+#[test]
+fn parallel_dev_build_preserves_inspector_and_matches_serial_after_state_paint_edit() {
+    use crate::{build_entry::build_dev_with_census, census::Census, Build, DevSession};
+    use std::collections::{BTreeMap, HashMap};
+
+    let make_source = |first_state: &str| {
+        let mut src = String::from(
+            "component App:\n  state q = \"\"\n  action edit(v: string):\n    q = v\n  view:\n    column:\n",
+        );
+        for i in 0..8 {
+            src.push_str(&format!(
+                "      Box{i}(value=q, edit=edit)\n      Box{i}(value=q, edit=edit)\n"
+            ));
+        }
+        for i in 0..8 {
+            let pseudo = if i == 0 { first_state } else { ":hover" };
+            src.push_str(&format!(
+                "component Box{i}:\n  props:\n    value: string\n    edit: action(string)\n  view:\n    column:\n      input type=\"text\" aria-label=\"Field {i}\" value=value input=edit placeholder=\"Hint {i}\":\n        ::placeholder:\n          color=\"#6b7280\"\n      button \"Go {i}\" appearance=\"none\" disabled=(value == \"\") press=edit(\"{i}\"):\n        :disabled:\n          opacity=0.5\n        {pseudo}:\n          background-color=\"#e5e7eb\"\n"
+            ));
+        }
+        src
+    };
+
+    // Alpha-rename view helper identifiers (`jcd<def>_<n>` / `jca<arm>_<n>` / `j<n>`) in
+    // declaration order so parallel prefixed helpers compare 1-to-1 with serial `j<n>` names.
+    let canonicalize_view_helpers = |html: &str| -> String {
+        let bytes = html.as_bytes();
+        let mut mapping: HashMap<String, String> = HashMap::new();
+        let mut next = 0usize;
+        let mut out = String::with_capacity(html.len());
+        let mut i = 0usize;
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+        while i < bytes.len() {
+            if bytes[i] == b'j' && (i == 0 || !is_ident(bytes[i - 1])) {
+                let mut end = i + 1;
+                while end < bytes.len() && is_ident(bytes[end]) {
+                    end += 1;
+                }
+                let tok = &html[i..end];
+                let rest = &tok[1..];
+                let is_helper = !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                    || rest
+                        .strip_prefix("cd")
+                        .or_else(|| rest.strip_prefix("ca"))
+                        .and_then(|s| s.split_once('_'))
+                        .is_some_and(|(a, b)| {
+                            !a.is_empty()
+                                && !b.is_empty()
+                                && a.bytes().all(|c| c.is_ascii_digit())
+                                && b.bytes().all(|c| c.is_ascii_digit())
+                        });
+                if is_helper {
+                    let canon = mapping.entry(tok.to_owned()).or_insert_with(|| {
+                        let name = format!("j{next}");
+                        next += 1;
+                        name
+                    });
+                    out.push_str(canon);
+                    i = end;
+                    continue;
+                }
+            }
+            let ch = html[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    };
+
+    let read_tree = |root: &Path| -> BTreeMap<String, Vec<u8>> {
+        fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let p = entry.path();
+                if p.is_dir() {
+                    walk(base, &p, out);
+                } else {
+                    let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+                    out.insert(rel, std::fs::read(&p).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(root, root, &mut out);
+        out
+    };
+
+    let run_build = |app_dir: &Path, out_dir: &Path, session: &mut DevSession, threads: usize| {
+        if out_dir.exists() {
+            std::fs::remove_dir_all(out_dir).unwrap();
+        }
+        let options = Build {
+            app: app_dir.to_path_buf(),
+            out: out_dir.to_path_buf(),
+            development: true,
+            fragment: None,
+        };
+        let mut census = Census::default();
+        std::rc::Rc::get_mut(&mut census.publication_work)
+            .unwrap()
+            .available_threads = Some(threads);
+        let env = build_dev_with_census(&options, session, &mut census);
+        assert_eq!(env.exit_code, 0, "{env:?}");
+        let worker_threads = census.publication_work.projection_threads.borrow().clone();
+        let files = read_tree(out_dir);
+        (
+            files,
+            worker_threads,
+            census.sites.len(),
+            census.styles.len(),
+        )
+    };
+
+    let assert_trees_match = |label: &str,
+                              par: &BTreeMap<String, Vec<u8>>,
+                              seq: &BTreeMap<String, Vec<u8>>| {
+        assert_eq!(
+            par.keys().collect::<Vec<_>>(),
+            seq.keys().collect::<Vec<_>>(),
+            "{label}: published file sets differ"
+        );
+        for (name, par_bytes) in par {
+            let seq_bytes = &seq[name];
+            if name.ends_with(".html") || name.ends_with(".js") || name.ends_with(".mjs") {
+                let par_text = canonicalize_view_helpers(std::str::from_utf8(par_bytes).unwrap());
+                let seq_text = canonicalize_view_helpers(std::str::from_utf8(seq_bytes).unwrap());
+                assert_eq!(par_text, seq_text, "{label}: mismatch in {name}");
+            } else {
+                assert_eq!(par_bytes, seq_bytes, "{label}: mismatch in {name}");
+            }
+        }
+    };
+
+    let app_json = r#"{"name":"dev-par","id":"com.example.devpar","app":{"id":"com.example.devpar","name":"dev-par"}}"#;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.json"), app_json).unwrap();
+    std::fs::write(dir.path().join("app.contract"), make_source(":active")).unwrap();
+
+    let mut par_session = DevSession::default();
+    let mut seq_session = DevSession::default();
+
+    // 1. Initial build: Box0 uses :active, Box1..Box7 use :hover.
+    let (par1, par1_threads, par1_sites, par1_styles) =
+        run_build(dir.path(), &dir.path().join("out-par"), &mut par_session, 4);
+    let (seq1, seq1_threads, seq1_sites, seq1_styles) =
+        run_build(dir.path(), &dir.path().join("out-seq"), &mut seq_session, 1);
+
+    assert!(
+        !par1_threads.is_empty() && !par1_threads.contains(&std::thread::current().id()),
+        "expected parallel dev build to run view workers off the main thread, got {par1_threads:?}"
+    );
+    assert!(
+        seq1_threads.is_empty(),
+        "serial dev build must not spawn view workers"
+    );
+    assert!(
+        par1_sites > 0 && par1_styles > 0,
+        "inspector sites/styles must be populated"
+    );
+    assert_eq!(par1_sites, seq1_sites);
+    assert_eq!(par1_styles, seq1_styles);
+    let par1_html = std::str::from_utf8(&par1["index.html"]).unwrap();
+    assert!(
+        par1_html.contains("data-selection")
+            && par1_html.contains("hostSites=")
+            && par1_html.contains("hostStyles="),
+        "expected inspector sites, styles, and selection expressions in parallel dev output"
+    );
+    assert_trees_match("initial", &par1, &seq1);
+
+    // 2. Edit Box0 from :active to :hover so all 8 buttons share the same control alias.
+    std::fs::write(dir.path().join("app.contract"), make_source(":hover")).unwrap();
+
+    let (par2, par2_threads, par2_sites, par2_styles) =
+        run_build(dir.path(), &dir.path().join("out-par"), &mut par_session, 4);
+    let (seq2, seq2_threads, seq2_sites, seq2_styles) =
+        run_build(dir.path(), &dir.path().join("out-seq"), &mut seq_session, 1);
+
+    assert!(
+        !par2_threads.is_empty() && !par2_threads.contains(&std::thread::current().id()),
+        "expected second parallel dev build to run view workers off the main thread, got {par2_threads:?}"
+    );
+    assert!(seq2_threads.is_empty());
+    assert_eq!(par2_sites, seq2_sites);
+    assert_eq!(par2_styles, seq2_styles);
+    let par2_html = std::str::from_utf8(&par2["index.html"]).unwrap();
+    assert!(
+        par2_html.matches("'data-exact-control':'3'").count() == 8
+            && !par2_html.contains("'data-exact-control':'7'"),
+        "expected all 8 button factories to share control alias 3 after :active -> :hover edit"
+    );
+    assert_trees_match("after :active -> :hover edit", &par2, &seq2);
+}
