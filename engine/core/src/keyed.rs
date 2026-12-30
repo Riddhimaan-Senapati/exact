@@ -343,7 +343,7 @@ const SMALL_ROWS_LIMIT: usize = 6;
 enum KeyedRows {
     #[default]
     Empty,
-    Small(Rc<Vec<(u64, KeyedRow)>>),
+    Small(Vec<(u64, KeyedRow)>),
     Large(Directory<KeyedRow>),
 }
 
@@ -363,7 +363,7 @@ impl KeyedRows {
             Self::Empty => None,
             Self::Small(rows) => {
                 let i = rows.binary_search_by_key(&key, |(k, _)| *k).ok()?;
-                Some(&mut Rc::make_mut(rows)[i].1)
+                Some(&mut rows[i].1)
             }
             Self::Large(dir) => dir.get_mut(key),
         }
@@ -371,17 +371,17 @@ impl KeyedRows {
     fn put(&mut self, key: u64, value: KeyedRow) {
         match self {
             Self::Empty => {
-                *self = Self::Small(Rc::new(vec![(key, value)]));
+                *self = Self::Small(vec![(key, value)]);
             }
             Self::Small(rows) => match rows.binary_search_by_key(&key, |(k, _)| *k) {
-                Ok(i) => Rc::make_mut(rows)[i].1 = value,
+                Ok(i) => rows[i].1 = value,
                 Err(i) if rows.len() < SMALL_ROWS_LIMIT => {
-                    Rc::make_mut(rows).insert(i, (key, value));
+                    rows.insert(i, (key, value));
                 }
                 Err(_) => {
                     let mut dir = Directory::default();
-                    for (k, v) in rows.iter() {
-                        dir.put(*k, v.clone());
+                    for (k, v) in rows.drain(..) {
+                        dir.put(k, v);
                     }
                     dir.put(key, value);
                     *self = Self::Large(dir);
@@ -400,7 +400,7 @@ impl KeyedRows {
                 if rows.len() == 1 {
                     *self = Self::Empty;
                 } else {
-                    Rc::make_mut(rows).remove(i);
+                    rows.remove(i);
                 }
             }
             Self::Large(dir) => {

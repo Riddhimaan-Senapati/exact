@@ -888,7 +888,7 @@ fn begin_children<V>(
         // A fresh parent receives all its children in this turn.
         collection.rows = match nodes.len() {
             0 | 1 => KeyedRows::Empty,
-            n @ 2..=SMALL_ROWS_LIMIT => KeyedRows::Small(Rc::new(Vec::with_capacity(n))),
+            n @ 2..=SMALL_ROWS_LIMIT => KeyedRows::Small(Vec::with_capacity(n)),
             _ => KeyedRows::Large(Directory::default()),
         };
         Ok(())
