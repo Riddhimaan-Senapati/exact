@@ -60,6 +60,8 @@ pub(crate) struct Built {
     numbers: StagedNumbers,
     splices: Vec<Splice>,
     fresh: Vec<Fresh>,
+    #[cfg(exact_native)]
+    pub(crate) paint: Option<Vec<(SlotId, crate::stacking::Inputs, bool)>>,
     /// Created nodes have distinct numbers. Project them into shared tables just as a whole walk does.
     fresh_rows: Option<Box<Sides>>,
     /// Each rebuilt held node: its place, number, record, and optional new child list.
@@ -638,6 +640,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         last: &Projection,
         change: PendingChange,
         entries: &Rows<Entry>,
+        #[cfg(exact_native)] restack: bool,
     ) -> Result<Option<Built>, String> {
         let reader = core.reader();
         let held = &last.tables.items;
@@ -674,6 +677,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         let mut staged = StagedNumbers::default();
         let mut built = Built {
             fresh: Vec::with_capacity(created.len()),
+            #[cfg(exact_native)]
+            paint: restack.then(|| Vec::with_capacity(created.len())),
             rebuilt: Vec::with_capacity(change.updated.len() + change.parents.len()),
             removed: Vec::with_capacity(removed.len()),
             entries: entries.clone(),
@@ -1132,6 +1137,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             let sides = built.fresh_rows.get_or_insert_with(Box::default);
             #[cfg(exact_native)]
             {
+                if let Some(paint) = &mut built.paint {
+                    let inputs = self.stacking_inputs(core, &host.row, site.0, site.1);
+                    paint.push((id, inputs, crate::stacking::can_change(&self.plan, site.1)));
+                }
                 built.list_changed |= self.reorder && self.starts_reorder(&host.row);
                 if self.snap {
                     self.snap_row(core, &reader, &host.row, sides);

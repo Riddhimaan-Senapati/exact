@@ -310,13 +310,22 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         // Number a staged copy on fallback walks: a refused publication leaves host numbers intact.
         let mut restack = None;
+        let mut created = None;
         let (mut projection, numbers) = match (change, &self.view.last, stacking) {
             (Some(change), Some(last), mut fresh_stacking) if structural => {
                 let pushed = &entries.pushed;
                 let plan = &sites.plan;
                 let removed_slots = change.removed.clone();
-                match sites.structure(core, &self.view.numbers, last, change, &entries.rows)? {
+                match sites.structure(
+                    core,
+                    &self.view.numbers,
+                    last,
+                    change,
+                    &entries.rows,
+                    fresh_stacking.is_none(),
+                )? {
                     Some(mut built) => {
+                        created = built.paint.take();
                         if publication::Sites::<SELECT>::MOVES {
                             built.add_rows(moves);
                         }
@@ -436,7 +445,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let discard = coverage
                 .as_ref()
                 .is_some_and(|set| set != &self.view.covered_headers);
-            sites.restack(core, &numbers, &mut projection, removed.as_deref(), discard)?;
+            sites.restack(
+                core,
+                &numbers,
+                &mut projection,
+                removed.as_deref(),
+                discard,
+                created.unwrap_or_default(),
+            )?;
         }
         // A staged delta reads the held invocations. Rebuilding a dialog
         // can change the guard even if its button did not change.
@@ -783,6 +799,7 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
         next: &mut publication::Projection,
         removed: Option<&[SlotId]>,
         discard: bool,
+        created: Vec<(SlotId, stacking::Inputs, bool)>,
     ) -> Result<(), String> {
         let reader = core.reader();
         let mut order =
@@ -791,12 +808,24 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
         if removed.is_none() {
             next.stacking_inputs = None;
         }
+        // The splice stages created rows in their new preorder. Match the full
+        // slot and generation before consuming the next row.
+        let mut created = created.into_iter().peekable();
         let retained = next.stacking_inputs.as_deref();
         for item in &next.tables.items {
             let node = item.node.node;
             let id = numbers.id(node).ok_or("missing stacking node")?;
             if let Some(&inputs) = retained.and_then(|held| held.get(&id)) {
                 if !discard {
+                    order.visit(inputs);
+                }
+                continue;
+            }
+            if let Some((_, inputs, dynamic)) = created.next_if(|r| r.0 == id) {
+                if !discard {
+                    if dynamic {
+                        fresh.push((id, inputs));
+                    }
                     order.visit(inputs);
                 }
                 continue;
