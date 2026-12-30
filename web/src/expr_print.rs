@@ -35,6 +35,32 @@ pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
 }
 
 impl Entry {
+    // Read the field directly when the absent arm supplies a literal record.
+    // A present record can itself carry null in an optional field.
+    pub(super) fn fallback_field(&self, id: u32) -> Option<String> {
+        let (test, yes, no) = self.choice.as_deref()?;
+        let subject = test.subject.as_ref()?;
+        if test.taken.is_some() || yes.js != subject.name {
+            return None;
+        }
+        let Value::Record(fields) = no.value.as_ref()? else {
+            return None;
+        };
+        let index = id as usize;
+        if matches!(fields.get(index)?, Value::Option(_)) {
+            return None;
+        }
+        // A known value can still have an initializer that must run.
+        let items = fields.iter().map(literal).collect::<Option<Vec<_>>>()?;
+        if no.js != format!("[{}]", items.join(",")) || self.js != test.select(&yes.js, &no.js) {
+            return None;
+        }
+        Some(format!(
+            "(({})?.[{id}]??{})",
+            subject.argument, items[index]
+        ))
+    }
+
     pub(super) fn simple_read(&self) -> bool {
         !self.js.starts_with('[')
             && self

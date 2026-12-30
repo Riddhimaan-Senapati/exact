@@ -317,3 +317,30 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
 }}"#
     ));
 }
+
+#[test]
+fn read_one_field_of_an_optional_record_with_a_literal_default() {
+    let raw = contract::compile(
+        r#"type Item = { name: string, price: number }
+type Note = { value: option<number> }
+component App:
+  state items = [Item(name="Tea", price=0)]
+  state notes = [Note(value=none)]
+  derive price = (match first(items) { case some(item) => item, case none => Item(name="Empty", price=9) }).price
+  derive note = (match first(notes) { case some(n) => n, case none => Note(value=some(9)) }).value
+  view:
+    text price.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let lower =
+        |i: usize| crate::expr::lower(&plan, plan.derives[i].body, &Scope::default()).unwrap();
+    let (js, note) = (lower(0), lower(1));
+    let result = crate::tests::run_js(&format!(
+        r#"const price=s0=>{js}, note=s1=>{note};
+console.log(price([["Tea",0]]), price([]), note([[null]]), note([]));"#
+    ));
+    assert_eq!(result, b"0 9 null 9\n");
+    assert!(!js.contains("Empty"), "{js}");
+}

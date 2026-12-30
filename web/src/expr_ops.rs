@@ -635,6 +635,9 @@ pub(super) fn lower_ops(
                     }
                     if scope.string_choices
                         || scope.credential_alternatives.is_some()
+                        || i.op == Opcode::Record
+                            && !joins.is_empty()
+                            && ops.get(at + 1).is_some_and(|next| next.op == Opcode::Field)
                         || (scope.finite_items
                             || matches!(scope.authored_data, dataset::Scope::NativeView))
                             && i.op == Opcode::List
