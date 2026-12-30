@@ -205,6 +205,10 @@ returns `{ destroy, navigate, url }`. It accepts these options:
   other mounts of the same app.
 - `signal` is an `AbortSignal` that ends the mount.
 
+A click on a link to a path of the app first dispatches `exact-navigate` on
+`host`, with the path in `detail.url`. Call `preventDefault()` on that event to
+handle the link yourself.
+
 `--history` and `--element` change how the module works:
 
 - `--history memory` (the default with `--embed`) keeps an isolated in-memory

@@ -140,7 +140,7 @@ A terminal can also keep a key for itself, such as Command+S for its own menu. G
 | `--overlay off` | Hides all automatic overlays, including error banners (`Ctrl+Alt+D` still opens them) |
 | `--emit-dts <file>` | Writes the types that `terminal.contract` expects from `app.ts` |
 | `--watch <path>` | Also reloads when this file or directory changes (repeatable) |
-| `--kernel <name>=<path.ibx.ts>` | Replaces a part of the terminal renderer with this file and reloads it on each change. The only name is `raster`, which draws pixels as characters. Cannot be combined with `--no-watch` |
+| `--kernel <name>=<path.ibx.ts>` | Replaces a part of the terminal renderer with this file and reloads it on each change. The only name is `raster`, which draws pixels as characters. The file cannot import other files. Cannot be combined with `--no-watch` |
 | `--no-watch` | Runs the app without watching its files |
 | `-- <arguments>` | Passes the rest of the line to the app |
 
