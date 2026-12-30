@@ -125,6 +125,7 @@ impl Cutter<'_, '_> {
         // remaining margin may still take a column of its own.
         self.push(
             Candidate {
+                whole_end: None,
                 pos: next.top,
                 fit: self.start,
                 appeal: LAST_RESORT,
@@ -138,6 +139,53 @@ impl Cutter<'_, '_> {
             false,
         );
         Ok(())
+    }
+
+    /// The start of the last child can precede the bottom of the leaf
+    /// above it. Keep the leaf's full height for fit, but start the
+    /// next column at the child when the end padding traps this margin.
+    pub(super) fn before_whole_child(
+        &mut self,
+        parent: &Fragment,
+        top: U,
+        previous: Option<(FragmentId, U, bool)>,
+        child: std::ops::Range<U>,
+        limit: U,
+    ) {
+        let edge = parent.padding.bottom + parent.border.bottom;
+        if child.end + edge <= self.end {
+            return;
+        }
+        let adjoining = previous.is_some_and(|(_, fit, _)| fit == child.start);
+        let overlap = self.after.is_none()
+            && self.row.kind.balances()
+            && child.start > top.max(self.start)
+            && limit != U::MAX
+            && limit > self.end.max(bottom(parent, top))
+            && previous.is_some_and(|(id, fit, _)| {
+                fit > child.start
+                    && fit <= self.end
+                    && leading::divisible(self.ctx, &self.ctx.arena.borrow(id))
+            });
+        if child.end <= self.end && !overlap
+            || !self.can_defer_decoration(parent, top, adjoining || overlap)
+        {
+            return;
+        }
+        let Some(cut) = self.candidates.last_mut().filter(|c| {
+            c.at.owner == parent.node
+                && !c.at.forced
+                && Some(c.at.ordinal as usize) == parent.children.len().checked_sub(1)
+        }) else {
+            return;
+        };
+        if overlap {
+            cut.pos = child.start;
+        }
+        cut.whole_end = Some(WholeEnd {
+            bottom: child.end,
+            holds_margin: overlap && child.start < cut.fit,
+        });
     }
 
     pub(super) fn sibling_cut(

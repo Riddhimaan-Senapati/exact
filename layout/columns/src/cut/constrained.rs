@@ -349,6 +349,7 @@ impl Cutter<'_, '_> {
         };
         self.push(
             Candidate {
+                whole_end: None,
                 pos,
                 fit: self.start,
                 appeal: PERFECT,

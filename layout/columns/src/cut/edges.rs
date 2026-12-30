@@ -1056,6 +1056,7 @@ impl Cutter<'_, '_> {
     fn break_before_tail(&mut self, owner: NodeKey, pos: U, fit: U, holds_content: bool) {
         self.push(
             Candidate {
+                whole_end: None,
                 pos,
                 fit,
                 appeal: PERFECT,
@@ -1423,6 +1424,7 @@ impl Cutter<'_, '_> {
             } else {
                 self.push(
                     Candidate {
+                        whole_end: None,
                         pos: self.run_start,
                         fit,
                         appeal: PERFECT,
@@ -1476,6 +1478,7 @@ impl Cutter<'_, '_> {
             }
             self.push(
                 Candidate {
+                    whole_end: None,
                     pos,
                     fit,
                     appeal: if avoided && !forced {

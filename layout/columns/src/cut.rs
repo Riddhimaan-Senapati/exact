@@ -261,7 +261,16 @@ impl Break {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct WholeEnd {
+    bottom: U,
+    /// A negative margin trapped by end padding shortens the first piece.
+    holds_margin: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Candidate {
+    /// The last whole child can fit before the enclosing decoration.
+    whole_end: Option<WholeEnd>,
     /// Where the next column starts.
     pos: U,
     /// Where the content before the break ends.
@@ -376,9 +385,6 @@ struct Cutter<'a, 'b> {
     tallest: U,
     capped_ends: Vec<CappedEnd>,
     required_growth: Option<U>,
-    /// The break before a final whole child and its unbroken end,
-    /// before any enclosing end decoration.
-    whole_end: Option<(Break, U)>,
     /// A break below a float can free space for this block's end edge.
     /// Ancestors can still need a taller column for their own edges.
     cleared_block: Option<NodeKey>,
@@ -548,7 +554,6 @@ impl<'a, 'b> Cutter<'a, 'b> {
             tallest: Z,
             capped_ends: Vec::new(),
             required_growth: None,
-            whole_end: None,
             cleared_block: None,
             run_start: start,
             nested: false,
@@ -658,6 +663,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         let avoid = avoid || self.ctx.tree.style(node).column_style().avoid_inside;
         self.push(
             Candidate {
+                whole_end: None,
                 pos,
                 fit: pos,
                 appeal: if avoid { VIOLATES_AVOID } else { PERFECT },
@@ -785,6 +791,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             };
             self.push(
                 Candidate {
+                    whole_end: None,
                     pos: top + boxes[j].0,
                     fit,
                     appeal,
@@ -823,6 +830,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         if end > self.end {
             self.push(
                 Candidate {
+                    whole_end: None,
                     pos: child_top,
                     fit: top,
                     appeal: PERFECT,
@@ -839,8 +847,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
     }
 
     /// A resumed block without a maximum can leave its edges for
-    /// a later piece. On the first piece the child must adjoin the
-    /// preceding edge to supply a shortage before the decoration.
+    /// a later piece. On the first piece the last child must meet
+    /// or overlap the preceding edge to defer the decoration.
     fn can_defer_decoration(&self, frag: &Fragment, top: U, adjoining: bool) -> bool {
         if frag.node == self.ctx.node || !self.ctx.tree.style(frag.node).size[1].is_auto() {
             return false;
@@ -973,22 +981,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
             if self.done {
                 return Ok(());
             }
-            if child_bottom > self.end
-                && index + 1 == frag.children.len()
-                && !float
-                && style.size_containment().is_some()
-                && self.can_defer_decoration(
-                    frag,
-                    top,
-                    previous.is_some_and(|(_, fit, _)| fit == child_top),
-                )
-            {
-                let at = Break {
-                    owner: frag.node,
-                    ordinal: index as u32,
-                    forced: false,
-                };
-                self.whole_end = Some((at, child_bottom));
+            if index + 1 == frag.children.len() && !float && style.size_containment().is_some() {
+                self.before_whole_child(frag, top, previous, child_top..child_bottom, limit);
             }
             content_end = content_end.max(child_bottom);
             let parallel = style.display != Display::Block && !stacked(&ctx.arena, &child);
@@ -1201,9 +1195,10 @@ struct Pieces<'a, 'b> {
     stop_at: Option<Break>,
     next_start: U,
     required_growth: Option<U>,
-    /// Negative end margin held inside the forced sibling break.
+    holds_margin: bool,
+    /// Negative end margin kept on this side of a sibling break.
     /// Enclosing pieces use the same shortened column extent.
-    forced_margin: U,
+    break_margin: U,
     after: Option<Break>,
     open: &'a [OpenBox],
     next: Vec<OpenBox>,
@@ -1376,10 +1371,10 @@ pub fn column_in(
             .iter()
             .find(|n| n.appeal >= min_appeal && n.fit > end)
             .map_or(content_end, |n| n.fit);
-        let next = match cutter.whole_end {
-            Some((at, bottom)) if at == c.at => next.min(bottom),
-            _ => next,
-        };
+        let next = c
+            .whole_end
+            .filter(|w| w.bottom > end)
+            .map_or(next, |w| next.min(w.bottom));
         (next - end).max(U::from_raw(1))
     });
     if let Some((block, band)) = block.zip(band) {
@@ -1414,7 +1409,10 @@ pub fn column_in(
         stop_at: chosen.map(|c| c.at),
         next_start: chosen.map_or(Z, |c| c.pos),
         required_growth: cutter.required_growth,
-        forced_margin: Z,
+        holds_margin: chosen
+            .and_then(|c| c.whole_end)
+            .is_some_and(|w| w.holds_margin),
+        break_margin: Z,
         tail_only: chosen.is_some_and(|c| c.at.leaves_tail()),
         stop_forced: chosen.is_some_and(|c| c.forced),
         stop_perfect: chosen.is_some_and(|c| c.appeal == PERFECT),

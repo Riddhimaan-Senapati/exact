@@ -629,15 +629,15 @@ impl Pieces<'_, '_> {
             let margin = self.margin_before_break(frag, children, self.end - piece.start, false)?;
             return Ok((end.max(held) + margin).max(piece.start));
         }
-        if self.forced_margin < Z && self.ctx.tree.style(frag.node).size[1].is_auto() {
+        if self.break_margin < Z && self.ctx.tree.style(frag.node).size[1].is_auto() {
             // The break owner holds the margin after its child. The
             // enclosing pieces already include the shortened child.
             let floor = if self.stop_at.is_some_and(|at| at.owner == frag.node) {
-                held + self.forced_margin
+                held + self.break_margin
             } else {
                 held
             };
-            return Ok((end + self.forced_margin).max(floor).max(piece.start));
+            return Ok((end + self.break_margin).max(floor).max(piece.start));
         }
         // A margin can lift the deferred edge into a whole child's
         // overflow. Its border box keeps its full height.
@@ -1272,9 +1272,10 @@ impl Pieces<'_, '_> {
         if self.purpose != CutPurpose::Measure
             && continues
             && !leaves_tail
-            && self
-                .stop_at
-                .is_some_and(|at| at.owner == frag.node && at.forced)
+            && self.stop_at.is_some_and(|at| {
+                at.owner == frag.node
+                    && (at.forced || self.holds_margin && at.moved_child(self.ctx, &frag).is_some())
+            })
             && style.display == Display::Block
             && style.size[1].is_auto()
         {
@@ -1282,8 +1283,8 @@ impl Pieces<'_, '_> {
             // has been spent. Keep its decoration here without giving
             // the next child any of that height back.
             let keep_edge = maximum.is_some_and(|m| m <= room);
-            self.forced_margin = self.margin_before_break(&frag, &children, room, keep_edge)?;
-            spent_here = keep_edge && self.forced_margin < Z;
+            self.break_margin = self.margin_before_break(&frag, &children, room, keep_edge)?;
+            spent_here = keep_edge && self.break_margin < Z;
         }
         let capped_end = if continues
             && style.size[1].is_auto()
