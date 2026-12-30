@@ -204,6 +204,7 @@ impl InputBody {
             }
             let nav = i.op == LoadSlot && plan.router.is_some_and(|r| r.0 == i.args[0] as u32);
             let projection = projected(
+                plan,
                 &ops[at + 1..],
                 if nav { "nav".into() } else { String::new() },
                 direct && collection,
@@ -422,7 +423,7 @@ pub(crate) fn count_field(presence: bool) -> &'static str {
 
 // A direct projection carries exactly the value read. A row index is a nonnegative
 // integer. Other computed indices keep the whole list as an input.
-fn projected(ops: &[Instruction], mut value: String, collection: bool) -> Projection {
+fn projected(plan: &Plan, ops: &[Instruction], mut value: String, collection: bool) -> Projection {
     let calls = |i: &Instruction, f: Stdlib| i.op == Opcode::Call && i.args[0] == f as u64;
     let mut reads = ops.iter().copied().peekable();
     if value == "nav" && reads.next_if(|i| calls(i, Stdlib::Top)).is_some() {
@@ -435,6 +436,18 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> Projec
         suffix: value,
         row_depth: None,
     };
+    // Equality and inequality with "" observe the same two states. A separate
+    // read of the text still contributes its full value.
+    let mut test = reads.clone();
+    if test.next().is_some_and(|i| {
+        i.op == Opcode::Str && plan.str(exact_plan::StrId(i.args[0] as u32)).is_empty()
+    }) && test
+        .next()
+        .is_some_and(|i| matches!(i.op, Opcode::Eq | Opcode::Ne))
+    {
+        view.suffix.push_str(r#"==="""#);
+        return view;
+    }
     if !collection {
         return view;
     }
