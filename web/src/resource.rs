@@ -982,9 +982,18 @@ impl<'a> NodeContext<'a> {
             }
             press = crate::modules::handler(plan, &h, event, press)?;
             if node.handlers.len > 1 {
+                let mut event = events::node_event(plan, node_id, h.event);
+                // The pair is read-only. A split template can load without the view's declarations.
+                if scope.flat
+                    && plan.facts.release_single_session
+                    && !plan.facts.tx_split
+                    && !census.data_regions
+                    && shape.is_none()
+                {
+                    event = census.view_functions.literal(&event);
+                }
                 handlers.push(format!(
-                    "{{press:{press}{}{}}}",
-                    events::node_field(plan, node_id, h.event),
+                    "{{press:{press},event:{event}{}}}",
                     std::mem::take(&mut within)
                 ));
             }
@@ -1157,7 +1166,7 @@ impl<'a> NodeContext<'a> {
                             && (!(census.development || transactional(plan))
                                 || crate::modules::is_file_input(plan, id, &node)))
                 })
-                .map(|kind| events::node_field(plan, node_id, kind))
+                .map(|kind| format!(",event:{}", events::node_event(plan, node_id, kind)))
                 .unwrap_or_default();
             let mut fields = range_rows::fields(census, scope, id, level, &attrs);
             fields.push_str(&plan.facts.motion.exit_row(

@@ -481,3 +481,30 @@ component App:
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
 }
+
+#[test]
+fn listeners_share_the_event_name_and_attachment() {
+    let mut source = String::from(
+        r#"component App:
+  state picked = ""
+  action pick(name: string):
+    picked = name
+  view:
+    main:
+      for i in range(1) key=i:
+        text picked
+"#,
+    );
+    for i in 0..48 {
+        source.push_str(&format!(
+            "      button \"Row {i}\" press=pick(\"p{i}\") focus=pick(\"f{i}\")\n"
+        ));
+    }
+    let page = document(&app(&source), false);
+    let js = crate::component_factories::component_dom::extract_scripts(&page);
+    for kind in ["click", "focus"] {
+        assert_eq!(js.matches(&format!(r#"["{kind}","Listener"]"#)).count(), 1);
+    }
+    assert!(js.contains("\"p47\"") && js.contains("\"f47\""));
+    assert!(!page.contains('\0'));
+}
