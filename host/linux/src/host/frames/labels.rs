@@ -133,6 +133,31 @@ impl Labels {
         Caption::lay(layout, (align, &face), width, [0.; 4], room, 0.)
     }
 
+    fn revalidate(&mut self, view: &View<'_>) {
+        let scene = &view.snapshot.header;
+        let context = &self.measure.context;
+        let stamp = (
+            scene.generation,
+            context.serial(),
+            context.font_map().map_or(0, |map| map.serial()),
+        );
+        if stamp != self.stamp {
+            self.stamp = stamp;
+            self.bounds.clear();
+        }
+        if self.revision != scene.revision {
+            self.revision = scene.revision;
+            self.bounds.retain(|&id, bounds| {
+                let Some((text, old)) = bounds.saved.as_deref() else {
+                    return false;
+                };
+                view.snapshot
+                    .row::<Text>(id)
+                    .is_some_and(|(_, now)| now == text.as_ref() && face(view, id) == *old)
+            });
+        }
+    }
+
     fn draw(
         &mut self,
         view: &View<'_>,
@@ -145,6 +170,7 @@ impl Labels {
         if visible.is_empty() || label.ink & 255 == 0 && label.runs.is_empty() {
             return Ok(());
         }
+        let grid = self.grid;
         let area = |ink: Rect| {
             // Antialiasing can reach one pixel beyond the ink.
             let around = Rect::new(
@@ -153,39 +179,20 @@ impl Labels {
                 ink.w + 2,
                 ink.h + 2,
             );
-            self.grid.rect(around).intersect(visible)
+            grid.rect(around).intersect(visible)
         };
         // Only plain labels are completely described by one text row and its face.
-        let plain = !label.button
-            && label.runs.is_empty()
-            && label.id == label.face
-            && view
-                .snapshot
-                .row::<Text>(label.id)
-                .is_some_and(|(_, text)| text == label.text);
-        if plain {
-            let scene = &view.snapshot.header;
-            let context = &self.measure.context;
-            let stamp = (
-                scene.generation,
-                context.serial(),
-                context.font_map().map_or(0, |map| map.serial()),
-            );
-            if stamp != self.stamp {
-                self.stamp = stamp;
-                self.bounds.clear();
-            }
-            if self.revision != scene.revision {
-                self.revision = scene.revision;
-                self.bounds.retain(|&id, bounds| {
-                    let Some((text, old)) = bounds.saved.as_deref() else {
-                        return false;
-                    };
-                    view.snapshot
-                        .row::<Text>(id)
-                        .is_some_and(|(_, now)| now == text.as_ref() && face(view, id) == *old)
-                });
-            }
+        let plain = || {
+            !label.button
+                && label.runs.is_empty()
+                && label.id == label.face
+                && view
+                    .snapshot
+                    .row::<Text>(label.id)
+                    .is_some_and(|(_, text)| text == label.text)
+        };
+        if !self.bounds.is_empty() && plain() {
+            self.revalidate(view);
             if let Some(b) = self.bounds.get(&label.id) {
                 if b.width == label.width && b.height == label.rect.h && area(b.ink).is_empty() {
                     return Ok(());
@@ -206,7 +213,10 @@ impl Labels {
         }
         let area = area(ink);
         if area.is_empty() {
-            if plain {
+            if plain() {
+                if self.bounds.is_empty() {
+                    self.revalidate(view);
+                }
                 let saved = (label.text.len() <= 128 && self.bounds.len() < 4096)
                     .then(|| Box::new((label.text.into(), face(view, label.id))));
                 self.bounds.insert(
