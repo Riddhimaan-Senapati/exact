@@ -707,6 +707,34 @@ icons
     }
 }
 
+#[test]
+fn template_choices_follow_aliases_but_still_check_urls() {
+    use crate::projection::props::artwork::{template, templated};
+    for (name, checks) in [("seal", 0), ("/photo.png", 1)] {
+        let compiled = contract::compile(&format!(
+            r#"component App:
+  state level = 0
+  derive warm = level > 0
+  derive badge = warm ? "stamp" : "{name}"
+  derive current = badge
+  action advance:
+    level = level + 1
+  view:
+    column:
+      button "Next" press=advance
+      image current alt="Badge"
+"#
+        ))
+        .unwrap();
+        let mut plan = Plan::new(&compiled);
+        let art = template("assets/badge.svg", (8, 8));
+        let names = ["stamp", "seal"].map(|key| (key.to_owned(), art.clone()));
+        plan.facts.templates = std::sync::Arc::new(names.into());
+        assert!(plan.view_nodes().any(|(_, node)| templated(&plan, &node)));
+        assert_eq!(plan.facts.publication_work.argument_plans.get(), checks);
+    }
+}
+
 /// Two rows can read their items with the same code. The list around each one gives the choices,
 /// so an answer kept for one image must not reach another.
 #[test]

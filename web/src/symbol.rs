@@ -34,6 +34,40 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
+    /// Two declared templates cannot add a URL or a symbol built from data.
+    /// Follow direct aliases, stopping at a component argument whose value
+    /// depends on the caller. The address check still needs the full proof.
+    fn artwork(plan: &Plan, node: &NodesRow, code: Code) -> Self {
+        use Opcode::{Jump, JumpIfFalse, LoadDerive, Return, Str};
+        let mut source = code;
+        for _ in 0..=plan.derives.len() {
+            let Some((LoadDerive, id)) = crate::bindings::stops::direct_read(plan, source) else {
+                break;
+            };
+            if plan.component_prop(id).is_some() {
+                return Self::of(plan, node, code);
+            }
+            source = plan.derives[id as usize].body;
+        }
+        if let Some(
+            [(LoadDerive, _), (JumpIfFalse, _), (Str, a), (Jump, _), (Str, b), (Return, _)],
+        ) = crate::plan::guard_ops(plan, source).as_deref()
+        {
+            let template = |id: u64| {
+                plan.facts
+                    .templates
+                    .contains_key(plan.str(exact_plan::StrId(id as u32)))
+            };
+            if template(*a) && template(*b) {
+                return Self {
+                    template: true,
+                    ..Self::default()
+                };
+            }
+        }
+        Self::of(plan, node, code)
+    }
+
     fn of(plan: &Plan, node: &NodesRow, code: Code) -> Self {
         // Only cache checks made after the template names are known. Each
         // enclosing arm gives a row expression its own scope.
@@ -110,7 +144,7 @@ pub(crate) fn templated(plan: &Plan, node: &NodesRow) -> bool {
     !plan.facts.templates.is_empty()
         && node.node_type == NodeType::Image as u8
         && crate::plan::first_prop(plan, node, PropId::ImageSource).is_some_and(|b| {
-            let sources = Sources::of(plan, node, b.expr);
+            let sources = Sources::artwork(plan, node, b.expr);
             sources.template || sources.open
         })
 }
@@ -589,9 +623,13 @@ pub(super) fn live_source(
     let id = NodesId(site as u32);
     if !plan.facts.templates.is_empty() {
         let node = plan.node(id);
-        let sources = Sources::of(plan, &node, code);
         // The page checks an icon name that is built from live data.
         let listed = plan.icons.is_empty();
+        let sources = if listed {
+            Sources::of(plan, &node, code)
+        } else {
+            Sources::artwork(plan, &node, code)
+        };
         if crate::plan::first_style(plan, &node, StyleId::TintColor).is_some()
             && (sources.url || sources.open && listed)
         {
@@ -771,7 +809,7 @@ pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
         for (_, node) in plan.view_nodes() {
             if node.node_type == NodeType::Image as u8 {
                 if let Some(b) = crate::plan::first_prop(plan, &node, PropId::ImageSource) {
-                    built.append(&mut Sources::of(plan, &node, b.expr).symbols);
+                    built.append(&mut Sources::artwork(plan, &node, b.expr).symbols);
                 }
             }
         }
