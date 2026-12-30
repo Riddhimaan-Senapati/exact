@@ -1107,6 +1107,47 @@ fn positioned_overflow_after_a_break_belongs_to_the_following_run() {
 }
 
 #[test]
+fn a_forced_break_cannot_hide_a_block_that_never_started() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(6, None, ColumnFill::Balance));
+    tree.insert(Some(root), block(Some(5.)));
+    let mut relative = block(None);
+    relative.position = Position::Relative;
+    relative.padding[0] = LengthValue::Px(5.);
+    let parent = tree.insert(Some(root), relative);
+    let inner = tree.insert(Some(parent), block(None));
+    let mut first = block(Some(10.));
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let first = tree.insert(Some(inner), first);
+    let mut absolute = block(Some(5.));
+    absolute.position = Position::Absolute;
+    absolute.size[0] = LengthValue::Px(20.);
+    absolute.inset[3] = LengthValue::Px(0.);
+    let child = tree.insert(Some(inner), absolute);
+    let mut next = block(Some(11.));
+    next.margin[0] = LengthValue::Px(-5.);
+    next.column_style_mut().breaks[0] = ColumnBreak::Force;
+    let sibling = tree.insert(Some(root), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 100 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 6 * 64);
+    assert_eq!(
+        geometry(&job, id, first),
+        [
+            (0, w, 5 * 64, w, 64),
+            (1, 2 * w, 0, w, 6 * 64),
+            (2, 3 * w, 0, w, 3 * 64)
+        ]
+    );
+    assert_eq!(geometry(&job, id, child), [(0, 4 * w, 0, 20 * 64, 5 * 64)]);
+    assert_eq!(
+        geometry(&job, id, sibling),
+        [(0, 4 * w, -5 * 64, w, 11 * 64)]
+    );
+}
+
+#[test]
 fn a_preserved_margin_can_fill_the_first_column_after_a_break() {
     for (positioned, before, size, margin, height, first_slice) in [
         (true, 20., 20, 30, 45., 15.),

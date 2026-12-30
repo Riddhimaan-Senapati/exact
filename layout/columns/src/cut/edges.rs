@@ -42,10 +42,24 @@ impl Cutter<'_, '_> {
             return;
         }
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
-        if frag.node == self.ctx.node || floor >= self.end {
+        if frag.node == self.ctx.node {
             return;
         }
         let end = bottom(frag, top);
+        if floor >= self.end {
+            // A later forced break can be the only candidate even
+            // though the first block had no room to start. Include its
+            // shortage when choosing the next balanced height.
+            if self.candidates.is_empty()
+                && self.started
+                && top >= self.end
+                && end > top
+                && leading::divisible(self.ctx, frag)
+            {
+                self.required_growth = Some(end - self.end);
+            }
+            return;
+        }
         let ceiling = end - frag.border.bottom - frag.padding.bottom;
         // After a break inside an automatic block, prefer to grow the
         // column over leaving only the end decoration for another piece.
