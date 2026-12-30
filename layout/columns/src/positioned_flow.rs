@@ -331,11 +331,16 @@ impl Columns {
 
     /// Count whole tracks from the anchor even when a forced break
     /// leaves a track half empty. A negative offset can reach an earlier track.
-    fn flow_band(&self, original: u32, top: U) -> (u32, U, U) {
+    fn flow_band(&self, original: u32, top: U, empty: bool) -> (u32, U, U) {
         let pitch = self.available_block;
         let advance = i64::from(top.raw().div_euclid(pitch.raw())).max(-i64::from(original));
         let column = (i64::from(original) + advance).min(i64::from(u32::MAX)) as u32;
         let start = unit(advance * i64::from(pitch.raw()));
+        // At a boundary a zero-height box fits at the preceding column's
+        // end, but only if in-flow layout created that column.
+        if empty && top == start && column > 0 && column - 1 <= self.column {
+            return (column - 1, start - pitch, start);
+        }
         (column, start, start + pitch)
     }
 
@@ -537,7 +542,7 @@ impl Columns {
         let f = ctx.arena.get(child.fragment);
         let bottom = top + f.size.height;
         let whole = ctx.tree.style(f.node).size_containment().is_some();
-        let (k, band, end) = self.flow_band(anchor, start);
+        let (k, band, end) = self.flow_band(anchor, start, f.size.height == ZERO);
         let done = whole || end >= bottom;
         if !done && end <= start {
             return Err(LayoutRefusal::UnsupportedFragmentation(

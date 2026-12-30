@@ -113,3 +113,32 @@ fn the_run_with_the_last_in_flow_box_counts_the_end_margin() {
         );
     }
 }
+
+#[test]
+fn a_zero_height_positioned_child_fits_at_the_preceding_column_end() {
+    for (top, x, y) in [
+        (None, 0, 20),
+        (Some(20.), 0, 20),
+        (Some(40.), 200, 20),
+        (Some(60.), 600, 0),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let child = trailing_position(&mut tree, parent, 0.);
+        if let Some(top) = top {
+            let mut style = tree.style(child).clone();
+            style.inset[0] = LengthValue::Px(top);
+            tree.set_style(child, style);
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, x * 64, y * 64, 20 * 64, 0)],
+            "top {top:?}"
+        );
+    }
+}
