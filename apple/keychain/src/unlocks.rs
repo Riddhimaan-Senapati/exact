@@ -170,14 +170,13 @@ impl Unlocks {
         live(waiting)
     }
 
-    /// End the hold of `name` when the Keychain refused it.
-    pub(crate) fn end_hold(&self, name: &str) {
-        let ended = self
-            .0
-            .lock()
-            .unwrap()
-            .get_mut(name)
-            .and_then(|entry| entry.held.take());
+    /// A read can finish after another prompt has replaced its hold.
+    pub(crate) fn end_hold(&self, name: &str, refused: &Arc<Unlock>) {
+        let ended = self.0.lock().unwrap().get_mut(name).and_then(|entry| {
+            entry
+                .held
+                .take_if(|(_, current)| Arc::ptr_eq(current, refused))
+        });
         drop(ended);
     }
 }
@@ -321,7 +320,7 @@ mod tests {
         assert_eq!(ended.load(Ordering::SeqCst), 1);
 
         slot.hold("totp", &mut Some(counted(&ended)));
-        slot.end_hold("totp");
+        slot.end_hold("totp", &slot.for_read("totp").unwrap().unlock);
         assert!(slot.for_read("totp").is_none());
         assert_eq!(ended.load(Ordering::SeqCst), 2);
 
@@ -334,6 +333,11 @@ mod tests {
             "a hold lent to a read is not handed back"
         );
         assert_eq!(ended.load(Ordering::SeqCst), 2);
+        slot.end_hold("totp", &lent.unlock);
+        assert!(
+            slot.for_read("totp").is_some(),
+            "a late refusal leaves the replacement"
+        );
         drop(lent);
         assert_eq!(
             ended.load(Ordering::SeqCst),

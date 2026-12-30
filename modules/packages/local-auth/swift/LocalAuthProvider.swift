@@ -11,9 +11,7 @@ final class ExactLocalAuthModule: ExactModule {
 
   #if os(iOS)
     private var waiting: [String: @MainActor () -> Void] = [:]
-    /// Each name's hold (LLP 1172.009.000 D4): `stop` removes its observers, and `end` also
-    /// clears it from the store.
-    private var held: [String: (stop: () -> Void, end: @MainActor () -> Void)] = [:]
+    private var held: [String: Hold] = [:]
   #endif
 
   func canAuthenticate(
@@ -37,18 +35,32 @@ final class ExactLocalAuthModule: ExactModule {
       return try await session.authenticate(context: call, args: args)
     #else
       var access: ExactSecretPrompt?
+      var pending: Hold?
       let prompt = args.secret.map { name in
         ExactLocalAuthSession.Prompt { [self] in
           let request = try context.beginSecret(name, hold: hold, for: call)
           // A hold prompt leaves the single unlock for a write, and the current hold until
           // this one replaces it.
-          if !hold { waiting.removeValue(forKey: name)?() }
+          if hold {
+            guard let scene = context.secretScene(for: call),
+              scene.activationState == .foregroundActive
+                || scene.activationState == .foregroundInactive
+            else { throw ModuleCallError.busy(resource: "prompt") }
+            pending = Hold(scene)
+          } else {
+            waiting.removeValue(forKey: name)?()
+          }
           access = request
           return request.control
         }
       }
       var delivered = false
-      defer { if !delivered { prompt?.context.invalidate() } }
+      defer {
+        if !delivered {
+          pending?.stop()
+          prompt?.context.invalidate()
+        }
+      }
       let result: LocalAuthResult = try await context.present(call) { [session] _, reply in
         let task = Task {
           do {
@@ -61,12 +73,13 @@ final class ExactLocalAuthModule: ExactModule {
       }
       // present checks that the requesting screen still owns the answer.
       if let name = args.secret, let access, let prompt, result.status == .authenticated {
-        guard access.set(prompt.context) else {
+        guard pending?.ended != true, access.set(prompt.context) else {
           return LocalAuthResult(status: .failed)
         }
         delivered = true
-        if hold {
-          keep(name, end: { _ = access.set(nil) }, scene: context.secretScene(for: call))
+        if let pending {
+          held.updateValue(pending, forKey: name)?.stop()
+          pending.revoke = { _ = access.set(nil) }
           return result
         }
         let expiry = Task { [weak self] in
@@ -84,30 +97,36 @@ final class ExactLocalAuthModule: ExactModule {
   }
 
   #if os(iOS)
-    /// End the hold of `name` when `scene` enters the background, as protected data becomes
-    /// unavailable, or when the module ends. The store checks the grant's `hold=` time at
-    /// each read. An inactive scene keeps the hold, since Control Center and the prompt
-    /// itself make a scene inactive.
-    private func keep(_ name: String, end: @escaping @MainActor () -> Void, scene: UIScene?) {
-      // The store has already replaced the previous hold.
-      held.removeValue(forKey: name)?.stop()
-      let center = NotificationCenter.default
-      let observers = [
-        center.addObserver(
-          forName: UIScene.didEnterBackgroundNotification, object: scene, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.release(name) } },
-        center.addObserver(
-          forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil,
-          queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.release(name) } },
-      ]
-      held[name] = (stop: { observers.forEach(center.removeObserver) }, end: end)
-    }
+    /// Start observing before evaluation so a late answer cannot restore a hold after the
+    /// scene entered the background. The system prompt itself can make the scene inactive.
+    @MainActor private final class Hold {
+      private var observers: [NSObjectProtocol] = []
+      var ended: Bool { observers.isEmpty }
+      var revoke: (() -> Void)?
 
-    private func release(_ name: String) {
-      guard let hold = held.removeValue(forKey: name) else { return }
-      hold.stop()
-      hold.end()
+      init(_ scene: UIScene) {
+        let center = NotificationCenter.default
+        observers = [
+          center.addObserver(
+            forName: UIScene.didEnterBackgroundNotification, object: scene, queue: .main
+          ) { [weak self] _ in MainActor.assumeIsolated { self?.end() } },
+          center.addObserver(
+            forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil,
+            queue: .main
+          ) { [weak self] _ in MainActor.assumeIsolated { self?.end() } },
+        ]
+      }
+
+      func end() {
+        revoke?()
+        stop()
+      }
+
+      func stop() {
+        revoke = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+      }
     }
   #endif
 
@@ -116,7 +135,8 @@ final class ExactLocalAuthModule: ExactModule {
     #if os(iOS)
       for end in waiting.values { end() }
       waiting.removeAll()
-      for name in Array(held.keys) { release(name) }
+      for hold in held.values { hold.end() }
+      held.removeAll()
     #endif
   }
 }

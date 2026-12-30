@@ -154,7 +154,7 @@ impl<S: SecOps> KeptStore<S> {
         let guarded = self.guarded(protection, &lent.unlock);
         let read = self.read_in(&guarded, self.item(&service, name), guarded_refusal);
         if lent.held && read.as_ref().is_err_and(|why| why.starts_with(PRESENCE)) {
-            self.unlocks.end_hold(name);
+            self.unlocks.end_hold(name, &lent.unlock);
         }
         read
     }

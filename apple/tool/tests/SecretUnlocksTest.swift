@@ -118,6 +118,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         check(evaluated == nil, "the previous unlock survived until evaluation")
         throw LAError(.userCancel)
       }
+      if reason == "background" {
+        NotificationCenter.default.post(
+          name: UIScene.didEnterBackgroundNotification, object: view.window?.windowScene)
+      }
       if reason == "reload" {
         host.reload(plan: plan, ibc: ibc)
         check(view.beginSecret(name, hold: false) != nil, "replacement worker unavailable")
@@ -195,6 +199,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       check(status == .authenticated, "\(reason): no hold")
       return evaluated
     }
+    check(
+      try await prompt("background", secret: held, hold: true) == .failed && evaluated == nil,
+      "a prompt completed after its scene entered the background")
     weak var first = try await holding("hold")
     weak var second = try await holding("replace")
     check(first == nil && second != nil, "a new hold did not replace the old one")
