@@ -12,7 +12,7 @@ pub(crate) const DEFAULT_WIDTH: i32 = 220;
 const MIN_WIDTH: i32 = 160;
 const MAX_WIDTH: i32 = 320;
 const DIVIDER_SLOP: i32 = 4;
-pub(super) const ACTIVE: u32 = WM_APP + 55;
+pub(super) const ACTIVE: u32 = WM_APP + 56;
 
 pub(super) struct Sidebar {
     width: Cell<i32>,
