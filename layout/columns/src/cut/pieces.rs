@@ -562,7 +562,7 @@ impl Pieces<'_, '_> {
                     BlockEnd::Deferred
                 } else if ends_here {
                     BlockEnd::Placed
-                } else if nested_break || following {
+                } else if nested_break || following || fixed && leaves_tail {
                     BlockEnd::Following
                 } else {
                     BlockEnd::InFlow

@@ -106,10 +106,13 @@ impl Fit {
             let auto = ctx.tree.style(piece.node).size[1].is_auto();
             let soft_split = !whole && !auto && next.is_some_and(|b| !b.forced());
             let at_end = next.is_some_and(|b| b.divides_end(piece.node));
-            // A nested break can leave part of a definite height unused.
-            // Only the block's own end then fixes the next static position.
-            let tail = (at_end || auto)
-                && next.and_then(|b| b.forced_end(piece.node)) == Some(cut::BlockEnd::Placed);
+            // A nested break can leave only free space in a definite
+            // block. The static position still starts in the next column.
+            let tail = match next.and_then(|b| b.forced_end(piece.node)) {
+                Some(cut::BlockEnd::Placed) => at_end || auto || column.tail_only,
+                Some(cut::BlockEnd::Following) => !auto && column.tail_only,
+                _ => false,
+            };
             let block_end = c.offset.y + piece.size.height;
             if !soft_split
                 && !tail

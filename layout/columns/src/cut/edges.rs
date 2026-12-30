@@ -110,9 +110,9 @@ impl Cutter<'_, '_> {
         };
         let end = following.unwrap_or_else(|| bottom(frag, top));
         let ceiling = end - frag.border.bottom - frag.padding.bottom;
-        // Once the last whole child fits, the column can end anywhere
-        // in the free space below it. This is the next opportunity when
-        // the current trial moved the block to a fresh column.
+        // With an earlier cut available, try to reach the end of the
+        // content before moving the entire block. Free space below a
+        // size-contained child or a wrapper around a whole box can divide.
         if self.end < content_end
             && content_end < ceiling
             && !self.candidates.is_empty()
@@ -121,6 +121,7 @@ impl Cutter<'_, '_> {
             && last_in_flow(self.ctx, frag).is_some_and(|c| {
                 let child = self.ctx.arena.borrow(c.fragment);
                 self.ctx.tree.style(child.node).size_containment().is_some()
+                    || indivisible_contents(self.ctx, &child)
             })
         {
             self.push_division(frag.node, content_end, avoid);
@@ -587,15 +588,28 @@ pub(super) struct Sibling {
 }
 
 impl Cutter<'_, '_> {
-    // A child can outgrow its parent's remaining definite height. The
-    // containing block must still have room for its entire end decoration.
-    pub(super) fn resumed_end_fits(&self, frag: &Fragment) -> bool {
-        self.remaining_end(frag).is_some_and(|(_, end)| {
-            end <= self.end && end - self.start >= frag.border.bottom + frag.padding.bottom
-        })
+    pub(super) fn encloses_before_tail(
+        &self,
+        parent: &Fragment,
+        top: U,
+        child: &Fragment,
+        child_end: U,
+    ) -> bool {
+        if parent.node == self.ctx.node || child_end <= bottom(parent, top) {
+            return true;
+        }
+        // The last child can fill the column even when the parent ends
+        // earlier. A resumed parent must still hold its full end decoration.
+        let edge = parent.border.bottom + parent.padding.bottom;
+        self.remaining_end(parent)
+            .is_some_and(|(_, end)| end <= self.end && end - self.start >= edge)
+            || child_end == self.end
+                && edge == Z
+                && definite_container(self.ctx.tree.style(parent.node))
+                && indivisible_contents(self.ctx, child)
     }
 
-    pub(super) fn fits_before_tail(&self, frag: &Fragment, top: U) -> bool {
+    pub(super) fn fits_before_tail(&self, frag: &Fragment, top: U, last_in_row: bool) -> bool {
         // Earlier pieces can exhaust a definite height before the last
         // child finishes. A soft break can also leave a gap that counts
         // toward that height when only the end decoration must move.
@@ -608,9 +622,23 @@ impl Cutter<'_, '_> {
                     })
             })
             .map_or_else(|| bottom(frag, top), |(_, end)| end);
-        end <= self.end
-            || end - frag.padding.bottom - frag.border.bottom <= self.end
-                && can_defer_end(self.ctx, frag)
+        if end <= self.end {
+            return true;
+        }
+        let edge = frag.padding.bottom + frag.border.bottom;
+        if edge > Z {
+            return end - edge <= self.end && can_defer_end(self.ctx, frag);
+        }
+        // Only free space follows the nested break. A sibling in this
+        // row would still need the original block end for its margin.
+        last_in_row
+            && definite_container(self.ctx.tree.style(frag.node))
+            && self.ctx.tree.parent(frag.node) == Some(self.ctx.node)
+            && last_in_flow(self.ctx, frag).is_some_and(|c| {
+                let child = self.ctx.arena.borrow(c.fragment);
+                bottom(&child, top + c.offset.y) <= self.end
+                    && indivisible_contents(self.ctx, &child)
+            })
     }
 
     fn adjoining_tail(&self, edge: U) -> Option<usize> {

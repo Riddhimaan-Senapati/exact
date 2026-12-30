@@ -69,7 +69,7 @@ pub(super) enum BlockEnd {
     Deferred = 1,
     /// Only out-of-flow children remain. The previous piece kept the end.
     Placed = 2,
-    /// A descendant broke before its out-of-flow children. Later siblings
+    /// The break leaves a definite height to divide. Later siblings
     /// can overflow the remaining height of this containing block.
     Following = 3,
 }
@@ -187,7 +187,7 @@ pub struct Column {
     /// end or the last break point it weighed.
     pub reach: U,
     /// Only out-of-flow children remain in the last top-level block.
-    tail_only: bool,
+    pub(super) tail_only: bool,
     /// Pieces this column inserted, released by `release` once the caller
     /// holds what it placed.
     inserted: Vec<FragmentId>,
@@ -772,10 +772,12 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     if tail == TailPath::BeforeSibling || last_flow.is_some_and(|i| index < i) {
                         TailPath::BeforeSibling
                     } else if tail == TailPath::Enclosed
-                        && (frag.node == ctx.node
-                            || child_bottom <= bottom(frag, top)
-                            || self.resumed_end_fits(frag))
-                        && self.fits_before_tail(&child, child_top)
+                        && self.encloses_before_tail(frag, top, &child, child_bottom)
+                        && self.fits_before_tail(
+                            &child,
+                            child_top,
+                            frag.node == ctx.node && index + 1 == self.segment.end,
+                        )
                     {
                         TailPath::Enclosed
                     } else {

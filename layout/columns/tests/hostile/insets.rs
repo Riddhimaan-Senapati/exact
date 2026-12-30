@@ -373,6 +373,98 @@ fn a_resumed_block_can_break_before_its_last_whole_child() {
     );
 }
 
+fn forced_child(tree: &mut SimpleTree, parent: NodeKey, height: f32) -> NodeKey {
+    let inner = tree.insert(Some(parent), block(None));
+    let mut whole = contained(height);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), whole);
+    inner
+}
+
+#[test]
+fn the_last_nested_break_can_divide_the_free_space_in_a_definite_block() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(20.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(20.), 0.));
+    let inner = forced_child(&mut tree, parent, 15.);
+    let child = tree.insert(Some(inner), at_static_position(10., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 35 * 64);
+    for (node, rest) in [(parent, 5), (inner, 0)] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, 2 * w, 20 * 64, w, 15 * 64), (1, 3 * w, 0, w, rest * 64)]
+        );
+    }
+    assert_eq!(geometry(&job, id, child), [(0, 3 * w, 0, 20 * 64, 10 * 64)]);
+}
+
+#[test]
+fn the_last_nested_break_keeps_the_whole_child_at_the_column_end() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(18.), ColumnFill::Auto));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(7.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(15.), 0.));
+    let inner = forced_child(&mut tree, parent, 18.);
+    let child = tree.insert(Some(inner), from_top(45., 14., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    for (node, height) in [(parent, 15), (inner, 18)] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, 2 * w, 0, w, height * 64), (1, 3 * w, 0, w, 0)]
+        );
+    }
+    assert_eq!(
+        geometry(&job, id, child),
+        [
+            (0, 2 * w, 14 * 64, 20 * 64, 4 * 64),
+            (1, 3 * w, 0, 20 * 64, 18 * 64),
+            (2, 4 * w, 0, 20 * 64, 18 * 64),
+            (3, 5 * w, 0, 20 * 64, 5 * 64)
+        ]
+    );
+}
+
+#[test]
+fn the_last_nested_break_leaves_room_for_an_earlier_positioned_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(5, None, ColumnFill::Balance));
+    for _ in 0..3 {
+        tree.insert(Some(root), contained(7.));
+    }
+    let parent = tree.insert(Some(root), relative_block(Some(15.), 0.));
+    let first = tree.insert(Some(parent), at_static_position(25., 0.));
+    let inner = forced_child(&mut tree, parent, 12.);
+    let last = tree.insert(Some(inner), at_static_position(1., 0.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 120 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 13 * 64);
+    for (node, height, rest) in [(parent, 13, 2), (inner, 12, 0)] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, 3 * w, 0, w, height * 64), (1, 4 * w, 0, w, rest * 64)]
+        );
+    }
+    assert_eq!(
+        geometry(&job, id, first),
+        [
+            (0, 3 * w, 0, 20 * 64, 13 * 64),
+            (1, 4 * w, 0, 20 * 64, 12 * 64)
+        ]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, 4 * w, 0, 20 * 64, 64)]);
+}
+
 #[test]
 fn a_break_between_siblings_does_not_advance_a_later_static_position() {
     let mut tree = SimpleTree::default();
