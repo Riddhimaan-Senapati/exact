@@ -164,6 +164,9 @@ fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
         let scopes = form(include_str!("binding-scopes.js"), &["shaped", "locals"]);
         let leaf = form(include_str!("leaf-updates.js"), &["shaped"]);
         let program = r#"
+const inputs=[NaN,[1],0];
+if(!shapeSameInputs(inputs,[NaN,[1],0])||shapeSameInputs(inputs,[NaN,[1],-0]))
+  throw Error('comparison skipped the input after a matching record');
 const site=['site'],key='fixed',version=()=>[slot];
 let calls=0,slot=1;
 function compute(s,k,env){
@@ -195,17 +198,12 @@ for(const retained of [8,64]){
 "#;
         let run = |bindings: &str, scopes: &str, leaf: &str| {
             let script = format!(
-                "{}let comparisons=0;const measuredEqual=(a,b)=>{{comparisons++;return cacheEqual(a,b)}};{scopes}let routeSeen=scopeNew();{bindings}{leaf}{program}",
+                "{}let comparisons=0;const measured=(a,i)=>{{comparisons++;return a[i]}};{scopes}let routeSeen=scopeNew();{bindings}{leaf}{program}",
                 crate::bindings::EQUALITY
             );
             crate::tests::bun::run(&script)
         };
-        let bindings = crate::active::events::replace_once(
-            &bindings,
-            "cacheEqual(a[i],b[i])",
-            "measuredEqual(a[i],b[i])",
-        )
-        .unwrap();
+        let bindings = bindings.replace("a[i]", "measured(a,i)");
         let result = run(&bindings, &scopes, &leaf);
         assert!(
             result.status.success(),
@@ -234,12 +232,7 @@ for(const retained of [8,64]){
             assert!(!result.status.success() && error.contains(why), "{error}");
         };
         refused(seed, "shared environment did not repaint");
-        let excess = crate::active::events::replace_once(
-            &bindings,
-            "measuredEqual(a[i],b[i])",
-            "(measuredEqual(a[i],b[i]),measuredEqual(a[i],b[i]))",
-        )
-        .unwrap();
+        let excess = bindings.replace("measured(a,i)", "(measured(a,i),measured(a,i))");
         refused(
             run(&excess, &scopes, &leaf),
             "kept environment work exceeded its bound",
