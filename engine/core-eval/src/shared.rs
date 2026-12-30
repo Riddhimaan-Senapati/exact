@@ -38,16 +38,47 @@ fn repeatable(call: Stdlib) -> bool {
 
 /// A lone load in an ordinary binding cannot reuse its result. A load in
 /// a callback, an arm or another derive can run again at the same site.
-fn readers(plan: &Plan) -> Vec<Option<bool>> {
+fn readers(plan: &Plan, live: Option<&mut CheckedInputs>) -> Vec<Option<bool>> {
     use exact_core::vm::KeyTable;
     use exact_plan::{bytecode::instructions, Code};
-    let mut loads = alloc::vec![0u8; plan.derives.len()];
+    // A load needs one site, or two if an ordinary binding reads it.
+    // Remember a byte of that binding's identity above 1. A different
+    // tag proves two sites. Collisions only require counting below.
+    let mut needed = alloc::vec![1u8; plan.derives.len()];
+    for node in plan.nodes.iter().filter(|n| n.arm.is_none()) {
+        for id in node.bindings.iter() {
+            let code = plan.code_at(plan.binding(id).expr);
+            let mut end = 0;
+            for step in instructions(&code).flatten() {
+                if matches!(step.op, Opcode::Map | Opcode::Filter) {
+                    end = end.max(step.args[0] as usize);
+                } else if step.op == Opcode::LoadDerive && step.pc >= end {
+                    if let Some(n) = needed.get_mut(step.args[0] as usize) {
+                        let tag = (id.0 % 254) as u8 + 2;
+                        *n = if *n == 1 || *n == tag { tag } else { 0 };
+                    }
+                }
+            }
+        }
+    }
+    // A running load proves the first site. Count only when a shareable
+    // derive might have just one reader in an ordinary binding.
+    if let Some(checked) = live {
+        if !needed
+            .iter()
+            .enumerate()
+            .any(|(i, &n)| n > 1 && candidate(plan, i as u32, checked))
+        {
+            return alloc::vec![None; needed.len()];
+        }
+    }
+
     let mut count = |body, sites| {
         let code = plan.code_at(body);
         for step in instructions(&code).flatten() {
             if step.op == Opcode::LoadDerive {
-                if let Some(n) = loads.get_mut(step.args[0] as usize) {
-                    *n = n.saturating_add(sites);
+                if let Some(n) = needed.get_mut(step.args[0] as usize) {
+                    *n = (*n).min(2).saturating_sub(sites);
                 }
             }
         }
@@ -65,24 +96,9 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
     for (offset, len, sites) in long.iter_pairs() {
         count(Code { offset, len }, sites.min(u8::MAX as usize) as u8);
     }
-    for node in plan.nodes.iter().filter(|n| n.arm.is_none()) {
-        for id in node.bindings.iter() {
-            let code = plan.code_at(plan.binding(id).expr);
-            let mut end = 0;
-            for step in instructions(&code).flatten() {
-                if matches!(step.op, Opcode::Map | Opcode::Filter) {
-                    end = end.max(step.args[0] as usize);
-                } else if step.op == Opcode::LoadDerive && step.pc >= end {
-                    if let Some(n @ 1) = loads.get_mut(step.args[0] as usize) {
-                        *n = 0;
-                    }
-                }
-            }
-        }
-    }
-    loads
+    needed
         .into_iter()
-        .map(|n| (n == 0).then_some(false))
+        .map(|n| (n != 0).then_some(false))
         .collect()
 }
 
@@ -90,7 +106,7 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
 pub fn shares(plan: &Plan) -> bool {
     let mut checked = CheckedInputs::default();
     plan.derives.iter().any(|d| d.unsettled)
-        && readers(plan)
+        && readers(plan, None)
             .iter()
             .enumerate()
             .any(|(i, v)| v.is_none() && candidate(plan, i as u32, &mut checked))
@@ -124,10 +140,9 @@ mod cache {
             let mut cache = self.0.borrow_mut();
             let Eligibility { found, checked } = cache
                 .get_or_insert_with(|| {
-                    Box::new(Eligibility {
-                        found: readers(plan),
-                        checked: CheckedInputs::default(),
-                    })
+                    let mut checked = CheckedInputs::default();
+                    let found = readers(plan, Some(&mut checked));
+                    Box::new(Eligibility { found, checked })
                 })
                 .as_mut();
             *found[derive as usize].get_or_insert_with(|| candidate(plan, derive, checked))
