@@ -69,11 +69,22 @@ pub(super) type FlowContainers = std::collections::HashMap<NodeKey, FlowContaine
 
 pub(super) struct FlowContainer {
     pub source: PlacedChild,
-    /// Extra height below an automatic block with bottom-aligned children.
-    /// A zero overflow still needs the final piece for placement.
-    pub bottom_overflow: Option<U>,
+    /// Automatic blocks need the final piece even when no child overflows.
+    pub bottom_insets: Option<BottomInsets>,
+}
+
+#[derive(Default)]
+pub(super) struct BottomInsets {
+    pub overflow: U,
+    /// Each trial needs the offset from the block end and the child's
+    /// height. A shorter child can supply the smallest shortage.
+    pub children: Vec<(U, U)>,
     /// Column and block-end offset of the last continuation.
     pub last_end: Option<(u32, U)>,
+}
+
+pub(super) fn offset_from_end(parent: &Fragment, child: &PlacedChild) -> U {
+    child.offset.y - parent.size.height
 }
 
 /// A forced break can reverse the order of offsets. Record the first
@@ -204,7 +215,7 @@ impl PositionedRuns {
         for &c in children {
             let f = ctx.arena.borrow(c.fragment);
             if let Some(container) = containers.get(&f.node) {
-                if container.bottom_overflow.is_some() {
+                if container.bottom_insets.is_some() {
                     self.ends
                         .insert((f.node, index), c.offset.y + f.size.height);
                 }
@@ -239,7 +250,7 @@ impl PositionedRuns {
                 } else if from_bottom(style) {
                     // The inset stays relative to the end of this piece.
                     // A definite height loses the space used by earlier runs.
-                    let end = if container.bottom_overflow.is_some() {
+                    let end = if container.bottom_insets.is_some() {
                         self.ends.get(&(node, run)).copied().unwrap_or(ZERO)
                     } else {
                         let bottom = c.offset.y + parent.size.height;
@@ -247,7 +258,7 @@ impl PositionedRuns {
                             .get(run as usize)
                             .map_or(ZERO, |&start| bottom - start)
                     };
-                    end + (child.offset.y - parent.size.height)
+                    end + offset_from_end(&parent, child)
                 } else if first == run {
                     c.offset.y - self.origins[run as usize] + child.offset.y
                 } else {
@@ -420,11 +431,14 @@ impl Columns {
                             _budget.layout_work.column_position_probes += 1;
                         }
                         start.resolve(&self.record, unbroken.offset.y + child.offset.y)
-                    } else if let Some((column, end)) =
-                        container.last_end.filter(|_| from_bottom(style))
+                    } else if let Some((column, end)) = container
+                        .bottom_insets
+                        .as_ref()
+                        .filter(|_| from_bottom(style))
+                        .and_then(|insets| insets.last_end)
                     {
-                        let height = ctx.arena.borrow(unbroken.fragment).size.height;
-                        (column, end + (child.offset.y - height))
+                        let source = ctx.arena.borrow(unbroken.fragment);
+                        (column, end + offset_from_end(&source, &child))
                     } else {
                         (original, py + child.offset.y)
                     };

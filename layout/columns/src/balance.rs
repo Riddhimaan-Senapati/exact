@@ -92,23 +92,18 @@ impl Fit {
             let Some(container) = containers.get(&piece.node) else {
                 continue;
             };
-            let Some(overflow) = container.bottom_overflow else {
+            let Some(insets) = &container.bottom_insets else {
                 continue;
             };
+            let overflow = insets.overflow;
             let origin = c.offset.y + piece.size.height;
             if overflow == ZERO || origin + overflow <= height || column.continues(piece.node) {
                 continue;
             }
             self.violated |= origin + overflow > remaining;
-            let parent = ctx.arena.borrow(container.source.fragment);
-            for child in parent.children.iter() {
-                let f = ctx.arena.borrow(child.fragment);
-                let style = ctx.tree.style(f.node);
-                if !exact_layout_block::positioned(style) || !positioned_flow::from_bottom(style) {
-                    continue;
-                }
-                let top = origin + (child.offset.y - parent.size.height);
-                let end = top + f.size.height;
+            for &(offset, child_height) in &insets.children {
+                let top = origin + offset;
+                let end = top + child_height;
                 if top >= remaining || end <= height {
                     continue;
                 }
@@ -161,12 +156,14 @@ impl RowOverflow {
                 height = height.max(end);
                 let block = container.get_or_insert(positioned_flow::FlowContainer {
                     source,
-                    bottom_overflow: None,
-                    last_end: None,
+                    bottom_insets: None,
                 });
                 if style.size[1].is_auto() && positioned_flow::from_bottom(child_style) {
-                    let extra = block.bottom_overflow.get_or_insert(ZERO);
-                    *extra = (*extra).max(end - frag.size.height);
+                    let insets = block.bottom_insets.get_or_insert_default();
+                    insets.overflow = insets.overflow.max(end - frag.size.height);
+                    insets
+                        .children
+                        .push((positioned_flow::offset_from_end(frag, c), child.size.height));
                 }
             }
         }

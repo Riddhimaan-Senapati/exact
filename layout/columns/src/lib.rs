@@ -712,8 +712,12 @@ impl Columns {
         }
         if child_style.position == Position::Relative {
             if let Some(container) = self.flow_containers.get_mut(&fragment.node) {
-                if fragment.index > 0 && container.bottom_overflow.is_some() {
-                    container.last_end = Some((self.column, child.offset.y + fragment.size.height));
+                if let Some(insets) = container
+                    .bottom_insets
+                    .as_mut()
+                    .filter(|_| fragment.index > 0)
+                {
+                    insets.last_end = Some((self.column, child.offset.y + fragment.size.height));
                 }
                 self.placed_containers
                     .push((self.children.len() - 1, self.column));
