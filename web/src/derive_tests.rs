@@ -346,7 +346,7 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
         let script = format!("{prelude}{initial}const $work={{derives:{{}}}};{plain}const values=[{expr}];s0=[[1],10,[3,5],false];values.push({expr});s0=[[2],10,[7,4,1],false];values.push({expr});if(JSON.stringify(values)!=={:?}||$work.derives[0]!=={calls})process.exit(1);", serde_json::to_string(&expected).unwrap());
         assert!(execute(&script), "{body}: {script}");
         if body == "box.inner.value" {
-            let seed = script.replace("[s0?.[0]?.[0]]", "[]");
+            let seed = script.replace(",s0?.[0]?.[0],", ",[],");
             assert_ne!(script, seed);
             assert!(!execute(&seed));
         }
@@ -1012,6 +1012,36 @@ if($work.derives[0]!==2||$work.derives[1]!==3)throw Error(JSON.stringify($work))
 "#,
         prelude(&plan),
         runtime(false, false, false)
+    ));
+}
+
+#[test]
+fn a_single_reply_is_the_dependency_and_equal_replies_keep_the_result() {
+    let compiled = contract::compile(
+        r#"type Product = { title: string, price: number }
+component App:
+  resource catalog = read() as shape Product
+  derive product = catalog
+  view:
+    text product.title
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let read = call(&plan, 0, &Scope::default()).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const resources=[{{value:["Hat",3]}}];
+const first={read};
+resources[0].value=["Hat",3];
+if({read}!==first)throw Error("lost equal result");
+if(deriveCache.get(0).inputs!==resources[0].value)throw Error("wrapped input");
+resources[0].value=["Hat",4];
+if({read}[1]!==4)throw Error("stale price");
+"#,
+        prelude(&plan),
+        runtime(false, false, true)
     ));
 }
 

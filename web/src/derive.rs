@@ -774,10 +774,16 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             entry.insert(DeriveEntry::Raw(definition.into()));
             continue;
         }
+        // A derive always takes the same number of inputs. Compare a lone value directly.
         let deps_template = if direct {
-            "[$input]".to_owned()
+            "$input".to_owned()
         } else {
-            crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+            let mut deps = inputs(plan, d.body, &declared)?;
+            if !declared.flat && deps.len() == 1 && !deps[0].is_empty() {
+                deps.pop().unwrap()
+            } else {
+                crate::shapes::inputs(plan, &declared, deps)
+            }
         };
         let list_steps = crate::expr::Helper::ListSteps.needed(plan);
         let nested = mapped_groups(plan, d);
