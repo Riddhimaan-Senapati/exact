@@ -169,6 +169,7 @@ pub(crate) struct BindingInputs {
 // Keep the projection next to its read. Resolve frames, instance keys and
 // component arguments in the caller.
 struct InputBody {
+    row_field: bool,
     conditional: bool,
     reads: Vec<(Opcode, u64, String)>,
 }
@@ -199,7 +200,15 @@ impl InputBody {
             );
             reads.push((i.op, i.args[0], suffix));
         }
-        Self { conditional, reads }
+        let row_field = matches!(ops.as_slice(), [load, field, ret]
+            if matches!(load.op, Opcode::LoadItem | Opcode::LoadBound)
+                && field.op == Opcode::Field
+                && ret.op == Opcode::Return);
+        Self {
+            row_field,
+            conditional,
+            reads,
+        }
     }
 }
 
@@ -270,6 +279,16 @@ pub(crate) fn binding_inputs(
                         let reads = checks(plan, id)
                             .inputs
                             .get_or_init(|| InputBody::new(plan, body));
+                        // Given `let rate = row.rate`, track `rate.unit` as
+                        // `row.rate.unit` in the frame that declares rate.
+                        if rows && reads.row_field && !suffix.is_empty() {
+                            let (_, depth, path) = &reads.reads[0];
+                            let item = scope
+                                .item(plan, depth + u64::from(offset))
+                                .ok_or("derive item")?;
+                            inputs.insert(format!("{item}{path}{suffix}"));
+                            continue;
+                        }
                         pending.push((body, offset, reads));
                         continue;
                     }

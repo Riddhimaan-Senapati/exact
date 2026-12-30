@@ -919,8 +919,9 @@ component App:
         if group.id >= 0:
           match groups.at(position):
             some(extra):
+              let rate = extra.rate
               for item, line in [1, 2] key=item:
-                let amount = item > 1 ? price + extra.rate.unit : 0
+                let amount = item > 1 ? price + rate.unit : 0
                 text `${line}: ${amount}`
             none:
               text "Missing"
@@ -931,17 +932,18 @@ component App:
     plan.facts.development = true;
     plan.facts.derive_cache.set(true);
     plan.facts.joined.set(true).unwrap();
-    let scope = Scope::at_arm(&plan, plan.derives[1].owner);
-    let body = plan.derives[1].body;
+    let scope = Scope::at_arm(&plan, plan.derives[2].owner);
+    let body = plan.derives[2].body;
     let mut reader = scope.clone();
     reader.pending_derives = Some(Pending::default());
     let frame = inputs(&plan, body, &scope).unwrap();
     let fields = inputs(&plan, body, &reader).unwrap();
     assert!(frame.contains(&"items[4]".into()));
     assert!(fields.contains(&"items[4]?.[1]?.[0]".into()));
-    // Both callers decode amount. They share the projections of price.
-    assert_eq!(plan.facts.publication_work.input_body_decodes.get(), 3);
-    let read = call(&plan, 1, &scope).unwrap();
+    assert!(fields.contains(&"items[2]?.[1]?.[0]".into()));
+    // Both callers decode amount. They share the projections of price and rate.
+    assert_eq!(plan.facts.publication_work.input_body_decodes.get(), 4);
+    let read = call(&plan, 2, &scope).unwrap();
     crate::tests::run_js(&format!(
         r#"{}{}
 const $work={{derives:{{}}}};
@@ -958,7 +960,7 @@ check(2,1,2,2,1,3.5);
 check(2,1,2,4,1,3.25);
 check(2,1,3,4,1,4.25);
 check(2,1,3,4,1,5.25,0,1);
-if ($work.derives[1]!==6) throw Error("an unused input invalidated amount");
+if ($work.derives[2]!==6) throw Error("an unused input invalidated amount");
 try {{
     check(2,1,3,0,1,0);
     throw Error("expected division by zero");
