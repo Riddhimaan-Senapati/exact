@@ -525,13 +525,9 @@ fn seeded_sources_decoders_are_refused() {
     let html = build(&s);
     let body = rows().to_string();
     for (from, to, body) in [
-        ("$scalar(v,'boolean')", "String(v)", body.clone()),
+        ("'boolean',0", "v=>String(v),0", body.clone()),
         ("v==null?null:", "v==null?'null':", body),
-        (
-            "$scalar(v,'number')",
-            "v",
-            "[{\"number\":\"wrong\"}]".into(),
-        ),
+        ("'number',0", "v=>v,0", "[{\"number\":\"wrong\"}]".into()),
     ] {
         assert!(html.contains(from), "seed hook {from}");
         let expected = engine(&s, &body, 200, &ids());

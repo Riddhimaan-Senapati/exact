@@ -134,7 +134,19 @@ pub(crate) fn decode_app(
 /// `$fields` reads the records of app.ts as a native app does, in the order of their type. Only a
 /// field with a default must be the record's own. JSON has no other fields: a name that every
 /// object inherits, such as `constructor`, is missing from it.
-pub(crate) const APP_FIELDS: &str = "function $fields(value,fields,app){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));return fields.map(([n,decode,kind])=>{const v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');try{return decode(v)}catch(error){throw Error('field `'+n+'`: '+error.message)}})}";
+pub(crate) fn app_fields(plan: &Plan) -> String {
+    let scalar = pick(extended(plan), "typeof f==='string'?$scalar(v,f):");
+    const FIELDS: &str = "function $fields(value,fields,app){\
+        if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));\
+        const out=new Array(fields.length/3);\
+        for(let i=0,j=0;i<fields.length;i+=3,j++){\
+            const n=fields[i],f=fields[i+1],kind=fields[i+2],v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;\
+            if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');\
+            try{out[j]=/*scalar*/f(v)}\
+            catch(error){throw Error('field `'+n+'`: '+error.message)}}\
+        return out}";
+    engine_words(plan, FIELDS.replace("/*scalar*/", scalar))
+}
 
 /// The test for a resource that app.ts answers. A package operation answers with JSON.
 pub(crate) fn app_reply(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<&'static str> {
@@ -263,13 +275,23 @@ fn decode_reply(
                         } else {
                             "v".into()
                         };
-                        Ok(if app.is_some() {
-                            let optional = plan.type_(f.ty).kind == TypeKind::Option;
-                            let kind = if default.is_some() { 2 } else { optional as u8 };
-                            format!("[{name},{param}=>{decode},{kind}]")
-                        } else if strict {
-                            let optional = plan.type_(f.ty).kind == TypeKind::Option;
-                            format!("[{name},{param}=>{decode},{optional}]")
+                        Ok(if app.is_some() || strict {
+                            // A flat row of name, reader and presence rule avoids one
+                            // array per field. Keep the full reader for page budgets,
+                            // defaults and enum checks.
+                            let ty = plan.type_(f.ty);
+                            let plain =
+                                strict && !page && default.is_none() && ty.fields.is_empty();
+                            let reader = match form(ty.kind) {
+                                Form::Scalar(kind) if plain => format!("'{kind}'"),
+                                _ => format!("{param}=>{decode}"),
+                            };
+                            let rule = if app.is_some() && default.is_some() {
+                                2
+                            } else {
+                                u8::from(ty.kind == TypeKind::Option)
+                            };
+                            format!("{name},{reader},{rule}")
                         } else if structured {
                             format!("field({value},{name},{param}=>{decode})")
                         } else {
@@ -334,13 +356,23 @@ pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> 
         format!("$pointer({value},{})", quote(pointer))
     }
 }
-const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',object:'an object',undefined:'undefined'})[typeof v]||'a '+typeof v}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}";
+const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',object:'an object',undefined:'undefined'})[typeof v]||'a '+typeof v}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}";
+const RECORD: &str = "function $record(v,fields){\
+    if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));\
+    const out=new Array(fields.length/3);\
+    for(let i=0,j=0;i<fields.length;i+=3,j++){\
+        const n=fields[i],f=fields[i+1];\
+        if(!Object.hasOwn(v,n)){if(fields[i+2]){out[j]=null;continue}throw Error('field `'+n+'` is missing')}\
+        try{out[j]=typeof f==='string'?$scalar(v[n],f):f(v[n])}\
+        catch(e){throw Error('field `'+n+'`: '+e.message)}}\
+    return out}";
 const POINTER: &str = "function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
 
 pub(crate) fn helpers(plan: &Plan) -> String {
     let pointer = pick(has_pointers(plan), POINTER);
     let requests = pick(request_helpers(plan), REQUEST_HELPERS);
-    format!("{HELPERS}{pointer}{requests}")
+    let record = pick(has_record(plan), RECORD);
+    format!("{HELPERS}{record}{pointer}{requests}")
 }
 
 const APPLY_FAILURE: &str = "apply({failure:['error',turn.error.message,'']})();";
@@ -1361,8 +1393,17 @@ component App:
     let decoder = decode(&plan, ty, "answer", Some("reply")).unwrap();
     let script = format!(
         "{}\nconst decode = answer => {decoder};
+        const read = $record;
+        $record = (v,fields) => {{
+            if(fields.some(Array.isArray)||fields.filter(f=>typeof f==='function').length!==1)
+                throw Error('only the enum needs a field decoder');
+            return read(v,fields);
+        }};
         const good = decode({{status:'open',verified:true}});
         if(good[0]!=='open' || good[1]!==true) throw Error('control did not decode');
+        let message;
+        try {{decode({{status:'open',verified:0}})}} catch(e) {{message=e.message}}
+        if(message!=='field `verified`: expected a bool, got a number')throw Error(message);
         for(const status of ['outside',42]) {{
             let refused=false;
             try {{
