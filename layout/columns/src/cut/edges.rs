@@ -759,10 +759,7 @@ impl Cutter<'_, '_> {
             {
                 let child = ctx.arena.borrow(id);
                 let content_end = fit - child.border.bottom - child.padding.bottom;
-                if let Some(i) = self
-                    .adjoining_tail(content_end)
-                    .filter(|_| end < content_end)
-                {
+                if let Some(i) = self.adjoining_tail(content_end) {
                     self.candidates[i].pos = end;
                 }
             }

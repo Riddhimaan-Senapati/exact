@@ -179,18 +179,23 @@ fn a_taller_column_can_keep_the_whole_child_above_the_break() {
 
 #[test]
 fn deferred_inner_padding_keeps_the_sibling_at_the_outer_edge() {
-    for (padding, kept) in [(5, 5), (6, 0), (10, 0)] {
+    for (height, last, padding, kept) in [
+        (20, 15, 5, 5),
+        (20, 15, 6, 0),
+        (20, 15, 10, 0),
+        (25, 12, 10, 0),
+    ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
         for _ in 0..3 {
             tree.insert(Some(root), contained(10.));
         }
-        let parent = tree.insert(Some(root), relative_block(Some(20.), 0.));
+        let parent = tree.insert(Some(root), relative_block(Some(height as f32), 0.));
         let mut padded = block(None);
         padded.padding[2] = LengthValue::Px(padding as f32);
         let inner = tree.insert(Some(parent), padded);
         tree.insert(Some(inner), block(Some(10.)));
-        let child = position_after(&mut tree, inner, contained(15.), 10.);
+        let child = position_after(&mut tree, inner, contained(last as f32), 10.);
         let sibling = tree.insert(Some(root), contained(8.));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
@@ -201,7 +206,7 @@ fn deferred_inner_padding_keeps_the_sibling_at_the_outer_edge() {
             geometry(&job, id, inner),
             [
                 (0, w, 10 * 64, w, 10 * 64),
-                (1, 2 * w, 0, w, (15 + kept) * 64),
+                (1, 2 * w, 0, w, (last + kept) * 64),
                 (2, 3 * w, 0, w, (padding - kept) * 64)
             ]
         );
@@ -209,7 +214,7 @@ fn deferred_inner_padding_keeps_the_sibling_at_the_outer_edge() {
             geometry(&job, id, parent),
             [
                 (0, w, 10 * 64, w, 10 * 64),
-                (1, 2 * w, 0, w, 10 * 64),
+                (1, 2 * w, 0, w, (height - 10) * 64),
                 (2, 3 * w, 0, w, 0)
             ]
         );
