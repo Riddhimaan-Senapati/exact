@@ -217,14 +217,21 @@ fn covered_text_guards_keep_refusals_without_building_frames() {
 
 #[test]
 fn covered_rows_extend_the_encoded_owner_path() {
-    let html =
-        crate::expr_tests::build(include_str!("../tests/fixtures/turn-covered.contract")).unwrap();
-    let reader = html
-        .split("function ")
-        .find(|f| f.contains("'p|'+k"))
-        .unwrap();
-    assert!(!reader.contains("JSON.parse("), "{reader}");
-    assert!(!reader.contains("...[]"), "{reader}");
+    let fixture = include_str!("../tests/fixtures/turn-covered.contract");
+    let guarded = fixture.replace(
+        "Editor(id=id)",
+        "if shown:\n                  Editor(id=id)",
+    );
+    for (source, locals) in [(fixture, 0), (guarded.as_str(), 1)] {
+        let html = crate::expr_tests::build(source).unwrap();
+        let reader = html
+            .split("function ")
+            .find(|f| f.contains("'p|'+"))
+            .unwrap();
+        assert!(!reader.contains("JSON.parse("), "{reader}");
+        assert_eq!(reader.matches("'l|[").count(), locals, "{reader}");
+        assert!(!reader.contains("...[]"), "{reader}");
+    }
 }
 
 #[test]

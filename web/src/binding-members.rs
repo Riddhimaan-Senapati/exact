@@ -119,8 +119,12 @@ pub(super) fn tree(
 ) -> Result<Vec<String>, String> {
     let mut rows = Vec::new();
     if let (None, Some(arm)) = (parent, arm) {
-        for (i, _) in plan.local_slots(arm) {
-            rows.push(format!("'l|[{i},'+k+']'"));
+        // Removing a row prunes every local at its path. A conditional arm
+        // can disappear while the row stays, so its locals need their own keys.
+        if plan.region(plan.arm(arm).region).kind != RegionKind::Each {
+            for (i, _) in plan.local_slots(arm) {
+                rows.push(format!("'l|[{i},'+k+']'"));
+            }
         }
     }
     for (id, _) in plan
