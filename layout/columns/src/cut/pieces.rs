@@ -434,7 +434,10 @@ impl Pieces<'_, '_> {
             Z
         };
         let unbroken_end = bottom(&frag, top);
-        let bottom = if fixed && (leaves_tail || following) && open.is_some() {
+        // The unbroken offsets omit the space left by a soft break
+        // before a whole child. That space used part of the block height.
+        let resumed = fixed && open.is_some_and(|b| b.end != BlockEnd::Deferred);
+        let bottom = if resumed {
             piece_top + (frag.size.height - used).max(Z)
         } else {
             unbroken_end
@@ -497,7 +500,7 @@ impl Pieces<'_, '_> {
                 bottom
             } else if deferred_child && leaves_tail {
                 self.stop.unwrap_or(self.end).min(self.end)
-            } else if fixed && (nested_break || following) {
+            } else if resumed || fixed && nested_break {
                 bottom.min(self.end)
             } else {
                 self.end
@@ -512,7 +515,7 @@ impl Pieces<'_, '_> {
             // A soft cut can move the first overflowing child even
             // when the entire containing block fits in this column.
             let first_cut = open.is_none() && continues && !self.stop_forced;
-            if fixed && (nested_break || first_cut) {
+            if resumed || fixed && (nested_break || first_cut) {
                 drawn.min(bottom)
             } else {
                 drawn

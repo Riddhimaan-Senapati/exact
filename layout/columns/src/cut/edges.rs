@@ -104,11 +104,11 @@ impl Cutter<'_, '_> {
             return;
         }
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
-        let following = match self.remaining_end(frag) {
-            Some((BlockEnd::Following, end)) => Some(end),
-            _ => None,
+        let (end, following) = match self.remaining_end(frag) {
+            Some((BlockEnd::Following, end)) => (end, true),
+            Some((BlockEnd::InFlow, end)) => (end, false),
+            _ => (bottom(frag, top), false),
         };
-        let end = following.unwrap_or_else(|| bottom(frag, top));
         let ceiling = end - frag.border.bottom - frag.padding.bottom;
         // With an earlier cut available, try to reach the end of the
         // content before moving the entire block. Free space below a
@@ -168,11 +168,7 @@ impl Cutter<'_, '_> {
         }
         if content_end <= self.end && self.end < ceiling {
             self.push_division(frag.node, self.end, avoid);
-        } else if following.is_some()
-            && self.start < ceiling
-            && content_end <= self.end
-            && self.end < end
-        {
+        } else if following && self.start < ceiling && content_end <= self.end && self.end < end {
             // If the sibling reaches the padding there is no free space
             // to cut. Try to fit the entire end edge before separating it.
             if content_end >= ceiling {
