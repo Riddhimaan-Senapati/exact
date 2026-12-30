@@ -157,6 +157,13 @@ impl Cutter<'_, '_> {
         if let Some(next) = next {
             let kept = following_margin(ctx, parent, next.fragment)?.full;
             cut.pos = top + next.offset.y - kept;
+        } else if collapsed
+            && parent.padding.bottom + parent.border.bottom > Z
+            && ctx.tree.style(parent.node).size[1].is_auto()
+        {
+            // Resume at the enclosing decoration. The discarded margin
+            // is in the unbroken offset, outside the placed piece.
+            cut.pos = bottom(parent, top) - parent.padding.bottom - parent.border.bottom;
         }
         Ok(())
     }

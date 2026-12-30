@@ -775,7 +775,11 @@ impl Pieces<'_, '_> {
                 piece.end - edge
             };
             let end = if end > self.end && !held(end) {
-                self.end
+                // A discarded margin can put the unbroken edge beyond
+                // the whole child. Its break still sets the placed edge.
+                self.stop
+                    .filter(|&stop| stop > self.end && stop < end && held(stop))
+                    .unwrap_or(self.end)
             } else {
                 end
             };
@@ -861,8 +865,11 @@ impl Pieces<'_, '_> {
             };
             return Some(piece.start + edge);
         }
-        let extra = frag.size.height - bottom(&unbroken, original.offset.y);
         let end = piece.start + last.offset.y + child.size.height;
+        let mut extra = frag.size.height - bottom(&unbroken, original.offset.y);
+        if tail_break && end > self.end && self.stop == Some(end) {
+            extra = extra.min(frag.padding.bottom + frag.border.bottom);
+        }
         Some((end + extra).max(piece.start))
     }
 

@@ -1089,15 +1089,14 @@ impl Cutter<'_, '_> {
         if child.size.height <= self.end - self.start {
             return Ok(true);
         }
-        // With a following sibling the overflow and its margin need
-        // distinct break positions. A final piece can keep the margin
-        // before the deferred decoration if its content fits.
+        // A positive margin is discarded at the break. A negative one
+        // can lift a following sibling above the child's overflow.
         let margin = end_margin(ctx, frag, child.node)?;
         let separate = self
             .open
             .last()
             .map_or(edge > Z, |b| Some(b.node) != self.row.last);
-        Ok((margin == Z || margin < Z && !separate) && (edge == Z || end - edge <= self.end))
+        Ok((margin >= Z || !separate) && (edge == Z || end - edge <= self.end))
     }
 
     pub(super) fn trailing_break(
