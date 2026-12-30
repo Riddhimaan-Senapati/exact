@@ -664,29 +664,33 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
     })
 }
 
-// The record already checks its inputs. Read it once, in the body,
-// so a field or its comparison to a short literal needs no second cache.
+// The source already checks its inputs. Read it once for a field
+// or a comparison with a short literal.
 fn row_field(plan: &Plan, body: Code) -> bool {
     use Opcode::{Eq, Field, LoadDerive, Ne, Return, Str};
-    let mut ops = instructions(plan.code(body)).map(Result::unwrap);
-    if !plan.facts.derive_cache.get()
-        || !ops.next().is_some_and(|i| i.op == LoadDerive)
-        || !ops.next().is_some_and(|i| i.op == Field)
-    {
+    if !plan.facts.derive_cache.get() {
         return false;
     }
+    let mut ops = instructions(plan.code(body)).map(Result::unwrap).peekable();
+    let Some(source) = ops.next_if(|i| i.op == LoadDerive) else {
+        return false;
+    };
+    let field = ops.peek().is_some_and(|i| i.op == Field);
     let Some(tail) = ops.find(|i| i.op != Field) else {
         return false;
     };
     let direct = match tail.op {
-        Return => true,
+        Return => field,
         Str if plan.str(exact_plan::StrId(tail.args[0] as u32)).len() <= 32 => {
             ops.next().is_some_and(|i| matches!(i.op, Eq | Ne))
                 && ops.next().is_some_and(|i| i.op == Return)
         }
         _ => false,
     };
-    direct && ops.next().is_none() && !effects(plan, body).instance
+    // Only an eager source can take over reading the row's local slots.
+    direct
+        && ops.next().is_none()
+        && (field && !effects(plan, body).instance || !lazy_input(plan, source.args[0] as u32))
 }
 
 // A body needs only the names of its callees. Queue them in read order so
@@ -762,7 +766,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         // A direct projection reads them through its source.
         // Record `routeLocal` declarations in exact emission order (reusing `callee_cap.route_slots`).
         let mut route_slot_decls = Vec::new();
-        if !direct && effects(plan, d.body).instance {
+        if !direct && !field && effects(plan, d.body).instance {
             for slot in crate::active::access(plan, d.body, Opcode::LoadSlot) {
                 if plan.instance_value(slot) {
                     if let Ok(i) = slots(plan).binary_search(&slot) {
