@@ -8,9 +8,15 @@ impl Pieces<'_, '_> {
         style.float != FloatSide::None || positioned(style)
     }
 
-    /// A forced break discards the last child's collapsed end margin.
-    /// A float following the child starts below its deferred decoration.
-    /// A float inside the child starts above it.
+    pub(super) fn deferred(&self, node: NodeKey) -> bool {
+        self.open
+            .iter()
+            .any(|b| b.node == node && b.end == BlockEnd::Deferred)
+    }
+
+    /// A forced break discards the adjoining margin. A deferred edge
+    /// separates the child's end margin from the break, so a following
+    /// float keeps the space between them.
     fn float_origin(
         &self,
         frag: &Fragment,
@@ -29,14 +35,8 @@ impl Pieces<'_, '_> {
             return Ok(None);
         }
         let child = self.ctx.arena.borrow(last.fragment);
-        let margin = edges::end_margin(self.ctx, frag, child.node)?;
-        let end = bottom(&child, last.offset.y) + edges::with_end_strut(margin, &child);
-        let deferred = self
-            .open
-            .iter()
-            .any(|b| b.node == child.node && b.end == BlockEnd::Deferred);
         // A single piece can hold the end decorations of several nested blocks.
-        let extent = if deferred {
+        let extent = if self.deferred(child.node) {
             placed
                 .and_then(|p| {
                     let piece = self.ctx.arena.borrow(p.fragment);
@@ -46,6 +46,13 @@ impl Pieces<'_, '_> {
         } else {
             Z
         };
+        let discarded = if extent > Z {
+            Z
+        } else {
+            let margin = edges::end_margin(self.ctx, frag, child.node)?;
+            edges::with_end_strut(margin, &child)
+        };
+        let end = bottom(&child, last.offset.y) + discarded;
         Ok(Some(piece_top + extent - end))
     }
 
@@ -157,7 +164,7 @@ impl Pieces<'_, '_> {
                     && self.open.last().is_some_and(|b| {
                         b.end == BlockEnd::Placed || definite_container(self.ctx.tree.style(b.node))
                     });
-                return edges::last_piece_end(self.ctx, frag, children, piece, shifted);
+                return self.last_piece_end(frag, children, piece, shifted);
             }
             return Ok(piece.end);
         }

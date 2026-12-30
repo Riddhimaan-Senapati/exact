@@ -708,15 +708,24 @@ fn left_float(height: f32) -> BoxStyle {
 
 #[test]
 fn a_float_follows_the_deferred_piece_of_its_preceding_sibling() {
-    for (height, inside, expected) in [(20., true, 8), (30., true, 8), (30., false, 10)] {
+    for (height, inside, margin, expected) in [
+        (Some(20.), true, 0, 8),
+        (Some(30.), true, 0, 8),
+        (Some(30.), false, 0, 10),
+        (Some(20.), true, -3, 5),
+        (Some(30.), true, 6, 14),
+        (None, true, -3, 5),
+        (None, true, 6, 14),
+    ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
-        let parent = tree.insert(Some(root), relative_block(Some(height), 0.));
+        let parent = tree.insert(Some(root), relative_block(height, 0.));
         let mut outer = block(None);
         outer.padding[2] = LengthValue::Px(2.);
         let outer = tree.insert(Some(parent), outer);
         let mut inner = block(None);
         inner.padding[2] = LengthValue::Px(8.);
+        inner.margin[2] = LengthValue::Px(margin as f32);
         let inner = tree.insert(Some(outer), inner);
         tree.insert(Some(inner), block(Some(10.)));
         let mut last = contained(14.);
@@ -726,6 +735,15 @@ fn a_float_follows_the_deferred_piece_of_its_preceding_sibling() {
         let float = tree.insert(Some(host), left_float(3.));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(
+            geometry(&job, id, outer),
+            [
+                (0, 0, 0, w, 20 * 64),
+                (1, w, 0, w, 14 * 64),
+                (2, 2 * w, 0, w, (10 + margin) * 64)
+            ]
+        );
         assert_eq!(
             geometry(&job, id, float),
             [(0, 400 * 64, expected * 64, 50 * 64, 3 * 64)]

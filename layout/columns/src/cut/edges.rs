@@ -383,28 +383,38 @@ fn collapsed_end_margin(
     }))
 }
 
-/// A negative margin can leave an automatic block with no content
-/// height. Only the in-flow children set the end of its last piece.
-pub(super) fn last_piece_end(
-    ctx: &StepContext<'_>,
-    frag: &Fragment,
-    children: &[PlacedChild],
-    piece: std::ops::Range<U>,
-    shifted: bool,
-) -> Result<U, LayoutRefusal> {
-    let decoration = frag.border.bottom + frag.padding.bottom;
-    if let Some(c) = children.iter().rfind(|c| in_flow(ctx, c.fragment)) {
-        let end = c.offset.y + ctx.arena.borrow(c.fragment).size.height;
-        // An automatic block can carry a descendant's deferred edge.
-        // The unbroken offset can include space already used by its parent.
-        if shifted && ctx.tree.style(frag.node).size[1].is_auto() {
-            return Ok(piece.start + end.max(Z) + decoration);
+impl Pieces<'_, '_> {
+    /// A negative margin can leave an automatic block with no content
+    /// height. Only the in-flow children set the end of its last piece.
+    pub(super) fn last_piece_end(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        piece: std::ops::Range<U>,
+        shifted: bool,
+    ) -> Result<U, LayoutRefusal> {
+        let ctx = self.ctx;
+        let decoration = frag.border.bottom + frag.padding.bottom;
+        if let Some(c) = children.iter().rfind(|c| in_flow(ctx, c.fragment)) {
+            let child = ctx.arena.borrow(c.fragment);
+            let end = c.offset.y + child.size.height;
+            // The unbroken offset can include space already used by the
+            // parent. A margin between two deferred edges stays with them.
+            let margin = if shifted && ctx.tree.style(frag.node).size[1].is_auto() {
+                Some(if decoration > Z && self.deferred(child.node) {
+                    with_end_strut(end_margin(ctx, frag, child.node)?, &child)
+                } else {
+                    Z
+                })
+            } else {
+                collapsed_end_margin(ctx, frag, c.fragment)?
+            };
+            if let Some(margin) = margin {
+                return Ok(piece.start + (end + margin).max(Z) + decoration);
+            }
         }
-        if let Some(margin) = collapsed_end_margin(ctx, frag, c.fragment)? {
-            return Ok(piece.start + (end + margin).max(Z) + decoration);
-        }
+        Ok(piece.end.max(piece.start + decoration))
     }
-    Ok(piece.end.max(piece.start + decoration))
 }
 
 pub(super) fn last_in_flow_index(ctx: &StepContext<'_>, frag: &Fragment) -> Option<usize> {
