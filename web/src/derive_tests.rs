@@ -104,11 +104,19 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 
 #[test]
 fn derive_name_collisions_preserve_ownership_and_rollback() {
-    let scopes = crate::tests::form(include_str!("binding-scopes.js"), &[]);
+    let mut fields = String::from("component App\n  state count = 0\n");
+    for i in 0..65 {
+        fields.push_str(&format!("  derive field{i} = count + {i}\n"));
+    }
+    fields.push_str("  view\n    text `${field64}`\n");
+    let compiled = contract::compile(&fields).unwrap();
+    let plan = Plan::new(&compiled);
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
     let journal = crate::tests::form(include_str!("binding-journal.js"), &["journal"]);
-    let cache = runtime(true, true, false);
+    let cache = for_page(&plan, true, true, false);
+    assert!(cache.contains("function deriveName("));
     let checks = r#"
-let routeSeen=scopeNew(),reads=0;
+let reads=0;
 const read=(id,key)=>derived(id,key,[0],()=>{reads++;return id+'|'+key});
 for(let turn=0;turn<3;turn++){
   routeSeen=scopeNew();

@@ -55,14 +55,32 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, false)
+}
+
+// Keep small scripts byte-identical. Only emit the extra tables when a
+// page declares more names than the journal's 64 slots can hold.
+pub(crate) fn reuse_names(plan: &Plan) -> bool {
+    plan.derives.len() > 64
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(
+        scoped,
+        journal,
+        root_only,
+        group_lists(plan),
+        reuse_names(plan),
+    )
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn cache_runtime(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    groups: bool,
+    names: bool,
+) -> String {
     select(
         include_str!("derive.js"),
         &[
@@ -72,7 +90,7 @@ fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> 
             ("journal", journal && !root_only),
             // Root names span the page's declarations. The smaller row table
             // belongs to the journal so abandoned paths cannot outlive the turn.
-            ("names", scoped && journal && !root_only),
+            ("names", names && scoped && journal && !root_only),
             ("scoped", scoped && !root_only),
         ],
     )
