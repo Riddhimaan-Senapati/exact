@@ -208,6 +208,8 @@ impl Pieces<'_, '_> {
         {
             return false;
         }
+        // Rows separated by a spanner never reuse recorded cuts. The
+        // first piece already checked this fragment for direct floats.
         if let Some(b) = cut.open {
             return b.end == BlockEnd::Placed;
         }

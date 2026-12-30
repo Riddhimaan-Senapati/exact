@@ -8,8 +8,9 @@ impl Pieces<'_, '_> {
         style.float != FloatSide::None || positioned(style)
     }
 
-    /// The forced break discards the preceding child's collapsed end
-    /// margin. The unbroken float offsets still include it.
+    /// When the preceding piece kept its end decoration, the forced
+    /// break discards the last child's collapsed end margin. Unbroken
+    /// float offsets still include that margin.
     fn float_origin(
         &self,
         frag: &Fragment,
