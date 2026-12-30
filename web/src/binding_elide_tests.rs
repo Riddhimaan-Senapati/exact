@@ -239,3 +239,41 @@ component App:
     assert_eq!(elides(&scope, true), [false; 5]);
     assert_eq!(elides(&scope, false), [true, true, true, true, false]);
 }
+
+#[test]
+fn nested_edits_reuse_unrelated_outer_rows() {
+    use crate::component_factories::component_dom;
+    let page = crate::expr_tests::build(
+        r#"component App:
+  view:
+    column:
+      for category in range(2) key=category:
+        column:
+          for item in range(2) key=item:
+            Counter(start=category + item)
+
+component Counter(start: number):
+  state quantity = start
+  action add:
+    quantity = quantity + 1
+  view:
+    button press=add:
+      text quantity.toString()
+"#,
+    )
+    .unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(&page),
+        r#"
+const assert = require('node:assert/strict');
+const outer = buttons(root)[0].parentElement;
+const before = outer._row;
+assert.ok(before);
+buttons(root)[3].onclick(ev());
+assert.deepEqual(walk(root), ['0','1','1','3']);
+assert.equal(outer._row, before);
+buttons(root)[0].onclick(ev());
+assert.deepEqual(walk(root), ['1','1','1','3']);
+"#,
+    );
+}

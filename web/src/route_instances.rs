@@ -31,6 +31,25 @@ fn extends_state_key(plan: &Plan) -> bool {
         .any(|arm| owners.contains(&arm))
 }
 
+const ROW_EDITS: &str = r#"
+function rowEdit(key){
+  const rows=$bv[$tail];
+  return rows?.get(key)??rows?.get('');
+}
+function editRows(key){
+  const path=JSON.parse(key||'[]'),old=$bv[$tail],version={};
+  if((old?.size||0)+path.length>128){
+    $bv[$tail]=new Map([['',version]]);
+    return;
+  }
+  const rows=$bv[$tail]=new Map(old);
+  while(path.length){
+    rows.set(JSON.stringify(path),version);
+    path.pop();
+  }
+}
+"#;
+
 pub(crate) struct InstancePaths {
     depths: Vec<isize>,
     pub(crate) cache: bool,
@@ -100,6 +119,13 @@ pub(crate) fn instances(
     let own = slots.keeps();
     let graph = plan.facts.binding_graph.get();
     let observers = !mutations.is_empty();
+    if graph && plan.facts.row_edits.get() {
+        // The normal version snapshot takes a shallow copy. Replace the map on each
+        // write so a refused turn restores the old versions with it. On overflow a
+        // new default invalidates all rows without retaining unmounted keys.
+        runtime.after("local.value=value;$bv[slot]++;", "editRows(key);")?;
+        head.push_str(&ROW_EDITS.replace("$tail", &reached.len().to_string()));
+    }
     if graph {
         runtime = crate::bindings::scope_runtime(plan, &runtime, snapshot.then_some(reached.len()));
         if observers {
