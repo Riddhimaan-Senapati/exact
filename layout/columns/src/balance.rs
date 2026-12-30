@@ -156,6 +156,8 @@ impl RowOverflow {
                 height = height.max(end);
                 let block = container.get_or_insert(positioned_flow::FlowContainer {
                     source,
+                    first_positioned: child.node,
+                    deferred_after: None,
                     bottom_insets: None,
                 });
                 if style.size[1].is_auto() && positioned_flow::from_bottom(child_style) {

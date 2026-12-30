@@ -712,6 +712,13 @@ impl Columns {
         }
         if child_style.position == Position::Relative {
             if let Some(container) = self.flow_containers.get_mut(&fragment.node) {
+                if self.column > 0 && self.resume.forced_before_end(fragment.node) {
+                    if let Some(previous) = self.record.last() {
+                        let used = self.resume.start() - previous.start;
+                        container.deferred_after =
+                            Some((self.column - 1, (self.available_block - used).max(ZERO)));
+                    }
+                }
                 if let Some(insets) = container
                     .bottom_insets
                     .as_mut()

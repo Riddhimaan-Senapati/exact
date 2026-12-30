@@ -28,6 +28,88 @@ fn first_block() -> BoxStyle {
     style
 }
 
+fn from_top(height: f32, top: f32, left: f32) -> BoxStyle {
+    let mut style = block(Some(height));
+    style.position = Position::Absolute;
+    style.size[0] = LengthValue::Px(20.);
+    style.inset[0] = LengthValue::Px(top);
+    style.inset[3] = LengthValue::Px(left);
+    style
+}
+
+#[test]
+fn a_top_inset_counts_unused_space_before_deferred_padding() {
+    for (height, padding) in [(Some(15.), 6.), (None, 12.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let mut relative = block(height);
+        relative.position = Position::Relative;
+        relative.padding[2] = LengthValue::Px(padding);
+        let parent = tree.insert(Some(root), relative);
+        tree.insert(Some(parent), first_block());
+        let child = tree.insert(Some(parent), from_top(25., 14., 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        let pieces = geometry(&job, id, child);
+        if height.is_some() {
+            assert_eq!(
+                pieces,
+                [
+                    (0, 0, 19 * 64, 20 * 64, 64),
+                    (1, w, 0, 20 * 64, 20 * 64),
+                    (2, 2 * w, 0, 20 * 64, 4 * 64),
+                ]
+            );
+        } else {
+            assert_eq!(
+                pieces,
+                [
+                    (0, w, 4 * 64, 20 * 64, 16 * 64),
+                    (1, 2 * w, 0, 20 * 64, 9 * 64),
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn positioned_siblings_share_the_origin_of_the_first_positioned_child() {
+    for earlier in [true, false] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let mut relative = block(Some(15.));
+        relative.position = Position::Relative;
+        relative.padding[2] = LengthValue::Px(12.);
+        let parent = tree.insert(Some(root), relative);
+        if earlier {
+            tree.insert(Some(parent), from_top(4., 3., 0.));
+        }
+        let inner = tree.insert(Some(parent), block(None));
+        tree.insert(Some(inner), first_block());
+        let a = tree.insert(Some(inner), from_top(5., 0., 20.));
+        let b = tree.insert(Some(inner), from_top(10., 7., 40.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let y = if earlier { 0 } else { 5 * 64 };
+        assert_eq!(geometry(&job, id, a), [(0, 20 * 64, y, 20 * 64, 5 * 64)]);
+        if earlier {
+            assert_eq!(
+                geometry(&job, id, b),
+                [(0, 40 * 64, 7 * 64, 20 * 64, 10 * 64)]
+            );
+        } else {
+            assert_eq!(
+                geometry(&job, id, b),
+                [
+                    (0, 40 * 64, 12 * 64, 20 * 64, 8 * 64),
+                    (1, 240 * 64, 0, 20 * 64, 2 * 64),
+                ]
+            );
+        }
+    }
+}
+
 #[test]
 fn a_bottom_inset_uses_only_the_remaining_definite_height() {
     let mut tree = SimpleTree::default();

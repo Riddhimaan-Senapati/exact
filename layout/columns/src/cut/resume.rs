@@ -30,6 +30,14 @@ impl Resume {
         self.after.is_some_and(|at| at.forced)
     }
 
+    pub(crate) fn forced_before_end(&self, node: NodeKey) -> bool {
+        self.forced()
+            && self
+                .open
+                .iter()
+                .any(|b| b.node == node && b.end == BlockEnd::Deferred)
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let after = self.after;

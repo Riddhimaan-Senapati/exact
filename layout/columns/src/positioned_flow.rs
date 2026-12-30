@@ -69,8 +69,25 @@ pub(super) type FlowContainers = std::collections::HashMap<NodeKey, FlowContaine
 
 pub(super) struct FlowContainer {
     pub source: PlacedChild,
+    pub first_positioned: NodeKey,
+    /// Column and unused height before a forced break that moves the end decoration.
+    pub deferred_after: Option<(u32, U)>,
     /// Automatic blocks need the final piece even when no child overflows.
     pub bottom_insets: Option<BottomInsets>,
+}
+
+impl FlowContainer {
+    // The first positioned child establishes the origin for all top
+    // insets. Only a start after this break includes its unused space.
+    fn top_shift(&self, starts: &StaticStarts) -> U {
+        let Some((column, gap)) = self.deferred_after else {
+            return ZERO;
+        };
+        match starts.get(&self.first_positioned) {
+            Some(StaticStart::After(k)) if *k == column => gap,
+            _ => ZERO,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -126,7 +143,11 @@ impl Anchors {
             for c in f.children.iter() {
                 let node = ctx.arena.borrow(c.fragment).node;
                 let style = ctx.tree.style(node);
-                if exact_layout_block::positioned(style) && (measuring || automatic(style)) {
+                let needs_first =
+                    container.deferred_after.is_some() && node == container.first_positioned;
+                if exact_layout_block::positioned(style)
+                    && (measuring || automatic(style) || needs_first)
+                {
                     anchors.path(ctx, node);
                 }
             }
@@ -385,6 +406,9 @@ impl Columns {
         let unbroken = container.source;
         let next = piece.next - frag.children.len();
         let source = if frag.index == 0 {
+            if next == 0 && piece.slice.is_none() {
+                piece.top_shift = container.top_shift(&row.starts);
+            }
             ctx.arena
                 .borrow(unbroken.fragment)
                 .children
@@ -440,7 +464,12 @@ impl Columns {
                         let source = ctx.arena.borrow(unbroken.fragment);
                         (column, end + offset_from_end(&source, &child))
                     } else {
-                        (original, py + child.offset.y)
+                        let extra = if style.inset[0].is_auto() {
+                            ZERO
+                        } else {
+                            piece.top_shift
+                        };
+                        (original, py + child.offset.y + extra)
                     };
                 let top = offset + row.shift;
                 Slice {
@@ -643,6 +672,7 @@ impl Placement {
 #[derive(Default)]
 struct ParentPiece {
     next: usize,
+    top_shift: U,
     children: ChildList,
     changed: bool,
     bounds: LayoutRect,
