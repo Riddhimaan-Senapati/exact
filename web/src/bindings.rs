@@ -543,6 +543,12 @@ struct VersionInputs {
     router: Option<usize>,
 }
 
+struct RowChoice {
+    field: String,
+    value: String,
+    local: Option<usize>,
+}
+
 // A leading == or != changes exactly when the row gains or loses selection. The rest of
 // the expression can depend on other inputs, including the selection itself.
 fn row_choices(
@@ -550,7 +556,7 @@ fn row_choices(
     scope: &Scope,
     derive: &exact_plan::DerivesRow,
     kind: Version,
-    choices: &mut Vec<(String, String)>,
+    choices: &mut Vec<RowChoice>,
 ) -> Option<Code> {
     if !kind.is_view()
         || plan.facts.development
@@ -603,7 +609,7 @@ fn row_choice(
     scope: &Scope,
     arm: ArmsId,
     ops: &mut impl Iterator<Item = exact_plan::bytecode::Instruction>,
-) -> Option<(String, String)> {
+) -> Option<RowChoice> {
     use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadIndex, LoadItem, LoadSlot, Ne};
     let (a, b, c) = (ops.next()?, ops.next()?, ops.next()?);
     let (item, field, read) = match (a.op, b.op, c.op) {
@@ -618,7 +624,7 @@ fn row_choice(
         return None;
     }
     let id = read.args[0] as u32;
-    let (ty, value) = match read.op {
+    let (ty, value, local) = match read.op {
         LoadSlot if !crate::leaf_updates::left_to_leaves(plan, id) => {
             let slot = &plan.slots[id as usize];
             if slot.owner.is_some() {
@@ -633,11 +639,16 @@ fn row_choice(
                 }
             }
             let index = crate::resource::slots(plan).binary_search(&id).ok()?;
-            (slot.ty, scope.slot(plan, id, index))
+            (
+                slot.ty,
+                scope.slot(plan, id, index),
+                slot.owner.map(|_| index),
+            )
         }
         LoadDerive if crate::derive::validates(plan, id) => (
             plan.derives[id as usize].ty,
             crate::derive::call(plan, id, scope).ok()?,
+            None,
         ),
         _ => return None,
     };
@@ -651,7 +662,11 @@ fn row_choice(
         Some(field) => format!("{}[{}]", owner.row_item(plan, item.args[0])?, field.args[0]),
         None => owner.index(plan, item.args[0])?,
     };
-    Some((row, value))
+    Some(RowChoice {
+        field: row,
+        value,
+        local,
+    })
 }
 
 fn version_inputs(
@@ -846,9 +861,19 @@ fn version_inputs(
         }
     }
     // A direct read anywhere in the subtree already invalidates the row on every move.
-    for (field, selection) in choices {
-        if !values.contains(&selection) {
-            values.insert(format!("{field}==={selection}"));
+    // Local reads track the slot version instead of the per-instance value.
+    for RowChoice {
+        field,
+        value,
+        local,
+    } in choices
+    {
+        let covered = match local {
+            Some(index) => values.contains(&format!("$bv[{index}]")),
+            None => values.contains(&value),
+        };
+        if !covered {
+            values.insert(format!("{field}==={value}"));
         }
     }
     if !scope.flat && kind != Version::Resource {
