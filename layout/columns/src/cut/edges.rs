@@ -894,7 +894,7 @@ impl Cutter<'_, '_> {
                 if rest <= self.end {
                     cut.pos = end;
                 } else if cut.fit <= self.end && edge <= self.end - self.start {
-                    cut.pos = end - (rest - self.end).max(edge);
+                    cut.pos = end - (rest - self.end);
                 }
             }
             return;

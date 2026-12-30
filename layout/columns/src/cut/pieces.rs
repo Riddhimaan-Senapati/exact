@@ -578,7 +578,12 @@ impl Pieces<'_, '_> {
         // A definite block can still have content space to divide before
         // the edge. Only the column that reaches the edge can defer it.
         let reaches_edge = edge > Z && (!fixed || bottom - edge <= self.end);
+        // A descendant can defer its padding while this block still
+        // consumes the rest of the column, including part of its own edge.
+        let inner_break =
+            resumed && deferred_child && self.stop_at.is_some_and(|at| at.owner != frag.node);
         let pending_end = tail_break
+            && !inner_break
             && bottom > self.end
             && (reaches_edge || deferred_child)
             && (style.size[1].is_auto() || edges::can_defer_end(self.ctx, &frag));

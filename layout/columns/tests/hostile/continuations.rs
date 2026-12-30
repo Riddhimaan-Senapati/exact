@@ -1397,11 +1397,13 @@ fn a_zero_height_positioned_child_fits_at_the_preceding_column_end() {
 
 #[test]
 fn an_enclosing_blocks_deferred_padding_does_not_repeat_a_forced_break() {
-    for (height, padding, second, remainder, y) in [
-        (20., 0., 10, 0, 0),
-        (30., 3., 20, 3, 0),
-        (31., 0., 20, 1, -2),
-        (31., 3., 20, 4, 1),
+    for (height, padding, margin, second, remainder, y) in [
+        (20., 0., -3., 10, 0, 0),
+        (28., 4., 0., 20, 2, 2),
+        (29., 3., -3., 20, 2, -1),
+        (30., 3., -3., 20, 3, 0),
+        (31., 0., -3., 20, 1, -2),
+        (31., 3., -3., 20, 4, 1),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
@@ -1409,7 +1411,7 @@ fn an_enclosing_blocks_deferred_padding_does_not_repeat_a_forced_break() {
             tree.insert(Some(root), contained(10.));
         }
         let mut parent = relative_block(Some(height), padding);
-        parent.margin[2] = LengthValue::Px(-3.);
+        parent.margin[2] = LengthValue::Px(margin);
         let parent = tree.insert(Some(root), parent);
         let mut nested = parent;
         for padding in [2., 2., 5.] {
