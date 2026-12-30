@@ -220,6 +220,7 @@ pub(crate) fn binding_inputs(
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
     let mut inputs = BTreeSet::new();
+    let mut requests = Vec::new();
     let root = InputBody::new(plan, code);
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
     // Keep instruction adjacency while traversing conditional derives. Pulling
@@ -290,10 +291,15 @@ pub(crate) fn binding_inputs(
                     }
                     call(plan, id, scope)?
                 }
-                op => match request_input(plan, op, id) {
-                    Some(value) => value,
-                    None => continue,
-                },
+                op => {
+                    // Conditional branches often read the same few requests.
+                    // Bound the linear scan for wide expressions.
+                    let key = (op, id, projection.suffix.as_str());
+                    if requests.len() >= 8 || !requests.contains(&key) {
+                        requests.push(key);
+                    }
+                    continue;
+                }
             };
             value.push_str(&projection.suffix);
             // Resolve the declaring row here. Two readers can reach it at different depths.
@@ -301,6 +307,17 @@ pub(crate) fn binding_inputs(
                 value.push_str(&format!("?.[{}]", index(depth)?));
             }
             inputs.insert(value);
+        }
+    }
+    // Request paths contain only complete field indices. After sorting,
+    // each record precedes the fields its cache comparison already covers.
+    requests.sort_unstable_by_key(|&(op, id, path)| (op as u8, id, path));
+    requests.dedup_by(|(op, id, path), (last, key, parent)| {
+        op == last && id == key && path.starts_with(*parent)
+    });
+    for (op, id, path) in requests {
+        if let Some(value) = request_input(plan, op, id) {
+            inputs.insert(value + path);
         }
     }
     // A direct reader outside a cached derive needs the whole frame.

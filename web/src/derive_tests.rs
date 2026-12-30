@@ -1204,3 +1204,49 @@ if(deriveCache.size)throw Error("cached label");"#,
         prelude(&plan),
     ));
 }
+
+#[test]
+fn request_inputs_keep_only_the_outermost_reads() {
+    let compiled = contract::compile(
+        r#"type Point = { x: number, y: number }
+type Line = { a: Point, b: Point }
+component App:
+  resource line = fetchLine() as shape Line else empty()
+  resource other = fetchOther() as shape Line else empty()
+  derive start = line.a
+  derive point = pending(line) ? start : Point(x=line.a.y, y=line.b.x)
+  derive segment = pending(line) ? line : Line(a=point, b=line.b)
+  derive width = line.b.x - line.a.x
+  derive mixed = pending(line) ? line : Line(a=other.a, b=line.b)
+  view:
+    text width.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let key = |id: usize| inputs(&plan, plan.derives[id].body, &Scope::default()).unwrap();
+    assert_eq!(
+        key(1),
+        [
+            "resources[0].pending",
+            "resources[0].value?.[0]",
+            "resources[0].value?.[1]?.[0]"
+        ]
+    );
+    assert_eq!(key(2), ["resources[0].pending", "resources[0].value"]);
+    assert_eq!(
+        key(3),
+        [
+            "resources[0].value?.[0]?.[0]",
+            "resources[0].value?.[1]?.[0]"
+        ]
+    );
+    assert_eq!(
+        key(4),
+        [
+            "resources[0].pending",
+            "resources[0].value",
+            "resources[1].value?.[0]"
+        ]
+    );
+}
