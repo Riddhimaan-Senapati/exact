@@ -1215,6 +1215,15 @@ impl Cutter<'_, '_> {
         // its own end, including the margin before the trailing float.
         let remaining = match rest {
             Some((_, rest)) => rest,
+            None if cut.at.owner == frag.node && whole && absolute_tail(ctx, frag.node) => {
+                // Only this block's own maximum shortens its piece.
+                // Overflow can still extend past an ancestor's maximum.
+                self.open
+                    .iter()
+                    .find(|b| b.node == frag.node)
+                    .and_then(|b| b.remaining_max)
+                    .map_or(end, |left| end.min(self.start + left))
+            }
             None if cut.fit < fit
                 && (cut.at.owner == frag.node || absolute_tail(ctx, cut.at.owner))
                 && ctx.tree.style(frag.node).size[1].is_auto() =>

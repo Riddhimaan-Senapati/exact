@@ -270,6 +270,46 @@ fn the_last_piece_under_a_maximum_sets_the_following_siblings_origin() {
 }
 
 #[test]
+fn a_whole_child_filling_the_column_keeps_only_the_remaining_maximum() {
+    for (maximum, margin, before, after) in [(21., -8., 13, 0), (21., 5., 13, 0), (40., 5., 20, 12)]
+    {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(35.));
+        let outer = tree.insert(Some(root), relative_block(None, 12.));
+        let mut inner = block(None);
+        inner.max_size[1] = LengthValue::Px(maximum);
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), block(Some(5.)));
+        let mut whole = contained(20.);
+        whole.margin[2] = LengthValue::Px(margin);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let position = tree.insert(Some(inner), at_static_position(5., 0.));
+        let next = tree.insert(Some(root), contained(5.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(
+            geometry(&job, id, outer),
+            [
+                (0, w, 0, w, 20 * 64),
+                (1, 2 * w, 0, w, before * 64),
+                (2, 3 * w, 0, w, after * 64)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, position),
+            [(0, 3 * w, 0, 20 * 64, 5 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, next),
+            [(0, 3 * w, after * 64, w, 5 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_second_break_after_deferred_padding_can_discard_the_margin() {
     for (padding, forced, limit, column, y) in [
         (19, false, LengthValue::Px(24.), 3, 0),

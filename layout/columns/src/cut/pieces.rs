@@ -867,7 +867,7 @@ impl Pieces<'_, '_> {
         }
         let end = piece.start + last.offset.y + child.size.height;
         let mut extra = frag.size.height - bottom(&unbroken, original.offset.y);
-        if tail_break && end > self.end && self.stop == Some(end) {
+        if tail_break && end >= self.end && self.stop == Some(end) {
             extra = extra.min(frag.padding.bottom + frag.border.bottom);
         }
         Some((end + extra).max(piece.start))
