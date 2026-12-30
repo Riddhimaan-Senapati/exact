@@ -490,17 +490,19 @@ pub(crate) fn selection_expression(
     } else {
         projected.facts.app_module = page.facts.app_module.clone();
     }
-    let lower = |code: &serde_json::Value| {
-        let pair: [u32; 2] = serde_json::from_value(code.clone()).map_err(|e| e.to_string())?;
-        crate::expr::lower(
-            &projected,
-            exact_plan::Code {
-                offset: pair[0],
-                len: pair[1],
-            },
-            scope,
-        )
+    // The selection program appends guard code to the page. Reuse the page's
+    // derives so a guard with two reads at each level stays linear in its depth.
+    let lazy = page.facts.derive_cache.get() && page.derives.len() == plan.derives.len();
+    projected.facts.derive_cache.set(lazy);
+    projected.facts.development = page.facts.development;
+    let mut scope = scope.clone();
+    scope.pending_derives = lazy.then(Default::default);
+    let code = |raw: &serde_json::Value| -> Result<_, String> {
+        let [offset, len]: [u32; 2] =
+            serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+        Ok(exact_plan::Code { offset, len })
     };
+    let lower = |raw: &serde_json::Value| crate::expr::lower(&projected, code(raw)?, &scope);
     let mut rows = vec![];
     for (property, record) in records {
         let winner = lower(&record["winner"])?;
@@ -509,16 +511,9 @@ pub(crate) fn selection_expression(
             .as_array()
             .ok_or("missing selection inputs")?
         {
-            let value = lower(&i["code"])?;
-            let pair: [u32; 2] =
-                serde_json::from_value(i["code"].clone()).map_err(|e| e.to_string())?;
-            let reads = exact_style::SelectionTable::selection_reads(
-                plan,
-                exact_plan::Code {
-                    offset: pair[0],
-                    len: pair[1],
-                },
-            )?;
+            let input = code(&i["code"])?;
+            let value = crate::expr::lower(&projected, input, &scope)?;
+            let reads = exact_style::SelectionTable::selection_reads(plan, input)?;
             inputs.push(format!(
                 "{{kind:{},name:{},value:{value},reads:{}}}",
                 serde_json::json!(if i["name"].is_null() {
@@ -546,5 +541,9 @@ pub(crate) fn selection_expression(
     selections.module = projected.facts.app_module;
     selections.transactional = projected.facts.transactional;
     selections.reached = projected.facts.reached;
-    Ok(Some(format!("JSON.stringify({{{}}})", rows.join(","))))
+    let js = format!("JSON.stringify({{{}}})", rows.join(","));
+    if let Some(pending) = scope.pending_derives {
+        crate::derive::flush_pending_in_js(page, &pending, &js)?;
+    }
+    Ok(Some(js))
 }
