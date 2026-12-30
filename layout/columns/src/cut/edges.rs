@@ -75,7 +75,16 @@ impl Cutter<'_, '_> {
                 && end > top
                 && leading::divisible(self.ctx, frag)
             {
-                self.required_growth = Some(end - self.end);
+                // At the boundary the child starts in a fresh column.
+                // If it spans several, the last slice is the shortage
+                // at the final break inside the child.
+                let limit = self.end - self.start;
+                let growth = if top == self.end && limit > Z && frag.size.height > limit {
+                    last_slice(frag.size.height, limit)
+                } else {
+                    end - self.end
+                };
+                self.required_growth = Some(growth);
             }
             return;
         }

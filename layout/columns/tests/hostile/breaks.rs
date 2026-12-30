@@ -803,6 +803,54 @@ fn a_padded_ancestor_does_not_separate_adjoining_forced_breaks() {
 }
 
 #[test]
+fn start_padding_and_the_run_after_a_forced_break_share_the_columns() {
+    for (padding, size, margin, height, before, after) in [
+        (8, 5, 5, 13, &[5][..], &[8, 3][..]),
+        (8, 5, 0, 11, &[3, 2], &[11]),
+        (8, 5, -5, 13, &[5], &[11]),
+        (8, 10, 5, 10, &[2, 8], &[5, 6]),
+        (8, 16, -5, 16, &[8, 8], &[11]),
+        (3, 7, -5, 4, &[1, 4, 2], &[9, 2]),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(6, None, ColumnFill::Balance));
+        let mut wrapper = block(None);
+        wrapper.position = Position::Relative;
+        wrapper.padding[0] = LengthValue::Px(padding as f32);
+        let parent = tree.insert(Some(root), wrapper);
+        let mut first = block(Some(size as f32));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        let first = tree.insert(Some(parent), first);
+        let mut next = block(Some(11.));
+        next.margin[0] = LengthValue::Px(margin as f32);
+        let sibling = tree.insert(Some(root), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            job.arena().get(id).size.height.raw(),
+            height * 64,
+            "{size} {margin}"
+        );
+        let w = 100 * 64;
+        let mut x = 0;
+        for (node, start, pieces) in [(first, padding, before), (sibling, margin, after)] {
+            let mut y = start * 64;
+            let expected: Vec<_> = pieces
+                .iter()
+                .enumerate()
+                .map(|(i, h)| {
+                    let piece = (i as u32, x, y, w, h * 64);
+                    x += w;
+                    y = 0;
+                    piece
+                })
+                .collect();
+            assert_eq!(geometry(&job, id, node), expected);
+        }
+    }
+}
+
+#[test]
 fn a_forced_break_keeps_start_padding_with_an_overflowing_whole_child() {
     for (count, forced, height) in [(3, true, 15), (3, false, 11), (4, true, 10)] {
         let mut tree = SimpleTree::default();

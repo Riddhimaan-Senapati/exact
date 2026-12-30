@@ -551,6 +551,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 self.tallest = self.tallest.max(edges);
             }
         }
+        // A sliced block keeps its entire start edge on its first piece.
+        if frag.node != ctx.node && attached.is_some() {
+            self.tallest = self.tallest.max(frag.padding.top + frag.border.top);
+        }
         self.before_first_child(frag.node);
         let boundary = self.after.and_then(|at| at.boundary(ctx, frag));
         let reaching = first_reaching(ctx, frag, top, self.start, boundary);
