@@ -47,6 +47,9 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         jumps.clear();
         bodies.clear();
         boundaries.clear();
+        // While destinations nest, jumps is a stack of open ranges.
+        // Zero switches to the bitmap for the rest of this body.
+        let mut next = usize::MAX;
         while let Some(&b) = bytes.get(at) {
             last = b;
             let pc = at;
@@ -93,9 +96,22 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
             if keyed.is_some() {
                 continue;
             }
-            if let Some(word) = boundaries.get_mut(at / 64) {
-                *word |= 1 << (at % 64);
+            if at < next { continue; }
+            if at == next {
+                while at == next && !jumps.is_empty() {
+                    if bodies.last() == Some(&jumps.len()) { bodies.pop(); }
+                    jumps.pop();
+                    next = jumps.last().map_or(usize::MAX, |j| j.1 as usize);
+                }
+                continue;
             }
+            // A crossing or a missed destination leaves all outstanding
+            // jumps in source order for the general check below.
+            if boundaries.is_empty() {
+                boundaries.resize(bytes.len() / 64 + 1, 0);
+                next = 0;
+            }
+            boundaries[at / 64] |= 1 << (at % 64);
         }
         if last != Opcode::Return as u8 { return Err(CodeError::NoReturn); }
         for &(pc, target) in jumps.iter() {
@@ -118,13 +134,26 @@ fn write_operand(w: &mut String, op: &Opcode, codec: Codec) {
         Codec::U8 => w.push_str("                    let _ = read!(u8);\n"),
         Codec::U16 => w.push_str("                    let _ = read!(u16);\n"),
         Codec::U32 if matches!(name, "Jump" | "JumpIfFalse" | "JumpIfNone" | "Map" | "Filter") => {
+            let callback = matches!(name, "Map" | "Filter");
+            let _ = writeln!(w, "                    let callback = {callback};");
             w.push_str(r#"                    let target = read!(u32);
-                    if boundaries.is_empty() { boundaries.resize(bytes.len() / 64 + 1, 0); }
+                    let t = target as usize;
+                    // A jump can end the previous arm. Keep a callback
+                    // on either side of that boundary for the crossing check.
+                    if !callback {
+                        while next == at && !jumps.is_empty() && bodies.last() != Some(&jumps.len()) {
+                            jumps.pop();
+                            next = jumps.last().map_or(usize::MAX, |j| j.1 as usize);
+                        }
+                    }
                     jumps.push((pc as u32, target));
+                    if callback { bodies.push(jumps.len()); }
+                    if at < next && t >= at && t <= next && t <= bytes.len() {
+                        next = t;
+                    } else {
+                        next = 0;
+                    }
 "#);
-            if matches!(name, "Map" | "Filter") {
-                w.push_str("                    bodies.push(jumps.len());\n");
-            }
         }
         Codec::U32 => w.push_str("                    let _ = read!(u32);\n"),
         Codec::F64 => w.push_str("                    if !read!(f64).is_finite() { return Err(CodeError::NonFinite { pc }); }\n"),

@@ -582,6 +582,12 @@ fn jump_storage_is_reused_but_instruction_boundaries_are_local_to_each_body() {
     }
     body.number(1.).place(end);
     let second = b.code(body);
+    let mut chain = Asm::new();
+    for _ in 0..128 {
+        let end = chain.label();
+        chain.jump(end).simple(Opcode::Unit).place(end);
+    }
+    let chain = b.code(chain);
     let row = |expr| BindingsRow {
         kind: BindingKind::Prop,
         id: 0,
@@ -597,6 +603,9 @@ fn jump_storage_is_reused_but_instruction_boundaries_are_local_to_each_body() {
     };
     let pair = work(&p);
     p.bindings.to_mut().resize(512, row(first));
+    assert_eq!(work(&p), pair);
+    // Consecutive ranges have the same nesting depth as one range.
+    p.bindings.to_mut()[511] = row(chain);
     assert_eq!(work(&p), pair);
     // Offset 64 ends an instruction only in the first body.
     p.code.to_mut()[second.offset as usize + 1] = 64;
