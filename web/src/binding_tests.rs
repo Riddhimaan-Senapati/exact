@@ -1370,3 +1370,53 @@ fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
         );
     }
 }
+
+#[test]
+fn a_local_edit_keeps_unrelated_groups_and_siblings() {
+    use crate::component_factories::component_dom;
+    let page = crate::expr_tests::build(
+        r#"component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    column:
+      button "Catalog" press=toggle
+      if open:
+        for section in range(48) key=section:
+          column:
+            for number in [0, 1] key=number:
+              Item(start=number)
+
+component Item(start: number):
+  state count = start
+  action add:
+    count = count + 1
+  view:
+    button press=add:
+      text `Count ${count}`
+"#,
+    )
+    .unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(&page),
+        r#"
+const assert = require('node:assert/strict');
+const [catalog,first,second,third] = buttons(root);
+const group = third.parentElement;
+const before = [second._row,group._row];
+assert.ok(before.every(Boolean));
+first.onclick(ev());
+assert.deepEqual(walk(root).slice(0,4), ['Catalog','Count 1','Count 1','Count 0']);
+assert.strictEqual(second._row,before[0]);
+assert.strictEqual(group._row,before[1]);
+third.onclick(ev());
+first.onclick(ev());
+assert.deepEqual(walk(root).slice(0,4), ['Catalog','Count 2','Count 1','Count 1']);
+catalog.onclick(ev());
+assert.deepEqual(walk(root), ['Catalog']);
+catalog.onclick(ev());
+assert.deepEqual(walk(root).slice(0,4), ['Catalog','Count 0','Count 1','Count 0']);
+"#,
+    );
+}
