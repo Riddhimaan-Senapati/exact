@@ -31,7 +31,6 @@ impl CalleeCapture {
 #[derive(Debug, PartialEq)]
 pub(crate) struct StructuredDerive {
     pub(crate) params: Box<str>,
-    pub(crate) joined_frames: bool,
     pub(crate) direct: bool,
     pub(crate) unsettled: bool,
     pub(crate) list_steps: bool,
@@ -222,9 +221,6 @@ impl StructuredDerive {
             len += 1 + self.params.len();
         }
         len += "){".len();
-        if self.joined_frames {
-            len += "const v=items[0];".len();
-        }
         if self.direct {
             len += "const $input=".len()
                 + instantiated_len(&self.body_template, &self.callees, &self.route_slots, None)
@@ -286,9 +282,6 @@ impl StructuredDerive {
         use std::fmt::Write;
         let comma = if self.params.is_empty() { "" } else { "," };
         let _ = write!(out, "function d{id}(k{comma}{}){{", self.params);
-        if self.joined_frames {
-            out.push_str("const v=items[0];");
-        }
         if self.direct {
             out.push_str("const $input=");
             write_instantiated(
@@ -381,9 +374,6 @@ impl StructuredDerive {
             params_len += 3 + digits_len(i);
         }
         let mut len = "function ".len() + name_len + 1 + params_len + "){".len();
-        if self.joined_frames {
-            len += "const v=items[0];".len();
-        }
         if self.direct {
             len += "const $input=".len()
                 + instantiated_len(
@@ -478,9 +468,6 @@ impl StructuredDerive {
             let _ = write!(out, ",$s{i}");
         }
         out.push_str("){");
-        if self.joined_frames {
-            out.push_str("const v=items[0];");
-        }
         if self.direct {
             out.push_str("const $input=");
             write_instantiated(
@@ -881,7 +868,6 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         if let DeriveEntry::Structured(t) = entry {
             let key = (
                 &t.params,
-                t.joined_frames,
                 t.direct,
                 t.unsettled,
                 t.list_steps,

@@ -707,6 +707,7 @@ let reads = 0;
 d0 = (...args) => {{ reads++; return source(...args) }};
 function check(n, flag) {{
     const k = "row", items = [n, flag];
+    Object.defineProperty(items, 0, {{get() {{ throw Error("unused inner row"); }}}});
     if ({read} !== !flag) throw Error("stale flag");
 }}
 check(1, true);
@@ -1125,7 +1126,6 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
             id,
             DeriveEntry::Structured(std::sync::Arc::new(StructuredDerive {
                 params: "items".into(),
-                joined_frames: true,
                 direct: false,
                 unsettled: false,
                 list_steps: false,
@@ -1133,8 +1133,8 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
                 development: true,
                 check_fn: Some("check"),
                 label: format!("\"field#{id}\"").into(),
-                deps_template: "[v,\x010\x01]".into(),
-                body_template: "\x000\x00(k)+v+\x010\x01".into(),
+                deps_template: "[items[0],\x010\x01]".into(),
+                body_template: "\x000\x00(k)+items[0]+\x010\x01".into(),
                 callees: Box::new([id + 20]),
                 route_slots: Box::new([id as usize]),
                 route_slot_decls: Box::new([0]),
