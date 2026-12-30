@@ -509,6 +509,41 @@ fn a_forced_static_break_keeps_the_inner_edge_when_a_negative_margin_shortens_th
 }
 
 #[test]
+fn the_following_margin_survives_a_static_break_exactly_at_the_column_end() {
+    for padding in [0, 2] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(20.));
+        let mut capped = relative_block(None, padding as f32);
+        capped.max_size[1] = LengthValue::Px(80.);
+        let outer = tree.insert(Some(root), capped);
+        let inner = tree.insert(Some(outer), block(None));
+        let mut whole = contained(30.);
+        whole.margin[2] = LengthValue::Px(-15.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let mut absolute = block(Some(5.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(20.);
+        let position = tree.insert(Some(inner), absolute);
+        let mut sibling = contained(10.);
+        sibling.margin[0] = LengthValue::Px(-2.);
+        let sibling = tree.insert(Some(root), sibling);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(
+            geometry(&job, id, position),
+            [(0, 2 * w, 0, 20 * 64, 5 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, 2 * w, (padding - 2) * 64, w, 10 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_placed_block_leaves_inner_padding_with_the_static_position() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, None, ColumnFill::Balance));

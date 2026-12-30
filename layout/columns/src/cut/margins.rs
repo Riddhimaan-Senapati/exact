@@ -226,10 +226,12 @@ impl Cutter<'_, '_> {
         }) else {
             return Ok(());
         };
-        // A negative margin can leave room for the enclosing padding.
-        // Count it before the break only if this piece kept it.
+        // At the column end the negative margin can bring an oversized
+        // child exactly to the break. Only a deferred edge separates
+        // the following sibling from its own start margin.
         let lifted = cut.pos < cut.fit
-            && (child_bottom <= self.end || margin.negative < Z && cut.pos != self.end);
+            && (child_bottom + margin.negative <= self.end
+                || margin.negative < Z && cut.pos != self.end);
         let collapsed = cut.pos == cut.fit && margin.positive > Z;
         if !lifted && !collapsed {
             return Ok(());
