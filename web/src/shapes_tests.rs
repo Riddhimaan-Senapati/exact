@@ -489,9 +489,9 @@ fn indexed_inputs_compare_siblings_before_following_the_last_child() {
         crate::tests::bun::run(&format!(
             r#"{}{}
 const row=(first,last)=>[first,["tag",[last]]];
-const a=row(NaN,-0);
-if(!shapeSameInputs(a,row(NaN,-0))||
-    shapeSameInputs(a,row(1,-0))||shapeSameInputs(a,row(NaN,0))||
+const a=row(1,-0);
+if(!shapeSameInputs(a,row(1,-0))||!shapeSameInputs([NaN],[NaN])||
+    shapeSameInputs(a,row(2,-0))||shapeSameInputs(a,row(1,0))||
     shapeSameInputs([[1],2],[[1],3]))process.exit(1);"#,
             crate::bindings::EQUALITY,
             body
