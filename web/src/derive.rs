@@ -175,6 +175,7 @@ pub(crate) struct BindingInputs {
 // Keep the projection next to its read. Resolve frames, instance keys and
 // component arguments in the caller.
 struct InputBody {
+    alias: bool,
     conditional: bool,
     reads: Vec<(Opcode, u64, Projection)>,
 }
@@ -210,7 +211,43 @@ impl InputBody {
             );
             reads.push((i.op, i.args[0], projection));
         }
-        Self { conditional, reads }
+        let alias = matches!(ops.split_last(), Some((end, [_, rest @ ..]))
+            if end.op == Opcode::Return && rest.iter().all(|i| i.op == Opcode::Field));
+        Self {
+            alias,
+            conditional,
+            reads,
+        }
+    }
+
+    fn of<'a>(plan: &'a Plan, id: u32) -> &'a Self {
+        checks(plan, id)
+            .inputs
+            .get_or_init(|| Self::new(plan, plan.derives[id as usize].body))
+    }
+
+    // Trace a field through forwarded arguments without running an untaken branch.
+    // Keep the full dependency for computed records and longer chains.
+    fn row_path(plan: &Plan, scope: &Scope, id: u32, remaining: usize) -> Option<String> {
+        let body = Self::of(plan, id);
+        if !body.alias {
+            return None;
+        }
+        let (op, index, field) = body.reads.first()?;
+        let mut path = match op {
+            Opcode::LoadItem | Opcode::LoadBound => {
+                let offset = scope
+                    .owner_offset(plan, plan.derives[id as usize].owner)
+                    .ok()?;
+                scope.item(plan, *index + u64::from(offset))?
+            }
+            Opcode::LoadDerive if remaining > 1 => {
+                Self::row_path(plan, scope, *index as u32, remaining - 1)?
+            }
+            _ => return None,
+        };
+        path.push_str(&field.suffix);
+        Some(path)
     }
 }
 
@@ -271,6 +308,17 @@ pub(crate) fn binding_inputs(
                         continue;
                     }
                     if expand || page_derive(plan, id as usize).is_some() || lazy_input(plan, id) {
+                        if rows
+                            && root.conditional
+                            && scope.component_def.is_none()
+                            && !projection.suffix.is_empty()
+                            && projection.row_depth.is_none()
+                        {
+                            if let Some(path) = InputBody::row_path(plan, scope, id, 4) {
+                                inputs.insert(path + &projection.suffix);
+                                continue;
+                            }
+                        }
                         // Each derive has one declaring arm, so every path to it
                         // from this caller uses the same offset.
                         if !seen.insert(id) {
@@ -282,10 +330,7 @@ pub(crate) fn binding_inputs(
                         } else {
                             0
                         };
-                        let reads = checks(plan, id)
-                            .inputs
-                            .get_or_init(|| InputBody::new(plan, body));
-                        pending.push((body, offset, reads));
+                        pending.push((body, offset, InputBody::of(plan, id)));
                         continue;
                     }
                     call(plan, id, scope)?

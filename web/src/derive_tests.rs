@@ -992,7 +992,9 @@ component App:
         text count.toString()
       match first(orders):
         some(order):
-          let price = first(order.prices) ?? 0
+          let source = order
+          let forwarded = source
+          let price = first(forwarded.prices) ?? 0
           text price.toString()
         none:
           text "Empty"
@@ -1004,19 +1006,19 @@ component App:
     plan.facts.joined.set(true).unwrap();
     plan.facts.derive_cache.set(true);
     define(&plan, 0).unwrap();
-    define(&plan, 1).unwrap();
+    define(&plan, 3).unwrap();
     crate::tests::run_js(&format!(
         r#"{}{}
 const $work={{derives:{{}}}};
 function check(prices,count,price){{
     const items=[[1,prices]];
-    if(d0('row',items)!==count||d1('arm',items)!==price)throw Error(prices);
+    if(d0('row',items)!==count||d3('arm',items)!==price)throw Error(prices);
 }}
 check([2,3],2,2);
 check([2,4],2,2);
 check([5,4],2,5);
 check([],0,0);
-if($work.derives[0]!==2||$work.derives[1]!==3)throw Error(JSON.stringify($work));
+if($work.derives[0]!==2||$work.derives[3]!==3)throw Error(JSON.stringify($work));
 "#,
         prelude(&plan),
         runtime(false, false, false)
