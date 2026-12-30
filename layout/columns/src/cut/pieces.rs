@@ -810,7 +810,17 @@ impl Pieces<'_, '_> {
             .iter()
             .find(|b| b.node == child.node)
             .and_then(|b| b.remaining_max);
-        if !spent && !(tail_break && remaining == Some(child.size.height)) {
+        // A break before the static position can pass through several
+        // enclosing blocks after the innermost one spends its maximum.
+        let nested = self.next.first().is_some_and(|b| {
+            b.remaining_max == Some(Z)
+                && self.stop_at.is_some_and(|at| {
+                    at.owner == b.node
+                        && edges::absolute_tail(self.ctx, at.owner)
+                        && at.in_last_child(self.ctx, frag.node)
+                })
+        });
+        if !spent && !nested && !(tail_break && remaining == Some(child.size.height)) {
             return None;
         }
         let original = frag

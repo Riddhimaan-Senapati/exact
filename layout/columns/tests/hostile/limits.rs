@@ -77,6 +77,80 @@ fn a_static_position_shares_the_break_with_the_next_in_flow_sibling() {
 }
 
 #[test]
+fn the_last_piece_under_a_maximum_sets_the_following_siblings_origin() {
+    for (leading, layers, first, rest, edge) in [
+        (true, 0, 20, 4, 3),
+        (true, 1, 20, 4, 3),
+        (true, 3, 14, 0, 12),
+        (false, 1, 24, 0, 3),
+        (false, 0, 24, 0, 3),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        tree.insert(Some(root), contained(35.));
+        let outer = tree.insert(Some(root), relative_block(None, edge as f32));
+        let mut parent = outer;
+        let mut blocks = Vec::new();
+        for _ in 0..layers {
+            parent = tree.insert(Some(parent), block(None));
+            blocks.push(parent);
+        }
+        let mut capped = block(None);
+        capped.max_size[1] = LengthValue::Px((first + rest) as f32);
+        let inner = tree.insert(Some(parent), capped);
+        blocks.push(inner);
+        if leading {
+            tree.insert(Some(inner), block(Some(5.)));
+        }
+        let mut whole = contained(30.);
+        whole.margin[2] = LengthValue::Px(-1.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let position = tree.insert(Some(inner), at_static_position(5., 0.));
+        let mut sibling = contained(5.);
+        sibling.margin[0] = LengthValue::Px(-3.);
+        let sibling = tree.insert(Some(root), sibling);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        let x = if leading { 3 * w } else { 2 * w };
+        assert_eq!(geometry(&job, id, position), [(0, x, 0, 20 * 64, 5 * 64)]);
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, x, if leading { -3 * 64 } else { 0 }, w, 5 * 64)]
+        );
+        for node in blocks {
+            let parts = geometry(&job, id, node);
+            if leading {
+                assert_eq!(
+                    parts,
+                    [
+                        (0, w, 0, w, first * 64),
+                        (1, 2 * w, 0, w, rest * 64),
+                        (2, x, 0, w, 0)
+                    ]
+                );
+            } else {
+                assert_eq!(parts, [(0, w, 0, w, 24 * 64), (1, x, 0, w, 0)]);
+            }
+        }
+        let parts = geometry(&job, id, outer);
+        if leading {
+            assert_eq!(
+                parts,
+                [
+                    (0, w, 0, w, first * 64),
+                    (1, 2 * w, 0, w, (rest + edge) * 64),
+                    (2, x, 0, w, 0)
+                ]
+            );
+        } else {
+            assert_eq!(parts, [(0, w, 0, w, 24 * 64), (1, x, 0, w, 3 * 64)]);
+        }
+    }
+}
+
+#[test]
 fn only_the_following_margin_survives_a_shared_static_break() {
     for (margin, before) in [(-1., 29), (-5., 25)] {
         let mut tree = SimpleTree::default();

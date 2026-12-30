@@ -1111,9 +1111,10 @@ impl Cutter<'_, '_> {
         let ctx = self.ctx;
         let end = bottom(frag, top);
         let direct = ctx.tree.parent(frag.node) == Some(ctx.node);
+        let whole = monolithic(ctx.tree, ctx.arena.borrow(id).node);
         let whole_overflows = end <= self.end
             && fit > self.end
-            && monolithic(ctx.tree, ctx.arena.borrow(id).node)
+            && whole
             && (direct
                 || self
                     .open
@@ -1135,7 +1136,7 @@ impl Cutter<'_, '_> {
         let overflows_edge = fit > end - edge
             && frag.children.len() == 1
             && !ctx.tree.style(frag.node).max_size[1].is_auto()
-            && monolithic(ctx.tree, ctx.arena.borrow(id).node);
+            && whole;
         // A positive margin can separate the child from the padding.
         // Defer the padding alone only if the gap also fits here.
         let defer = frag.node != ctx.node
@@ -1152,21 +1153,29 @@ impl Cutter<'_, '_> {
             && self.end < end
             && ctx.tree.style(frag.node).display == Display::Block
             && ctx.tree.style(frag.node).size[1].is_auto();
-        let fits_max = fit <= self.end || self.fits_static_break(frag, id, fit, end, limit)?;
+        // A whole child at the column start can overflow its maximum.
+        // The next sibling uses the unbroken edge, but only the unused
+        // part of the maximum counts when fitting the enclosing padding.
+        let capped = whole
+            && absolute_tail(ctx, frag.node)
+            && self.candidates.is_empty()
+            && (whole_overflows || fit > end && end == limit && top == self.start && edge == Z);
+        let fits_max =
+            capped || fit <= self.end || self.fits_static_break(frag, id, fit, end, limit)?;
         if (defer || tail_fits(ctx, frag.node, fits_end && enclosed, fits_max))
             && self.break_after_piece(id, end) == ColumnBreak::Force
         {
-            let child = ctx.arena.borrow(id);
-            let pos = if fit > self.end
-                && edge == Z
-                && absolute_tail(ctx, frag.node)
-                && monolithic(ctx.tree, child.node)
-            {
-                margins::lifted_end(ctx, frag, &child, fit)?
+            let (pos, extent) = if capped {
+                (end, end.min(limit))
+            } else if fit > self.end && edge == Z && whole && absolute_tail(ctx, frag.node) {
+                (
+                    margins::lifted_end(ctx, frag, &ctx.arena.borrow(id), fit)?,
+                    fit,
+                )
             } else {
-                fit
+                (fit, fit)
             };
-            self.break_before_tail(frag.node, pos, fit, holds_content);
+            self.break_before_tail(frag.node, pos, extent, holds_content);
         }
         // Keep the end edge here if it fits. Otherwise resume before
         // the edge, even when the break is in a descendant.
@@ -1207,8 +1216,8 @@ impl Cutter<'_, '_> {
         // its own end, including the margin before the trailing float.
         let remaining = match rest {
             Some((_, rest)) => rest,
-            None if cut.at.owner == frag.node
-                && cut.fit < fit
+            None if cut.fit < fit
+                && (cut.at.owner == frag.node || absolute_tail(ctx, cut.at.owner))
                 && ctx.tree.style(frag.node).size[1].is_auto() =>
             {
                 cut.fit + (end - fit)
@@ -1221,7 +1230,7 @@ impl Cutter<'_, '_> {
             // by the preceding columns has to fit in this one.
             cut.pos = end;
             if cut.fit <= fit {
-                cut.fit = end.min(self.end);
+                cut.fit = remaining.min(self.end);
             }
         } else if edge == Z && rest.is_some() && self.row.last != Some(frag.node)
             || edge > Z
