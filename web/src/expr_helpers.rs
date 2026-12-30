@@ -147,6 +147,7 @@ helpers! {
     ),
     StringExtent => concat_limit(),
     CheckedConcat => "const $concat=(a,b,limit)=>{if(!$fits(a,b,limit))throw Error('StringTooLong');return a+b};",
+    AppendPath => "",
     CheckedText => "const $checkedText=(v,limit)=>{if(!$fits(v,'',limit))throw Error('StringTooLong');return v};",
     CheckedJoin => concat!(
         "function $checkedJoin(items,sep,limit){if(!items.length)return '';",
@@ -408,6 +409,7 @@ impl Helpers {
             Atan2 | Log => self.with(MsunNotice).with(High),
             Exp | Pow => self.with(High).with(ExpKernel),
             Parsed => self.with(Number),
+            AppendPath => self.with(CheckedConcat),
             CheckedConcat | CheckedText => self.with(StringExtent),
             Day => self.with(Date).with(Time),
             ZoneNames | TimestampAt => self.with(UtcOffsetAt),
@@ -499,6 +501,11 @@ impl Helpers {
                     definitions.push_str(range_source(self.mapped, limited));
                 }
                 RangeLimit => (),
+                AppendPath => {
+                    let segment = crate::routes::call(plan, Stdlib::EncodeRouteSegment, &["v"])?;
+                    let append = checked_concat("a", &segment);
+                    definitions.push_str(&format!("const $appendPath=(a,v)=>{append};"));
+                }
                 EscapeHtml => definitions.push_str(&format!(
                     "const $htmlLimit={};{}",
                     exact_plan::strings::MAX_STRING,

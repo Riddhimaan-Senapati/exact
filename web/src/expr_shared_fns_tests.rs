@@ -561,7 +561,8 @@ component App:
     );
     let html = build(&source).unwrap();
     assert!(!html.contains(".replace('+','%2B')"));
-    assert_eq!(html.matches("PathParameter:").count(), 4);
+    assert_eq!(html.matches("PathParameter:").count(), 1);
+    assert_eq!(html.matches("$appendPath(").count(), 4);
 }
 
 #[test]

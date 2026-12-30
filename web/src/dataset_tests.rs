@@ -80,6 +80,7 @@ impl Helper {
             | Helper::PressRole
             | Helper::SelectIds
             | Helper::StringExtent
+            | Helper::AppendPath
             | Helper::CheckedConcat
             | Helper::CheckedText
             | Helper::CheckedJoin

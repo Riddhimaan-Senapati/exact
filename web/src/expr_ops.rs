@@ -106,6 +106,22 @@ pub(super) fn lower_ops(
     };
     let prove_id_text = scope.proof_kind == Some(analysis::ProofKind::IdText)
         || ops.iter().any(|i| crate::commands::dialog_command(plan, i));
+    let share_append = ordered
+        && action
+        && plan.router.is_some()
+        && !scope.string_choices
+        && !prove_id_text
+        && scope.numeric_style.is_none()
+        && scope.credential_alternatives.is_none()
+        && ops
+            .windows(2)
+            .filter(|pair| {
+                pair[0].op == Opcode::Call
+                    && pair[0].args[0] == Stdlib::EncodeRouteSegment as u64
+                    && pair[1].op == Opcode::Concat
+            })
+            .nth(1)
+            .is_some();
     // Keep branch, opcode and result temporaries off the stack while
     // recursively lowering the body of an uncached derive.
     let mut remaining = ops.iter().enumerate().peekable();
@@ -978,6 +994,31 @@ pub(super) fn lower_ops(
                         .and_then(|list| list.value.clone());
                     let short_encode = id == Stdlib::EncodeRouteSegment as u32
                         && stack.last().is_some_and(|a| a.number_text || a.bool_text);
+                    // The encoder returns ASCII. Checking the whole path covers the
+                    // segment too. Only a captured or literal prefix can move ahead
+                    // of the segment check, and both instructions must be in one arm.
+                    if share_append
+                        && function == Stdlib::EncodeRouteSegment
+                        && !short_encode
+                        && matches!(&stack[..], [.., left, arg] if arg.value.is_none()
+                            && (left.literal_text().is_some() || temporary_id(&left.js).is_some()))
+                        && remaining
+                            .next_if(|(_, op)| {
+                                op.op == Opcode::Concat
+                                    && !joins.last().is_some_and(|j| j.end == op.pc)
+                                    && !callbacks.last().is_some_and(|c| c.0 == op.pc)
+                            })
+                            .is_some()
+                    {
+                        let arg = pop(&mut stack)?;
+                        let left = pop(&mut stack)?;
+                        Helper::AppendPath.require(plan);
+                        plan.facts.route_encode.set(true);
+                        *traps = true;
+                        let mut value = entry(format!("$appendPath({},{})", left.js, arg.js), true);
+                        checked(&mut value, &mut statements);
+                        return Ok(Some(value));
+                    }
                     let mut printed = Entry {
                         forwards,
                         among,

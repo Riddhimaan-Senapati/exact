@@ -126,6 +126,28 @@ fn seeded_bounded_path_segment_elides_runtime_string_and_segment_checks() {
 }
 
 #[test]
+fn ordered_paths_share_the_checked_append() {
+    let source = r#"routes nav
+  tab home "/"
+    item "/items/:id"
+  notfound render=build
+
+component App
+  state id = "tea"
+  state alt = "soup"
+  action open(key: string)
+    nav = push(nav, key == "tea" ? path("item", key) : path("item", alt))
+  view
+    button press=open(id)
+      text "Open"
+"#;
+    let html = crate::expr_tests::build(source).unwrap();
+    assert_eq!(html.matches("PathParameter:").count(), 1);
+    assert_eq!(html.matches("$appendPath(").count(), 2);
+    assert!(html.contains("$fits"));
+}
+
+#[test]
 fn seeded_straight_line_deferred_stores_keep_evaluation_and_write_order() {
     let source = r#"routes nav
   home "/"
