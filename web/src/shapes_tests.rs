@@ -492,7 +492,7 @@ fn version_runs_keep_their_positions_and_read_the_current_snapshot() {
         "$bv[13]", "k",
     ];
     let encoded = inputs(&plan, &scope, deps.map(String::from).into());
-    let runtime = crate::bindings::scope_runtime(&plan, "", Some(14));
+    let runtime = crate::bindings::scope_runtime(&plan, "", Some(80));
     assert!(!runtime.contains("$br"));
     assert!(encoded.len() < deps.join(",").len());
     let range = inputs(
@@ -506,15 +506,27 @@ fn version_runs_keep_their_positions_and_read_the_current_snapshot() {
         inputs(&plan, &scope, short.map(String::from).into()),
         format!("[{}]", short.join(","))
     );
+    let mut wide = vec!["s0".to_owned()];
+    wide.extend((0..64).map(|i| format!("$bv[{i}]")));
+    wide.extend(["k".into(), "frame".into()]);
+    wide.extend((65..80).map(|i| format!("$bv[{i}]")));
+    let joined = inputs(&plan, &scope, wide.clone());
+    assert!(joined.contains(".concat("));
+    assert!(!joined.contains("..."));
+
     crate::tests::run_js(&format!(
         r#"{runtime}
-        const s0=99,k="row",read=()=>{encoded};
+        const s0=99,k="row",read=()=>{encoded},frame=[[1,2],[3]];
+        const grouped=()=>{joined};
         for (let shift of [1,2]) {{
             $bv=$bv.map((_,i)=>10*i+shift);
             const values=read(), expected=[{}];
             if (JSON.stringify(values)!==JSON.stringify(expected)) throw Error(values);
+            const actual=grouped(), wide=[{}];
+            if (actual.length!==wide.length || wide.some((v,i)=>v!==actual[i])) throw Error(actual);
         }}"#,
-        deps.join(",")
+        deps.join(","),
+        wide.join(",")
     ));
 }
 

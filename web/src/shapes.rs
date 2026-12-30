@@ -288,27 +288,46 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
     fn index(dep: &str) -> Option<usize> {
         dep.strip_prefix("$bv[")?.strip_suffix(']')?.parse().ok()
     }
-    use std::fmt::Write;
-    let mut inputs = String::from("[");
+    // Keep narrow literals small. For wider reads, concat copies each
+    // slice in bulk and preserves the positions of nested literal values.
+    // Bound the number of arguments even for widely scattered versions.
+    let join = (64..=16_384).contains(&deps.len());
+    let (open, close, spread) = if join {
+        ("[", "]", "")
+    } else {
+        ("", "", "...")
+    };
+    let mut parts = Vec::new();
+    let mut first = 0;
+    let mut pos = 0;
     for run in
         deps.chunk_by(|a, b| matches!((index(a), index(b)), (Some(i), Some(j)) if j == i + 1))
     {
-        if run.len() < 4 {
-            for dep in run {
-                inputs.push_if(inputs.len() > 1, ",");
-                inputs.push_str(dep);
+        if run.len() >= 4 {
+            if first < pos {
+                parts.push(format!("{open}{}{close}", deps[first..pos].join(",")));
             }
-        } else {
             let start = index(&run[0]).unwrap();
             let end = start + run.len();
             if run.len() == deps.len() {
                 return format!("$bv.slice({start},{end})");
             }
-            inputs.push_if(inputs.len() > 1, ",");
-            let _ = write!(inputs, "...$bv.slice({start},{end})");
+            parts.push(format!("{spread}$bv.slice({start},{end})"));
+            first = pos + run.len();
         }
+        pos += run.len();
     }
-    inputs + "]"
+    if first == 0 {
+        return format!("[{}]", deps.join(","));
+    }
+    if first < deps.len() {
+        parts.push(format!("{open}{}{close}", deps[first..].join(",")));
+    }
+    if join {
+        format!("{}.concat({})", parts[0], parts[1..].join(","))
+    } else {
+        format!("[{}]", parts.join(","))
+    }
 }
 
 pub(crate) fn capture(plan: &Plan, scope: &crate::expr::Scope) -> String {
