@@ -221,6 +221,8 @@ pub const MAX_DEPTH: u32 = 64;
 #[derive(Clone, Copy, Default)]
 struct RowEnd {
     last: Option<NodeKey>,
+    /// Earlier pieces count toward this block’s height, including
+    /// the space left before a child that moved whole.
     split: bool,
 }
 

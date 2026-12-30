@@ -56,6 +56,27 @@ impl Cutter<'_, '_> {
             .then(|| (open.end, self.start + (frag.size.height - self.used).max(Z)))
     }
 
+    /// The last child can still need a cut after a definite block has
+    /// used its entire height. Its overflow affects fit alone.
+    fn resumed_fit(&self, frag: &Fragment, top: U) -> Option<U> {
+        let (kind, end) = self.remaining_end(frag)?;
+        let direct = kind == BlockEnd::Following
+            || self.after.is_some_and(|at| at.owner == frag.node)
+                && self.row.uses_remaining_height(frag.node, kind)
+                && !has_out_of_flow_tail(self.ctx, frag.node, true);
+        let Some(last) = last_in_flow(self.ctx, frag) else {
+            return direct.then_some(end);
+        };
+        let child = self.ctx.arena.borrow(last.fragment);
+        let inside = self.row.last == Some(frag.node)
+            && kind == BlockEnd::InFlow
+            && end == self.start
+            && self
+                .after
+                .is_some_and(|at| at.owner == child.node && !at.forced && at.ordinal == u32::MAX);
+        (direct || inside).then(|| end.max(bottom(&child, top + last.offset.y)))
+    }
+
     /// Overflow of a whole box at the column start leaves room for
     /// siblings that a negative margin lifts into the same column.
     pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
@@ -66,21 +87,8 @@ impl Cutter<'_, '_> {
                 return (top + last.offset.y).max(self.start);
             }
         }
-        // A gap left by a direct break counts toward the block’s height.
-        // A nested break or trailing static position still needs the
-        // original edge to measure the rest of that flow.
-        if let Some((_, end)) = self.remaining_end(frag).filter(|(kind, _)| {
-            *kind == BlockEnd::Following
-                || self.after.is_some_and(|at| at.owner == frag.node)
-                    && self.row.uses_remaining_height(frag.node, *kind)
-                    && !has_out_of_flow_tail(self.ctx, frag.node, true)
-        }) {
-            // The last sibling may still need a cut after the containing
-            // block has used its entire height.
-            return last_in_flow(self.ctx, frag).map_or(end, |last| {
-                let child = self.ctx.arena.borrow(last.fragment);
-                end.max(bottom(&child, top + last.offset.y))
-            });
+        if let Some(end) = self.resumed_fit(frag, top) {
+            return end;
         }
         let end = bottom(frag, top);
         // A deferred edge that fills the column overflows in one piece.
@@ -720,18 +728,24 @@ impl Resume {
         }) {
             return true;
         }
-        // A whole child can exhaust the remaining height before a
-        // divisible sibling. A child taller than a column overflows whole.
         if at.owner != frag.node || frag.lines.is_some() {
             return false;
+        }
+        // Without an end decoration or a trailing static position, the
+        // gap also counts across later cuts through the block's free space.
+        let free_end = frag.padding.bottom + frag.border.bottom == Z
+            && !has_out_of_flow_tail(ctx, frag.node, true);
+        if at.ordinal == u32::MAX {
+            return free_end;
         }
         let Some(c) = frag.children.get(at.ordinal as usize) else {
             return false;
         };
+        // A child taller than a column overflows whole.
         let child = ctx.arena.borrow(c.fragment);
         c.offset.y < self.used
             && child.size.height <= limit
-            && child.size.height >= frag.size.height - self.used
+            && (free_end || child.size.height >= frag.size.height - self.used)
             && in_flow(ctx, c.fragment)
             && (monolithic(ctx.tree, child.node)
                 || indivisible_contents(ctx, &child)

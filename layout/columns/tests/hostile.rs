@@ -926,6 +926,72 @@ fn the_gap_before_a_whole_child_counts_even_when_a_divisible_sibling_follows() {
 }
 
 #[test]
+fn a_soft_break_uses_the_gap_before_a_whole_child_only_once() {
+    let w = 200 * 64;
+    let share = (40 * 64 + 2) / 3;
+    for (limit, height, lead, whole, last, column) in [
+        (None, 40., 4., 10., 1., share),
+        (Some(16.), 25., 14., 5., 4., 16 * 64),
+    ] {
+        let mut tree = SimpleTree::default();
+        let fill = if limit.is_some() {
+            ColumnFill::Auto
+        } else {
+            ColumnFill::Balance
+        };
+        let root = tree.insert(None, container(3, limit, fill));
+        let parent = tree.insert(Some(root), relative_block(Some(height), 0.));
+        tree.insert(Some(parent), block(Some(lead)));
+        let child = tree.insert(Some(parent), contained(whole));
+        let sibling = tree.insert(Some(parent), block(Some(last)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let remaining = height as i32 * 64 - column;
+        let mut pieces = vec![(0, 0, 0, w, column), (1, w, 0, w, column.min(remaining))];
+        if remaining > column {
+            pieces.push((2, 2 * w, 0, w, remaining - column));
+        }
+        assert_eq!(job.arena().get(id).size.height.raw(), column);
+        assert_eq!(geometry(&job, id, parent), pieces);
+        assert_eq!(geometry(&job, id, child), [(0, w, 0, w, whole as i32 * 64)]);
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, w, whole as i32 * 64, w, last as i32 * 64)]
+        );
+    }
+}
+
+#[test]
+fn an_exhausted_parent_still_splits_its_last_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+    let parent = tree.insert(Some(root), relative_block(Some(21.), 0.));
+    tree.insert(Some(parent), block(Some(10.)));
+    tree.insert(Some(parent), contained(15.));
+    let last = tree.insert(Some(parent), block(Some(29.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, last),
+        [
+            (0, w, 15 * 64, w, 5 * 64),
+            (1, 2 * w, 0, w, 20 * 64),
+            (2, 3 * w, 0, w, 4 * 64),
+        ]
+    );
+    assert_eq!(
+        geometry(&job, id, parent),
+        [
+            (0, 0, 0, w, 20 * 64),
+            (1, w, 0, w, 64),
+            (2, 2 * w, 0, w, 0),
+            (3, 3 * w, 0, w, 0),
+        ]
+    );
+}
+
+#[test]
 fn a_whole_child_taller_than_the_column_keeps_its_overflow_after_a_gap() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(10.), ColumnFill::Auto));
