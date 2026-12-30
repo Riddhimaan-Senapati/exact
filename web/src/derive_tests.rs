@@ -784,10 +784,12 @@ if(deriveCache.size!=={expected}*6+3) process.exit(9);
 fn changing_a_group_keeps_its_equal_rows() {
     let compiled = contract::compile(
         r#"type Group = { cards: number[], stamp: number }
+type Batch = { stamp: number, cards: number[] }
 component App:
   state stamp = 0
   derive groups = range(2).map(g => Group(cards=[g, g * stamp], stamp=stamp))
   derive catalog = Group(cards=range(3).map(i => i + stamp % 2), stamp=stamp)
+  derive tail = Batch(stamp=stamp, cards=range(3).map(i => i + stamp % 2))
   action tick:
     stamp = stamp + 1
   view:
@@ -799,6 +801,7 @@ component App:
     plan.facts.derive_cache.set(true);
     let expr = call(&plan, 0, &Scope::default()).unwrap();
     let catalog = call(&plan, 1, &Scope::default()).unwrap();
+    assert!(sharing_arg(&plan, &plan.derives[2]).is_empty());
     let prelude = prelude(&plan);
     let check = |cache| {
         execute(&format!(

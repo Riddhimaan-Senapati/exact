@@ -30,24 +30,26 @@ fn sharing_arg(plan: &Plan, d: &exact_plan::DerivesRow) -> &'static str {
         return "";
     }
     let ty = plan.type_(d.ty);
-    let has_list = |row: &exact_plan::TypesRow| {
+    let has_list = |row: &exact_plan::TypesRow, trailing| {
         row.kind == Record
             && row
                 .fields
                 .iter()
+                .take(row.fields.len.saturating_sub(trailing) as usize)
                 .any(|f| plan.type_(plan.field(f).ty).kind == List)
     };
     let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);
     if ty.kind == List
-        && ty.elem.is_some_and(|id| has_list(plan.type_(id)))
+        && ty.elem.is_some_and(|id| has_list(plan.type_(id), 0))
         && ops.any(|i| i.op == Opcode::Map)
     {
         return ",1";
     }
-    // A router has a host representation instead of a positional record.
-    if has_list(ty)
+    // Equality stops at the first change, so an equal last field is never
+    // compared in a changed record. Router values use a host representation.
+    if has_list(ty, 1)
         && plan.router.is_none_or(|id| plan.slot(id).ty != d.ty)
-        && ops.any(|i| matches!(i.op, Opcode::Map | Opcode::Filter))
+        && ops.any(|i| i.op == Opcode::Map)
         && ops.any(|i| i.op == Opcode::Record && i.args[0] == u64::from(d.ty.0))
     {
         return ",0";
