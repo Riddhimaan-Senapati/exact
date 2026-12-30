@@ -699,7 +699,7 @@ fn a_child_keeps_dividing_after_the_parent_spends_its_end_padding() {
 
 #[test]
 fn a_forced_sibling_break_keeps_the_maximum_through_enclosing_blocks() {
-    for wrapped in [false, true] {
+    for (wrapped, float) in [(false, false), (true, false), (true, true)] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
         let outer = tree.insert(Some(root), block(None));
@@ -716,6 +716,7 @@ fn a_forced_sibling_break_keeps_the_maximum_through_enclosing_blocks() {
         first.column_style_mut().breaks[1] = ColumnBreak::Force;
         tree.insert(Some(inner), first);
         let child = tree.insert(Some(inner), contained(2.));
+        let tail = float.then(|| trailing_float(&mut tree, parent));
         let sibling = tree.insert(Some(root), contained(5.));
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
@@ -728,6 +729,9 @@ fn a_forced_sibling_break_keeps_the_maximum_through_enclosing_blocks() {
         }
         assert_eq!(geometry(&job, id, child), [(0, w, 0, w, 2 * 64)]);
         assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 5 * 64)]);
+        if let Some(tail) = tail {
+            assert_eq!(geometry(&job, id, tail), [(0, w, 2 * 64, 22 * 64, 4 * 64)]);
+        }
         if wrapped {
             assert_eq!(
                 geometry(&job, id, inner),
@@ -735,6 +739,31 @@ fn a_forced_sibling_break_keeps_the_maximum_through_enclosing_blocks() {
             );
         }
     }
+}
+
+#[test]
+fn a_float_beside_a_forced_break_does_not_delay_a_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+    let outer = tree.insert(Some(root), block(None));
+    let mut capped = relative_block(None, 0.);
+    capped.max_size[1] = LengthValue::Px(15.);
+    let parent = tree.insert(Some(outer), capped);
+    let inner = tree.insert(Some(parent), block(None));
+    tree.insert(Some(inner), block(Some(16.)));
+    let mut forced = block(Some(2.));
+    forced.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), forced);
+    tree.insert(Some(inner), block(Some(2.)));
+    trailing_float(&mut tree, parent);
+    tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "overflow across a following column sibling"
+        ))
+    );
 }
 
 #[test]

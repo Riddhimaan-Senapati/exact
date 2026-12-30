@@ -187,10 +187,11 @@ impl Break {
                 };
                 parent = next;
             }
-            // A sibling break can move a trailing float. For a division
-            // inside a box only the in-flow path sets the remaining height.
+            // A forced break inside a child moves a trailing float
+            // with it. A soft sibling break can separate them.
+            let soft_sibling = !self.forced && self.ordinal != u32::MAX;
             let last = last_matching_child(ctx.tree, parent, |s| {
-                self.ordinal != u32::MAX || s.float == FloatSide::None && !positioned(s)
+                !positioned(s) && (soft_sibling || s.float == FloatSide::None)
             });
             if last != Some(node) {
                 return false;
