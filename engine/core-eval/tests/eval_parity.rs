@@ -685,3 +685,27 @@ fn reusing_a_row_preserves_which_limit_fails_first() {
         Err(Trap::ValueTooLarge { pc })
     );
 }
+
+#[test]
+fn wrapping_a_filtered_list_does_not_rebuild_its_size_table() {
+    let (plan, slot, _) = test_plan();
+    let mut wire = Asm::new();
+    let end = wire.label();
+    wire.load_slot(slot)
+        .each_item(Opcode::Filter, end)
+        .bool(true)
+        .place(end)
+        .simple(Opcode::Some);
+    let steps = lower(&wire.finish()).unwrap();
+
+    let pages = |n| {
+        let rows = (0..n)
+            .map(|_| Value::list(vec![Value::Unit; 64]))
+            .collect::<Vec<_>>();
+        let mut scope = TestScope::new(vec![Value::list(rows.clone())]);
+        let (value, count, _, _) = allocations::measure(|| run(&steps, &plan, &mut scope));
+        assert_eq!(value, Ok(Value::some(Value::list(rows))));
+        count
+    };
+    assert_eq!(pages(12), pages(1));
+}

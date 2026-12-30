@@ -50,9 +50,20 @@ fn scalar(v: &Value) -> Size {
 #[derive(Default)]
 pub(super) struct Sizes {
     largest: Option<(Items, Size)>,
+    completed: Option<(Items, Size)>,
 }
 
 impl Sizes {
+    // A callback has already charged each row. Keep its result separate so
+    // that wrapping the output does not evict a shared input.
+    pub(super) fn completed(&mut self, value: &Value, size: Size) {
+        if size.nodes >= 64 {
+            if let Value::List(items) = value {
+                self.completed = Some((items.clone(), size));
+            }
+        }
+    }
+
     pub(super) fn check(&mut self, value: &Value, pc: usize) -> Result<(), Trap> {
         self.size(value, pc).map(|_| ())
     }
@@ -67,12 +78,12 @@ impl Sizes {
     fn size(&mut self, value: &Value, pc: usize) -> Result<Size, Trap> {
         match value {
             Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
-                let warm = self.largest.is_some();
+                let warm = self.largest.is_some() || self.completed.is_some();
                 let result = self.measure(value, 0, false, &mut BTreeMap::new(), pc);
                 // A hit can skip entries in the local map. If two limits
                 // fail, the original walk determines which one to report.
                 if warm && result.is_err() {
-                    self.largest = None;
+                    *self = Self::default();
                     return self.measure(value, 0, false, &mut BTreeMap::new(), pc);
                 }
                 result
@@ -98,7 +109,7 @@ impl Sizes {
                 out.add(self.measure(inner, level + 1, true, seen, pc)?, pc)?;
             }
             Value::List(xs) | Value::Record(xs) => {
-                if let Some((held, size)) = &self.largest {
+                for (held, size) in self.largest.iter().chain(&self.completed) {
                     if Items::ptr_eq(held, xs) && level + size.depth <= MAX_VALUE_DEPTH as usize {
                         return Ok(*size);
                     }
