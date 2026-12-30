@@ -1294,6 +1294,17 @@ pub fn column_in(
         lifted: false,
     };
     let children = pieces.children(content, Z, start, segment)?;
+    // A maximum can hide an oversized child from the row's fit
+    // test. Its forced break still separates the following sibling.
+    if purpose.placing()
+        && chosen.is_none()
+        && cutter
+            .candidates
+            .last()
+            .is_some_and(|c| c.forced && c.pos > start)
+    {
+        return Err(refuse("uncut forced break inside a fitting row"));
+    }
     Ok(Column {
         children,
         tail_only: pieces.tail_only,

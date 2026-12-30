@@ -1005,7 +1005,13 @@ impl Pieces<'_, '_> {
             && style.display == Display::Block
             && style.size[1].is_auto()
         {
-            self.check_resumed_end(&frag, &children, piece_top..piece_top + size.height)?;
+            self.check_resumed_end(
+                &frag,
+                &children,
+                piece_top..piece_top + size.height,
+                unbroken_end,
+                maximum,
+            )?;
         }
         if fixed {
             self.used = if continues { used + size.height } else { Z };
