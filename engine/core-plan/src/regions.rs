@@ -167,9 +167,9 @@ fn classify_read<const LISTS: bool, const ROWS: u32>(
     {
         return Ok(None);
     }
-    let scalar = crate::code::Scan::scalar(&p.code_at(b.expr)).is_some();
+    let scalar = || crate::code::Scan::scalar(&p.code_at(b.expr)).is_some();
     if unread::<ROWS>(b) {
-        return scalar
+        return scalar()
             .then_some(None)
             .ok_or("regions.style-binding.computed");
     }
@@ -181,7 +181,7 @@ fn classify_read<const LISTS: bool, const ROWS: u32>(
             Ok(columns.and_then(|_| crate::theme::dynamic_control_field(p, b)))
         }
         Some(rule @ (Lower::PlaceholderColour | Lower::Paint(_))) => {
-            if scalar {
+            if scalar() {
                 return Ok(None);
             }
             unit.and_then(|unit| unit.prepare(p, b, true, None, column))
@@ -195,22 +195,26 @@ fn classify_read<const LISTS: bool, const ROWS: u32>(
                     .ok_or("regions.arm-bindings");
             };
             if let Field::Style(property, _) = f {
-                if !scalar && b.kind == exact_plan::BindingKind::Style {
+                if b.kind == exact_plan::BindingKind::Style && !scalar() {
+                    // A later writer can open the domain after an unsupported initial value.
+                    let mut supported = true;
                     let closed = super::code::guarded_values::<ROWS>(p, b, |v| {
-                        crate::baked::region_value(p, b, property, &v, styles)
+                        supported = supported
+                            && crate::baked::region_value(p, b, property, &v, styles).is_some();
+                        Some(())
                     });
-                    if closed.is_none()
-                        && (super::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_some()
-                            || unit
-                                .and_then(|u| {
-                                    if property == exact_core::style_ir::StylePropId::LINE_HEIGHT {
-                                        u.region_height(p, b, column)
-                                    } else {
-                                        u.prepare(p, b, false, None, column)
-                                    }
-                                })
-                                .is_none())
-                    {
+                    if closed.is_none() {
+                        supported = unit
+                            .and_then(|u| {
+                                if property == exact_core::style_ir::StylePropId::LINE_HEIGHT {
+                                    u.region_height(p, b, column)
+                                } else {
+                                    u.prepare(p, b, false, None, column)
+                                }
+                            })
+                            .is_some();
+                    }
+                    if !supported {
                         return Err("regions.style-binding.computed");
                     }
                     f = computed_field(b.id, f);
