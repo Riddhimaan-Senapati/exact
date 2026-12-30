@@ -52,15 +52,20 @@ impl Sources {
 
     /// Whether the image takes a name from data and not from a choice in its own source.
     fn in_data(plan: &Plan, node: &NodesRow, code: Code) -> bool {
-        use Opcode::{Jump, JumpIfFalse, JumpIfNone, Return, Str};
-        // Both arms of the only branch name a literal. Expanding the test can
-        // duplicate a shared expression at every level without adding a name.
-        let mut ops = exact_plan::bytecode::instructions(plan.code(code)).map(|i| i.unwrap().op);
-        if ops.find(|op| matches!(op, Jump | JumpIfFalse | JumpIfNone | Return))
-            == Some(JumpIfFalse)
-            && ops.eq([Str, Jump, Str, Return])
+        use Opcode::{Jump, JumpIfFalse, LoadDerive, Return, Str};
+        // Expanding a shared test can double its text at each level. Two
+        // symbols need no runtime table. A URL can require a different writer.
+        if let Some(
+            [(LoadDerive, _), (JumpIfFalse, _), (Str, a), (Jump, _), (Str, b), (Return, _)],
+        ) = crate::plan::guard_ops(plan, code).as_deref()
         {
-            return false;
+            let symbol = |id: u64| {
+                plan.str(exact_plan::StrId(id as u32))
+                    .starts_with("symbol:")
+            };
+            if symbol(*a) && symbol(*b) {
+                return false;
+            }
         }
         let mut found = Self {
             live: true,

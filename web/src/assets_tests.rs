@@ -787,7 +787,11 @@ fn image_sources_share_one_arithmetic_scan() {
 
 #[test]
 fn choosing_two_symbol_names_needs_no_argument_plan() {
-    for (other, live) in [(r#""symbol:plus""#, false), ("name", true)] {
+    for (other, live, plans) in [
+        (r#""symbol:plus""#, false, 0),
+        (r#""/warm.png""#, false, 1),
+        ("name", true, 1),
+    ] {
         let compiled = contract::compile(&format!(
             r#"component App:
   state level = 0
@@ -806,9 +810,6 @@ fn choosing_two_symbol_names_needs_no_argument_plan() {
         .unwrap();
         let plan = Plan::new(&compiled);
         assert_eq!(crate::projection::props::artwork::data_symbols(&plan), live);
-        assert_eq!(
-            plan.facts.publication_work.argument_plans.get(),
-            usize::from(live)
-        );
+        assert_eq!(plan.facts.publication_work.argument_plans.get(), plans);
     }
 }
