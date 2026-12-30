@@ -278,7 +278,7 @@ test('a recycled row takes focus from its own button', async () => {
       // The page can give an unnamed button an ID after it mounts.
       if (row === 50) await target.evaluate(node => { node.id = 'other'; });
       await aim.click();
-      expect(await page.evaluate(() => document.activeElement.dataset.testid)).toBe(`open-${row}`);
+      expect(await target.evaluate(node => document.activeElement === node), `focus on row ${row}`).toBe(true);
     }
   });
 }, 30000);

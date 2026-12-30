@@ -18,7 +18,7 @@ use exact_core::{
     layout_seam::{
         font_size, Constraints, DriverStats, LayoutDelta, LayoutDriver, LayoutFlush,
         LayoutInterior, LayoutKind, LayoutRefusalKey, OwnedTextRun, Rect, ScrollBounds, TextSource,
-        BASELINE_NOT_KNOWN, BUTTON_SUBTITLES, SIZING_TITLES,
+        BASELINE_NOT_KNOWN, BUTTON_SUBTITLES, FIELD_MARGINS, SIZING_TITLES,
     },
     style_ir::ComputedStyle,
     CoreFault, SlotId,
@@ -37,6 +37,7 @@ mod inline;
 mod job;
 mod leaf;
 pub mod math;
+mod members;
 mod modal;
 system_spacing! { mod spacing; }
 #[cfg(exact_native_slots)]
@@ -59,6 +60,7 @@ use leaf::CoreLeaf;
 use leaf::{auto_ratio, field_padding};
 pub use leaf::{with_text_fit, with_typography};
 pub use math::{with_lines, with_math, MathResolver};
+use members::{set_member, slot_key};
 use modal::refused;
 #[cfg(exact_native_slots)]
 use modal::viewport_style;
@@ -68,35 +70,10 @@ use text_edit::{DriverText, TextEdit};
 pub use text_root::driver_text_root;
 use undo::{DriverUndo, UndoLog};
 
-fn set_member(set: &mut BTreeSet<SlotId>, slot: SlotId, present: bool) -> bool {
-    if present {
-        set.insert(slot)
-    } else {
-        set.remove(&slot)
-    }
-}
-
-fn captions_children(kind: LayoutKind) -> bool {
-    matches!(
-        kind,
-        LayoutKind::Button | LayoutKind::Svg | LayoutKind::WebView | LayoutKind::Video
-    ) || kind.is_form_control()
-        || (!cfg!(exact_native_slots) && kind == LayoutKind::NativeView)
-}
-
-fn slot_key(slot: SlotId) -> NodeKey {
-    NodeKey {
-        index: slot.slot,
-        generation: slot.generation,
-    }
-}
-
 // A repeated row can evict its first style before the next row starts.
 // Keep a small group of styles between turns.
 const KEPT_STYLES: usize = 8;
 const TURN_STYLES: usize = 48;
-
-type ButtonMap = Rc<RefCell<HashMap<NodeKey, (bool, Solver)>>>;
 
 #[derive(Clone)]
 struct NodeMeta {
@@ -142,7 +119,6 @@ pub struct CoreLayoutDriver {
     /// The boxes whose containing block is not their parent: the frame of each is
     /// re-read when a box moves, because a box between the two may have.
     abs_nodes: BTreeSet<SlotId>,
-    buttons: Option<ButtonMap>,
     measurer: Rc<RefCell<TextSource>>,
     asked: Rc<leaf::Asked>,
     txn_active: bool,
@@ -406,13 +382,9 @@ impl CoreLayoutDriver {
                 old,
                 root_at,
                 was_abs,
-                old_button,
             } => {
                 if let Some(k) = old.key {
                     self.key_to_slot.insert(k, slot);
-                    if let (Some(b), Some(entry)) = (&self.buttons, old_button) {
-                        b.borrow_mut().insert(k, entry);
-                    }
                 }
                 self.nodes.insert(slot_key(slot), old);
                 if let Some(at) = root_at.filter(|_| !self.roots.contains(&slot)) {
@@ -462,16 +434,6 @@ impl CoreLayoutDriver {
             DriverUndo::Keyed(key) => {
                 self.key_to_slot.remove(&key);
             }
-            DriverUndo::ButtonChanged { key, old } => {
-                if let Some(b) = &self.buttons {
-                    let mut m = b.borrow_mut();
-                    if let Some(v) = old {
-                        m.insert(key, v);
-                    } else {
-                        m.remove(&key);
-                    }
-                }
-            }
         }
     }
 
@@ -481,7 +443,7 @@ impl CoreLayoutDriver {
         self.job.drain_releases(32);
     }
 
-    fn new(registry: SolverRegistry, buttons: Option<ButtonMap>) -> Self {
+    fn new(registry: SolverRegistry) -> Self {
         Self {
             job: DriverJob(Some(LayoutReleases::default().into_job(
                 1,
@@ -494,7 +456,6 @@ impl CoreLayoutDriver {
             roots: Vec::new(),
             top_layer: Vec::new(),
             abs_nodes: BTreeSet::new(),
-            buttons,
             measurer: Rc::new(RefCell::new(TextSource::default())),
             asked: Rc::default(),
             txn_active: false,
@@ -571,21 +532,7 @@ impl CoreLayoutDriver {
         } else {
             self.sync_inline_text(key, kind, style, text);
         }
-        if kind == LayoutKind::ButtonBox {
-            self.update_button_registration(key, kind, &box_style);
-        }
         Ok((key, viewport, shared))
-    }
-
-    /// Keep a box's record as it stood before the turn first changed it. A box the turn
-    /// inserted keeps none: undoing the insertion drops it.
-    fn save_meta(&mut self, slot: SlotId) {
-        if !self.txn_active || !self.meta_saved.insert(slot_key(slot)) {
-            return;
-        }
-        if let Some(old) = self.nodes.find(&slot_key(slot)).cloned() {
-            self.undo.push(DriverUndo::Meta { slot, old });
-        }
     }
 
     /// The solvers' key of a slot's box; a caption has none.
@@ -605,13 +552,6 @@ impl CoreLayoutDriver {
         self.text_saved.reclaim(self.job.arena());
         self.undo.settle();
         self.poll_releases();
-        if let Some(buttons) = &self.buttons {
-            let mut map = buttons.borrow_mut();
-            if map.capacity() > 64 && map.len() * 4 <= map.capacity() {
-                let target = map.len().max(32);
-                map.shrink_to(target);
-            }
-        }
     }
 
     fn solve_uncached(
@@ -702,7 +642,6 @@ impl CoreLayoutDriver {
                 next
             }
         };
-        self.update_button_registration(key, kind, &next);
         self.set_solver_style(key, next);
         Ok(true)
     }
@@ -847,7 +786,7 @@ impl LayoutDriver for CoreLayoutDriver {
             && parent_meta.is_some_and(|p| p.kind == LayoutKind::NativeView);
         let is_caption = kind == LayoutKind::Metadata
             || parent_meta.is_some_and(|p| {
-                captions_children(p.kind)
+                captions::captions_children(p.kind)
                     || (matches!(p.kind, LayoutKind::Text | LayoutKind::AbsentText)
                         && matches!(
                             kind,
@@ -1123,7 +1062,6 @@ impl LayoutDriver for CoreLayoutDriver {
             restyled.inspect_err(|&fault| self.refused_style = Some((id, fault)))?;
         self.nodes.find_mut(&slot_key(id)).unwrap().style = shared.clone();
         system_spacing! { self.mark_spacing(id); }
-        self.update_button_registration(key, kind, &box_style);
         let old = self.job.tree().style(key);
         let redisplayed = old.display != box_style.display;
         let contained = |style: &BoxStyle| (style.position, style.contains_fixed);
@@ -1252,7 +1190,6 @@ impl LayoutDriver for CoreLayoutDriver {
             self.reparent_modal(id, key, old_kind, kind)?;
         }
         let (_, box_style) = self.styled_for(id, kind, &style)?;
-        self.update_button_registration(key, kind, &box_style);
         self.set_solver_style(key, box_style);
         self.clear_inline_on_kind(id, key, kind, &style);
         if self.uses_measured_leaf(kind, &style) {
@@ -1481,6 +1418,13 @@ impl LayoutDriver for CoreLayoutDriver {
     #[cfg(any(not(exact_core_product), exact_geometry_observers))]
     fn text_baseline(&self, id: SlotId) -> Option<i32> {
         self.first_line_in_box(id)
+    }
+
+    fn expect_env_revision(&mut self, rev: u64) {
+        // Without a shaper, every layout keeps the first revision.
+        if self.inline.is_some() {
+            self.job.set_environment(EnvRevision(rev));
+        }
     }
 
     fn set_env_revision(&mut self, rev: u64) {
