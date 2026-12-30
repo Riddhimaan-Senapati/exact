@@ -906,6 +906,38 @@ fn the_end_padding_can_follow_a_forced_child_to_the_next_column() {
 }
 
 #[test]
+fn deferring_an_outer_edge_keeps_the_inner_blocks_height() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+    let mut relative = block(None);
+    relative.position = Position::Relative;
+    relative.padding[2] = LengthValue::Px(12.);
+    let parent = tree.insert(Some(root), relative);
+    let inner = tree.insert(Some(parent), block(None));
+    let mut first = block(Some(16.));
+    first.margin[2] = LengthValue::Px(-5.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), first);
+    let mut absolute = block(Some(6.));
+    absolute.position = Position::Absolute;
+    absolute.size[0] = LengthValue::Px(20.);
+    absolute.inset[3] = LengthValue::Px(0.);
+    let child = tree.insert(Some(inner), absolute);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 11 * 64), (1, w, 0, w, 12 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, inner),
+        [(0, 0, 0, w, 16 * 64), (1, w, 0, w, 0)]
+    );
+    assert_eq!(geometry(&job, id, child), [(0, w, 0, 20 * 64, 6 * 64)]);
+}
+
+#[test]
 fn a_definite_height_can_consume_part_of_the_end_padding() {
     for (height, tail) in [(11., 3), (16., 8)] {
         let mut tree = SimpleTree::default();

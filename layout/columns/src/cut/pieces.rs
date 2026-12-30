@@ -427,7 +427,10 @@ impl Pieces<'_, '_> {
         self.lifted = outer;
         let children = children?;
         let static_break = holds_break && self.static_end;
-        let ends_here = static_break && self.stop.is_some_and(|end| end >= bottom);
+        // A negative margin can put the outer block's cut above the
+        // bottom of a descendant that fits in this column.
+        let ends_here =
+            static_break && (bottom <= self.end || self.stop.is_some_and(|end| end >= bottom));
         let mut baselines = Baselines::default();
         let records = frag.lines.map(|lines| {
             let (records, kept) = line_output::cut_lines_with_baselines(
