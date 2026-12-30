@@ -198,11 +198,11 @@ function routeScrollResize(publish){
   }
 }/*}else{*//*}split-top*/
 function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){
-  if(r.inert||r.hidden)return[];
-  /*split-top{*/const pane=n=>CSS.escape(n.dataset.k),blocked='[hidden],[inert]:not([data-route-top=false]),[data-route-top=false]'+
+  /*split-top{*/if(r.inert||r.hidden)return[];
+  const pane=n=>CSS.escape(n.dataset.k),blocked='[hidden],[inert]:not([data-route-top=false]),[data-route-top=false]'+
     /*split-decl{*/(routeSplitPanes.length?routeSplitPanes:routeSplitShown&&routeSplitPane?[routeSplitPane]:[]).map(n=>':not([data-k='+pane(n)+'])').join('')/*}else{*/(routeSplitShown?':not([data-k='+pane(routeSplitPane)+'])':'')/*}split-decl*/+
     (skip?.isConnected?', [data-k='+pane(skip)+']':'');
-  /*}else{*//*}split-top*/
+  /*}else{*/if(r.inert||r.hidden)return[];/*}split-top*/
   /*scroll-sites{*/const walk=document.createTreeWalker(r,NodeFilter.SHOW_ELEMENT),found=[];
   for(let n;n=walk.nextNode();){
     const key=Element.prototype.getAttribute.call(n,'data-k');
