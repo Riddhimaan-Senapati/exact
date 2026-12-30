@@ -259,12 +259,24 @@ fn live(plan: &Plan, code: Code) -> bool {
 
 /// An interpolated segment can keep a call inline. Count only the calls that
 /// survive in the probe, where each function's number is its body index.
-fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &mut [usize]) {
+fn count_calls(
+    plan: &Plan,
+    probe: &Plan,
+    code: Code,
+    calls: &[Call],
+    prints: &mut [usize],
+    share: impl Fn(usize, usize) -> bool,
+) {
     let outer = calls.iter().filter(|call| call.outer);
     let mut uses = HashMap::new();
     let mut interpolates = false;
     let mut depth = 0;
-    if outer.clone().any(|call| call.encodes_segment) {
+    // Once sharing saves bytes, each additional call saves more. Nested
+    // calls count once in the shared body, however many callers it has.
+    if outer
+        .clone()
+        .any(|call| call.encodes_segment && !share(call.body, prints[call.body]))
+    {
         crate::active::visit(plan, vec![code], |ops, _| {
             interpolates |= calls_stdlib(ops, Stdlib::ToString);
             for i in ops {
@@ -278,6 +290,8 @@ fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &m
         });
     }
     if interpolates {
+        #[cfg(test)]
+        crate::census::record_visit(&plan.facts.publication_work.builder_probes);
         // The probe needs names for row and match bindings, but prints none of them.
         let scope = Scope {
             shares_fns: true,
@@ -322,29 +336,37 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
         let ordered = crate::resource::transactional(plan);
         let _ = probe.facts.transactional.set(ordered);
         probe.facts.derive_cache.set(plan.facts.derive_cache.get());
+        // Measuring again would copy the definition for every later call.
+        let lengths = vec![std::cell::OnceCell::new(); bodies.all.len()];
+        let share = |id: usize, uses: usize| {
+            let body = &bodies.all[id];
+            if uses < 2 || body.params.is_empty() {
+                return false;
+            }
+            let length = *lengths[id].get_or_init(|| {
+                function(&probe, bodies, id, ordered, body.push_work)
+                    .map_or(0, |(_, f)| f.definition.len())
+            });
+            let args = 2 * body.params.len() + body.push_work.parameters().len();
+            let call = "f00(),".len() + args;
+            let wrapper = "const f00=()=>;".len() + args;
+            (uses - 1) * length.saturating_sub(wrapper) > wrapper + uses * call
+        };
         for &code in &crate::active::reached(plan).codes {
             let Some(calls) = bodies.calls.get(plan.code(code)) else {
                 continue;
             };
             if !calls.is_empty() && live(plan, code) {
-                count_calls(plan, &probe, code, calls, &mut prints);
+                count_calls(plan, &probe, code, calls, &mut prints, &share);
             }
         }
         let mut selected = vec![None; prints.len()];
         let mut count = 0;
         for (id, body) in bodies.all.iter().enumerate().rev() {
             let uses = prints[id];
-            // A call without arguments is always printed in place.
-            if uses > 1 && !body.params.is_empty() {
-                let length = function(&probe, bodies, id, ordered, body.push_work)
-                    .map_or(0, |(_, f)| f.definition.len());
-                let args = 2 * body.params.len() + body.push_work.parameters().len();
-                let call = "f00(),".len() + args;
-                let wrapper = "const f00=()=>;".len() + args;
-                if (uses - 1) * length.saturating_sub(wrapper) > wrapper + uses * call {
-                    selected[id] = Some(count);
-                    count += 1;
-                }
+            if share(id, uses) {
+                selected[id] = Some(count);
+                count += 1;
             }
             let copies = if selected[id].is_some() { 1 } else { uses };
             for call in body.calls.iter().filter(|call| call.outer) {

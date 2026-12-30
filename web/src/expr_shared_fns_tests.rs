@@ -926,3 +926,33 @@ component App:
     assert_eq!(printed(&html, "PathParameter:"), 2);
     assert!(html.len() < in_place(&twice).unwrap().len());
 }
+
+#[test]
+fn a_third_caller_does_not_probe_a_shared_route_builder_again() {
+    let probes = |n| {
+        let mut source = format!(
+            r#"{ITEM_ROUTES}
+fn address(id: string) -> string = path("item", id)
+component App:
+  state id = "one"
+"#
+        );
+        for i in 0..n {
+            source.push_str(&format!(
+                "  action pick{i}:\n    nav = push(nav, address(id))\n    id = `{i}-${{id.length}}`\n"
+            ));
+        }
+        source.push_str("  view:\n    column:\n      text top(nav).url\n");
+        for i in 0..n {
+            source.push_str(&format!("      button \"Item {i}\" press=pick{i}\n"));
+        }
+        let (_dir, mut request) = crate::regressions_tests::fixture(&source);
+        request.development = false;
+        let mut census = crate::census::Census::default();
+        let page = crate::prepare_recorded(&request, &mut census).unwrap();
+        let html = std::str::from_utf8(&page.files["index.html"]).unwrap();
+        assert_eq!(printed(html, "PathParameter:"), 1);
+        census.publication_work.builder_probes.get()
+    };
+    assert_eq!(probes(3), probes(2));
+}
