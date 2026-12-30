@@ -262,16 +262,21 @@ fn authored_swipes(plan: &Plan) -> bool {
 /// Whether any code calls `formatNumber` with `"file"`: its style, no code and a format locale.
 fn prints_file_sizes(p: &Plan) -> bool {
     use exact_plan::{Opcode, Stdlib, StrId};
-    let code = p.code_bytes();
-    let ops: Vec<_> = exact_plan::bytecode::instructions(&code)
-        .flatten()
-        .collect();
-    ops.windows(4).any(|call| {
-        call[3].op == Opcode::Call
-            && call[3].args[0] == Stdlib::FormatNumber as u64
-            && call[0].op == Opcode::Str
-            && p.str(StrId(call[0].args[0] as u32)) == "file"
-    })
+    if !p.strings.iter().any(|s| s == "file") {
+        return false;
+    }
+    let mut prior = [None; 3];
+    for op in exact_plan::bytecode::instructions(&p.code_bytes()).flatten() {
+        if op.op == Opcode::Call
+            && op.args[0] == Stdlib::FormatNumber as u64
+            && prior[0].is_some_and(|id| p.str(id) == "file")
+        {
+            return true;
+        }
+        let word = (op.op == Opcode::Str).then_some(StrId(op.args[0] as u32));
+        prior = [prior[1], prior[2], word];
+    }
+    false
 }
 
 /// Whether the app writes a time in its own language or reads the tag that names its hours.
