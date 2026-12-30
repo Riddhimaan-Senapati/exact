@@ -92,6 +92,30 @@ impl Cutter<'_, '_> {
         (direct || inside).then(|| end.max(bottom(&child, top + last.offset.y)))
     }
 
+    /// A maximum limits the block's pieces. Its last in-flow child
+    /// can still need further columns after a forced break or a cut
+    /// through the child itself.
+    fn capped_overflow(&self, frag: &Fragment, top: U) -> Option<U> {
+        let open = self.open.last()?;
+        if self.row.last != Some(frag.node)
+            || open.node != frag.node
+            || open.remaining_max.is_none()
+            || open.end != BlockEnd::InFlow
+        {
+            return None;
+        }
+        let at = self.after?;
+        let division = !at.forced && at.ordinal == u32::MAX;
+        let sibling = at.forced && !at.leaves_tail();
+        if !(division || sibling) || at.owner != frag.node && !at.in_last_child(self.ctx, frag.node)
+        {
+            return None;
+        }
+        let last = last_in_flow(self.ctx, frag)?;
+        let end = bottom(&self.ctx.arena.borrow(last.fragment), top + last.offset.y);
+        (end > self.end && end > bottom(frag, top)).then_some(end)
+    }
+
     /// Overflow of a whole box at the column start leaves room for
     /// siblings that a negative margin lifts into the same column.
     pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
@@ -102,7 +126,10 @@ impl Cutter<'_, '_> {
                 return (top + last.offset.y).max(self.start);
             }
         }
-        if let Some(end) = self.resumed_fit(frag, top) {
+        if let Some(end) = self
+            .resumed_fit(frag, top)
+            .or_else(|| self.capped_overflow(frag, top))
+        {
             return end;
         }
         let end = bottom(frag, top);

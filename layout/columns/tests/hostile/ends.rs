@@ -397,6 +397,54 @@ fn limit_height(tree: &mut SimpleTree, node: NodeKey, limit: Option<f32>) {
 }
 
 #[test]
+fn a_child_keeps_dividing_after_the_maximum_height_is_spent() {
+    for (height, count, lead, limit, first, last, second) in [
+        (Some(25.), 3, 12., 21., 5., 50., 25),
+        (None, 4, 0., 7., 0., 17., 7),
+    ] {
+        let mut tree = SimpleTree::default();
+        let fill = if height.is_some() {
+            ColumnFill::Auto
+        } else {
+            ColumnFill::Balance
+        };
+        let root = tree.insert(None, container(count, height, fill));
+        if lead > 0. {
+            tree.insert(Some(root), contained(lead));
+        }
+        let mut parent = relative_block(None, 0.);
+        parent.max_size[1] = LengthValue::Px(limit);
+        let mut inner = block(None);
+        if height.is_none() {
+            parent.padding[2] = LengthValue::Px(3.);
+            inner.margin[2] = LengthValue::Px(-3.);
+        }
+        let parent = tree.insert(Some(root), parent);
+        let inner = tree.insert(Some(parent), inner);
+        if first > 0. {
+            tree.insert(Some(inner), block(Some(first)));
+        }
+        let mut whole = contained(10.);
+        whole.margin[2] = LengthValue::Px(-5.);
+        whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), whole);
+        let child = tree.insert(Some(inner), block(Some(last)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / count as i32;
+        let x = if lead > 0. { 2 * w } else { w };
+        assert_eq!(
+            geometry(&job, id, child),
+            [
+                (0, x, 0, w, (last as i32 - second) * 64),
+                (1, x + w, 0, w, second * 64)
+            ]
+        );
+        assert_eq!(geometry(&job, id, parent).last().unwrap().4, 0);
+    }
+}
+
+#[test]
 fn a_float_after_a_forced_break_does_not_repeat_padding_that_fit() {
     for limit in [None, Some(21.), Some(1000.)] {
         let mut tree = SimpleTree::default();
