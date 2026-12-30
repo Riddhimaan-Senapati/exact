@@ -1089,3 +1089,39 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn repeated_derive_names_still_check_inputs_and_owners() {
+    let compiled = contract::compile(include_str!(
+        "../../apps/web-fixture/navigation-shell/app.contract"
+    ))
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    let js = for_page(&plan, true, true, false);
+    let checks = r#"
+let conversions=0,adds=0;
+const first=routeSeen;
+first.entries=new class extends Set {
+  add(key){adds++;return super.add(key)}
+};
+const key={toString(){conversions++;return 'row|a'}};
+const read=(k,n)=>derived(1,k,[n],()=>n);
+cacheUndo=[];
+if(read(key,1)!==1)throw Error('first read');
+if(read(key,1)!==1||adds!==1)throw Error('duplicate registration');
+routeSeen=scopeNew();
+if(read(key,2)!==2 || conversions!==1)throw Error('repeated name or stale value');
+if(!first.entries.has('d|1|row|a')||!routeSeen.entries.has('d|1|row|a'))throw Error('lost owner');
+if(read('row|b',3)!==3 || read(key,2)!==2)throw Error('shared row value');
+cacheRefuse();
+if(deriveCache.size || read(key,4)!==4)throw Error('failed rollback');
+"#;
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
+    plan.facts.cache_journal.set(true);
+    let journal = crate::bindings::field_runtime(&plan, true);
+    crate::tests::run_js(&format!(
+        "{}{journal}{scopes}{js}{checks}",
+        crate::bindings::EQUALITY
+    ));
+}

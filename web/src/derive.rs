@@ -49,14 +49,26 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, false)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    // Each owner keeps its registrations until retirement. A prune builds a fresh set.
+    let names = scoped
+        && journal
+        && !root_only
+        && !plan.facts.development
+        && crate::tx_opt::fast_scopes(plan);
+    cache_runtime(scoped, journal, root_only, group_lists(plan), names)
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+fn cache_runtime(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    groups: bool,
+    names: bool,
+) -> String {
     select(
         include_str!("derive.js"),
         &[
@@ -65,6 +77,7 @@ fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> 
             ("root", root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
+            ("names", names),
         ],
     )
 }
