@@ -208,13 +208,22 @@ pub(crate) fn binding_inputs(
     code: Code,
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
+    gather_inputs(plan, code, scope, &InputBody::new(plan, code), false)
+}
+
+fn gather_inputs(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+    root: &InputBody,
+    expand: bool,
+) -> Result<BindingInputs, String> {
     let mut inputs = BTreeSet::new();
-    let root = InputBody::new(plan, code);
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut lexical = false;
-    let mut pending = vec![(code, 0, &root)];
+    let mut pending = vec![(code, 0, root)];
     let mut seen = BTreeSet::new();
     while let Some((code, offset, body)) = pending.pop() {
         if !seen.insert((code.offset, code.len, offset)) {
@@ -251,10 +260,12 @@ pub(crate) fn binding_inputs(
                 }
                 Opcode::LoadDerive => {
                     let body = plan.derives[id as usize].body;
-                    if !effects(plan, body).nonliteral {
+                    let effects = effects(plan, body);
+                    if !effects.nonliteral {
                         continue;
                     }
-                    if root.conditional
+                    if expand
+                        || root.conditional
                         || page_derive(plan, id as usize).is_some()
                         || lazy_input(plan, id)
                         || scope.component_def.is_some()
@@ -267,9 +278,29 @@ pub(crate) fn binding_inputs(
                         } else {
                             0
                         };
-                        let reads = checks(plan, id)
-                            .inputs
-                            .get_or_init(|| InputBody::new(plan, body));
+                        let check = checks(plan, id);
+                        let reads = check.inputs.get_or_init(|| InputBody::new(plan, body));
+                        // A conditional needs the names of its inputs in both arms.
+                        // Only roots independent of the caller can share those names.
+                        if root.conditional
+                            && !expand
+                            && owner.is_none()
+                            && scope.component_def.is_none()
+                            && !effects.frames
+                            && !effects.instance
+                        {
+                            // Expand iteratively below this level. Bound retention for
+                            // chains that add a new input at each step. Failed reads
+                            // stay on the original walk to preserve diagnostic order.
+                            if let Some(leaves) = check.leaves.get_or_init(|| {
+                                let values =
+                                    gather_inputs(plan, body, scope, reads, true).ok()?.values;
+                                (values.len() <= 128).then(|| values.into_boxed_slice())
+                            }) {
+                                inputs.extend(leaves.iter().cloned());
+                                continue;
+                            }
+                        }
                         pending.push((body, offset, reads));
                         continue;
                     }
@@ -310,6 +341,7 @@ pub(crate) struct BodyChecks {
     read: std::cell::OnceCell<bool>,
     candidate: std::cell::OnceCell<bool>,
     inputs: std::cell::OnceCell<InputBody>,
+    leaves: std::cell::OnceCell<Option<Box<[String]>>>,
 }
 
 /// Cache only checks of the declared body. Route selection still decides if it validates.

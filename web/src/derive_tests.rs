@@ -1103,3 +1103,33 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn conditionals_share_root_inputs_without_evaluating_an_inactive_branch() {
+    let compiled = contract::compile(
+        r#"component App:
+  state count = 0
+  state total = 17
+  derive mean = total / count
+  derive shown = count > 0 ? mean : 0
+  derive high = count > 1 ? mean > 5 : false
+  action add:
+    count = count + 1
+    total = total + 1
+  view:
+    column:
+      button "Add" press=add
+      text shown.toString()
+      if high:
+        text "High"
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    for id in [1, 2] {
+        let values = inputs(&plan, plan.derives[id].body, &Scope::default()).unwrap();
+        assert_eq!(values, ["s0", "s1"]);
+        assert!(matches!(checks(&plan, 0).leaves.get(), Some(Some(_))));
+    }
+    assert!(plan.facts.derive_functions.borrow().is_empty());
+}
