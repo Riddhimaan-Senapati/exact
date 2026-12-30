@@ -1030,6 +1030,43 @@ fn argument_inputs(plan: &Plan, id: usize, deps: &mut Vec<String>) {
     }
 }
 
+// A nested label can read its item through several local declarations.
+// Crossing a bound arm changes what depth zero means in the next body.
+pub(crate) fn item_label(plan: &Plan, site: NodesId, scope: &Scope) -> bool {
+    use exact_kernel_style::{NodeType, PropId};
+    let node = plan.node(site);
+    if node.node_type != NodeType::Text as u8
+        || !scope.flat
+        || scope.root_text
+        || !scope.uses_route_frames(plan)
+        || scope.shift() != 0
+        || scope.frame_region(1).is_none()
+        || plan.facts.test_hooks
+        || node.handlers.len != 0
+        || crate::plan::first_prop(plan, &node, PropId::NavigationKey).is_some()
+        || !matches!(plan.sole_children(Some(site), node.arm), Some(([], [])))
+    {
+        return false;
+    }
+    let mut item = false;
+    let other = plan.any_instruction(node_inputs(plan, site).collect(), |op| match op.op {
+        Opcode::LoadItem => {
+            item = true;
+            op.args[0] != 0
+        }
+        Opcode::LoadIndex | Opcode::LoadBound => true,
+        Opcode::LoadDerive => {
+            let owner = plan.derives[op.args[0] as usize].owner;
+            owner.is_some()
+                && !scope
+                    .owner_offset(plan, owner)
+                    .is_ok_and(|depth| scope.frame_offset(plan, depth.into()) == 0)
+        }
+        op => crate::active::reads_request_state(op),
+    });
+    item && !other
+}
+
 pub(crate) struct RowInputs {
     pub(crate) deps: Vec<String>,
     pub(crate) fast: Vec<usize>,

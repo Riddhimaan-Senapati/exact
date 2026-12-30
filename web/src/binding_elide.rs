@@ -14,6 +14,7 @@ const MAX_LEAF_OPS: usize = 32;
 
 pub(crate) enum RowPlan {
     Shared(std::rc::Rc<str>),
+    Label(String),
     Local(String, Vec<usize>),
 }
 
@@ -293,6 +294,12 @@ pub(crate) fn enter_row(
     let keyed = (plan.facts.tx_split || plan.facts.release_single_session)
         && !development
         && fast.is_empty();
+    let label = (keyed && crate::bindings::item_label(plan, exact_plan::NodesId(id as u32), scope))
+        .then(|| {
+            let mut inputs = deps.clone();
+            inputs.push("items[0]".into());
+            format!("[{}]", inputs.join(","))
+        });
     let constant = deps.is_empty() && fast.is_empty();
     // The same script compares a child with its parent and guards the row at runtime.
     let inputs = crate::shapes::inputs(plan, scope, deps);
@@ -303,7 +310,8 @@ pub(crate) fn enter_row(
         let inputs: std::rc::Rc<str> = inputs.into();
         let mut inner = scope.clone();
         inner.enclosing_kept = Some(inputs.clone());
-        return Ok((Some(RowPlan::Shared(inputs)), Some(inner)));
+        let row = label.map_or(RowPlan::Shared(inputs), RowPlan::Label);
+        return Ok((Some(row), Some(inner)));
     }
     let rp = RowPlan::Local(inputs, fast);
     // Without a key, a button with no changing inputs can still own its literal caption.
@@ -332,6 +340,11 @@ pub(crate) fn row_with(
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
     let (inputs, fast): (&str, &[usize]) = match &rp {
+        RowPlan::Label(inputs) => {
+            // On a miss the callback still receives its full frame.
+            let compute = census.view_functions.read(plan, scope, &row);
+            return Ok(format!("kept('n{id}',k,{inputs},{compute},items)"));
+        }
         RowPlan::Shared(inputs) => (inputs, &[]),
         RowPlan::Local(inputs, fast) => (inputs, fast),
     };
