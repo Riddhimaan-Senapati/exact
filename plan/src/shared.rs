@@ -146,6 +146,28 @@ impl InlineStr {
         })
     }
 
+    /// Read both ends of an inline ASCII string. Together the two
+    /// words cover every byte, including when they overlap.
+    #[inline]
+    pub(crate) fn ascii(b: &[u8]) -> Option<Self> {
+        let n = b.len();
+        if !(8..=Self::CAP).contains(&n) {
+            return None;
+        }
+        let first = u64::from_le_bytes(b[..8].try_into().unwrap());
+        let last = u64::from_le_bytes(b[n - 8..].try_into().unwrap());
+        if (first | last) & 0x8080_8080_8080_8080 != 0 {
+            return None;
+        }
+        let mut bytes = [0; Self::CAP];
+        bytes[..8].copy_from_slice(&first.to_le_bytes());
+        bytes[Self::CAP - 8..].copy_from_slice(&(last >> (8 * (Self::CAP - n))).to_le_bytes());
+        Some(Self {
+            len: n as u8,
+            bytes,
+        })
+    }
+
     /// The text's length in bytes.
     #[inline]
     pub(crate) fn len(&self) -> usize {

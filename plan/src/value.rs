@@ -573,8 +573,15 @@ impl Value {
             }
             1 => Value::Bool(r.u8()? != 0),
             2 => {
-                let s = r.str()?;
-                charge(0, s.len())?;
+                let n = r.count()?;
+                let bytes = r.bytes(n)?;
+                if let Some(inline) = InlineStr::ascii(bytes) {
+                    charge(0, n)?;
+                    pool.unique = false;
+                    return Ok(Value::InlineStr(inline));
+                }
+                let s = crate::bytes::from_utf8(bytes).map_err(|_| PlanError::BadUtf8)?;
+                charge(0, n)?;
                 if let Some(inline) = InlineStr::new(s) {
                     pool.unique = false;
                     return Ok(Value::InlineStr(inline));
@@ -1356,6 +1363,31 @@ mod text_tests {
             Value::str(&long),
             Value::HeapStr(HeapStr(Str::from(long.as_str())))
         );
+    }
+
+    #[test]
+    fn inline_text_preserves_byte_order_and_checks_utf8_before_the_budget() {
+        use crate::{bytes::Reader, PlanError};
+
+        for n in 1..=InlineStr::CAP + 1 {
+            let value = Value::str(&"0123456789abcde"[..n]);
+            let mut bytes = value.to_bytes();
+            assert_eq!(Value::from_bytes(&bytes), Ok(value.clone()));
+            assert_eq!(Value::from_bytes_bounded(&bytes, (1, n)), Ok(Some(value)));
+            assert_eq!(Value::from_bytes_bounded(&bytes, (1, n - 1)), Ok(None));
+            for i in 0..n {
+                let saved = bytes[5 + i];
+                bytes[5 + i] = 0x80;
+                let mut reader = Reader::new(&bytes);
+                assert_eq!(Value::decode(&mut reader), Err(PlanError::BadUtf8));
+                assert!(reader.is_empty());
+                assert_eq!(
+                    Value::from_bytes_bounded(&bytes, (1, 0)),
+                    Err(PlanError::BadUtf8)
+                );
+                bytes[5 + i] = saved;
+            }
+        }
     }
 
     #[test]
