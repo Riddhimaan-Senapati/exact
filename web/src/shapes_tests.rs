@@ -406,7 +406,9 @@ fn shared_branches_read_captures_when_the_store_runs() {
                 for(const run of queue)run();"#,
             "x".repeat(16 * 1024)
         );
-        let call = view.declare_action(&body, &[capture, "open"]).unwrap();
+        let call = view
+            .declare_action(&body, &[capture, "open"], true)
+            .unwrap();
         js.push_str(&format!("function {handler}({capture},open){{{call}}}"));
     }
     js.push_str(&view.take());
@@ -432,10 +434,11 @@ fn a_shared_action_keeps_its_addresses_beside_deferred_values() {
            /*{}*/"#,
         "x".repeat(crate::chunk_api::HOIST_THRESHOLD_BYTES)
     );
-    let (params, args, run) = crate::chunk_api::action_call(&body, &["k", "$$0"], |p, a, t, _| {
-        (p.to_owned(), a.to_owned(), t.to_owned())
-    })
-    .unwrap();
+    let (params, args, run) =
+        crate::chunk_api::action_call(&body, &["k", "$$0"], true, |p, a, t, _| {
+            (p.to_owned(), a.to_owned(), t.to_owned())
+        })
+        .unwrap();
     crate::tests::run_js(&format!(
         r#"const k='item',$$0=3,writes=[];
 const routeLocal=slot=>({{value:slot}}),finite=(v,label)=>label==='count#1'?v:0;

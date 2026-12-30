@@ -139,9 +139,11 @@ impl ViewFunctions {
         // A page without regions has no outer row to capture.
         let root =
             plan.regions.is_empty() && plan.router.is_none() && scope.component_def.is_none();
-        if body.len() <= 64 || !(scope.flat || root) {
+        let bytes = crate::expr::fns::written_len(plan, &body);
+        if bytes <= 64 || !(scope.flat || root) {
             return Ok(body);
         }
+        let large = bytes >= crate::chunk_api::HOIST_THRESHOLD_BYTES;
         let action = plan.action(action);
         let uses = self.action_uses.get_or_insert_with(|| {
             let mut uses = HashMap::new();
@@ -154,16 +156,21 @@ impl ViewFunctions {
             uses
         });
         let count = uses.get(&action.body).copied().unwrap_or(0);
-        if count < 2 && (!scope.flat || body.len() < crate::chunk_api::HOIST_THRESHOLD_BYTES) {
+        if count < 2 && (!scope.flat || !large) {
             return Ok(body);
         }
         let names = action_names(plan, scope, action);
         let required: Vec<_> = names.iter().map(String::as_str).collect();
-        self.declare_action(&body, &required)
+        self.declare_action(&body, &required, large)
     }
 
-    fn declare_action(&mut self, body: &str, required: &[&str]) -> Result<String, String> {
-        crate::chunk_api::action_call(body, required, |params, args, body, semantic| {
+    fn declare_action(
+        &mut self,
+        body: &str,
+        required: &[&str],
+        large: bool,
+    ) -> Result<String, String> {
+        crate::chunk_api::action_call(body, required, large, |params, args, body, semantic| {
             let index = self.bodies.len();
             let name = self.declare(params, body);
             if self.bodies.len() != index {

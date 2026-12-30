@@ -189,12 +189,13 @@ fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> 
 pub(crate) fn action_call<T>(
     body: &str,
     required: &[&str],
+    large: bool,
     emit: impl FnOnce(&str, &str, &str, &oxc_semantic::Semantic) -> T,
 ) -> Result<T, String> {
     use oxc_ast::ast::Argument;
     module(body, |semantic| {
         let mut params = missing(semantic, required);
-        if body.len() < super::HOIST_THRESHOLD_BYTES {
+        if !large {
             let params = params.join(",");
             return Ok(emit(&params, &params, body, semantic));
         }
