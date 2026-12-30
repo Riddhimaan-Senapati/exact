@@ -760,7 +760,12 @@ component App:
         let pair = available && available
         let four = pair && pair
         let eight = four && four
-        text title
+        let code = p.code
+        let width = code.startsWith("P") ? 32 : 16
+        let fresh = p.label.endsWith("le")
+        let chosen = p.label.startsWith(p.hidden ? p.code : "A")
+        text width.toString()
+        text (fresh && chosen ? title : code)
         text (available ? "Available" : "Sold out")
         text (first ? p.label : p.code)
         text (showCode && choose && eight ? "Code" : "Price")
@@ -772,7 +777,7 @@ component App:
         plan.facts.development = development;
         plan.facts.joined.set(true).unwrap();
         plan.facts.derive_cache.set(true);
-        for i in 0..9 {
+        for i in 0..13 {
             define(&plan, i).unwrap();
         }
         let script = format!(
@@ -791,6 +796,11 @@ if(!d4('p',item(1,false))||d4('p',item(1,true))) process.exit(6);
 if(!d5('p',item(1,false))||d5('p',item(0,false))) process.exit(7);
 if(!d8('p',item(1,false))||d8('p',item(1,true))) process.exit(8);
 if(deriveCache.size!=={expected}*6+3) process.exit(9);
+const row=item(1,false);
+if(d10('p',row)!==32||!d11('p',row)||!d12('p',row)) process.exit(10);
+const other=[[1,1,true,"Berry","C"]];
+if(d10('p',other)!==16||d11('p',other)||d12('p',other)) process.exit(11);
+if(deriveCache.size!=={expected}*9+4) process.exit(12);
 "#,
             prelude(&plan),
             runtime(false, false, false),

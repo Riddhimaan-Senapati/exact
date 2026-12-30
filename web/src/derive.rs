@@ -654,10 +654,13 @@ pub(crate) fn flush_pending_in_js(plan: &Plan, pending: &Pending, js: &str) -> R
 }
 
 // A short scalar expression can cost less than comparing its enclosing list.
-// An ordering can read two long strings unless one operand is numeric.
+// An ordering can read two long strings. A prefix or suffix test need only
+// inspect as many characters as its literal argument contains.
 fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
     use Opcode::*;
     let mut numeric = false;
+    let mut short_text = false;
+    let mut straight = true;
     instructions(plan.code(body)).all(|i| {
         if *remaining == 0 {
             return false;
@@ -668,15 +671,23 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
             LoadSlot | LoadItem | LoadIndex | Field | Bool | Number | Str | Not | BindLocal
             | LoadLocal | DropLocal | Jump | JumpIfFalse | Return => true,
             Eq | Ne | Lt | Gt | Le | Ge => numeric,
+            Call if short_text => matches!(
+                Stdlib::from_wire(i.args[0] as u8),
+                Option::Some(Stdlib::StartsWith | Stdlib::EndsWith)
+            ),
             LoadDerive => {
                 let child = &plan.derives[i.args[0] as usize];
                 child.owner.is_some()
-                    && plan.type_(child.ty).kind == TypeKind::Bool
+                    && matches!(plan.type_(child.ty).kind, TypeKind::Bool | TypeKind::String)
                     && row_scalar(plan, child.body, remaining)
             }
             _ => false,
         };
         numeric = matches!(i.op, Number | LoadIndex);
+        // A literal at the end of one arm says nothing about the other arm.
+        straight &= !matches!(i.op, Jump | JumpIfFalse);
+        short_text =
+            straight && i.op == Str && plan.str(exact_plan::StrId(i.args[0] as u32)).len() <= 32;
         cheap
     })
 }
