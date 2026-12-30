@@ -114,24 +114,41 @@ impl Loop {
         if found.keyed.is_empty() && found.len == self.rows.len() {
             return;
         }
-        let known: BTreeMap<&str, Extent> = (self.rows.iter().zip(self.extents.iter()))
-            .map(|(row, extent)| (row.identity.as_str(), *extent))
-            .collect();
         let mut changed = found.keyed.into_iter().peekable();
-        let (rows, extents): (Vec<_>, Vec<_>) = (0..found.len)
+        let rows: Vec<_> = (0..found.len)
             .map(|i| match changed.next_if(|(at, _)| *at == i) {
-                Some((_, row)) => {
-                    let known = known.get(row.identity.as_str());
-                    let extent = known.copied().unwrap_or_default();
-                    (row, extent)
-                }
-                None => (self.rows[i].clone(), self.extents[i]),
+                Some((_, row)) => row,
+                None => self.rows[i].clone(),
             })
-            .unzip();
-        if !same_keys(&self.rows, &rows) {
+            .collect();
+        // Heights outside the edited span already stand in key order.
+        let kept = |(a, b): &(&Keyed, &Keyed)| a.identity == b.identity;
+        let prefix = self.rows.iter().zip(&rows).take_while(kept).count();
+        if prefix != rows.len() || prefix != self.rows.len() {
             self.held = None;
+            let old = &self.rows[prefix..];
+            let new = &rows[prefix..];
+            let tail = old
+                .iter()
+                .rev()
+                .zip(new.iter().rev())
+                .take_while(kept)
+                .count();
+            let end = self.rows.len() - tail;
+            let keys = self.rows[prefix..end].iter().map(|r| r.identity.as_str());
+            let known: BTreeMap<_, _> = keys
+                .zip(self.extents[prefix..end].iter().copied())
+                .collect();
+            let mut extents = Vec::with_capacity(rows.len());
+            extents.extend_from_slice(&self.extents[..prefix]);
+            for row in &rows[prefix..rows.len() - tail] {
+                let extent = known.get(row.identity.as_str());
+                extents.push(extent.copied().unwrap_or_default());
+            }
+            extents.extend_from_slice(&self.extents[end..]);
+            self.extents = Rc::new(extents);
         }
-        (self.rows, self.extents) = (Rc::new(rows), Rc::new(extents));
+        self.rows = Rc::new(rows);
     }
 
     fn shown(&self) -> &[Keyed] {
