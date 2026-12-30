@@ -496,7 +496,8 @@ impl Pieces<'_, '_> {
             {
                 return Err(refuse("in-flow overflow across an uncut maximum height"));
             }
-            if fits
+            if parent.size[1].is_auto()
+                && fits
                 && y < self.end
                 && bottom(&child, y) > self.end
                 && leading::divisible(self.ctx, &child)
