@@ -1029,10 +1029,14 @@ impl Cutter<'_, '_> {
         let ctx = self.ctx;
         let end = bottom(frag, top);
         let direct = ctx.tree.parent(frag.node) == Some(ctx.node);
-        let whole_overflows = direct
-            && end <= self.end
+        let whole_overflows = end <= self.end
             && fit > self.end
-            && monolithic(ctx.tree, ctx.arena.borrow(id).node);
+            && monolithic(ctx.tree, ctx.arena.borrow(id).node)
+            && (direct
+                || self
+                    .open
+                    .iter()
+                    .any(|b| b.node == frag.node && b.remaining_max.is_some()));
         // A block can fit before its last whole child does.
         // Keep the forced break pending if an earlier cut can move that child.
         let enclosed = whole_overflows || fit <= end || direct && fit <= self.end;
@@ -1101,8 +1105,20 @@ impl Cutter<'_, '_> {
             return;
         };
         let rest = self.remaining_end(frag);
-        let remaining = rest.map_or(end, |(_, end)| end);
         let cut = &mut self.candidates[index];
+        // A capped child can finish earlier than its unbroken edge.
+        // Its enclosing block keeps the distance from that edge to
+        // its own end, including the margin before the trailing float.
+        let remaining = match rest {
+            Some((_, rest)) => rest,
+            None if cut.at.owner == frag.node
+                && cut.fit < fit
+                && ctx.tree.style(frag.node).size[1].is_auto() =>
+            {
+                cut.fit + (end - fit)
+            }
+            None => end,
+        };
         self.tallest = self.tallest.max(edge);
         if end <= self.end || remaining <= self.end {
             // Siblings meet at the unbroken edge. Only the part left

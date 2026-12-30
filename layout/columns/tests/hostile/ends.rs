@@ -1028,6 +1028,72 @@ fn a_whole_first_child_can_overflow_its_maximum_from_its_own_start() {
 }
 
 #[test]
+fn an_oversized_child_can_leave_a_static_position_beyond_the_maximum() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(5.));
+    let parent = tree.insert(Some(root), relative_block(None, 0.));
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(4.);
+    inner.margin[2] = LengthValue::Px(-3.);
+    inner.max_size[1] = LengthValue::Px(13.);
+    let inner = tree.insert(Some(parent), inner);
+    tree.insert(Some(inner), block(Some(5.)));
+    let mut whole = contained(30.);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), whole);
+    let absolute = tree.insert(Some(inner), at_static_position(5., 0.));
+    let sibling = tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    for node in [inner, parent] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [
+                (0, 0, 5 * 64, w, 15 * 64),
+                (1, w, 0, w, 2 * 64),
+                (2, 2 * w, 0, w, 0)
+            ]
+        );
+    }
+    assert_eq!(
+        geometry(&job, id, absolute),
+        [(0, 2 * w, 0, 20 * 64, 5 * 64)]
+    );
+    assert_eq!(geometry(&job, id, sibling), [(0, 2 * w, 0, w, 5 * 64)]);
+}
+
+#[test]
+fn overlapping_end_edges_can_leave_a_float_beside_the_following_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    let parent = tree.insert(Some(root), relative_block(None, 10.));
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(10.);
+    inner.margin[2] = LengthValue::Px(-3.);
+    inner.max_size[1] = LengthValue::Px(13.);
+    let inner = tree.insert(Some(parent), inner);
+    let first = tree.insert(Some(inner), block(Some(15.)));
+    let mut whole = contained(5.);
+    whole.margin[2] = LengthValue::Px(-5.);
+    whole.column_style_mut().breaks[1] = ColumnBreak::Force;
+    let whole = tree.insert(Some(inner), whole);
+    let float = trailing_float(&mut tree, parent);
+    let sibling = tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(
+        geometry(&job, id, first),
+        [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 5 * 64)]
+    );
+    assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 5 * 64)]);
+    assert_eq!(geometry(&job, id, float), [(0, 3 * w, 0, 22 * 64, 4 * 64)]);
+    assert_eq!(geometry(&job, id, sibling), [(0, 3 * w, 0, w, 5 * 64)]);
+}
+
+#[test]
 fn a_float_cannot_use_an_unbroken_offset_after_a_split_end_margin() {
     for balanced in [false, true] {
         let mut tree = SimpleTree::default();
