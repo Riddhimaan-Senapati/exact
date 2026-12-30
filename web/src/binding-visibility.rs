@@ -119,7 +119,7 @@ pub(crate) fn hidden(
         None
     } else if !partitioned && !wide {
         let narrow = version_inputs(plan, all, scope, Version::Membership(&deps), false)?.values;
-        deps.retain(|dep| !narrow.contains(dep));
+        deps.retain(|dep| narrow.binary_search(dep).is_err());
         deps.extend(narrow.iter().cloned());
         let narrow = print(narrow);
         let spaced = scope.flat && !crate::viewport_list::enabled(plan);
