@@ -1012,9 +1012,7 @@ The manifest cannot scope a standard package grant to a URL origin or path prefi
 
 [`dataActor`](#data-build-and-run) is available on the web, and in development builds for iOS and macOS. Their release builds refuse it. For those builds, use the CLI built from source on a Mac with Xcode. Run `exact build ios --sdk simulator` or `exact build macos`. For a device, [sign the development build](../../modules/AUTHORING.md#sign-a-development-build-for-your-iphone) or use `exact build ios --sdk device --unsigned` for separate signing. `exact test` runs it. Shared hosts, `exact open` and `exact verify` refuse the declaration.
 
-In an app with a collection, only a single-window [iOS or macOS account app](../../docs/site/pages/sign-in.md#keep-records-per-account) can use `dataActor`. Test that app with `exact test --target ios` or `exact test --target macos`, because `exact test` without a target refuses it.
-
-In that account app, only the sources that `dataActor` names can await `fetch` from `exact:http`, and each reply arrives whole. No function in `app.ts` can open a `WebSocket`, stream a response with `exact:fetch`, transfer files with `exactBodyFrom` or `exactBodyTo`, or call `local/storage`. Keep records in the account collection.
+With a collection, use `dataActor` in a single-window [iOS or macOS account app](../../docs/site/pages/sign-in.md#keep-records-per-account) in development. Test with `exact test --target ios` or `exact test --target macos`. The actor can await `fetch` from `exact:http`, set timers, open WebSockets and return an async iterator to a resource. The host adds the bearer only at the issuer origin. The account actor cannot use `exact:fetch`, `exactBodyFrom`, `exactBodyTo` or `local/storage`.
 
 By default, each native `app.ts` call starts with fresh module state. Grant `clock` for `Date` and `crypto.random` for `crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle.digest`. A build reads the grant lines without running the file, so write them as [strings it can join](../../docs/site/pages/typescript.md#what-a-function-can-use).
 
