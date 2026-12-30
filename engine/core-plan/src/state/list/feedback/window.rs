@@ -19,9 +19,9 @@ impl List {
         };
         let compact = [height * 0.25, height * 0.35];
         let lead = if self.jump_buffer.is_some() {
-            // At the end, spend the clipped lead above the viewport. A tall
+            // Near the end, spend the clipped lead above the viewport. A tall
             // row there can change the first scroll back when measured.
-            if tall::ROWS && tail == 0. && self.options.estimate > compact[1] {
+            if tall::ROWS && tail < compact[1] && self.options.estimate > compact[1] {
                 shifted(compact)
             } else {
                 compact

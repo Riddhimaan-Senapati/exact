@@ -435,15 +435,13 @@ pub(super) fn uikit_list(source: &str, height: i32) -> (Session, SlotId) {
 #[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
 #[test]
 fn a_jump_to_the_end_measures_the_tall_row_above_the_landing() {
-    let (mut s, id) = uikit_list(
-        r#"component App:
+    let source = r#"component App:
   view:
     list virtualized=true listStyle="none" height=100 width=120 estimated-item-height=80 testId="window":
       for i in range(40) key=i:
         view height=(i == 37 ? 40 : i > 37 ? 75 : 80)
-"#,
-        100,
-    );
+"#;
+    let (mut s, id) = uikit_list(source, 100);
     drain(&mut s);
     settle(&mut s, id, 0.);
     settle(&mut s, id, 3100.);
@@ -451,6 +449,13 @@ fn a_jump_to_the_end_measures_the_tall_row_above_the_landing() {
     assert_eq!((top, end), (3050., 3050.));
     settle(&mut s, id, top - 60.);
     assert_eq!(s.window_position(id), Some((2990., 3050.)));
+
+    // Two points below the viewport still clip most of the lower buffer.
+    let (mut s, id) = uikit_list(source, 100);
+    drain(&mut s);
+    settle(&mut s, id, 0.);
+    settle(&mut s, id, 3088.);
+    assert_eq!(s.window_position(id).unwrap().1, 3050.);
 }
 
 #[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
