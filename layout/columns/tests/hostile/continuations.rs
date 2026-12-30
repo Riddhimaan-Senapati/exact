@@ -3,6 +3,15 @@ use super::*;
 fn trailing_position(tree: &mut SimpleTree, parent: NodeKey, height: f32) -> NodeKey {
     let mut first = block(Some(10.));
     first.size_containment_mut();
+    position_after(tree, parent, first, height)
+}
+
+fn position_after(
+    tree: &mut SimpleTree,
+    parent: NodeKey,
+    mut first: BoxStyle,
+    height: f32,
+) -> NodeKey {
     first.column_style_mut().breaks[1] = ColumnBreak::Force;
     tree.insert(Some(parent), first);
     let mut absolute = block(Some(height));
@@ -58,6 +67,41 @@ fn left_float(height: f32) -> BoxStyle {
     float.float = FloatSide::Left;
     float.size[0] = LengthValue::Px(50.);
     float
+}
+
+#[test]
+fn a_lifted_sibling_cannot_charge_the_previous_pieces_padding_again() {
+    let w = 200 * 64;
+    for (contained, margin, height, expected) in [
+        (true, -15., 20., 14),
+        (false, -15., 20., 14),
+        (false, -10., 4., 7),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        relative.padding[2] = LengthValue::Px(4.);
+        relative.margin[2] = LengthValue::Px(margin);
+        let parent = tree.insert(Some(root), relative);
+        let mut first = block(Some(10.));
+        if contained {
+            first.size_containment_mut();
+        }
+        let absolute = position_after(&mut tree, parent, first, 5.);
+        let next = tree.insert(Some(root), block(Some(height)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), expected * 64);
+        let x = if expected == 14 { w } else { 2 * w };
+        assert_eq!(geometry(&job, id, absolute), [(0, x, 0, 20 * 64, 5 * 64)]);
+        let pieces = geometry(&job, id, next);
+        if expected == 14 {
+            assert_eq!(pieces, [(0, w, 0, w, 14 * 64), (1, 2 * w, 0, w, 6 * 64)]);
+        } else {
+            assert_eq!(pieces, [(0, 2 * w, 0, w, 4 * 64)]);
+        }
+    }
 }
 
 #[test]

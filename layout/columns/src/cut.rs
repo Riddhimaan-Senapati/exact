@@ -212,7 +212,7 @@ struct Cutter<'a, 'b> {
     started: bool,
     /// An empty continuation shares its break with the next in-flow sibling.
     resume_static: bool,
-    pending_end: bool,
+    open: &'a [OpenBox],
     /// The content's top-level children this cut may take: the run between
     /// two column spanners.
     segment: std::ops::Range<usize>,
@@ -286,7 +286,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         ctx: &'a StepContext<'b>,
         segment: std::ops::Range<usize>,
         (start, end): (U, U),
-        resume: Option<&Resume>,
+        resume: Option<&'a Resume>,
         cap: usize,
     ) -> Self {
         let after = resume.and_then(|r| r.after);
@@ -307,7 +307,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             after,
             started: after.is_none(),
             resume_static: false,
-            pending_end: resume.is_some_and(|r| r.open.iter().any(|b| b.end == BlockEnd::Deferred)),
+            open: resume.map_or(&[], |r| &r.open),
         }
     }
 
@@ -756,7 +756,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     .filter(|at| at.owner == child.node && at.ordinal == u32::MAX)
                 {
                     self.started = true;
-                    self.resume_static = at.forced && !self.pending_end;
+                    self.resume_static =
+                        at.forced && !self.open.iter().any(|b| b.end == BlockEnd::Deferred);
                 }
                 previous = Some((c.fragment, self.fit_end(&child, child_top), self.started));
             } else if let Some(p) = &mut previous {

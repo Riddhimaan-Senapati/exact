@@ -60,10 +60,17 @@ impl Cutter<'_, '_> {
             }
             return;
         }
-        let floor = (top + frag.border.top + frag.padding.top).max(self.start);
-        if frag.node == self.ctx.node {
+        // A lifted sibling can bring the previous piece's end inside
+        // this band. Only its static position remains to be placed.
+        if frag.node == self.ctx.node
+            || self
+                .open
+                .iter()
+                .any(|b| b.node == frag.node && b.end == BlockEnd::Placed)
+        {
             return;
         }
+        let floor = (top + frag.border.top + frag.padding.top).max(self.start);
         let end = bottom(frag, top);
         if floor >= self.end {
             // A later forced break can be the only candidate even
