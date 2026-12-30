@@ -508,7 +508,14 @@ pub(crate) fn preserve(
         plan.facts.development && platforms,
         "$work.patchRows+=rows.length;$work.domScans+=old.size;",
     );
-    let reuse = !plan.facts.compared_rows.borrow().is_empty();
+    let compared = !plan.facts.compared_rows.borrow().is_empty();
+    // A retained visit already tracks child descriptors and their keyed slots.
+    // Only lists with a selection index can supply a sparse change set.
+    let reuse = compared
+        || (!plan.facts.development
+            && plan.router.is_some()
+            && plan.facts.binding_graph.get()
+            && !plan.facts.range_selection.get());
     // A range of options leaves its select at once, as one option does (`RowHooks::remove`).
     let select = optional(hooks.select, || {
         format!(
@@ -531,7 +538,14 @@ pub(crate) fn preserve(
         ),
     )?;
     if reuse {
-        ordered(source)
+        let mut source = ordered(source)?;
+        if !compared {
+            source.patch(
+                "viewportGroup(old.get(row.key),row);",
+                "const unit=old.get(row.key);patch(unit,row.children);",
+            )?;
+        }
+        Ok(source)
     } else {
         Ok(source)
     }
@@ -548,7 +562,8 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
     (
         "parent._rows=rows;const old=viewportOld(parent),next=new Map();parent._slots=next;",
         concat!(
-            "const before=parent._rows,ordered=changes||viewportOrdered(parent,before,rows);",
+            "const before=parent._rows,ordered=changes||parent._slots&&before&&before.length===rows.length&&",
+            "rows.every((row,i)=>row.key===before[i].key);",
             "parent._rows=rows;let position=0;",
             "const old=ordered?parent._slots:viewportOld(parent),next=ordered?old:new Map();",
             "parent._slots=next;"
@@ -856,10 +871,6 @@ function viewportGroup(unit,row){
     return;
   }
   patch(unit,row.children);
-}
-function viewportOrdered(parent,before,rows){
-  return parent._slots&&before&&before.length===rows.length&&
-    rows.every((row,i)=>row.key===before[i].key);
 }
 "#;
 // A slot can itself hold a range. Compare the nodes that would move,

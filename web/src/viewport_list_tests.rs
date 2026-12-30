@@ -399,13 +399,7 @@ if(removed.length!==2||removed[0]!==stale||removed[1]!==duplicate)throw Error('w
     check_script(&format!("{RUNTIME}{check}"), "");
 }
 
-#[test]
-fn navigation_lists_compare_a_shared_version_only_at_the_outer_list() {
-    for (key, extra) in [
-        ("t.name", false),
-        (r#"(shown ? t.name : "alternate")"#, true),
-    ] {
-        let source = r#"type Screen = { width: number }
+const VISITS: &str = r#"type Screen = { width: number }
 routes nav:
   tab home "/" render=client:
     next "/next" render=client
@@ -425,8 +419,15 @@ component App:
         for visit in t.stack key=visit.id:
           column navigationKey=visit.url:
             text `${visit.id} ${screen.width}`
-"#
-        .replace("KEY", key);
+"#;
+
+#[test]
+fn navigation_lists_compare_a_shared_version_only_at_the_outer_list() {
+    for (key, extra) in [
+        ("t.name", false),
+        (r#"(shown ? t.name : "alternate")"#, true),
+    ] {
+        let source = VISITS.replace("KEY", key);
         let (_dir, mut request) = crate::regressions_tests::fixture(&source);
         request.development = false;
         let site = crate::prepare(&request).unwrap();
@@ -440,4 +441,48 @@ component App:
         assert!(scripts.contains("viewportList(0,"));
         assert_eq!(scripts.contains("viewportList(1,"), extra);
     }
+}
+
+#[test]
+fn a_visit_reuses_its_slots_and_writes_the_new_label() {
+    let compiled = contract::compile(&VISITS.replace("KEY", "t.name")).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.binding_graph.set(true);
+    let hooks = crate::control_emission::RowHooks::plain();
+    let runtime = hooks.runtime("", "", "").unwrap();
+    let graph = crate::bindings::dom(&runtime, false, "", false, hooks.placement()).unwrap();
+    let patch = preserve(&plan, dom(&plan, graph, "").unwrap(), &hooks).unwrap();
+    let test = r#"
+const leaf={key:'name',text:'Old',attrs:{}};
+const label={_door:true,_row:leaf,_text:{data:leaf.text},dataset:{k:'name'}};
+const row={group:true,key:'item',children:[leaf]};
+const start={_viewportEdge:true},end={_viewportEdge:true};
+const group={_rows:row.children,_slots:new Map([['name',label]]),start,end,firstChild:label};
+const slots=new Map([['item',group]]);
+const parent={_slots:slots,_rows:[row],firstChild:start};
+patch(parent,[{...row,children:[{...leaf,text:'New'}]}]);
+if(label._text.data!=='New')throw Error('stale label');
+if(parent._slots!==slots||group._slots.get('name')!==label)throw Error('replaced slots');
+let gone=0;
+group.remove=()=>gone++;
+patch(parent,[]);
+if(gone!==1||parent._slots.size)throw Error('kept old row');
+"#;
+    check_edits(
+        &patch,
+        |code| format!("{code}{test}"),
+        &[
+            ("replaced slots", "ordered=changes||", "ordered=false&&"),
+            (
+                "kept old row",
+                "node.remove();old.delete(key);",
+                "old.delete(key);",
+            ),
+            (
+                "stale label",
+                "const unit=old.get(row.key);patch(unit,row.children);",
+                "",
+            ),
+        ],
+    );
 }
