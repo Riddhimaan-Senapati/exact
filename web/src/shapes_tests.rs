@@ -519,6 +519,39 @@ fn version_runs_keep_their_positions_and_read_the_current_snapshot() {
 }
 
 #[test]
+fn local_versions_cross_ten_in_one_slice() {
+    let mut source = String::from(
+        r#"type Screen = { width: number }
+component App:
+  resource size = exactViewport() as shape Screen
+  state rows = ["A", "B"]
+  view:
+    column:
+      text `${size.width}`
+      for item in rows key=item:
+        Product(code=item)
+component Product(code: string):
+"#,
+    );
+    for i in 0..16 {
+        source.push_str(&format!("  state n{i} = 0\n"));
+    }
+    source.push_str("  action step:\n");
+    for i in 0..16 {
+        source.push_str(&format!("    n{i} = n{i} + 1\n"));
+    }
+    source.push_str("  view:\n    column:\n      button code press=step\n      text `");
+    for i in 0..16 {
+        if i != 4 {
+            source.push_str(&format!("${{n{i}}}"));
+        }
+    }
+    source.push_str("`\n");
+    let page = document(&app(&source), false);
+    assert!(page.contains("$bv.slice(1,5),...$bv.slice(6,17)"));
+}
+
+#[test]
 fn only_development_pages_with_multiple_derives_share_the_counter() {
     let source = r#"component App:
   state n = 0

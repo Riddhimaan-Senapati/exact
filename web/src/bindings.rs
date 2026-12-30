@@ -627,6 +627,7 @@ fn version_inputs(
     navigation: bool,
 ) -> Result<VersionInputs, String> {
     let mut values = BTreeSet::new();
+    let mut versions = BTreeSet::new();
     if kind.is_view() && plan.facts.replies.reads_live_markdown(&codes) {
         values.insert("!!liveReader".to_owned());
     }
@@ -712,6 +713,10 @@ fn version_inputs(
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
+                        if kind.is_view() {
+                            versions.insert(index);
+                            continue;
+                        }
                         format!("$bv[{index}]")
                     } else if let Some(presence) = count.filter(|_| {
                         plan.slots[id as usize].owner.is_none()
@@ -826,7 +831,13 @@ fn version_inputs(
             scope.values(plan)
         });
     }
-    let mut values: Vec<_> = values.into_iter().collect();
+    // Sort local versions as numbers so a slice can span 9 and 10.
+    // Membership tests use binary search on the original string order.
+    let mut values: Vec<_> = versions
+        .into_iter()
+        .map(|index| format!("$bv[{index}]"))
+        .chain(values)
+        .collect();
     let router = router.then(|| {
         let index = values.partition_point(|value| value.as_str() < "nav");
         values.insert(index, "nav".into());
