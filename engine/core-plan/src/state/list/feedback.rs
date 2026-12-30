@@ -1097,11 +1097,25 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else {
             Some(JumpBuffer::Fixed)
         };
+        let state = self.state.as_ref().unwrap();
+        let region = state.region.as_ref().unwrap();
         next.lead_mult = if old.port.is_none() || is_teleport || height <= 0.0 {
             [1.0, 1.0]
-        } else if let Some(lead) =
+        } else if let Some(mut lead) =
             directional_lead(step, height, previous, before.0 + before.1 - height)
         {
+            // On the first reversal, cover another equal step. A second
+            // report in this direction restores the full forward buffer.
+            let ahead = usize::from(step > 0.);
+            if region.uikit
+                && report
+                && free_edges
+                && old.lead_mult[ahead] == 1.
+                && old.lead_mult[1 - ahead] > 1.
+                && step.abs() >= (1. + QUIET_MARGIN) * height
+            {
+                lead[ahead] = step.abs() / height;
+            }
             lead
         } else if step.abs() < 1.0 {
             match old.port {
@@ -1133,8 +1147,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else {
             [1.0, 1.0]
         };
-        let state = self.state.as_ref().unwrap();
-        let region = state.region.as_ref().unwrap();
         let mut measure = || -> Result<(), IndexError> {
             let mut index = geometry.borrow_mut();
             if old.port.is_none() {

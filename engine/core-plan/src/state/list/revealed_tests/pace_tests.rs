@@ -229,3 +229,26 @@ fn a_waiting_row_leaves_when_the_rows_change() {
     assert_eq!(s.list(id).unwrap().passed, None);
     assert!(mounted_rows(&s, id).iter().all(|row| *row < 6));
 }
+
+#[test]
+fn reversing_a_fast_scroll_reserves_one_more_step_before_extending_the_lead() {
+    for direction in [-1., 1.] {
+        let (mut s, id) = list(500, "40", 40.);
+        let center = 8_000.;
+        let step = direction * PORT * 2.;
+        settle(&mut s, id, center);
+        settle(&mut s, id, center - step);
+        let straight = mounted_rows(&s, id).len();
+        settle(&mut s, id, center);
+        let rows = mounted_rows(&s, id);
+        // Keep one viewport behind, one visible and two ahead.
+        assert_eq!(rows.len(), 80);
+        assert!(straight > rows.len());
+        // The next two viewports already fit on the new leading side.
+        let next = center + step;
+        assert!(rows[0] as f64 * 40. <= next);
+        assert!((rows.last().unwrap() + 1) as f64 * 40. >= next + PORT);
+        settle(&mut s, id, next);
+        assert_eq!(mounted_rows(&s, id).len(), straight);
+    }
+}
