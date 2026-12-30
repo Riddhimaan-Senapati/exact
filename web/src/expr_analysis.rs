@@ -176,13 +176,21 @@ pub(super) fn proof_read(
     })
 }
 
-fn proof(plan: &Plan, code: Code, mut scope: Scope, kind: ProofKind) -> Option<Entry> {
+fn proof_scope(mut scope: Scope, kind: ProofKind) -> Scope {
     scope.proof_kind = Some(kind);
     scope.finite_items = kind == ProofKind::Constant;
     if kind == ProofKind::IdText {
         scope.string_choices = false;
     }
-    lower_checked(plan, code, &scope.probe(), None, &mut false, None).ok()
+    scope.probe()
+}
+
+fn proof(plan: &Plan, code: Code, scope: Scope, kind: ProofKind) -> Option<Entry> {
+    read_proof(plan, code, &proof_scope(scope, kind))
+}
+
+fn read_proof(plan: &Plan, code: Code, scope: &Scope) -> Option<Entry> {
+    lower_checked(plan, code, scope, None, &mut false, None).ok()
 }
 
 pub(super) fn region_subject(plan: &Plan, scope: &Scope, depth: u64) -> Option<Value> {
@@ -217,19 +225,36 @@ pub(crate) fn constant_guards<'a>(plan: &'a Plan) -> &'a [(u32, usize)] {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let plan = &plan.unselected();
-        let guards = Scope::proof_scan();
-        plan.regions
-            .iter()
-            .enumerate()
-            .filter(|(_, region)| region.kind == RegionKind::When)
-            .filter_map(|(id, region)| {
-                let scope = guards.clone().in_arms(plan, region.arm);
-                let Some(Value::Bool(yes)) = constant(plan, region.subject, &scope) else {
-                    return None;
-                };
-                Some((id as u32, usize::from(!yes)))
-            })
-            .collect()
+        let mut scope = proof_scope(Scope::proof_scan(), ProofKind::Constant);
+        let budget = scope.budget.clone().expect("proof budget");
+        let mut prior = Vec::new();
+        let mut guards = Vec::new();
+        for (id, region) in plan.regions.iter().enumerate() {
+            if region.kind != RegionKind::When {
+                continue;
+            }
+            // Consecutive conditions often share the same enclosing rows.
+            // Keep their frames, but give each proof its full budget.
+            let arms = plan.lexical_arms(region.arm);
+            let shared = arms
+                .iter()
+                .rev()
+                .zip(prior.iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            scope.frames.truncate(shared);
+            for &(arm, _) in arms[..arms.len() - shared].iter().rev() {
+                scope = scope.in_arm(plan, arm);
+            }
+            prior = arms;
+            budget.set(0);
+            if let Some(Value::Bool(yes)) =
+                read_proof(plan, region.subject, &scope).and_then(|e| e.value)
+            {
+                guards.push((id as u32, usize::from(!yes)));
+            }
+        }
+        guards
     })
 }
 

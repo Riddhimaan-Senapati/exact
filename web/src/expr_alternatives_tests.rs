@@ -176,11 +176,14 @@ fn guards_reuse_fixed_and_unknown_row_subjects() {
         for other in [flag ? outer : false] key=1:
           if other:
             text "Dynamic"
+        for last in [false] key=1:
+          if last:
+            text "Hidden"
 "#,
     )
     .unwrap();
     let plan = Plan::new(&raw);
-    assert_eq!(crate::expr::constant_guards(&plan), [(2, 0)]);
+    assert_eq!(crate::expr::constant_guards(&plan), [(2, 0), (6, 1)]);
     let guards = Scope::proof_scan();
     for (id, expected) in [(2, Some(Value::Bool(true))), (4, None)] {
         let region = &plan.regions[id];
