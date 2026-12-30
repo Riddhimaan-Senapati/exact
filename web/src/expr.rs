@@ -145,7 +145,7 @@ pub(crate) struct Scope {
     pub(crate) component_def_has_slot: bool,
     pub(crate) enclosing_list: Option<std::rc::Rc<str>>,
     pub(crate) enclosing_kept: Option<std::rc::Rc<str>>,
-    frames: Vec<Frame>,
+    frames: Option<std::rc::Rc<Vec<Frame>>>,
     // The innermost frames still exist where an owner's expression runs.
     shift: u32,
 }

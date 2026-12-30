@@ -279,7 +279,7 @@ fn match_scope_binds_the_failure_only_in_the_first_arm() {
     let arms: Vec<_> = region
         .arms
         .iter()
-        .map(|arm| Scope::at_arm(&plan, arm).frames[0].2)
+        .map(|arm| Scope::at_arm(&plan, arm).frames()[0].2)
         .collect();
     assert_eq!(arms, [true, false]);
 }
@@ -309,7 +309,7 @@ fn match_scope_does_not_print_the_subject() {
         .find(|r| r.kind == exact_plan::RegionKind::Match)
         .unwrap();
     let scope = Scope::at_arm(&plan, region.arms.iter().next().unwrap());
-    assert!(!scope.frames[0].2);
+    assert!(!scope.frames()[0].2);
     assert!(!plan.facts.expr_finite.get());
     assert!(crate::projection::props::literal(&plan, 0, exact_kernel_style::PropId::Id).is_none());
     assert!(!plan.facts.expr_finite.get());

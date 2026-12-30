@@ -265,7 +265,7 @@ impl Scope {
             _ => (None, None, false),
         };
         self.root_text = false;
-        self.frames.push((value, index, failure, Some(id.0)));
+        self.frames_mut().push((value, index, failure, Some(id.0)));
         self
     }
 
@@ -353,7 +353,7 @@ impl Scope {
     pub(crate) fn only_item_frame(&self, region: exact_plan::RegionsId) -> bool {
         self.shift == 0
             && self
-                .frames
+                .frames()
                 .iter()
                 .filter(|frame| frame.0.is_some())
                 .map(|frame| frame.3)
@@ -373,7 +373,7 @@ impl Scope {
                 return;
             }
         }
-        let (outer, inner) = self.frames.split_at(self.visible_frames().len());
+        let (outer, inner) = self.frames().split_at(self.visible_frames().len());
         let rows = |frame: &super::Frame| {
             let id = RegionsId(frame.3?);
             (plan.region(id).kind == RegionKind::Each).then_some(id)
@@ -395,7 +395,7 @@ impl Scope {
         };
         let mut reads = plan.facts.outer_item_reads.borrow_mut();
         for child in self
-            .frames
+            .frames()
             .iter()
             .rev()
             .take(depth as usize + self.shift as usize)

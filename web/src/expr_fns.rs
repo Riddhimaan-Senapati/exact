@@ -281,7 +281,7 @@ fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &m
         // The probe needs names for row and match bindings, but prints none of them.
         let scope = Scope {
             shares_fns: true,
-            frames: vec![(Some("v".into()), Some("i".into()), false, None); depth],
+            frames: Some(vec![(Some("v".into()), Some("i".into()), false, None); depth].into()),
             ..Scope::default()
         };
         if let Ok(js) = super::lower(probe, code, &scope) {

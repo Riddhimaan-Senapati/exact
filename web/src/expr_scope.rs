@@ -2,6 +2,14 @@
 use super::*;
 
 impl Scope {
+    pub(super) fn frames(&self) -> &[Frame] {
+        self.frames.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn frames_mut(&mut self) -> &mut Vec<Frame> {
+        std::rc::Rc::make_mut(self.frames.get_or_insert_default())
+    }
+
     /// The scope of an action that this one names. It has neither this action's event nor its arguments.
     pub(crate) fn for_another_action(&self) -> Self {
         Self {
@@ -32,11 +40,14 @@ impl Scope {
         debug_assert_eq!(self.shift, 0);
         let mut inner = self.clone();
         inner.root_text = false;
-        inner.frames.push((value, index, failure, None));
+        inner.frames_mut().push((value, index, failure, None));
         inner
     }
     pub fn in_region(mut self, region: u32) -> Self {
-        self.frames.last_mut().expect("a region adds a frame").3 = Some(region);
+        self.frames_mut()
+            .last_mut()
+            .expect("a region adds a frame")
+            .3 = Some(region);
         self
     }
     pub(crate) fn owner(&self, plan: &Plan, owner: Option<exact_plan::ArmsId>) -> Checked<Self> {
@@ -96,7 +107,7 @@ impl Scope {
     /// If any row reads its index, the slot after each value holds it.
     pub(crate) fn frame_offset(&self, plan: &Plan, depth: u64) -> usize {
         let bound = self
-            .frames
+            .frames()
             .iter()
             .rev()
             .take(self.shift as usize + depth as usize)
@@ -123,7 +134,7 @@ impl Scope {
     pub(crate) fn key_arguments(mut self, plan: &Plan, parent: &str) -> Self {
         let width = if indexed(plan) { 2 } else { 1 };
         self.named_frames = true;
-        let outer = self.frames.iter_mut().rev().skip(1);
+        let outer = self.frames_mut().iter_mut().rev().skip(1);
         for (i, (value, index, ..)) in outer.filter(|frame| frame.0.is_some()).enumerate() {
             *value = Some(format!("{parent}[{}]", i * width));
             if let Some(name) = index {
@@ -137,7 +148,7 @@ impl Scope {
         !self.named_frames && self.component_def.is_none() && crate::routes::joined(plan)
     }
     pub(super) fn visible_frames(&self) -> &[Frame] {
-        &self.frames[..self.frames.len() - self.shift as usize]
+        &self.frames()[..self.frames().len() - self.shift as usize]
     }
     pub(super) fn frame(&self, depth: u64) -> Option<&Frame> {
         self.visible_frames().iter().rev().nth(depth as usize)
