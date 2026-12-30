@@ -328,3 +328,61 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
 }}"#
     ));
 }
+
+#[test]
+fn repeated_path_choices_return_one_checked_value_per_write() {
+    let choice = |key: &str| {
+        (0..24)
+            .rev()
+            .fold(format!("encodeRouteSegment({key})"), |tail, i| {
+                format!(r#"{key} == "p{i}" ? "/l{i}/" + encodeRouteSegment({key}) : ({tail})"#)
+            })
+    };
+    let compiled = contract::compile(&format!(
+        r#"routes nav:
+  home "/"
+  notfound
+
+component App:
+  state inputA = ""
+  state inputB = ""
+  state first = ""
+  state second = ""
+  state third = ""
+  action pick:
+    let a = inputA + ""
+    first = {}
+    let b = inputB + ""
+    second = {}
+    third = {}
+  view:
+    button press=pick:
+      text "${{first}} ${{second}}"
+"#,
+        choice("a"),
+        choice("b"),
+        choice("a")
+    ))
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let scope = Scope {
+        turns: true,
+        ..Scope::default()
+    };
+    let action = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert_eq!(action.matches("urlEncode(").count(), 25);
+    let encoder = include_str!("route-url-encode.js");
+    crate::tests::run_js(&format!(
+        r#"{encoder}
+const $concat=(a,b)=>a+b, $checkedText=x=>x;
+for(let i=0;i<24;i++){{
+    const key="p"+i, writes=[],write=(slot,value)=>writes.push([slot,value]);
+    const run=(s0,s1)=>{{{action}}};
+    try{{run("/",key);throw Error("accepted bad path")}}catch(e){{
+        if(!e.message.startsWith("PathParameter:")||writes.length)throw e;
+    }}
+    run(key,"one two");
+    if(JSON.stringify(writes)!==JSON.stringify([[2,"/l"+i+"/"+key],[3,"one%20two"],[4,"/l"+i+"/"+key]]))throw Error("wrong path");
+}}"#
+    ));
+}

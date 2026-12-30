@@ -119,3 +119,117 @@ pub(super) fn checked_arm(
     }
     statements.truncate(start);
 }
+
+// A marked branch returns one temporary and leaves all other live slots alone.
+// Keep small actions inline. Quoted JS strings escape the control character
+// delimiting a choice, and a marker inside the branch rules out overlap.
+#[derive(Default)]
+pub(super) struct Choices(Vec<(usize, String)>);
+
+impl Choices {
+    pub(super) fn record(&mut self, branch: &mut String, start: usize, result: &str) {
+        if branch.len() >= 4096 && branch.contains("urlEncode(") && !branch.contains('\x01') {
+            self.0.push((start, result.to_owned()));
+            branch.insert(0, '\x01');
+            branch.push('\x01');
+        }
+    }
+
+    pub(super) fn finish(self, statements: &mut String) {
+        if self.0.is_empty() {
+            return;
+        }
+        if self.0.len() < 3 {
+            statements.retain(|c| c != '\x01');
+            return;
+        }
+        let mut parts = statements.split('\x01');
+        let first = parts.next().unwrap();
+        let branches: Vec<_> = self
+            .0
+            .iter()
+            .map(|(start, result)| {
+                let body = parts.next().unwrap();
+                let tail = parts.next().unwrap();
+                (body, tail, result, signature(body, *start, result))
+            })
+            .collect();
+        let keys = branches
+            .iter()
+            .filter_map(|b| b.3.as_ref().map(|s| s.0.as_str()));
+        let (defs, names) = crate::shapes::shared_constants(keys, "$choice", 0);
+        let mut out = defs.concat();
+        out.push_str(first);
+        for (body, tail, result, signature) in branches {
+            if let Some((name, args)) = signature
+                .as_ref()
+                .and_then(|(s, args)| names.get(s).map(|n| (n, args)))
+            {
+                out.push_str(&format!("var {result}={name}({args});"));
+            } else {
+                out.push_str(body);
+            }
+            out.push_str(tail);
+        }
+        *statements = out;
+    }
+}
+
+// A local below start belongs to the caller. Pass only those inputs and leave
+// all the checks and field reads on their original paths. Read JS tokens so a
+// string or regular expression cannot name a local.
+fn signature(branch: &str, start: usize, result: &str) -> Option<(String, String)> {
+    use oxc_parser::{config::TokensParserConfig, Kind, Parser};
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = Parser::new(&allocator, branch, oxc_span::SourceType::mjs())
+        .with_config(TokensParserConfig)
+        .parse();
+    if !parsed.diagnostics.is_empty() {
+        return None;
+    }
+    let mut ids = std::collections::HashMap::new();
+    let (mut params, mut args) = (Vec::new(), Vec::new());
+    let mut body = String::new();
+    let mut offset = 0;
+    for token in &parsed.tokens {
+        if token.kind() != Kind::Ident {
+            continue;
+        }
+        let name = &branch[token.start() as usize..token.end() as usize];
+        if name
+            .strip_prefix('s')
+            .is_some_and(|x| x.parse::<u32>().is_ok())
+            || matches!(
+                name,
+                "equal" | "$checkedText" | "$concat" | "urlEncode" | "v" | "Error" | "test"
+            )
+        {
+            continue;
+        }
+        if branch[..token.start() as usize].ends_with('.') {
+            return None;
+        }
+        let local = name.strip_prefix('l')?.parse::<usize>().ok()?;
+        let next = ids.len();
+        let replacement = ids.entry(name).or_insert_with(|| {
+            let new = format!("l{next}");
+            if local < start {
+                args.push(name);
+                params.push(new.clone());
+            }
+            new
+        });
+        body.push_str(&branch[offset..token.start() as usize]);
+        body.push_str(replacement);
+        offset = token.end() as usize;
+    }
+    body.push_str(&branch[offset..]);
+    let out = ids.get(result)?;
+    if params.len() > 16 {
+        return None;
+    }
+    Some((
+        format!("({})=>{{{body}return {out};}}", params.join(",")),
+        args.join(","),
+    ))
+}

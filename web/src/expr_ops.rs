@@ -36,12 +36,14 @@ pub(super) fn lower_ops(
         value: Option<Entry>,
         statements: String,
         prefix: usize,
+        start: usize,
         used: usize,
         base: usize,
     }
     // Positions refer to the enclosing statement buffer. Each arm takes its
     // own final check at the split, before the next arm can reuse that space.
     let check = std::cell::Cell::new(0..0);
+    let mut results = slots::Choices::default();
     let mut joins: Vec<Join> = vec![];
     let mut found_at = None;
     // Open callbacks remember the caller's stack and the start of their statements.
@@ -134,6 +136,16 @@ pub(super) fn lower_ops(
                     let staged = ordered && !pure;
                     let (local_start, prior_locals) = locals.join()?;
                     let (stack_start, prior_stack) = stack.join()?;
+                    // Only the result may leave a shared conditional. At a common
+                    // join prefer the outermost choice.
+                    let mut shared_result = action
+                        && staged
+                        && join.value.is_some()
+                        && callbacks.is_empty()
+                        && scope.budget.is_none()
+                        && prior_locals.is_empty()
+                        && prior_stack.is_empty()
+                        && !joins.last().is_some_and(|j| j.end == i.pc);
                     // A branch with no result and no changed outer slots owns all its
                     // temporaries. A function lets the browser compile it on first use.
                     let isolated = join.value.is_none() && base == 0 && prior_locals.is_empty();
@@ -192,6 +204,7 @@ pub(super) fn lower_ops(
                                     emit_branch = false;
                                 } else {
                                     if !names.is_empty() {
+                                        shared_result = false;
                                         names.pop();
                                         statements.push_str(&format!("var {names};"));
                                     }
@@ -240,7 +253,14 @@ pub(super) fn lower_ops(
                         None => return Err("resource statement branch leaves a value".into()),
                     }
                     if emit_branch {
-                        statements.push_str(&condition.branch(&yes_statements, &no_statements));
+                        let mut branch = condition.branch(&yes_statements, &no_statements);
+                        if shared_result {
+                            let result = &stack.last().expect("a checked branch result").js;
+                            if temporary_id(result).is_some_and(|id| id >= join.start) {
+                                results.record(&mut branch, join.start, result);
+                            }
+                        }
+                        statements.push_str(&branch);
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                     check.take(); // A callback owns its own checks.
@@ -423,6 +443,7 @@ pub(super) fn lower_ops(
                     joins.push(Join {
                         check: check.take(),
                         end: id as usize,
+                        start,
                         used,
                         callbacks: callbacks.len(),
                         test: condition,
@@ -1230,6 +1251,7 @@ pub(super) fn lower_ops(
         if !choices.is_empty() || !joins.is_empty() {
             return Err("unclosed resource branch".into());
         }
+        results.finish(&mut statements);
         if let Some(page) = budget.filter(|_| !scope.inherits_steps) {
             statements.insert_str(0, &printer::list_budget(plan, ops, page, each));
         }
