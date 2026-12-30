@@ -128,7 +128,18 @@ impl Pieces<'_, '_> {
             .chain(lines.iter().map(|line| line.origin.y + line.height))
             .max()
             .map_or(piece.start, |end| piece.start + end);
-        Ok(piece.end.max(held))
+        // The inner decoration can fit while the outer one still needs
+        // another column. Stop at the cut between the two edges.
+        let end = if open.is_some_and(|b| b.end == BlockEnd::Deferred)
+            && self
+                .stop_at
+                .is_some_and(|at| at.owner == frag.node && at.ordinal == u32::MAX && !at.forced)
+        {
+            self.stop.unwrap_or(piece.end)
+        } else {
+            piece.end
+        };
+        Ok(end.max(held))
     }
 
     fn child(

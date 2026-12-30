@@ -211,7 +211,13 @@ fn a_margin_beside_a_float_uses_the_smaller_column_shortage() {
 
 #[test]
 fn a_static_break_leaves_nested_end_padding_whole() {
-    for (outer_padding, inner_padding) in [(2, 0), (0, 2), (2, 2)] {
+    for (outer_padding, inner_padding, pieces) in [
+        (2, 0, &[8, 4][..]),
+        (0, 2, &[8, 4]),
+        (2, 2, &[8, 6]),
+        (6, 2, &[8, 4, 6]),
+        (10, 2, &[9, 4, 10]),
+    ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, Some(9.), ColumnFill::Auto));
         let mut relative = block(None);
@@ -230,11 +236,13 @@ fn a_static_break_leaves_nested_end_padding_whole() {
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
         let w = 200 * 64;
-        for (node, remaining) in [
-            (inner, inner_padding),
-            (middle, inner_padding + 2),
-            (outer, inner_padding + 2 + outer_padding),
-        ] {
+        let expected: Vec<_> = pieces
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (i as u32, i as i32 * w, 0, w, h * 64))
+            .collect();
+        assert_eq!(geometry(&job, id, outer), expected);
+        for (node, remaining) in [(inner, inner_padding), (middle, inner_padding + 2)] {
             assert_eq!(
                 geometry(&job, id, node),
                 [(0, 0, 0, w, 8 * 64), (1, w, 0, w, remaining * 64)]

@@ -62,12 +62,12 @@ impl Cutter<'_, '_> {
         }
         // A lifted sibling can bring the previous piece's end inside
         // this band. Only its static position remains to be placed.
-        if frag.node == self.ctx.node
-            || self
-                .open
-                .iter()
-                .any(|b| b.node == frag.node && b.end == BlockEnd::Placed)
-        {
+        let open = self
+            .open
+            .iter()
+            .find(|b| b.node == frag.node)
+            .map(|b| b.end);
+        if frag.node == self.ctx.node || open == Some(BlockEnd::Placed) {
             return;
         }
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
@@ -116,6 +116,10 @@ impl Cutter<'_, '_> {
         } else if end > ceiling
             && self.candidates.is_empty()
             && (self.end == ceiling && content_end <= self.end
+                || open == Some(BlockEnd::Deferred)
+                    && self.start < ceiling
+                    && ceiling < self.end
+                    && self.end < end
                 || top == self.start
                     && content_end > self.end
                     && indivisible_contents(self.ctx, frag))
