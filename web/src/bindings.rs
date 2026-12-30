@@ -1306,8 +1306,8 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         &[
             ("prior", facts.range_prior.get()),
             ("shaped", crate::shapes::shared(plan)),
-            ("narrow", facts.member_version.get()),
             ("flat", facts.flat_view.get()),
+            ("narrow", facts.member_version.get()),
             ("locals", locals),
             (
                 "fast",
