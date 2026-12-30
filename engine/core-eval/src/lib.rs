@@ -674,6 +674,7 @@ pub struct Frame<'a> {
     depth: usize,
     cut: u16,
     done: bool,
+    marked: bool,
 }
 impl<'a> Frame<'a> {
     #[inline]
@@ -700,6 +701,7 @@ impl<'a> Frame<'a> {
             depth: 0,
             cut: 0,
             done: false,
+            marked: false,
         }
     }
     fn wire(&self, index: usize) -> u32 {
@@ -831,6 +833,7 @@ where
 {
     let (mut scratch, mut eval) = <(Scratch, Evaluation)>::default();
     let mut f = Frame::new(steps, plan, scope, &mut scratch, &mut eval);
+    f.marked = true;
     execute_with(&mut f, |f, step| {
         if f.callbacks.is_empty() {
             if let Ok(index) = markers.binary_search(&(step.pc as u32)) {
@@ -1012,6 +1015,7 @@ pub mod op {
             fuel: f.fuel,
             next: 0,
             done: false,
+            marked: false,
             callback_end: usize::MAX,
             depth: f.depth + 1,
             cut,

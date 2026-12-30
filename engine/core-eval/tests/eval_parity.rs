@@ -529,6 +529,52 @@ fn a_filter_copies_the_kept_prefix_only_at_the_first_rejection() {
 }
 
 #[test]
+fn local_projection_respects_markers_and_callback_boundaries() {
+    let (plan, slot, _) = test_plan();
+    let row = Value::record(vec![Value::Bool(true)]);
+    let mut scope = TestScope::new(vec![row.clone()]);
+    let mut code = Asm::new();
+    code.load_slot(slot).bind_local().load_local(0);
+    let pc = code.position();
+    code.field(0).simple(Opcode::DropLocal);
+    let wire = code.finish();
+    let steps = lower(&wire).unwrap();
+    let mut seen = Vec::new();
+    let answer =
+        exact_core_eval::run_marked(&steps, &wire, &plan, &mut scope, &[pc], |i, _, _, _| {
+            seen.push(i);
+            Ok(None)
+        });
+    assert_eq!(answer, Ok(Value::Bool(true)));
+    assert_eq!(seen, [0]);
+
+    let mut linked = steps;
+    let field = linked.iter_mut().find(|s| s.pc == pc as usize).unwrap();
+    field.run = |_, s| Err(Trap::Malformed { pc: s.pc });
+    assert_eq!(
+        run(&linked, &plan, &mut scope),
+        Err(Trap::Malformed { pc: pc as usize })
+    );
+
+    let mut code = Asm::new();
+    let end = code.label();
+    code.load_slot(slot)
+        .each_item(Opcode::Map, end)
+        .load_local(0)
+        .place(end);
+    let pc = code.position() as usize;
+    code.field(0);
+    scope.slots[0] = Value::list(vec![row]);
+    assert_eq!(
+        run(&lower(&code.finish()).unwrap(), &plan, &mut scope),
+        Err(Trap::TypeMismatch {
+            pc,
+            op: Opcode::Field
+        })
+    );
+}
+
+#[test]
 fn field_callbacks_share_the_native_loop_and_preserve_traps() {
     let plan = contract::compile(
         r#"type Zone = { enabled: bool }

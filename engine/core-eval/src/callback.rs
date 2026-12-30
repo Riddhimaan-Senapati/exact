@@ -28,6 +28,19 @@ pub fn local(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         .locals
         .get(f.locals_base + i as usize)
         .ok_or_else(|| Trap::BadScope { pc: s.pc, depth: i })?;
+    // Consume a field only on this path. Other jumps still land on it,
+    // and marked actions and linked replacements must see both steps.
+    if let Some(next) = f.steps.get(f.next) {
+        if !f.marked
+            && f.next < f.callback_end
+            && core::ptr::fn_addr_eq(next.run, super::op::field as super::Handler)
+        {
+            let field = super::op::record_field(value, next.operand as u16, next.pc)?;
+            f.stack.push(field);
+            f.next += 1;
+            return Ok(());
+        }
+    }
     f.stack.push(value.clone());
     Ok(())
 }

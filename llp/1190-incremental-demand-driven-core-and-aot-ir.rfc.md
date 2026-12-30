@@ -2087,6 +2087,12 @@ The refresh also needs a list of such rows with a computed style, and the
 moved rows a computed `translate`
 (`a_product_links_the_code_for_moving_rows_only_if_its_plan_can_use_it`).
 
+A local load followed by a field read copies only the selected value.
+The field remains a jump target and owns any trap. A callback cannot
+consume a field outside its body. Marked actions and linked replacements
+visit both steps so their observers see the original offsets
+(`local_projection_respects_markers_and_callback_boundaries`).
+
 ### C9.3. Native list callbacks
 
 A `map` or `filter` that reads a field path from the item uses one shared
