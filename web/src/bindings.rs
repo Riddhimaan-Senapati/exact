@@ -1229,7 +1229,6 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
-            ("shaped", shaped),
             // Rows can compare the same wide reply. Keep only field positions,
             // from the differing leaf up to the enclosing list or record.
             // Only a difference in the current inputs can end the comparison early.
@@ -1237,6 +1236,7 @@ pub(crate) fn cache_runtime(
                 "repeat",
                 viewport && facts.flat_view.get() && facts.keeps_records.get(),
             ),
+            ("shaped", shaped),
             (
                 "frame",
                 !single && facts.flat_view.get() && crate::routes::joined(plan),
