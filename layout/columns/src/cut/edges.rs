@@ -711,10 +711,17 @@ impl Cutter<'_, '_> {
         }
         let edge = frag.padding.bottom + frag.border.bottom;
         if edge > Z {
-            return end - edge <= self.end && can_defer_end(self.ctx, frag);
+            if !can_defer_end(self.ctx, frag) {
+                return false;
+            }
+            if end - edge <= self.end {
+                return true;
+            }
         }
-        // A resumed block can keep the child's end decoration before
-        // dividing the free space below it.
+        // A forced break can divide the space before the end padding.
+        // A following sibling needs a column that can hold the whole edge.
+        let can_divide =
+            self.row_last == Some(frag.node) || edge > Z && edge <= self.end - self.start;
         definite_container(self.ctx.tree.style(frag.node))
             && self.ctx.tree.parent(frag.node) == Some(self.ctx.node)
             && last_in_flow(self.ctx, frag).is_some_and(|c| {
@@ -722,8 +729,8 @@ impl Cutter<'_, '_> {
                 if bottom(&child, top + c.offset.y) > self.end {
                     return false;
                 }
-                rest.is_some() && ends_with_decoration(self.ctx, c.fragment)
-                    || self.row_last == Some(frag.node)
+                edge == Z && rest.is_some() && ends_with_decoration(self.ctx, c.fragment)
+                    || can_divide
                         && (indivisible_contents(self.ctx, &child)
                             || last_whole_start(self.ctx, &child).is_some())
             })
@@ -817,7 +824,11 @@ impl Cutter<'_, '_> {
             // by the preceding columns has to fit in this one.
             cut.pos = end;
             cut.fit = end.min(self.end);
-        } else if edge == Z && rest.is_some() && self.row_last != Some(frag.node) {
+        } else if edge == Z && rest.is_some() && self.row_last != Some(frag.node)
+            || edge > Z
+                && remaining - edge > self.end
+                && definite_container(ctx.tree.style(frag.node))
+        {
             // A following sibling starts after the space still owed
             // to this block, measured from its unbroken end.
             cut.pos = end - (remaining - self.end);

@@ -493,9 +493,12 @@ impl Pieces<'_, '_> {
             .next
             .last()
             .is_some_and(|b| b.end == BlockEnd::Deferred);
+        // A definite block can still have content space to divide before
+        // the edge. Only the column that reaches the edge can defer it.
+        let reaches_edge = edge > Z && (!fixed || bottom - edge <= self.end);
         let pending_end = tail_break
             && bottom > self.end
-            && (edge > Z || deferred_child)
+            && (reaches_edge || deferred_child)
             && (style.size[1].is_auto() || edges::can_defer_end(self.ctx, &frag));
         // The first unbounded run shares the definite height across
         // columns. The next run adds only its own in-flow content.

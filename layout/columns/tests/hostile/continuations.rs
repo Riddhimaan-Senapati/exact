@@ -152,6 +152,96 @@ fn a_gap_before_a_whole_child_can_push_the_end_padding_into_another_column() {
 }
 
 #[test]
+fn a_nested_forced_break_can_divide_the_space_before_the_end_padding() {
+    let w = 200 * 64;
+    for (explicit, start) in [(false, w), (true, 0)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+        let parent = tree.insert(Some(root), relative_block(Some(31.), 12.));
+        let inner = tree.insert(Some(parent), block(None));
+        let mut last = contained(10.);
+        last.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), last);
+        let absolute = if explicit {
+            from_top(65., 0., 0.)
+        } else {
+            at_static_position(65., 0.)
+        };
+        let absolute = tree.insert(Some(inner), absolute);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 0, w, 20 * 64),
+                (1, w, 0, w, 11 * 64),
+                (2, 2 * w, 0, w, 12 * 64)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, inner),
+            [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 0)]
+        );
+        assert_eq!(
+            geometry(&job, id, absolute),
+            [
+                (0, start, 0, 20 * 64, 20 * 64),
+                (1, start + w, 0, 20 * 64, 20 * 64),
+                (2, start + 2 * w, 0, 20 * 64, 20 * 64),
+                (3, start + 3 * w, 0, 20 * 64, 5 * 64)
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_nested_break_accounts_for_a_soft_gap_before_the_following_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+    let parent = tree.insert(Some(root), relative_block(Some(42.), 4.));
+    tree.insert(Some(parent), contained(7.));
+    let inner = tree.insert(Some(parent), block(None));
+    position_after(&mut tree, inner, contained(15.), 65.);
+    let sibling = tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, parent),
+        [
+            (0, 0, 0, w, 20 * 64),
+            (1, w, 0, w, 20 * 64),
+            (2, 2 * w, 0, w, 6 * 64)
+        ]
+    );
+    assert_eq!(geometry(&job, id, sibling), [(0, 2 * w, 6 * 64, w, 5 * 64)]);
+}
+
+#[test]
+fn a_nested_break_can_leave_a_full_column_of_padding_before_a_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(5, None, ColumnFill::Balance));
+    let parent = tree.insert(Some(root), relative_block(Some(10.), 6.));
+    let inner = tree.insert(Some(parent), block(None));
+    let child = position_after(&mut tree, inner, contained(5.), 6.);
+    let sibling = tree.insert(Some(root), block(Some(4.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 120 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 6 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [
+            (0, 0, 0, w, 6 * 64),
+            (1, w, 0, w, 4 * 64),
+            (2, 2 * w, 0, w, 6 * 64)
+        ]
+    );
+    assert_eq!(geometry(&job, id, child), [(0, w, 0, 20 * 64, 6 * 64)]);
+    assert_eq!(geometry(&job, id, sibling), [(0, 3 * w, 0, w, 4 * 64)]);
+}
+
+#[test]
 fn a_balanced_column_grows_to_fit_the_padding_after_a_soft_break() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, None, ColumnFill::Balance));

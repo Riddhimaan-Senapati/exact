@@ -809,6 +809,17 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     self.resume_tail =
                         at.forced && !self.open.iter().any(|b| b.end == BlockEnd::Deferred);
                 }
+                // The remaining height separates the nested break from
+                // the sibling that follows this containing block.
+                if self.resume_tail
+                    && frag.node == ctx.node
+                    && self
+                        .open
+                        .last()
+                        .is_some_and(|b| b.node == child.node && b.end == BlockEnd::Following)
+                {
+                    self.resume_tail = false;
+                }
                 previous = Some((c.fragment, self.fit_end(&child, child_top), self.started));
             } else if let Some(p) = &mut previous {
                 // A forced break before the float is offered once; the next
