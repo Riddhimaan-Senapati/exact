@@ -227,8 +227,7 @@ impl Pieces<'_, '_> {
         let mut before = self.ctx.arena.borrow(prev.fragment);
         if piece.node != before.node
             || piece.index == 0
-            || piece.size.height != Z
-                && piece.size.height != piece.padding.bottom + piece.border.bottom
+            || piece.size.height > piece.padding.bottom + piece.border.bottom
             || !self.ctx.tree.style(piece.node).size[1].is_auto()
         {
             return Ok(None);
@@ -364,8 +363,8 @@ impl Pieces<'_, '_> {
                 if self.purpose.placing() && (stop == Some(Boundary::Inside(i)) || overflow) {
                     return Err(refuse("overflow across a following column sibling"));
                 }
-                // Another available column can take a separate break.
-                // Only overflow in the last column requires a taller row.
+                // Growing an earlier column can skip a better break.
+                // Placement refuses a shift that needs a different cut.
                 if matches!(self.purpose, CutPurpose::Balance { last: true })
                     && overflow
                     && stop.is_none()

@@ -357,6 +357,19 @@ impl Pieces<'_, '_> {
         {
             return Err(refuse("uncut overflow inside a resumed column block"));
         }
+        // A negative margin can leave the unbroken end in the preceding
+        // column. A partial decoration then needs its own sibling origin.
+        let height = piece.end - piece.start;
+        if unbroken_end <= self.start
+            && height > Z
+            && height < frag.padding.bottom + frag.border.bottom
+            && maximum == Some(height)
+            && self
+                .after
+                .is_some_and(|at| !at.forced && self.sets_sibling_origin(frag.node, at))
+        {
+            return Err(refuse("overflow across a following column sibling"));
+        }
         // A sibling in the same enclosing piece needs its own origin
         // when the nested block spends its maximum and ends later
         // than its unbroken offset suggests.

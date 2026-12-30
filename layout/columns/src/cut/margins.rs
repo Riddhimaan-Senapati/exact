@@ -103,8 +103,8 @@ impl Cutter<'_, '_> {
     }
 
     /// The two offsets are the next column's origin and the extent
-    /// that must fit here. A cut that saves no space can displace a
-    /// better one before the enclosing block.
+    /// that must fit here. Return `None` to keep adjoining siblings
+    /// together when a cut would displace a better break.
     pub(super) fn sibling_cut(
         &mut self,
         parent: &Fragment,
@@ -144,9 +144,11 @@ impl Cutter<'_, '_> {
             if fit <= self.end && leading::divisible(ctx, &previous) {
                 return (end + edge > self.end).then_some((top, top));
             }
-            // A spent maximum can separate two whole siblings.
+            // The end decoration follows the lifted sibling. It can
+            // overlap the preceding box without exceeding the maximum.
             if whole
-                && fit <= next.limit - edge
+                && fit <= next.limit
+                && end + edge <= next.limit
                 && (fit <= self.end || starts_here)
                 && (fit > self.end || end + edge <= self.end)
             {
