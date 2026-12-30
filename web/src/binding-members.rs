@@ -225,14 +225,9 @@ pub(super) fn tree(
                     region.key,
                     &scope.with(Some(v.clone()), x.clone(), false),
                 )?;
-                let (subject, row) = if let Some(x) = x {
-                    (format!("{subject}.map((v,i)=>[v,i])"), format!("[{v},{x}]"))
-                } else {
-                    (subject, v.clone())
-                };
                 // Only a key that reads the row itself can drop the joined frame.
                 let key = if joined && key == "items[0]" {
-                    v
+                    v.clone()
                 } else {
                     frame(Some(&key), "v", "x")
                 };
@@ -261,12 +256,15 @@ pub(super) fn tree(
                         }
                     }
                 };
-                let read = if indexed {
-                    format!("({row})=>{key}")
-                } else {
-                    format!("{row}=>{key}")
-                };
-                format!("each({subject},{read},({row},key)=>{emit})")
+                match x {
+                    None => format!("each({subject},{v}=>{key},({v},key)=>{emit})"),
+                    Some(x) if plan.facts.development => format!(
+                        "each({subject}.map((v,i)=>[v,i]),([{v},{x}])=>{key},([{v},{x}],key)=>{emit})"
+                    ),
+                    Some(x) => {
+                        format!("each({subject},({v},_,{x})=>{key},({v},key,_,{x})=>{emit})")
+                    }
+                }
             }
         };
         rows.push(format!("...{value}"));

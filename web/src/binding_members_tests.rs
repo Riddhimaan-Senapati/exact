@@ -216,3 +216,41 @@ fn covered_rows_extend_the_encoded_owner_path() {
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
 }
+
+#[test]
+fn covered_rows_keep_duplicate_ordinals_and_bind_the_parent_index() {
+    let compiled = contract::compile(
+        r#"component App:
+  view:
+    column:
+      for n, i in [3, 3, 1] key=n:
+        for child in [i] key=child:
+          text `${child}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    let mut membership = members::Membership::default();
+    let rows = members::tree(&plan, None, None, &Scope::default(), &mut membership)
+        .unwrap()
+        .join(",");
+    assert!(!rows.contains(".map("), "{rows}");
+    plan.facts.member_collection.set(membership.collection);
+    let each = crate::resource::RUNTIME
+        .lines()
+        .find(|s| s.starts_with("function each("))
+        .unwrap();
+    for flat in [false, true] {
+        let runtime = crate::resource::each_runtime(&plan, each, flat).unwrap();
+        crate::tests::run_js(&format!(
+            r#"{runtime}
+const k='',items=[],actual=[{rows}];
+const expected=['3:0','3:1','1:0'].flatMap((id,i)=>{{
+  const a=[[0,id]];
+  return [a,[...a,[1,i+':0']]];
+}}).map(path=>'p|'+JSON.stringify(path));
+if(JSON.stringify(actual)!==JSON.stringify(expected))throw Error(JSON.stringify(actual));"#
+        ));
+    }
+}

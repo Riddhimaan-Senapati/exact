@@ -77,35 +77,57 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
         && plan.router.is_none()
         && rows.peek().is_some()
         && rows.all(|row| plain_key(plan, row));
-    if flat && !scoped {
-        if !plan.facts.development && crate::tx_opt::fast_scopes(plan) {
-            let (counts, out, id) = if primitive {
-                ("c", "a", "key(v,site)")
-            } else {
-                ("counts", "out", "JSON.stringify(key(v,site))")
-            };
-            return Ok(format!("function each(rows,key,emit,site){{const {counts}=new Map(),{out}=[];for(let i=0;i<rows.length;i++){{const v=rows[i],id={id},o={counts}.get(id)||0;{counts}.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++){out}.push(r[j]);}}return {out};}}"));
-        }
-        if primitive {
-            return Ok("function each(rows,key,emit,s){const c=new Map();return rows.flatMap(v=>{const id=key(v,s),o=c.get(id)||0;c.set(id,o+1);return emit(v,id+':'+o,s);});}".into());
-        }
-    }
+    let indexed =
+        !plan.facts.development && plan.facts.member_collection.get() && crate::expr::indexed(plan);
     let mut each = source.to_owned();
     let mut emit = "return emit(v,id+':'+ordinal);";
-    if primitive {
-        each.patch("JSON.stringify(key(v))", "key(v)")?;
-    }
-    if flat {
-        each.patch("rows,key,emit)", "rows,key,emit,site)")?;
-        each.patch("key(v)", "key(v,site)")?;
-        let named = "return emit(v,id+':'+ordinal,site);";
-        each.patch(emit, named)?;
-        emit = named;
-    } else if plan.facts.each_prefix.get() {
-        each.patch("function each(rows", "function each(p,rows")?;
-        let prefixed = "return emit(v,p+id+':'+ordinal);";
-        each.patch(emit, prefixed)?;
-        emit = prefixed;
+    if indexed || flat && !scoped && !plan.facts.development && crate::tx_opt::fast_scopes(plan) {
+        // The membership reader gets the position after the usual site argument.
+        let (counts, out, id) = if indexed {
+            ("counts", "out", "JSON.stringify(key(v,site,i))")
+        } else if primitive {
+            ("c", "a", "key(v,site)")
+        } else {
+            ("counts", "out", "JSON.stringify(key(v,site))")
+        };
+        let (ordinal, visit) = if indexed {
+            emit = "r=emit(v,id+':'+ordinal,site,i);";
+            ("ordinal", format!("let r;{emit}"))
+        } else {
+            ("o", "const r=emit(v,id+':'+o,site);".into())
+        };
+        let skip = pick(indexed, "if(!(i in rows))continue;");
+        let present = pick(indexed, "if(j in r)");
+        let counted = format!(
+            "function each(rows,key,emit,site){{const {counts}=new Map(),{out}=[];for(let i=0;i<rows.length;i++){{{skip}const v=rows[i],id={id},{ordinal}={counts}.get(id)||0;{counts}.set(id,{ordinal}+1);{visit}for(let j=0;j<r.length;j++){present}{out}.push(r[j]);}}return {out};}}"
+        );
+        if !indexed {
+            return Ok(counted);
+        }
+        let original = super::RUNTIME
+            .lines()
+            .find(|line| line.starts_with("function each("))
+            .ok_or("Restore the keyed row runtime")?;
+        each.patch(original, &counted)?;
+    } else {
+        if primitive {
+            if flat && !scoped {
+                return Ok("function each(rows,key,emit,s){const c=new Map();return rows.flatMap(v=>{const id=key(v,s),o=c.get(id)||0;c.set(id,o+1);return emit(v,id+':'+o,s);});}".into());
+            }
+            each.patch("JSON.stringify(key(v))", "key(v)")?;
+        }
+        if flat {
+            each.patch("rows,key,emit)", "rows,key,emit,site)")?;
+            each.patch("key(v)", "key(v,site)")?;
+            let named = "return emit(v,id+':'+ordinal,site);";
+            each.patch(emit, named)?;
+            emit = named;
+        } else if plan.facts.each_prefix.get() {
+            each.patch("function each(rows", "function each(p,rows")?;
+            let prefixed = "return emit(v,p+id+':'+ordinal);";
+            each.patch(emit, prefixed)?;
+            emit = prefixed;
+        }
     }
     if scoped && crate::projection::props::idref::shared_suffix(plan) {
         // The suffix belongs to the current row. A handler can keep its own copy of the keys.
