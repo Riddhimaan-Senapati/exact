@@ -293,6 +293,11 @@ impl CoreSession {
     pub fn reader(&self) -> ReaderProjection {
         self.scene.reader.clone()
     }
+    /// Read a mounted row without cloning it or its projection. Keep the session
+    /// and any snapshots that share its pages alive and unchanged during the read.
+    pub fn with_reader_row<R>(&self, id: SlotId, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
+        self.scene.reader.prior_row(id, read)
+    }
     /// Test the layout parents in the current reader, nearest first. Each borrowed
     /// row supplies both the next link and the data for the predicate.
     pub fn any_parent(&self, node: &TextNode, mut accepts: impl FnMut(&TextNode) -> bool) -> bool {
