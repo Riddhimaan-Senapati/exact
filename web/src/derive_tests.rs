@@ -1277,21 +1277,36 @@ fn distinct_derives_recheck_shared_inputs_after_an_edit() {
         .map(|i| format!("quantity{i}"))
         .collect::<Vec<_>>()
         .join(" + ");
-    source.push_str(&format!("  derive price = {sum}\n  derive tax = ({sum}) * 2\n  view:\n    text `${{price}} ${{tax}}`\n"));
-    let compiled = contract::compile(&source).unwrap();
-    let plan = Plan::new(&compiled);
-    plan.facts.derive_cache.set(true);
-    for id in 0..2 {
-        define(&plan, id).unwrap();
-    }
-    let definitions = prelude(&plan);
-    assert_eq!(definitions.matches("function $di").count(), 1);
-    assert!(!emit_reachable_definitions(&plan, &["d0('')"]).contains("$di"));
-    let state: String = (0..40).map(|i| format!("let s{i}=1;")).collect();
-    crate::tests::run_js(&format!(
-        r#"{definitions}{state}{}
-function verify(sum){{if(d0('')!==sum||d1('')!==sum*2)throw Error('stale total')}}
-verify(40);s39=3;verify(42);"#,
-        runtime(false, false, false)
+    source.push_str(&format!(
+        r#"  view:
+    column:
+      for row in [1, 2] key=row:
+        column:
+          let price = row + {sum}
+          let tax = (row + {sum}) * 2
+          text `${{price}} ${{tax}}`
+"#
     ));
+    let compiled = contract::compile(&source).unwrap();
+    let state: String = (0..40).map(|i| format!("let s{i}=1;")).collect();
+    for joined in [false, true] {
+        let plan = Plan::new(&compiled);
+        plan.facts.joined.set(joined).unwrap();
+        plan.facts.derive_cache.set(true);
+        for id in 0..2 {
+            define(&plan, id).unwrap();
+        }
+        let definitions = prelude(&plan);
+        assert_eq!(definitions.matches("function $di").count(), 1);
+        assert!(!emit_reachable_definitions(&plan, &["d0('')"]).contains("$di"));
+        crate::tests::run_js(&format!(
+            r#"{definitions}{state}{}
+function verify(row,sum){{
+    const frame={joined}?[row]:row;
+    if(d0('key',frame)!==sum||d1('key',frame)!==sum*2)throw Error('stale total')
+}}
+verify(1,41);verify(2,42);s39=3;verify(2,44);"#,
+            runtime(false, false, false)
+        ));
+    }
 }

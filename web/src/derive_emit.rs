@@ -1063,21 +1063,19 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         {
             continue;
         }
-        let args = match (&*t.params, t.joined_frames) {
-            ("", false) => "k",
-            ("items", true) => "k,items,v",
-            _ => continue,
-        };
         let array = instantiate_callees(&t.deps_template, &t.callees, &[]);
-        readers.entry((args, array)).or_default().push(id);
+        let key = (&t.params, t.joined_frames, array);
+        readers.entry(key).or_default().push(id);
     }
     let mut calls = HashMap::new();
     let mut declarations = String::new();
-    for ((args, array), ids) in readers {
+    for ((params, joined, array), ids) in readers {
         if ids.len() < 2 {
             continue;
         }
-        let call = format!("$di{}({args})", ids[0]);
+        let comma = if params.is_empty() { "" } else { "," };
+        let row = if joined { ",v" } else { "" };
+        let call = format!("$di{}(k{comma}{params}{row})", ids[0]);
         let reader = format!("function {call}{{return {array}}}");
         let cost = reader.len() + ids.len() * call.len();
         if cost < ids.len() * array.len() {
