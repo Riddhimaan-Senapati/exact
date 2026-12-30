@@ -411,6 +411,7 @@ fn navigation_lists_compare_a_shared_version_only_at_the_outer_list() {
         ("t.name", "(shown ? t.stack : [top(nav)])", false),
     ] {
         let source = r#"type Screen = { width: number }
+type Group = { rows: number[] }
 routes nav:
   tab home "/" render=client:
     next "/next" render=client
@@ -428,14 +429,24 @@ component App:
     main navigationKey=top(nav).url:
       button "Open" press=open
       button "Toggle" press=toggle
-      button "Close" press=close
       for t in nav.tabs key=KEY:
         for visit in VISITS key=visit.id:
           column navigationKey=visit.url:
             text `${visit.id} ${screen.width}`
+      for i in range(48) key=INDEX:
+        button press=toggle:
+          text `${i} of ${screen.width}`
+      for group in [Group(rows=range(shown ? 2 : 1))] key=0:
+        column:
+          text `${shown}`
+          for i in group.rows key=i:
+            button press=toggle:
+              text `${i} of ${screen.width}`
+      button "Close" press=close
 "#
         .replace("KEY", key)
-        .replace("VISITS", visits);
+        .replace("VISITS", visits)
+        .replace("INDEX", if extra { "(shown ? i : i + 1)" } else { "i" });
         let (_dir, mut request) = crate::regressions_tests::fixture(&source);
         request.development = false;
         let site = crate::prepare(&request).unwrap();
@@ -448,6 +459,11 @@ component App:
         assert_eq!(scripts.contains("viewport-list:1"), visits != single);
         assert!(scripts.contains("viewportList(0,"));
         assert_eq!(scripts.contains("viewportList(1,"), extra);
+        // A change to the key alone can leave each button unchanged.
+        assert!(scripts.contains("viewportList(2,"));
+        assert_eq!(scripts.contains("kept('n7',"), extra);
+        // A group can change size while a surviving button keeps the same inputs.
+        assert!(scripts.contains("kept('n11',"));
     }
 }
 
