@@ -929,7 +929,14 @@ fn visit_bodies(
             // The stack visits the last reference first. Earlier copies only
             // repeat a lookup after the body has been marked.
             inputs.dedup();
-            if inputs.len() > 2 {
+            // Bound the linear search and avoid a set on short lists.
+            if (3..=16).contains(&inputs.len()) {
+                for i in (0..inputs.len() - 1).rev() {
+                    if inputs[i + 1..].contains(&inputs[i]) {
+                        inputs.remove(i);
+                    }
+                }
+            } else if inputs.len() > 16 {
                 let mut seen = std::collections::HashSet::new();
                 inputs.reverse();
                 inputs.retain(|code| seen.insert(*code));
