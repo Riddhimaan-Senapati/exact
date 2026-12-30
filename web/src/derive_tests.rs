@@ -1242,3 +1242,42 @@ fn development_counts_a_refused_derive_before_its_check() {
         ));
     }
 }
+#[test]
+fn numeric_row_thresholds_read_the_checked_source_once() {
+    let compiled = contract::compile(
+        r#"type Item = { id: number, count: number }
+component App:
+  state items = [Item(id=1, count=2)]
+  view:
+    column:
+      for item in items key=item.id:
+        let product = item
+        let pairs = item.count * 2
+        let stocked = product.count > 0
+        let size = pairs >= 4 ? "bulk" : "single"
+        text (stocked ? size : "empty")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    define(&plan, 2).unwrap();
+    define(&plan, 3).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const product = d0, pairs = d1;
+let reads = 0;
+d0 = (...args) => {{ reads++; return product(...args); }};
+d1 = (...args) => {{ reads++; return pairs(...args); }};
+for (const count of [0, 1, 2, 2, -1]) {{
+    const items = [[1, count]];
+    if (d2("row", items) !== (count > 0)) throw Error("stock");
+    if (d3("row", items) !== (count >= 2 ? "bulk" : "single")) throw Error("size");
+}}
+if (reads !== 10 || deriveCache.size !== 2) throw Error("redundant threshold cache");
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}

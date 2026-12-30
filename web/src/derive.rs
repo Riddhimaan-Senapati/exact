@@ -664,29 +664,37 @@ fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
     })
 }
 
-// The record already checks its inputs. Read it once, in the body,
-// so a field or its comparison to a short literal needs no second cache.
+// The source checks its own inputs. Read it once for a projection or a
+// comparison with a literal, including a choice between two fixed values.
 fn row_field(plan: &Plan, body: Code) -> bool {
-    use Opcode::{Eq, Field, LoadDerive, Ne, Return, Str};
-    let mut ops = instructions(plan.code(body)).map(Result::unwrap);
-    if !plan.facts.derive_cache.get()
-        || !ops.next().is_some_and(|i| i.op == LoadDerive)
-        || !ops.next().is_some_and(|i| i.op == Field)
-    {
+    use Opcode::{
+        Bool, Eq, Field, Ge, Gt, Jump, JumpIfFalse, Le, LoadDerive, Lt, Ne, Number, Return, Str,
+    };
+    let mut ops = instructions(plan.code(body)).map(Result::unwrap).peekable();
+    if !plan.facts.derive_cache.get() || !ops.next().is_some_and(|i| i.op == LoadDerive) {
         return false;
     }
+    let field = ops.next_if(|i| i.op == Field).is_some();
     let Some(tail) = ops.find(|i| i.op != Field) else {
         return false;
     };
+    let mut next = || ops.next().map(|i| i.op);
     let direct = match tail.op {
-        Return => true,
-        Str if plan.str(exact_plan::StrId(tail.args[0] as u32)).len() <= 32 => {
-            ops.next().is_some_and(|i| matches!(i.op, Eq | Ne))
-                && ops.next().is_some_and(|i| i.op == Return)
+        Return => field,
+        Str if field && plan.str(exact_plan::StrId(tail.args[0] as u32)).len() <= 32 => {
+            matches!(next(), Some(Eq | Ne)) && next() == Some(Return)
         }
+        Number if matches!(next(), Some(Eq | Ne | Lt | Le | Gt | Ge)) => match next() {
+            Some(Return) => true,
+            Some(JumpIfFalse) => {
+                let literal = |op| matches!(op, Some(Str | Number | Bool));
+                literal(next()) && next() == Some(Jump) && literal(next()) && next() == Some(Return)
+            }
+            _ => false,
+        },
         _ => false,
     };
-    direct && ops.next().is_none() && !effects(plan, body).instance
+    direct && next().is_none() && !effects(plan, body).instance
 }
 
 // A body needs only the names of its callees. Queue them in read order so
