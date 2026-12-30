@@ -1205,3 +1205,26 @@ fn a_line_has_its_token_in_the_mode_of_the_box_that_draws_it() {
         );
     }
 }
+
+#[test]
+fn seeded_moving_text_matches_fresh_lines_after_each_change() {
+    let page = |step| {
+        let source = format!(
+            r#"component App
+  state n = {step}
+  action set(i: number)
+    n = i
+  view
+    column width=164 height=96
+      box height=(n == 1 ? 4 : 0)
+      text (n == 2 ? "Short" : "One two three") width=(n == 3 ? 54 : 130) height=90 font-size=(n == 4 ? 19 : 14) text-align=(n == 5 ? "right" : "left") color=(n == 1 ? "red" : "blue")
+"#
+        );
+        sized(&source, 205, 120, 1.25).unwrap()
+    };
+    let mut app = page(0);
+    for i in [1, 0, 2, 0, 3, 0, 4, 0, 5, 0] {
+        app.act("set", &[Value::Number(i as f64)]).unwrap();
+        assert!(app.frame().pixels == page(i).frame().pixels, "step {i}");
+    }
+}

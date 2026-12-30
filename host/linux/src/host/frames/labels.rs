@@ -5,11 +5,29 @@ use crate::paint::{Label, Native, Quad, Run, View};
 use crate::shaped::{ellipsize, fit, from_meta, language, Caption, Measurer};
 use exact_core_engine::TerminalNodeMeta;
 use exact_scene::{Text, TextStyle};
+use pango::prelude::FontMapExt;
 use pangocairo::{cairo, pango};
+
+#[derive(PartialEq)]
+struct Shape {
+    fonts: (u32, u32),
+    run: crate::shaped::Run,
+    width: u32,
+    height: i32,
+    alignment: u32,
+    whitespace: u8,
+    overflow: u8,
+}
+
+struct Saved {
+    shape: Shape,
+    caption: Caption,
+}
 
 /// The labels of one session, in the font context that measured them.
 pub(super) struct Labels {
     measure: Measurer,
+    saved: [Option<Box<Saved>>; 128],
     pub grid: Grid,
     /// Why a label could not be drawn.
     pub failure: Option<String>,
@@ -30,6 +48,7 @@ impl Labels {
         pangocairo::functions::context_set_font_options(&measure.context, Some(&options));
         Ok(Self {
             measure,
+            saved: std::array::from_fn(|_| None),
             grid,
             failure: None,
         })
@@ -93,13 +112,60 @@ impl Labels {
         Caption::lay(layout, (align, &face), width, [0.; 4], room, 0.)
     }
 
+    // Positions, clips and ink belong to this draw. Only the lines of a
+    // short, plain label can stand when it moves or changes colour.
+    fn shape(&self, view: &View<'_>, label: &Label<'_>) -> Option<Shape> {
+        if label.button
+            || label.id != label.face
+            || !label.runs.is_empty()
+            || label.text.len() > 128
+            || label.field(view)
+        {
+            return None;
+        }
+        let context = &self.measure.context;
+        let plain = TerminalNodeMeta::plain();
+        let meta = view.companion.node(label.id).unwrap_or(&plain);
+        Some(Shape {
+            fonts: (
+                context.serial(),
+                context.font_map().map_or(0, |map| map.serial()),
+            ),
+            run: from_meta(meta, u32::MAX, None, language(view.snapshot, label.id)),
+            width: label.width,
+            height: label.rect.h,
+            alignment: view
+                .snapshot
+                .row::<TextStyle>(label.id)
+                .map_or(0, |(row, _)| row.alignment),
+            whitespace: meta.white_space,
+            overflow: meta.text_overflow,
+        })
+    }
+
     fn draw(
-        &self,
+        &mut self,
         view: &View<'_>,
         frame: &mut Frame,
         label: &Label<'_>,
     ) -> Result<(), cairo::Error> {
-        let caption = self.caption(view, label);
+        let fresh;
+        let caption = if let Some(shape) = self.shape(view, label) {
+            // A node selects a slot. Reusing the node alone says nothing about its text.
+            let i = label.id as usize % self.saved.len();
+            if self.saved[i].as_ref().is_none_or(|old| {
+                old.shape != shape || old.caption.layout.text().as_str() != label.text
+            }) {
+                self.saved[i] = Some(Box::new(Saved {
+                    shape,
+                    caption: self.caption(view, label),
+                }));
+            }
+            &self.saved[i].as_ref().unwrap().caption
+        } else {
+            fresh = self.caption(view, label);
+            &fresh
+        };
         let mut ink = caption.ink;
         if label.runs.iter().any(|run| !run.backgrounds.is_empty()) {
             let (width, height) = caption.layout.pixel_size();
