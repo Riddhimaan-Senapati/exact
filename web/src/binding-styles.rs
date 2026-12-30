@@ -179,7 +179,11 @@ pub(crate) struct Site<'a> {
 /// The numeric printer names the property in its declaration and diagnostic.
 /// Match both before comparing the domain check and the expression verbatim.
 fn pixel((id, binding): &(u16, super::ValueBinding)) -> Option<(&str, &str, &str, &str)> {
-    let name = crate::projection::styles::css_name(StyleId::from_bit((*id).into())?);
+    let id = StyleId::from_bit((*id).into())?;
+    if !matches!(disposition(id), Disposition::Print(_)) {
+        return None;
+    }
+    let name = crate::projection::styles::css_name(id);
     let px = binding
         .js
         .strip_prefix("('")?
