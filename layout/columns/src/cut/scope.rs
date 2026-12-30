@@ -165,7 +165,7 @@ impl Pieces<'_, '_> {
         let direct = parent == self.ctx.node
             && crate::positioned_flow::can_place(style, self.ctx.tree.style(self.ctx.node));
         if !(direct && self.single_row) {
-            let static_tail = direct && self.static_continuation(frag, &bounds, cut);
+            let static_tail = direct && self.static_continuation(frag, &bounds, cut)?;
             if frag.children.iter().any(|p| {
                 let child = self.ctx.arena.borrow(p.fragment);
                 positioned(self.ctx.tree.style(child.node))
@@ -193,43 +193,73 @@ impl Pieces<'_, '_> {
     }
 
     // A forced break can leave only static positions in the next
-    // column. The first piece must hold all the in-flow content, including
-    // overflow from nested floats. A direct float can resume separately.
+    // column. The first piece must hold all the in-flow content. A nested
+    // float can overflow intact, but a direct float can resume separately.
     fn static_continuation(
         &self,
         frag: &Fragment,
         bounds: &std::ops::Range<U>,
         cut: ChildCut,
-    ) -> bool {
+    ) -> Result<bool, LayoutRefusal> {
         let style = self.ctx.tree.style(frag.node);
         if self.purpose != CutPurpose::Place(ColumnPlacement::DefiniteSequential)
             || style.display != Display::Block
             || !style.size[1].is_auto()
         {
-            return false;
+            return Ok(false);
         }
         // Rows separated by a spanner never reuse recorded cuts. The
         // first piece already checked this fragment for direct floats.
         if let Some(b) = cut.open {
-            return b.end == BlockEnd::Placed;
+            return Ok(b.end == BlockEnd::Placed);
         }
-        bounds.start >= self.start
-            && bounds.end <= self.end
-            && self
+        if bounds.start < self.start
+            || bounds.end > self.end
+            || !self
                 .stop_at
                 .is_some_and(|at| at.owner == frag.node && at.leaves_tail())
-            && frag.children.iter().all(|p| {
-                let child = self.ctx.arena.borrow(p.fragment);
-                let style = self.ctx.tree.style(child.node);
-                if positioned(style) {
-                    return true;
-                }
-                let visible = child.overflow_for_parent(style);
-                let top = bounds.start + p.offset.y + visible.y;
-                style.float == FloatSide::None
-                    && top >= self.start
-                    && top + visible.height <= self.end
-            })
+        {
+            return Ok(false);
+        }
+        let mut fits = true;
+        for p in frag.children.iter() {
+            let child = self.ctx.arena.borrow(p.fragment);
+            let style = self.ctx.tree.style(child.node);
+            if positioned(style) {
+                continue;
+            }
+            if style.float != FloatSide::None {
+                fits = false;
+                continue;
+            }
+            let visible = child.overflow_for_parent(style);
+            let origin = bounds.start + p.offset.y;
+            let top = origin + visible.y;
+            if top + visible.height > self.end && !self.whole_overflow(&child, origin, 0) {
+                return Err(refuse(
+                    "nested overflow before a static position in another column",
+                ));
+            }
+            fits &= top >= self.start;
+        }
+        Ok(fits)
+    }
+
+    // A whole box at the column start may extend below the column.
+    // A divisible float with the same bounds would need another piece.
+    fn whole_overflow(&self, frag: &Fragment, top: U, depth: u32) -> bool {
+        if monolithic(self.ctx.tree, frag.node) {
+            return top == self.start;
+        }
+        if depth >= MAX_DEPTH || bottom(frag, top) > self.end || frag.lines.is_some() {
+            return false;
+        }
+        frag.children.iter().all(|p| {
+            let child = self.ctx.arena.borrow(p.fragment);
+            let y = top + p.offset.y;
+            let visible = child.overflow_for_parent(self.ctx.tree.style(child.node));
+            y + visible.y + visible.height <= self.end || self.whole_overflow(&child, y, depth + 1)
+        })
     }
 
     fn check_unforced_cut(
