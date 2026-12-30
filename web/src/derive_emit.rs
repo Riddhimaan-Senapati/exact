@@ -657,12 +657,12 @@ fn write_dt_helper(param_arity: usize, extra_arity: usize, out: &mut String) {
     let stride = 1 + extra_arity;
     let _ = write!(
         out,
-        "function $dt{param_arity}_{extra_arity}(f,r){{const o=[];for(let i=0;i<r.length;i+={stride}){{const x0=r[i]"
+        "function $dt{param_arity}_{extra_arity}(f,r){{for(let i=0;i<r.length;i+={stride}){{const x0=r[i]"
     );
     for j in 1..stride {
         let _ = write!(out, ",x{j}=r[i+{j}]");
     }
-    out.push_str(";o.push($D[x0]=(k");
+    out.push_str(";$F.push($D[x0]=(k");
     for p in 0..param_arity {
         let _ = write!(out, ",p{p}");
     }
@@ -673,7 +673,7 @@ fn write_dt_helper(param_arity: usize, extra_arity: usize, out: &mut String) {
     for j in 1..stride {
         let _ = write!(out, ",x{j}");
     }
-    out.push_str("));}return o;}");
+    out.push_str("));}}");
 }
 
 fn dt_helper_len(param_arity: usize, extra_arity: usize) -> usize {
@@ -796,7 +796,12 @@ fn wrappers_len(rows: usize, count: usize, tpl_idx: usize, params: &str) -> usiz
     rows + count * ("function d(k){return $df(,k);}".len() + digits_len(tpl_idx) + 2 * params)
 }
 
-// A table has two comma-separated lists, one for the dN names and one for the arguments.
+// Readers call each other by id through $D. Only installation needs $F in group order.
+const TABLE: &str = "let $D={},$F=[];";
+const NAMES: &str = "var [";
+const END_NAMES: &str = "]=$F;$F=null;";
+const FIXED_BYTES: usize = TABLE.len() + NAMES.len() + END_NAMES.len();
+
 fn table_len(
     rows: usize,
     count: usize,
@@ -804,9 +809,9 @@ fn table_len(
     param_arity: usize,
     extra_arity: usize,
 ) -> usize {
-    rows + count * "d".len()
-        + 2 * (count - 1)
-        + "var []=$dt_($df,[]);".len()
+    rows + count * "d,".len()
+        + (count - 1)
+        + "$dt_($df,[]);".len()
         + digits_len(param_arity)
         + digits_len(extra_arity)
         + digits_len(tpl_idx)
@@ -1005,7 +1010,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             net_after_helpers += saved.saturating_sub(h);
             *saved > h
         });
-        let disable_all_tables = net_after_helpers <= "const $D={};".len();
+        let disable_all_tables = net_after_helpers <= FIXED_BYTES;
         for g in &mut selected {
             let arity = (g.param_arity, g.extra_arity);
             if g.use_table && (disable_all_tables || !save_by_arity.contains_key(&arity)) {
@@ -1037,7 +1042,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
     }
 
     if !needed_helpers.is_empty() {
-        predicted_len += "const $D={};".len()
+        predicted_len += FIXED_BYTES
             + needed_helpers
                 .iter()
                 .map(|&(pa, ea)| dt_helper_len(pa, ea))
@@ -1046,7 +1051,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
 
     let mut out = String::with_capacity(predicted_len);
     if !needed_helpers.is_empty() {
-        out.push_str("const $D={};");
+        out.push_str(TABLE);
         for &(pa, ea) in &needed_helpers {
             write_dt_helper(pa, ea, &mut out);
         }
@@ -1063,16 +1068,9 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
             if g.members[0].0 == id {
                 t.write_template(g.tpl_idx, g.label_prefix, &g.callee_modes, &mut out);
                 if g.use_table {
-                    out.push_str("var [");
-                    for (idx, &(mid, _)) in g.members.iter().enumerate() {
-                        if idx > 0 {
-                            out.push(',');
-                        }
-                        let _ = write!(out, "d{mid}");
-                    }
                     let _ = write!(
                         out,
-                        "]=$dt{}_{}($df{},[",
+                        "$dt{}_{}($df{},[",
                         g.param_arity, g.extra_arity, g.tpl_idx
                     );
                     for (idx, &(mid, mt)) in g.members.iter().enumerate() {
@@ -1101,6 +1099,16 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
         } else {
             entry.write_raw(id, &mut out);
         }
+    }
+    if !tabled_ids.is_empty() {
+        // A group emits at its first id, in selection order.
+        out.push_str(NAMES);
+        for group in selected.iter().filter(|g| g.use_table) {
+            for (id, _) in &group.members {
+                let _ = write!(out, "d{id},");
+            }
+        }
+        out.push_str(END_NAMES);
     }
     debug_assert_eq!(
         out.len(),

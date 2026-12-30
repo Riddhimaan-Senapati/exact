@@ -475,7 +475,7 @@ fn route_projection_lowers_a_viewport_derive_chain_on_workers() {
         .split("var [")
         .skip(1)
         .filter_map(|rest| rest.split_once(']'))
-        .filter(|(_, init)| init.starts_with("=$dt"))
+        .filter(|(_, init)| init.starts_with("=$F;"))
         .flat_map(|(names, _)| names.split(','))
         .collect();
     assert!(

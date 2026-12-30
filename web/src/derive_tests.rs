@@ -1154,7 +1154,13 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
                 check_fn: Some("check"),
                 label: format!("\"field#{id}\"").into(),
                 deps_template: "[v,\x010\x01,\x001\x00]".into(),
-                body_template: "\x000\x00(k)+v+\x010\x01".into(),
+                // Interleave two groups so d1 is a forward reference outside d0's group.
+                body_template: if id % 2 == 0 {
+                    "\x000\x00(k)+v+\x010\x01"
+                } else {
+                    "v+\x000\x00(k)+\x010\x01"
+                }
+                .into(),
                 // The second column mixes a tabled function with a named one.
                 callees: Box::new([id + 20, if id == 0 { 1 } else { 20 }]),
                 route_slots: Box::new([id as usize]),
@@ -1174,6 +1180,7 @@ fn shared_tables_keep_each_frame_and_follow_only_reachable_calls() {
     let roots: String = (0..16).map(|id| format!("verify({id},d{id});")).collect();
     let js = emit_reachable_definitions(&plan, &[&roots]);
     assert!(js.contains("$dt1_4") && js.len() < raw.len(), "{js}");
+    assert_eq!(js.matches("var [").count(), 1);
     let script = format!(
         r#"
         const $work={{derives:{{}}}}, routeLocal=i=>({{value:i*10}});
