@@ -543,15 +543,18 @@ struct VersionInputs {
     router: Option<usize>,
 }
 
-// A leading == or != changes exactly when the row gains or loses selection. The rest of
-// the expression can depend on other inputs, including the selection itself.
+// A selection comparison changes only when the row gains or loses selection.
+// Keep the guard and the rest of the expression as independent reads.
 fn row_choice(
     plan: &Plan,
     scope: &Scope,
     derive: &exact_plan::DerivesRow,
     kind: Version,
-) -> Option<(String, String, Code)> {
-    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadIndex, LoadItem, LoadSlot, Ne};
+    pending: &mut Vec<Code>,
+) -> Option<(String, String)> {
+    use exact_plan::Opcode::{
+        Eq, Field, JumpIfFalse, LoadDerive, LoadIndex, LoadItem, LoadSlot, Ne,
+    };
     if !kind.is_view()
         || plan.facts.development
         || !scope.flat
@@ -563,6 +566,11 @@ fn row_choice(
     let arm = derive.owner?;
     let mut ops = exact_plan::bytecode::instructions(plan.code(derive.body)).map(Result::unwrap);
     let (a, b, c) = (ops.next()?, ops.next()?, ops.next()?);
+    let (a, b, c, otherwise) = if matches!(a.op, LoadSlot | LoadDerive) && b.op == JumpIfFalse {
+        (c, ops.next()?, ops.next()?, Some(b.args[0]))
+    } else {
+        (a, b, c, None)
+    };
     let (item, field, read) = match (a.op, b.op, c.op) {
         (LoadIndex, _, Eq | Ne) => (a, None, b),
         (_, LoadIndex, Eq | Ne) => (b, None, a),
@@ -609,14 +617,20 @@ fn row_choice(
         None => owner.index(plan, item.args[0])?,
     };
     let consumed = ops.next()?.pc as u32;
-    Some((
-        row,
-        value,
-        Code {
-            offset: derive.body.offset + consumed,
-            len: derive.body.len - consumed,
-        },
-    ))
+    if let Some(target) = otherwise {
+        if target < u64::from(consumed) {
+            return None;
+        }
+        pending.push(Code {
+            len: a.pc as u32,
+            ..derive.body
+        });
+    }
+    pending.push(Code {
+        offset: derive.body.offset + consumed,
+        len: derive.body.len - consumed,
+    });
+    Some((row, value))
 }
 
 fn version_inputs(
@@ -674,11 +688,10 @@ fn version_inputs(
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
                 if !crate::derive::validates(plan, id) {
-                    if let Some((field, selection, rest)) =
-                        row_choice(plan, scope, &plan.derives[id as usize], kind)
+                    if let Some(choice) =
+                        row_choice(plan, scope, &plan.derives[id as usize], kind, &mut pending)
                     {
-                        choices.push((field, selection));
-                        pending.push(rest);
+                        choices.push(choice);
                     } else if effects.nonliteral {
                         pending.push(body);
                     }
