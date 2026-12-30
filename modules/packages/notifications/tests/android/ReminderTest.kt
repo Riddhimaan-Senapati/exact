@@ -203,6 +203,27 @@ fun main() {
         val text = String(answer.getOrThrow(), Charsets.ISO_8859_1)
         check(status in text && alerts in text) { "reads $text" }
     }
+    fun Session.permission(ask: Boolean): String {
+        val context = ExactModuleContext(androidContext = android)
+        context.permissions = { names ->
+            check(ask)
+            asked.add(names.single())
+            manager.enabled = checkNotNull(answer)
+            mapOf(names.single() to manager.enabled)
+        }
+        val bytes = Answer().apply { list(emptyList<Unit>(), 1) {} }.finish()
+        val operation = if (ask) "requestNotificationPermission" else "notificationStatus"
+        return String(call(context, operation, bytes).getOrThrow(), Charsets.ISO_8859_1)
+    }
+    for (grant in listOf(true, false)) {
+        off(grant).run {
+            check("prompt" in permission(false) && asked.isEmpty())
+            val expected = if (grant) "granted" else "denied"
+            check(expected in permission(true) && expected in permission(false))
+            manager.enabled = true
+            check("granted" in permission(false) && asked.size == 1 && manager.shown.isEmpty())
+        }
+    }
     val settings = off(false)
     settings.reads("undetermined", "disabled")
     check(settings.asked.isEmpty()) { "a read asked for the permission" }

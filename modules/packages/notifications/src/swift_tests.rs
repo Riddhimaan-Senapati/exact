@@ -35,6 +35,7 @@ final class Center: ExactNotificationCenter, NotificationCategories, @unchecked 
   var permitted = false
   var asked: (@Sendable () -> Void)?
   var prompts = 0
+  var lasting = false
   var destination: String?
   var bodies: [String] = []
   func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
@@ -45,6 +46,7 @@ final class Center: ExactNotificationCenter, NotificationCategories, @unchecked 
   }
   func add(_ request: UNNotificationRequest) async throws {
     lock.withLock {
+      lasting = request.identifier == exactAppReminder("r1") && request.trigger == nil
       destination = request.content.userInfo["exact.tapUrl"] as? String
       category = request.content.categoryIdentifier
       bodies.append(request.content.body)
@@ -98,6 +100,7 @@ struct Probe {
     try! await session.scheduleLocal(context: call, args: note)
     precondition(center.prompts == 2 && center.bodies == ["Chapter 3"])
 
+    precondition(center.lasting, "a routed reminder left with its session")
     precondition(center.destination == "/imports/42#top", "missing reminder path")
     for path in ["//evil.test", "/../x#a", "/%2e%2e/x", "/a%2fb", "https://example.com/x"] {
       let bad = ExactNotifications_ScheduleLocalArgs(
@@ -851,7 +854,12 @@ import UserNotifications
   let module = ExactNotificationsModule()
   var register: () -> Void = {}
 
-  func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool { true }
+  var prompts = 0
+  var isRegisteredForRemoteNotifications = false
+  func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
+    prompts += 1
+    return true
+  }
   func registerForRemoteNotifications() { register() }
   func unregisterForRemoteNotifications() {}
 }
@@ -866,12 +874,18 @@ import UserNotifications
     func subscribe() async throws -> PushSubscription {
       try await module.subscribePush(context: call, args: .init())
     }
+    let missing = try await module.pushSubscription(context: call, args: .init())
+    precondition(missing == nil && app.prompts == 0)
     app.register = {
       exactAnswerPush(module, .success(Data([1, 255])), "sandbox")
       exactAnswerPush(module, .failure(URLError(.timedOut)), "sandbox")
     }
     let first = try await subscribe()
     precondition(first.token == "01ff" && first.apnsEnvironment == "sandbox")
+    app.isRegisteredForRemoteNotifications = true
+    app.register = { exactAnswerPush(module, .success(Data([2])), "sandbox") }
+    let current = try await module.pushSubscription(context: call, args: .init())
+    precondition(current?.token == "02" && app.prompts == 1)
     exactAnswerPush(module, .success(Data([2])), "sandbox")
     app.register = { exactAnswerPush(module, .failure(URLError(.timedOut)), "sandbox") }
     do {
@@ -889,4 +903,50 @@ import UserNotifications
 }
 "#;
     run_slice_probe("push", &adapter, probe, "registration").unwrap();
+}
+
+#[test]
+#[ignore = "compiles the authorization reader with swiftc"]
+fn permission_reflects_changes_without_access_to_a_prompt() {
+    let adapter = concat!(
+        include_str!("../swift/Permission.swift"),
+        include_str!("../swift/NotificationStatus.swift")
+    )
+    .replace("import ExactAppModules\n", "")
+    .replace("UNUserNotificationCenter.current()", "self");
+    let probe = r#"
+import ExactModules
+import UserNotifications
+
+@MainActor final class ExactNotificationsModule {
+  var authorizationStatus = UNAuthorizationStatus.notDetermined
+  func notificationSettings() async -> ExactNotificationsModule { self }
+}
+
+@main struct Probe {
+  @MainActor static func main() async throws {
+    let module = ExactNotificationsModule()
+    let call = CallContext(
+      sessionId: 1, generation: 1, owner: 0, requestId: 1, origin: .app,
+      userActivation: false, foreground: true)
+    let choices: [(UNAuthorizationStatus, String)] = [
+      (.notDetermined, "prompt"), (.authorized, "granted"), (.denied, "denied"),
+      (.provisional, "granted"),
+    ]
+    for (choice, state) in choices {
+      module.authorizationStatus = choice
+      let status = try await module.notificationStatus(context: call, args: .init())
+      precondition(status.available && status.state == state, "wrong permission")
+    }
+    print("ok")
+  }
+}
+"#;
+    run_slice_probe("status", &adapter, probe, "permission").unwrap();
+    let stale = adapter.replace(
+        "await self.notificationSettings().authorizationStatus",
+        "UNAuthorizationStatus.notDetermined",
+    );
+    let failure = run_slice_probe("status", &stale, probe, "stale-permission").unwrap_err();
+    assert!(failure.contains("wrong permission"), "{failure}");
 }

@@ -23,7 +23,7 @@ export function actionStreamItem({ notificationId, actionId, foreground = true, 
   return JSON.stringify({ notificationId, actionId, foreground, navigate, data });
 }
 
-function hasDotSegmentTraversal(rawPath) {
+export function hasDotSegmentTraversal(rawPath) {
   for (const rawSeg of rawPath.split("/")) {
     if (rawSeg === "." || rawSeg === "..") return true;
     let decoded = rawSeg;
@@ -106,6 +106,7 @@ export function createNotificationsSession({
   serviceWorker = null,
   notificationCtor = typeof Notification === "function" ? Notification : null,
   onTapUrl = null,
+  /*click{*/onClick = null,/*}else{*//*}click*/
   /*show{*/onShow = null,/*}else{*//*}show*/
   now = () => Date.now(),
 } = {}) {
@@ -220,7 +221,15 @@ export function createNotificationsSession({
       };
       /*}else{*//*}show*/
       handle.onclick = () => {
-        dispatchTap(reminder.id, "default");
+        if (!isCurrentOp(reminder.id, op)) return;
+        /*click{*/if (!reminder.tapUrl && onClick) {
+          onClick({
+            id: reminder.id, title: reminder.title, body: reminder.body ?? "",
+            action: "", reply: "", data: JSON.stringify(reminder.data ?? {}),
+          });
+          return;
+        }
+        /*}else{*//*}click*/dispatchTap(reminder.id, "default");
       };
       active.set(reminder.id, { reminder, handle, via: "notification", op });
     }
@@ -403,6 +412,7 @@ export function implementation(context = {}) {
     allowedSchemes: Array.isArray(cfg.allowedSchemes) ? cfg.allowedSchemes : ["https", "exact-notes"],
     allowedOrigins: Array.isArray(cfg.allowedOrigins) ? cfg.allowedOrigins : [],
     serviceWorker: cfg.serviceWorker ?? null,
+    /*click{*/onClick: (event) => context.emit?.("notificationclick", [event]),/*}else{*//*}click*/
     /*show{*/onShow: (event) => context.emit?.("notificationshow", [event]),/*}else{*//*}show*/
     onTapUrl: (event) => {
       if (typeof context.emit === "function") {

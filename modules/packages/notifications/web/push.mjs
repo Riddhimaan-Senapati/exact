@@ -1,4 +1,4 @@
-/*local{*/import { implementation as reminders } from "./notifications.mjs";
+/*local{*/import { implementation as reminders, hasDotSegmentTraversal } from "./notifications.mjs";
 /*}else{*//*}local*/
 const worker = new URL("../push-worker.js", import.meta.url); // One address for every release.
 
@@ -6,7 +6,7 @@ function refusal(code, message) {
   throw Object.assign(Error(`${code}: ${message}`), {code});
 }
 
-/*push{*/
+/*registration{*/
 // The worker's scope is its own directory. serviceWorker.ready would wait
 // for a worker controlling the page, possibly an unrelated offline shell.
 async function registration(create) {
@@ -29,8 +29,33 @@ async function registration(create) {
     if (!script || script.state === "redundant") refusal("Unavailable", "The push worker failed to install");
     await new Promise(resolve => script.addEventListener("statechange", resolve, {once: true}));
   }
+  return reg;
+}
+/*}else{*//*}registration*/
+
+/*status{*/
+function notificationStatus() {
+  const permission = globalThis.Notification?.permission;
+  return {
+    available: permission !== undefined,
+    state: permission === "default" ? "prompt" : permission ?? "denied",
+  };
+}
+/*}else{*//*}status*/
+
+/*push{*/
+async function managerFor(create) {
+  const reg = await registration(create);
+  if (!reg) return null;
   if (!reg.pushManager) refusal("Unavailable", "The browser does not support Web Push");
   return reg.pushManager;
+}
+
+function subscription(sub) {
+  if (!sub) return null;
+  const token = JSON.stringify(sub);
+  if (new TextEncoder().encode(token).length > 4096) refusal("Unavailable", "Push token exceeds 4096 bytes");
+  return {token, apnsEnvironment: null, provider: null};
 }
 
 function requirePush() {
@@ -59,7 +84,55 @@ export function implementation(context) {
   return {
     /*local{*/...local,
     /*}else{*//*}local*/
-    /*push{*/subscribePush: (_, signal) => inTurn(async () => {
+    /*status{*/notificationStatus,
+    /*}else{*//*}status*/
+    /*permission{*/async requestNotificationPermission(_, signal) {
+      active(signal);
+      if (!globalThis.Notification) refusal("Unavailable", "Use a secure context with notifications");
+      if (Notification.permission === "default") {
+        if (navigator.userActivation?.isActive === false || globalThis.document?.hidden) {
+          refusal("PermissionDenied", "Ask from a button press");
+        }
+        await Notification.requestPermission();
+        active(signal);
+      }
+      return notificationStatus();
+    },
+    /*}else{*//*}permission*/
+    /*route{*/async scheduleLocal(args, signal) {
+      if (args.tapUrl == null) return local.scheduleLocal(args, signal);
+      active(signal);
+      const path = args.tapUrl;
+      if (!path.startsWith("/") || path.startsWith("//") || /[\x00-\x1f\x7f\\\s]/.test(path) ||
+          new TextEncoder().encode(path).length > 2048 || hasDotSegmentTraversal(path.split(/[?#]/)[0])) {
+        refusal("InvalidArgument", "Use a local path for tapUrl");
+      }
+      if (!navigator.serviceWorker || !globalThis.Notification) {
+        refusal("Unavailable", "A reminder with a path needs service worker notifications");
+      }
+      if (args.requestPermission && Notification.permission === "default" &&
+          navigator.userActivation?.isActive !== false && !document.hidden) {
+        await Notification.requestPermission();
+        active(signal);
+      }
+      if (Notification.permission !== "granted") refusal("PermissionDenied", "Allow notifications in site settings");
+      const reg = await registration(true);
+      active(signal);
+      const navigate = new URL("../.." + path, worker).href;
+      await reg.showNotification(args.title, {
+        body: args.body ?? "", tag: "exact.app." + args.id, data: {local: true, navigate},
+      });
+    },
+    /*}else{*//*}route*/
+    /*push{*/pushSubscription: (_, signal) => inTurn(async () => {
+      active(signal);
+      requirePush();
+      const manager = await managerFor(false);
+      const sub = await manager?.getSubscription();
+      active(signal);
+      return subscription(sub);
+    }),
+    subscribePush: (_, signal) => inTurn(async () => {
       active(signal);
       requirePush();
       const applicationServerKey = context.config["web.vapidPublicKey"];
@@ -69,14 +142,12 @@ export function implementation(context) {
       }
       active(signal);
       if (permission !== "granted") refusal("PermissionDenied", "Allow notifications in site settings");
-      const manager = await registration(true);
+      const manager = await managerFor(true);
       active(signal);
       try {
         const sub = await manager.subscribe({userVisibleOnly: true, applicationServerKey});
         active();
-        const token = JSON.stringify(sub);
-        if (new TextEncoder().encode(token).length > 4096) refusal("Unavailable", "Push token exceeds 4096 bytes");
-        return {token, apnsEnvironment: null, provider: null};
+        return subscription(sub);
       } catch (error) {
         if (error.name === "NotAllowedError") refusal("PermissionDenied", error.message);
         if (error.name === "InvalidAccessError") refusal("InvalidVapidKey", error.message);
@@ -86,7 +157,7 @@ export function implementation(context) {
     unsubscribePush: () => inTurn(async () => {
       active();
       requirePush();
-      const manager = await registration(false);
+      const manager = await managerFor(false);
       const sub = await manager?.getSubscription();
       active();
       if (!sub || !await sub.unsubscribe()) refusal("NotSubscribed", "No active push subscription");

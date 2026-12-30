@@ -55,11 +55,25 @@ internal class PushProvider(private val reminders: ReminderProvider) {
         if (!manager.areNotificationsEnabled()) throw ExactPermissionDenied("Allow notifications for this app in Settings")
         // The person can find the channels in Settings before the first message.
         manager.prepare(app, pushChannels)
-        return PushSubscription(messaging(app).token.answer(), null, "fcm")
+        val subscription = PushSubscription(messaging(app).token.answer(), null, "fcm")
+        registration(app).edit().putString("active", "yes").apply()
+        return subscription
+    }
+
+    // Asking Firebase for a token can create one. Only renew an existing opt-in.
+    private fun registration(app: Context) = app.getSharedPreferences("exact.push", Context.MODE_PRIVATE)
+
+    suspend fun pushSubscription(context: ExactModuleContext): PushSubscription? {
+        val app = checkNotNull(context.androidContext).applicationContext
+        if (registration(app).all["active"] != "yes") return null
+        val token = messaging(app).token.answer()
+        return if (registration(app).all["active"] == "yes") PushSubscription(token, null, "fcm") else null
     }
 
     suspend fun unsubscribePush(context: ExactModuleContext) {
-        messaging(checkNotNull(context.androidContext).applicationContext).deleteToken().answer()
+        val app = checkNotNull(context.androidContext).applicationContext
+        messaging(app).deleteToken().answer()
+        registration(app).edit().clear().apply()
     }
 
     /** Follows the messages that [PushService] gets, from now until the page stops reading. */

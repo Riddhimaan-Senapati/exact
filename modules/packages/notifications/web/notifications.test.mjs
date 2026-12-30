@@ -597,3 +597,42 @@ describe("@exact/notifications web adapter (local Beta slice)", () => {
     }
   });
 });
+
+test("a passive read never prompts and a request posts nothing", async () => {
+  const {implementation} = await import("./push.mjs");
+  const original = globalThis.Notification;
+  let prompts = 0;
+  try {
+    globalThis.Notification = {
+      permission: "default",
+      async requestPermission() { prompts++; return this.permission = "granted"; },
+    };
+    const adapter = implementation({});
+    expect(await adapter.notificationStatus()).toEqual({available: true, state: "prompt"});
+    expect(prompts).toBe(0);
+    expect((await adapter.requestNotificationPermission()).state).toBe("granted");
+    Notification.permission = "denied";
+    expect((await adapter.notificationStatus()).state).toBe("denied");
+    expect(prompts).toBe(1);
+    delete globalThis.Notification;
+    expect((await adapter.notificationStatus()).available).toBe(false);
+    adapter.destroy();
+  } finally {
+    if (original === undefined) delete globalThis.Notification;
+    else globalThis.Notification = original;
+  }
+});
+
+test("only the current page reminder delivers its click", async () => {
+  const shown = [], heard = [];
+  const session = createNotificationsSession({
+    sessionId: 3, notificationCtor: notificationDouble(shown), onClick: event => heard.push(event),
+  });
+  await session.scheduleLocal({id: "job", title: "First"});
+  await session.scheduleLocal({id: "job", title: "Ready", body: "42"});
+  shown[0].onclick();
+  shown[1].onclick();
+  await session.destroy();
+  shown[1].onclick();
+  expect(heard).toEqual([{id: "job", title: "Ready", body: "42", action: "", reply: "", data: "{}"}]);
+});

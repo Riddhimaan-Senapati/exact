@@ -719,7 +719,7 @@ pub(crate) fn stage_or_check_with_cleartext(
                 held.push_str("    private val push = exact.modules.exact_notifications.PushProvider(reminders)\n");
             }
             for permission in permission {
-                for operation in [local::SCHEDULE, local::SUBSCRIBE] {
+                for operation in [local::SCHEDULE, local::SUBSCRIBE, local::REQUEST_PERMISSION] {
                     if schema.operations.iter().any(|op| op.name == operation) {
                         prompts.push_str(&prompt(id, operation, &permission));
                     }
