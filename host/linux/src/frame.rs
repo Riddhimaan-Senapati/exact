@@ -200,12 +200,17 @@ fn blend(pixel: &mut u32, rgba: u32) {
         0 => return,
         255 => opaque(rgba),
         alpha => {
-            let channel = |shift: u32| {
-                let (over, under) = (rgba >> (shift + 8) & 0xff, *pixel >> shift & 0xff);
-                ((over * alpha + under * (255 - alpha) + 127) / 255) << shift
+            // Blend red with blue, then coverage with green. The source
+            // coverage is 255 before weighting. Each sum fits in 16 bits.
+            const MASK: u32 = 0x00ff_00ff;
+            let pair = |shift: u32| {
+                let over = opaque(rgba) >> shift & MASK;
+                let under = *pixel >> shift & MASK;
+                let sum = over * alpha + under * (255 - alpha) + 0x0080_0080;
+                // Round each sum divided by 255 without a carry between lanes.
+                (sum + ((sum >> 8) & MASK)) >> 8 & MASK
             };
-            let coverage = alpha + ((*pixel >> 24) * (255 - alpha) + 127) / 255;
-            coverage << 24 | channel(16) | channel(8) | channel(0)
+            pair(0) | pair(8) << 8
         }
     };
 }
