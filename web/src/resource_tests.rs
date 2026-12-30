@@ -107,6 +107,22 @@ component Counter:
     let wide = publish_with_fields(511, source);
     assert!(wide.contains("routeLocal(511,k,()=>s511)"));
     assert!(wide.contains("init?init():read()[slot]"));
+    let start = wide.find("function routeLocal(").unwrap();
+    let reader = wide[start..].split_once("function routeWrite(").unwrap().0;
+    let checks = r#"
+const routeDepth=[],routeLocals=new Map(),routeSeen={};
+routeDepth[511]=1;
+let parses=0;
+const JSON={...globalThis.JSON,parse:s=>{parses++;return globalThis.JSON.parse(s)},stringify:globalThis.JSON.stringify};
+const key='[[0,"a],[b"]]',nested='[[0,"a],[b"],[1,"x"]]';
+const cell=routeLocal(511,key,()=>7);
+cell.value=8;
+if(routeLocal(511,key).value!==8||parses!==1)throw Error("reparsed owner");
+if(routeLocal(511,nested)!==cell||routeSeen.locals.size!==1)throw Error("lost parent");
+routeLocals.clear();
+if(routeLocal(511,key,()=>7).value!==7)throw Error("stale owner");
+"#;
+    crate::tests::run_js(&format!("{reader}{checks}"));
     let narrow = publish_with_fields(510, source);
     assert!(narrow.contains("function routeLocal(slot,key){"));
 }

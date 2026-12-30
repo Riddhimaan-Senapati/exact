@@ -133,6 +133,13 @@ pub(crate) fn instances(
             (false, false) => format!("(p=>routeDepth[slot]<0?p:p.slice(0,routeDepth[slot]))({path})"),
         };
         runtime.patch("JSON.parse(key||'[]').slice(0,routeDepth[slot])", &prefix)?;
+    } else if slots.ordinary && plan.direct_local_defaults() && depths.iter().any(|&d| d > 0) {
+        // Only the owner prefix can already be in the map. A longer path
+        // from a nested row misses and goes through the usual depth check.
+        runtime.patch(
+            "const identity=JSON.stringify([slot,",
+            "const full='['+slot+','+(key||'[]')+']',identity=routeLocals.has(full)?full:JSON.stringify([slot,",
+        )?;
     }
     if initializers {
         if own {
