@@ -5,25 +5,8 @@ use super::*;
 pub(crate) type Place = (Option<exact_plan::NodesId>, Option<ArmsId>);
 
 impl Plan<'_> {
-    /// Most derived values are ordinary expressions. Only a component input
-    /// needs the search for its declaring component and argument position.
     pub(crate) fn component_prop(&self, derive: u32) -> Option<(ComponentDefsId, u32)> {
-        if self.component_defs.is_empty() {
-            return None;
-        }
-        let props = self.facts.view.places.prop_derives.get_or_init(|| {
-            let mut props = vec![false; self.derives.len()];
-            for def in &self.component_defs {
-                for prop in def.props.iter() {
-                    props[prop.0 as usize] = true;
-                }
-            }
-            props
-        });
-        if !*props.get(derive as usize)? {
-            return None;
-        }
-        self.plan.component_prop(derive)
+        self.facts.view.places.inputs.get(self.plan, derive)
     }
 
     pub(crate) fn baked_arms(&self) -> &BTreeMap<exact_plan::RegionsId, usize> {

@@ -131,6 +131,7 @@ enum Read {
 
 #[derive(Default)]
 struct Derives {
+    props: crate::plan::ComponentInputs,
     known: BTreeMap<u32, Read>,
     open: Vec<u32>,
     /// What the uses of a shared component pass for each input that is known at all of them.
@@ -160,7 +161,7 @@ impl Derives {
             return None;
         }
         // The body of a shared component's input is a placeholder.
-        if let Some((def, index)) = plan.component_prop(id) {
+        if let Some((def, index)) = self.props.get(plan, id) {
             // A plain read stays, so that a text that is only shown stands in the arguments alone.
             let values = self.input(plan, def.0, index)?;
             self.inputs.insert(id, values);

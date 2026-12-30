@@ -239,6 +239,32 @@ impl std::ops::Index<usize> for Timers<'_> {
 type Children = (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>);
 type ChildrenIndex = BTreeMap<(Option<exact_plan::NodesId>, Option<ArmsId>), Children>;
 
+#[derive(Default)]
+pub(crate) struct ComponentInputs(OnceLock<Vec<bool>>);
+
+impl ComponentInputs {
+    /// Most derived values are ordinary expressions. Only a component input
+    /// needs the search for its declaring component and argument position.
+    pub(crate) fn get(&self, plan: &RawPlan, derive: u32) -> Option<(ComponentDefsId, u32)> {
+        if plan.component_defs.is_empty() {
+            return None;
+        }
+        let props = self.0.get_or_init(|| {
+            let mut props = vec![false; plan.derives.len()];
+            for def in &plan.component_defs {
+                for prop in def.props.iter() {
+                    props[prop.0 as usize] = true;
+                }
+            }
+            props
+        });
+        if !*props.get(derive as usize)? {
+            return None;
+        }
+        plan.component_prop(derive)
+    }
+}
+
 /// What the places of the rows alone decide. The plan of one page keeps every row in its place, so
 /// all pages share it.
 #[derive(Default)]
@@ -247,7 +273,7 @@ struct Places {
     route_index: OnceLock<exact_route::PatternIndex>,
     children: OnceLock<ChildrenIndex>,
     slot_callers: OnceLock<HashMap<ArmsId, ComponentUsesId>>,
-    prop_derives: OnceLock<Vec<bool>>,
+    inputs: ComponentInputs,
     /// The arms that no loop repeats.
     single_arms: OnceLock<Vec<bool>>,
     keyed_fills: OnceLock<BTreeSet<ComponentDefsId>>,
