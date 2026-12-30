@@ -293,18 +293,21 @@ component App:
 
 #[test]
 fn reading_the_push_subscription_links_the_registration() {
+    use exact_pkg_notifications::PACKAGE_ID;
     let app = tempfile::tempdir().unwrap();
     let entry = app.path().join("app.contract");
-    let source = r#"use PushSubscription, pushSubscription from "@exact/notifications"
+    let source = format!(
+        r#"use PushSubscription, pushSubscription from "{PACKAGE_ID}"
 component App:
   resource current = pushSubscription() as shape PushSubscription?
   view:
     text "Settings"
-"#;
+"#
+    );
     fs::write(&entry, source).unwrap();
     let json = serde_json::json!({
         "app":{"name":"Reader","id":"dev.exact.reader"},
-        "packages":["@exact/notifications"], "grants":["notifications.push"]
+        "packages":[PACKAGE_ID], "grants":["notifications.push"]
     });
     fs::write(app.path().join("app.json"), json.to_string()).unwrap();
     let contract::PortCompiled::Ordinary(plan, _) =
