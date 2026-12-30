@@ -142,8 +142,9 @@ pub(super) fn run_height(
         let child = ctx.arena.borrow(c.fragment);
         let trailing = if margin && i + 1 == children.len() {
             let own = end_margin(ctx, frag, child.node)?;
-            // A continuation with only a static position has already
-            // counted the collapsed margin in the preceding run.
+            // Unbroken flow already accounts for collapsed margins. A
+            // continuation needs the strut unless only the static position
+            // remains, in which case the preceding run counted it.
             if overflow.is_some() && child.index > 0 && child.size.height > Z {
                 with_end_strut(own, &child).max(Z)
             } else {
@@ -198,7 +199,11 @@ impl Column {
                 let block = ctx.arena.borrow(last.fragment);
                 let own = end_margin(ctx, content, block.node)?;
                 let collapsed = with_end_strut(own, &block);
-                return Ok(height.max(last.offset.y + block.size.height + collapsed));
+                // The last child can overflow a definite block. Its end
+                // contributes to the run shared across columns.
+                let extent = last_in_flow(ctx, &block)
+                    .map_or(Z, |p| p.offset.y + ctx.arena.borrow(p.fragment).size.height);
+                return Ok(height.max(last.offset.y + (block.size.height + collapsed).max(extent)));
             }
         }
         Ok(direct.map_or(height, |next| height.max(next.start - start)))
@@ -489,8 +494,19 @@ impl Cutter<'_, '_> {
     ) {
         let ctx = self.ctx;
         let end = bottom(frag, top);
-        let enclosed =
-            fit <= end || ctx.tree.parent(frag.node) == Some(ctx.node) && fit <= self.end;
+        // A whole child can extend past the column. If its containing
+        // block fits, the break still leaves a piece for the static position.
+        let direct = ctx.tree.parent(frag.node) == Some(ctx.node);
+        let fit = if direct
+            && end <= self.end
+            && fit > self.end
+            && monolithic(ctx.tree, ctx.arena.borrow(id).node)
+        {
+            end
+        } else {
+            fit
+        };
+        let enclosed = fit <= end || direct && fit <= self.end;
         if trailing_position(ctx, frag.node, fits_end && enclosed)
             && self.break_after_piece(id, end) == ColumnBreak::Force
         {
@@ -571,8 +587,9 @@ impl Cutter<'_, '_> {
     }
 
     /// A cut in the last child's trailing space leaves its descendants
-    /// in earlier pieces. Only the child's own break can still move
-    /// a following sibling or a trailing static position.
+    /// in earlier pieces. Until the end fits, the cut can still move.
+    /// Once it fits, only the child's own break can move a following
+    /// sibling or a trailing static position.
     fn break_after_piece(&self, id: FragmentId, end: U) -> ColumnBreak {
         if let Some(at) = self.after {
             if end <= self.end

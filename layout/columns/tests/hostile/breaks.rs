@@ -803,6 +803,56 @@ fn a_padded_ancestor_does_not_separate_adjoining_forced_breaks() {
 }
 
 #[test]
+fn a_forced_break_keeps_start_padding_with_an_overflowing_whole_child() {
+    for (count, forced, height) in [(3, true, 15), (3, false, 11), (4, true, 10)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        let mut relative = block(Some(5.));
+        relative.position = Position::Relative;
+        relative.padding[0] = LengthValue::Px(5.);
+        let parent = tree.insert(Some(root), relative);
+        let mut first = block(Some(10.));
+        first.size_containment_mut();
+        if forced {
+            first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        }
+        let first = tree.insert(Some(parent), first);
+        let mut absolute = block(Some(18.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(20.);
+        absolute.inset[3] = LengthValue::Px(0.);
+        let child = tree.insert(Some(parent), absolute);
+        let sibling = tree.insert(Some(root), block(Some(11.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(geometry(&job, id, first), [(0, 0, 5 * 64, w, 10 * 64)]);
+        if forced {
+            assert_eq!(
+                geometry(&job, id, parent),
+                [(0, 0, 0, w, 10 * 64), (1, w, 0, w, 0)]
+            );
+            if count == 3 {
+                assert_eq!(geometry(&job, id, sibling), [(0, w, 0, w, 11 * 64)]);
+            } else {
+                assert_eq!(
+                    geometry(&job, id, sibling),
+                    [(0, w, 0, w, 10 * 64), (1, 2 * w, 0, w, 64)]
+                );
+            }
+            assert_eq!(
+                geometry(&job, id, child),
+                [
+                    (0, w, 0, 20 * 64, height * 64),
+                    (1, 2 * w, 0, 20 * 64, (18 - height) * 64)
+                ]
+            );
+        }
+    }
+}
+
+#[test]
 fn a_forced_break_follows_the_overflowing_childs_last_piece() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, None, ColumnFill::Balance));
