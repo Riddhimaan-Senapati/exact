@@ -90,6 +90,20 @@ impl Condition {
         }
     }
 
+    // Older plans read and drop the saved left operand of && or ||.
+    // The test tells us its value on the skipped path. An expression
+    // written twice can spend list steps twice, so keep both evaluations.
+    pub(super) fn fallback(&self, no: &Entry, ops: &[Instruction]) -> Option<bool> {
+        let saved = matches!(ops, [load, drop] if load.op == Opcode::LoadLocal && drop.op == Opcode::DropLocal);
+        if saved && self.js == no.js {
+            Some(false)
+        } else if saved && negated(&self.js) == Some(&no.js) {
+            Some(true)
+        } else {
+            no.literal_bool()
+        }
+    }
+
     pub(super) fn branch(&self, yes: &str, no: &str) -> String {
         let between = if no.is_empty() { "" } else { "}else{" };
         let body = ["if(", &self.js, "){", yes, between, no, "}"].concat();
@@ -100,10 +114,12 @@ impl Condition {
     }
 }
 
+fn negated(condition: &str) -> Option<&str> {
+    condition.strip_prefix("(!")?.strip_suffix(')')
+}
+
 pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
-    let negated = condition
-        .strip_prefix("(!")
-        .and_then(|test| test.strip_suffix(')'));
+    let negated = negated(condition);
     // The short arm supplies a literal. Older plans repeat the left operand.
     if yes == "true" && no == "false" {
         return condition.into();

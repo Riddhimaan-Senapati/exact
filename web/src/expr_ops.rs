@@ -29,6 +29,7 @@ pub(super) fn lower_ops(
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
     struct Join {
+        fallback: usize,
         end: usize,
         callbacks: usize,
         check: std::ops::Range<usize>,
@@ -194,7 +195,14 @@ pub(super) fn lower_ops(
                                         statements.push_str(&format!("var {names};"));
                                     }
                                     assign(&name, &yes, &mut yes_statements);
-                                    assign(&name, &no, &mut no_statements);
+                                    let fallback = condition.fallback(&no, &ops[join.fallback..at]);
+                                    if let Some(value) =
+                                        fallback.filter(|_| no_statements.is_empty())
+                                    {
+                                        statements.push_str(&format!("var {name}={value};"));
+                                    } else {
+                                        assign(&name, &no, &mut no_statements);
+                                    }
                                 }
                                 name
                             } else if pure {
@@ -419,6 +427,7 @@ pub(super) fn lower_ops(
                         next.set(start);
                     }
                     joins.push(Join {
+                        fallback: at + 1,
                         check: check.take(),
                         end: id as usize,
                         used,

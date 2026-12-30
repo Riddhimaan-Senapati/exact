@@ -283,10 +283,14 @@ fn nested_choices_keep_their_results_until_the_writes_run() {
   state first = true
   state second = false
   state label = ""
+  state low = false
+  state high = false
   action adjust:
     let old = price
     price = first ? (second ? old / 3 : old / 6) : old / 2
     total = second ? old / 4 : (first ? old / 3 : old / 6)
+    low = first && old / 2 / 3 / 4 < 1
+    high = !second ? old / 2 / 3 / 4 > 1 : true
     label = label + "!"
   view:
     button press=adjust:
@@ -298,8 +302,9 @@ fn nested_choices_keep_their_results_until_the_writes_run() {
     let mut scope = Scope::default();
     scope.turns = true;
     let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
-    // Each choice declares its result in both arms. The label takes one more name.
-    assert_eq!(body.matches("var ").count(), 5, "{body}");
+    // Only the two nested choices need an else arm.
+    assert_eq!(body.matches("else{").count(), 2, "{body}");
+    assert_eq!(body.matches("var ").count(), 15, "{body}");
     crate::tests::run_js(&format!(
         r#"const s0 = 12, s4 = "", finite = x => x;
 for (const s2 of [true, false]) for (const s3 of [true, false]) {{
@@ -312,8 +317,43 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
         if (e.message !== "stop" || writes.length) throw e;
     }}
     run((a,b) => a+b);
-    const expected = [[0, s2 ? (s3 ? 4 : 2) : 6], [1, s3 ? 3 : (s2 ? 4 : 2)], [4, "!"]];
+    const expected = [
+        [0, s2 ? (s3 ? 4 : 2) : 6], [1, s3 ? 3 : (s2 ? 4 : 2)],
+        [5, s2], [6, s3], [4, "!"],
+    ];
     if (JSON.stringify(writes) !== JSON.stringify(expected)) throw Error(writes);
+}}"#
+    ));
+}
+
+#[test]
+fn a_fallback_that_visits_a_list_still_spends_its_steps() {
+    let compiled = contract::compile(
+        r#"component App:
+  state price = 120
+  state items: number[] = []
+  state empty = false
+  action adjust:
+    empty = items.map(x => x).length == 0 ? price / 2 / 3 / 4 > 1 : items.map(x => x).length == 0
+    items = [price].concat([price])
+  view:
+    button press=adjust:
+      text `${empty}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let action = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    crate::tests::run_js(&format!(
+        r#"const s0 = 120, s1 = Array(32769).fill(1), write = () => {{ throw Error("wrote too early"); }};
+const $ae = (step, a) => {{ step(a.length); return a; }};
+try {{
+    {action}
+    throw Error("missing refusal");
+}} catch (e) {{
+    if (e.message !== "IterationLimit") throw e;
 }}"#
     ));
 }
