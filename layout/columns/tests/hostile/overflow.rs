@@ -1,6 +1,80 @@
 use super::*;
 
 #[test]
+fn an_overlapping_whole_child_keeps_the_enclosing_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(5.));
+    let mut parent = block(None);
+    parent.max_size[1] = LengthValue::Px(15.);
+    let parent = tree.insert(Some(root), parent);
+    let mut first = contained(13.);
+    first.margin[2] = LengthValue::Px(-8.);
+    tree.insert(Some(parent), first);
+    let lifted = tree.insert(Some(parent), contained(2.));
+    let next = tree.insert(Some(root), contained(15.));
+    tree.insert(Some(root), contained(3.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, 18 * 64)]);
+    assert_eq!(geometry(&job, id, parent), [(0, 0, 5 * 64, w, 7 * 64)]);
+    assert_eq!(geometry(&job, id, lifted), [(0, 0, 10 * 64, w, 2 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, w, 0, w, 15 * 64)]);
+}
+
+#[test]
+fn an_overlapping_whole_child_fits_beside_a_resumed_leaf() {
+    let mut tree = SimpleTree::default();
+    let mut columns = container(4, Some(15.), ColumnFill::Auto);
+    columns.position = Position::Relative;
+    let root = tree.insert(None, columns);
+    let mut parent = block(None);
+    parent.margin[2] = LengthValue::Px(-4.);
+    let parent = tree.insert(Some(root), parent);
+    let mut first = block(Some(28.));
+    first.margin[2] = LengthValue::Px(-5.);
+    tree.insert(Some(parent), first);
+    let lifted = tree.insert(Some(parent), contained(2.));
+    let mut absolute = block(Some(2.));
+    absolute.position = Position::Absolute;
+    absolute.size[0] = LengthValue::Px(10.);
+    let position = tree.insert(Some(root), absolute);
+    let mut next = contained(15.);
+    next.margin[0] = LengthValue::Px(-4.);
+    let next = tree.insert(Some(root), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, lifted), [(0, w, 8 * 64, w, 2 * 64)]);
+    assert_eq!(
+        geometry(&job, id, position),
+        [(0, w, 6 * 64, 10 * 64, 2 * 64)]
+    );
+    assert_eq!(geometry(&job, id, next), [(0, 2 * w, 0, w, 15 * 64)]);
+}
+
+#[test]
+fn an_overlapping_whole_child_shares_an_oversized_siblings_column() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, Some(15.), ColumnFill::Auto));
+    let outer = tree.insert(Some(root), block(None));
+    let parent = tree.insert(Some(outer), relative_block(None, 0.));
+    let inner = tree.insert(Some(parent), block(None));
+    tree.insert(Some(inner), block(Some(2.)));
+    let mut whole = contained(16.);
+    whole.margin[2] = LengthValue::Px(-6.);
+    tree.insert(Some(inner), whole);
+    let lifted = tree.insert(Some(inner), contained(2.));
+    let next = tree.insert(Some(root), contained(5.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, lifted), [(0, w, 10 * 64, w, 2 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, 2 * w, 0, w, 5 * 64)]);
+}
+
+#[test]
 fn a_nested_sibling_starts_after_the_remaining_border_box() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));

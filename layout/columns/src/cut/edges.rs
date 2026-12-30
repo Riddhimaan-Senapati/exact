@@ -822,6 +822,7 @@ pub(super) struct Sibling {
     pub index: usize,
     pub fragment: FragmentId,
     pub top: U,
+    pub limit: U,
     pub float_end: Option<U>,
 }
 
@@ -1288,6 +1289,17 @@ impl Cutter<'_, '_> {
         edge_break_until(self.ctx, id, 1, through)
     }
 
+    fn keeps_overlap(&self, id: FragmentId, fit: U, content_limit: U) -> bool {
+        let previous = self.ctx.arena.borrow(id);
+        if monolithic(self.ctx.tree, previous.node) {
+            // A whole box at the column start may overflow the column,
+            // but an exhausted maximum can separate the two siblings.
+            fit <= content_limit && (fit <= self.end || fit - previous.size.height == self.start)
+        } else {
+            fit <= self.end && leading::divisible(self.ctx, &previous)
+        }
+    }
+
     /// Resolve adjoining break properties once, even when the preceding
     /// block leaves a static position in the new column (CSS Break 3 §3.1).
     /// Return the start margin that stays with the next child.
@@ -1438,18 +1450,19 @@ impl Cutter<'_, '_> {
                     return Ok(leading);
                 }
             }
-            // On the first piece a whole child can fit entirely in
-            // the preceding leaf’s negative end margin. Breaking here
-            // saves no space and can displace the enclosing break.
+            // Breaking before a whole child inside the preceding box’s
+            // negative margin saves no space and can displace the outer break.
             if !forced
-                && self.after.is_none()
                 && parent.node != ctx.node
                 && next.top >= self.start
                 && next.top < fit
-                && fit <= self.end
-                && bottom(&child, next.top) <= fit
+                && bottom(&child, next.top) <= fit.min(self.end)
                 && monolithic(ctx.tree, child.node)
-                && leading::divisible(ctx, &ctx.arena.borrow(id))
+                && self.keeps_overlap(
+                    id,
+                    fit,
+                    next.limit - parent.padding.bottom - parent.border.bottom,
+                )
             {
                 return Ok(leading);
             }

@@ -906,6 +906,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 index,
                 fragment: c.fragment,
                 top: child_top,
+                limit,
                 float_end,
             };
             float_end = float.then_some(child_bottom);
