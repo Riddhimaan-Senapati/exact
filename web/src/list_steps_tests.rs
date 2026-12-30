@@ -325,3 +325,35 @@ component App:
         );
     }
 }
+
+#[test]
+fn literal_searches_charge_through_the_first_hit_or_the_end() {
+    let source = r#"component App:
+  state output = ""
+  action check:
+    let first = ["red", "green", "red"].indexOf("red")
+    let second = ["red", "green", "red"].includes("green")
+    let miss = ["red", "green", "red"].indexOf("blue")
+    output = `${first}:${second}:${miss}`
+  view:
+    button "Check" press=check()
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.development = false;
+    let mut scope = Scope::default();
+    scope.turns = true;
+    scope.inherits_steps = true;
+    let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert!(!body.contains("green"), "{body}");
+    let helpers = plan
+        .facts
+        .expr_helpers
+        .get()
+        .definitions(&plan, false, true)
+        .unwrap();
+    let script = format!(
+        "{helpers}let out,left=6;const write=(_,v)=>out=v,$step=n=>left-=n;function run(){{{body}}}run();console.log(left,out);"
+    );
+    assert_eq!(crate::tests::run_js(&script), b"0 0:true:-1\n");
+}

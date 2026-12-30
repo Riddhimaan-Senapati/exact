@@ -605,7 +605,32 @@ pub(super) fn list_budget(plan: &Plan, ops: &[Instruction], page: bool, each: bo
     out.replace("pageSteps", &MAX_LIST_STEPS.to_string())
 }
 
+// A literal search still spends its steps at the call site. A checked list,
+// a saved local or a dynamic item cannot pass the literal parse.
+fn literal_search(f: Stdlib, args: &[Entry]) -> Option<Entry> {
+    let [list, needle] = args else { return None };
+    if !matches!(f, Stdlib::Includes | Stdlib::IndexOf)
+        || !list.js.starts_with("[\"")
+        || !needle.pure_known()
+    {
+        return None;
+    }
+    let text = needle.value.as_ref()?.as_str()?;
+    let values = serde_json::from_str::<Vec<&str>>(&list.js).ok()?;
+    let found = values.iter().position(|&s| s == text);
+    let steps = found.map_or(values.len(), |i| i + 1);
+    let result = if f == Stdlib::Includes {
+        found.is_some().to_string()
+    } else {
+        found.map_or_else(|| "-1".into(), |i| i.to_string())
+    };
+    Some(entry(format!("($step({steps}),{result})"), true))
+}
+
 fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Checked<Entry> {
+    if let Some(value) = literal_search(f, args) {
+        return Ok(value);
+    }
     use Stdlib::*;
     let (helper, js) = match f {
         Range => (Helper::CountedRange, format!("$cr($step,{})", args[0].js)),
