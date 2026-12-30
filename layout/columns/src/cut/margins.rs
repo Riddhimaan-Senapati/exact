@@ -190,6 +190,43 @@ impl Cutter<'_, '_> {
         });
     }
 
+    fn lifted_sibling(
+        &self,
+        child: &Fragment,
+        top: U,
+        previous_top: U,
+        fit: U,
+    ) -> Option<SiblingCut> {
+        let ctx = self.ctx;
+        let style = ctx.tree.style(child.node);
+        let end_edge = child.padding.bottom + child.border.bottom;
+        if end_edge == Z || !style.size[1].is_auto() || !style.max_size[1].is_auto() {
+            return None;
+        }
+        let last = edges::last_in_flow(ctx, child)?;
+        let whole = ctx.arena.borrow(last.fragment);
+        ctx.tree.style(whole.node).size_containment()?;
+        let start_edge = child.padding.top + child.border.top;
+        // If the last child starts inside the preceding sibling,
+        // the earlier content fits beside that sibling's last piece.
+        if top + last.offset.y < fit
+            && last.offset.y > start_edge
+            && fit <= self.end
+            && bottom(child, top) > self.end
+        {
+            return Some(SiblingCut::KeepTogether);
+        }
+
+        // A soft break discards the negative start margin. A break
+        // inside the preceding sibling already has its own origin.
+        let covered = top + start_edge <= fit.min(self.end);
+        let room = fit < self.end
+            && start_edge <= end_edge
+            && whole.size.height + start_edge < self.end - self.start;
+        (previous_top >= self.start && (covered || room))
+            .then_some(SiblingCut::Cut { pos: top, fit })
+    }
+
     pub(super) fn sibling_cut(
         &self,
         parent: &Fragment,
@@ -269,37 +306,19 @@ impl Cutter<'_, '_> {
             }
             return SiblingCut::Cut { pos: top, fit };
         }
-        // A soft break discards the negative start margin. The start
-        // edge must overlap the preceding box or leave the larger end
-        // edge in control of the balancing floor.
+        if parent.node == ctx.node && self.row.kind.balances() && top > self.start {
+            if let Some(cut) = self.lifted_sibling(&child, top, previous_top, fit) {
+                return cut;
+            }
+        }
         let style = ctx.tree.style(child.node);
-        let start_edge = child.padding.top + child.border.top;
-        let end_edge = child.padding.bottom + child.border.bottom;
-        let restart = parent.node == ctx.node
-            && self.row.kind.balances()
-            && previous_top >= self.start
-            && top > self.start
-            && (top + start_edge <= fit.min(self.end) || fit < self.end && start_edge < end_edge)
-            && end_edge > Z
-            && style.size[1].is_auto()
-            && style.max_size[1].is_auto()
-            && edges::last_in_flow(ctx, &child).is_some_and(|c| {
-                ctx.tree
-                    .style(ctx.arena.borrow(c.fragment).node)
-                    .size_containment()
-                    .is_some()
-            });
         let moves_whole = style.size_containment().is_some() && top > self.start && end > self.end;
         let deferred = self
             .open
             .iter()
             .any(|b| b.node == previous.node && b.end == BlockEnd::Deferred);
         SiblingCut::Cut {
-            pos: if restart || moves_whole || deferred {
-                top
-            } else {
-                fit
-            },
+            pos: if moves_whole || deferred { top } else { fit },
             fit,
         }
     }

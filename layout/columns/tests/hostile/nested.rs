@@ -642,3 +642,65 @@ fn a_fully_overlapping_start_edge_leaves_the_leaf_in_the_first_column() {
     assert_eq!(geometry(&job, id, leaf), [(0, 0, 20 * 64, w, 3 * 64)]);
     assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 19 * 64)]);
 }
+
+#[test]
+fn equal_block_edges_can_leave_room_for_a_break_inside_a_lifted_leaf() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(14.));
+    let mut padded = block(None);
+    padded.margin[0] = LengthValue::Px(-6.);
+    padded.padding[0] = LengthValue::Px(9.);
+    padded.padding[2] = LengthValue::Px(9.);
+    let parent = tree.insert(Some(root), padded);
+    let leaf = tree.insert(Some(parent), block(Some(11.)));
+    let whole = tree.insert(Some(parent), contained(4.));
+    tree.insert(Some(root), block(Some(10.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 3 * w, 21 * 64)]);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 8 * 64, w, 13 * 64), (1, w, 0, w, 20 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, leaf),
+        [(0, 0, 17 * 64, w, 4 * 64), (1, w, 0, w, 7 * 64)]
+    );
+    assert_eq!(geometry(&job, id, whole), [(0, w, 7 * 64, w, 4 * 64)]);
+}
+
+#[test]
+fn a_lifted_leaf_stays_beside_the_previous_sibling_when_its_whole_sibling_moves() {
+    for (count, previous, top, tail, height, x) in [
+        (3, contained(12.), 0, 1., 12, 0),
+        (4, block(Some(25.)), 4, 5., 13, 150),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        tree.insert(Some(root), previous);
+        let mut padded = block(None);
+        padded.margin[0] = LengthValue::Px(-11.);
+        padded.padding[0] = LengthValue::Px(top as f32);
+        padded.padding[2] = LengthValue::Px(8.);
+        let parent = tree.insert(Some(root), padded);
+        let leaf = tree.insert(Some(parent), block(Some(6.)));
+        let whole = tree.insert(Some(parent), contained(3.));
+        tree.insert(Some(root), contained(tail));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        let x = x * 64;
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, height * 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, x, 64, w, (height - 1) * 64), (1, x + w, 0, w, 11 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, leaf),
+            [(0, x, (1 + top) * 64, w, 6 * 64)]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, x + w, 0, w, 3 * 64)]);
+    }
+}
