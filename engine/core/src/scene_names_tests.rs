@@ -136,3 +136,20 @@ fn published_positions_distinguish_overlapping_generations_after_recycling() {
         [(first.bits(), 0), (old.bits(), 1), (next.bits(), 2)]
     );
 }
+
+#[test]
+fn staged_numbers_share_untouched_runs_and_keep_the_published_values() {
+    let mut old = NumberIndex::default();
+    for i in (0..NUMBER_PAGE as u32).chain([u32::MAX]) {
+        old.insert(i, Rc::new(i));
+    }
+    let mut staged = old.clone();
+    assert_eq!(staged.insert(3, Rc::new(9)).as_deref(), Some(&3));
+    assert!(Arc::ptr_eq(&old.0[1], &staged.0[1]));
+    assert_eq!(staged.remove(u32::MAX), Some(Rc::new(u32::MAX)));
+    assert_eq!(staged.remove(u32::MAX), None);
+    assert_eq!(staged.values().count(), NUMBER_PAGE);
+    assert_eq!(*staged[&3], 9);
+    assert_eq!(*old[&3], 3);
+    assert_eq!(*old[&u32::MAX], u32::MAX);
+}

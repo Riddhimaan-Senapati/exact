@@ -1,5 +1,7 @@
 //! The navigation tree of a scene: its routes, their bars and the controls in them.
 use super::*;
+use exact_core::scene_names::NumberIndex;
+use std::rc::Rc;
 
 mod items;
 #[cfg(exact_route_flights)]
@@ -69,7 +71,8 @@ pub(crate) struct NavUpdate {
 #[derive(Clone, Default)]
 pub(crate) struct Navigation {
     column_routes: Box<[u32]>,
-    pub(crate) nodes: BTreeMap<u32, NavNode>,
+    // Editing a shared run copies the references, leaving other nodes' children in place.
+    pub(crate) nodes: NumberIndex<Rc<NavNode>>,
     pub(crate) routes: BTreeMap<u32, NavRoute>,
     names: NamedNodes,
     #[cfg(exact_route_flights)]
@@ -101,7 +104,7 @@ fn node_in_subtree(
     false
 }
 
-struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
+struct RouteTree<'a>(&'a NumberIndex<Rc<NavNode>>, Option<&'a str>);
 impl Tree for RouteTree<'_> {
     const TITLE_GROUPS: bool = crate::bar::TITLE_GROUPS;
     type Node = u32;
@@ -287,16 +290,23 @@ impl Navigation {
     pub fn apply(&mut self, node: u32, update: NavUpdate) {
         #[cfg(exact_route_flights)]
         self.shared.set(node, update.shared);
-        let held = self.nodes.entry(node).or_default();
-        if held.props.name != update.props.name {
-            remove_named_node(&mut self.names, held.props.name.take(), node);
-            if let Some(name) = &update.props.name {
+        let children = update.children.unwrap_or_else(|| {
+            self.nodes
+                .get(&node)
+                .map(|old| old.children.clone())
+                .unwrap_or_default()
+        });
+        let next = Rc::new(NavNode {
+            props: update.props,
+            children,
+        });
+        let old = self.nodes.insert(node, next.clone());
+        let prior = old.as_ref().and_then(|n| n.props.name.as_ref());
+        if prior != next.props.name.as_ref() {
+            remove_named_node(&mut self.names, prior.cloned(), node);
+            if let Some(name) = &next.props.name {
                 self.names.entry(name.clone()).or_default().insert(node);
             }
-        }
-        held.props = update.props;
-        if let Some(children) = update.children {
-            held.children = children;
         }
         if let Some(route) = update.route {
             self.routes.insert(node, route);
@@ -309,7 +319,7 @@ impl Navigation {
         #[cfg(exact_route_flights)]
         self.shared.set(node, None);
         self.routes.remove(&node);
-        let name = self.nodes.remove(&node).and_then(|n| n.props.name);
+        let name = self.nodes.remove(node).and_then(|n| n.props.name.clone());
         remove_named_node(&mut self.names, name, node);
     }
 

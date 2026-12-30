@@ -223,13 +223,13 @@ impl Names {
     }
 }
 
-// Split by entry count so that long gaps between live host numbers cost
-// no space. Cloning the directory shares each sorted run until it changes.
 const NUMBER_PAGE: usize = 256;
 type NumberPage<T> = Arc<Vec<(u32, T)>>;
 
+/// Host numbers in sorted runs. Gaps between live numbers cost no space.
+/// A staged scene shares each run with the last one until it changes.
 #[derive(Clone, Debug)]
-struct NumberIndex<T>(Vec<NumberPage<T>>);
+pub struct NumberIndex<T>(Vec<NumberPage<T>>);
 
 impl<T> Default for NumberIndex<T> {
     fn default() -> Self {
@@ -252,7 +252,19 @@ fn shrink_vec<T>(v: &mut Vec<T>) {
     }
 }
 
-impl<T: Copy> NumberIndex<T> {
+impl<T: Clone> core::ops::Index<&u32> for NumberIndex<T> {
+    type Output = T;
+
+    fn index(&self, key: &u32) -> &T {
+        self.get(key).expect("missing host number")
+    }
+}
+
+impl<T: Clone> NumberIndex<T> {
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.0.iter().flat_map(|p| p.iter().map(|(_, v)| v))
+    }
+
     fn page(&self, key: u32) -> usize {
         self.0.partition_point(|p| p.last().unwrap().0 < key)
     }
@@ -270,13 +282,13 @@ impl<T: Copy> NumberIndex<T> {
         entries.binary_search_by_key(&key, |e| e.0)
     }
 
-    fn get(&self, key: u32) -> Option<T> {
+    pub fn get(&self, &key: &u32) -> Option<&T> {
         let entries = self.0.get(self.page(key))?;
         let i = Self::position(entries, key).ok()?;
-        Some(entries[i].1)
+        Some(&entries[i].1)
     }
 
-    fn insert(&mut self, key: u32, value: T) -> Option<T> {
+    pub fn insert(&mut self, key: u32, value: T) -> Option<T> {
         let page = self.page(key);
         if page == self.0.len() {
             if self.0.last().is_none_or(|p| p.len() == NUMBER_PAGE) {
@@ -314,23 +326,21 @@ impl<T: Copy> NumberIndex<T> {
         )
     }
 
-    fn remove(&mut self, key: u32) {
+    pub fn remove(&mut self, key: u32) -> Option<T> {
         let page = self.page(key);
-        let Some(entries) = self.0.get_mut(page) else {
-            return;
-        };
-        let Ok(i) = Self::position(entries, key) else {
-            return;
-        };
+        let entries = self.0.get_mut(page)?;
+        let i = Self::position(entries, key).ok()?;
         if entries.len() == 1 {
-            self.0.remove(page);
+            let entries = self.0.remove(page);
             shrink_vec(&mut self.0);
+            Some(entries[0].1.clone())
         } else {
             let entries = Arc::make_mut(entries);
-            entries.remove(i);
+            let (_, value) = entries.remove(i);
             if entries.len() < entries.capacity() / 4 {
                 entries.shrink_to(entries.len() * 2);
             }
+            Some(value)
         }
     }
 }
@@ -369,7 +379,7 @@ pub struct NodeNumbers {
 }
 impl NodeNumbers {
     fn rebound(&self, slot: u32) -> Option<(SlotId, u32)> {
-        self.reused.as_ref()?.rebound.get(slot)
+        self.reused.as_ref()?.rebound.get(&slot).copied()
     }
     /// The last offset accepted through the host input boundary.
     pub fn scroll_offset(&self, id: SlotId) -> f64 {
@@ -491,7 +501,7 @@ impl NodeNumbers {
         if number <= crate::slot::SLOT_LIMIT {
             return Some(SlotId::initial(number.checked_sub(1)?));
         }
-        self.reused.as_ref()?.by_number.get(number)
+        self.reused.as_ref()?.by_number.get(&number).copied()
     }
     /// The number [`Self::number`] records for `id` after the numbers already `staged`,
     /// without mutating `self`: [`Self::install`] records the staged numbers once their
