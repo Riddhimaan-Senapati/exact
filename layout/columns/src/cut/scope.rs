@@ -162,18 +162,20 @@ impl Pieces<'_, '_> {
         cut: ChildCut,
     ) -> Result<(), LayoutRefusal> {
         let style = self.ctx.tree.style(frag.node);
-        if !(self.single_row
-            && parent == self.ctx.node
-            && crate::positioned_flow::can_place(style, self.ctx.tree.style(self.ctx.node)))
-            && frag.children.iter().any(|p| {
+        let direct = parent == self.ctx.node
+            && crate::positioned_flow::can_place(style, self.ctx.tree.style(self.ctx.node));
+        if !(direct && self.single_row) {
+            let static_tail = direct && self.static_continuation(frag, &bounds, cut);
+            if frag.children.iter().any(|p| {
                 let child = self.ctx.arena.borrow(p.fragment);
                 positioned(self.ctx.tree.style(child.node))
-                    && (p.offset.y < Z || p.offset.y + child.size.height > frag.size.height)
-            })
-        {
-            return Err(refuse(
-                "positioned box outside its fragmented containing block",
-            ));
+                    && (p.offset.y < Z
+                        || !static_tail && p.offset.y + child.size.height > frag.size.height)
+            }) {
+                return Err(refuse(
+                    "positioned box outside its fragmented containing block",
+                ));
+            }
         }
         if cut.continues
             && style.display == Display::Block
@@ -188,6 +190,35 @@ impl Pieces<'_, '_> {
             self.check_unforced_cut(frag, style, parent, bounds)?;
         }
         Ok(())
+    }
+
+    // A forced break can leave only static positions in the next
+    // column. The first piece then fixes both inset origins in this row.
+    // Floats can resume independently at a different margin edge.
+    fn static_continuation(
+        &self,
+        frag: &Fragment,
+        bounds: &std::ops::Range<U>,
+        cut: ChildCut,
+    ) -> bool {
+        let style = self.ctx.tree.style(frag.node);
+        self.purpose == CutPurpose::Place(ColumnPlacement::DefiniteSequential)
+            && style.display == Display::Block
+            && style.size[1].is_auto()
+            && match cut.open {
+                Some(b) => b.end == BlockEnd::Placed,
+                None => {
+                    bounds.start >= self.start
+                        && bounds.end <= self.end
+                        && self
+                            .stop_at
+                            .is_some_and(|at| at.owner == frag.node && at.leaves_tail())
+                }
+            }
+            && frag.children.iter().all(|p| {
+                let node = self.ctx.arena.borrow(p.fragment).node;
+                self.ctx.tree.style(node).float == FloatSide::None
+            })
     }
 
     fn check_unforced_cut(

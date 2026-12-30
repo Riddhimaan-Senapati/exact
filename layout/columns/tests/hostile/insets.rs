@@ -244,6 +244,61 @@ fn a_positioned_child_can_use_all_balanced_tracks_before_a_spanner() {
 }
 
 #[test]
+fn a_forced_break_after_a_spanner_can_leave_only_a_static_position() {
+    let layout = |style: BoxStyle, start: f32, float: bool| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(50.), ColumnFill::Auto));
+        tree.insert(Some(root), spanner());
+        let mut relative = relative_block(None, 0.);
+        relative.margin[0] = LengthValue::Px(start);
+        let parent = tree.insert(Some(root), relative);
+        let inner = tree.insert(Some(parent), block(None));
+        let mut first = contained(15.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        if float {
+            first.margin[2] = LengthValue::Px(6.);
+        }
+        tree.insert(Some(inner), first);
+        if float {
+            let mut tail = block(Some(5.));
+            tail.size[0] = LengthValue::Px(10.);
+            tail.float = FloatSide::Left;
+            tree.insert(Some(parent), tail);
+        }
+        let child = tree.insert(Some(parent), style);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        result.map(|id| (geometry(&job, id, parent), geometry(&job, id, child)))
+    };
+    let w = 300 * 64;
+    let row = 5 * 64;
+    let (pieces, child) = layout(at_static_position(5., 0.), 0., false).unwrap();
+    assert_eq!(pieces, [(0, 0, row, w, 15 * 64), (1, w, row, w, 0)]);
+    assert_eq!(child, [(0, w, row, 20 * 64, 5 * 64)]);
+    let (explicit, child) = layout(from_top(40., 30., 0.), 0., false).unwrap();
+    assert_eq!(explicit, pieces);
+    assert_eq!(
+        child,
+        [
+            (0, 0, 35 * 64, 20 * 64, 15 * 64),
+            (1, w, row, 20 * 64, 25 * 64)
+        ]
+    );
+    for result in [
+        layout(from_bottom(25., 0.), 0., false),
+        layout(from_top(40., 0., 0.), -3., false),
+        layout(at_static_position(5., 0.), 0., true),
+    ] {
+        assert!(matches!(
+            result,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "positioned box outside its fragmented containing block"
+            ))
+        ));
+    }
+}
+
+#[test]
 fn a_static_position_after_a_spanner_uses_only_its_own_row() {
     for following in [false, true] {
         let mut tree = SimpleTree::default();
