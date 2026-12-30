@@ -390,6 +390,52 @@ fn left_float(height: f32) -> BoxStyle {
 }
 
 #[test]
+fn a_float_uses_only_the_deferred_padding_before_it() {
+    for (inside, padding, float_padding, y) in [
+        (false, 6., 3, Some(6)),
+        (true, 6., 3, Some(0)),
+        (false, 5., 3, Some(0)),
+        (false, 10., 8, None),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, Some(20.), ColumnFill::Auto));
+        for _ in 0..3 {
+            tree.insert(Some(root), contained(10.));
+        }
+        let parent = tree.insert(Some(root), relative_block(Some(20.), 0.));
+        let mut padded = block(None);
+        padded.padding[2] = LengthValue::Px(padding);
+        let inner = tree.insert(Some(parent), padded);
+        tree.insert(Some(inner), block(Some(10.)));
+        let mut last = contained(15.);
+        last.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), last);
+        let mut float = left_float(3.);
+        float.padding[2] = LengthValue::Px(float_padding as f32);
+        let float = tree.insert(Some(if inside { inner } else { parent }), float);
+        let sibling = tree.insert(Some(root), contained(8.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let result = run(&mut job, root).0;
+        let Some(y) = y else {
+            assert!(matches!(
+                result,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "a float across a column boundary"
+                ))
+            ));
+            continue;
+        };
+        let id = result.unwrap();
+        let x = 450 * 64;
+        assert_eq!(geometry(&job, id, sibling), [(0, x, 0, 150 * 64, 8 * 64)]);
+        assert_eq!(
+            geometry(&job, id, float),
+            [(0, x, y * 64, 50 * 64, (3 + float_padding) * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_lifted_sibling_cannot_charge_the_previous_pieces_padding_again() {
     let w = 200 * 64;
     for (contained, margin, height, expected) in [

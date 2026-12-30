@@ -757,7 +757,12 @@ impl Cutter<'_, '_> {
                 .remaining_end(frag)
                 .is_some_and(|(_, rest)| rest <= self.end)
             {
-                let child = ctx.arena.borrow(id);
+                // A trailing float supplies the break property, but the
+                // in-flow box still supplies the edge that had to fit.
+                let Some(last) = last_in_flow(ctx, frag) else {
+                    return;
+                };
+                let child = ctx.arena.borrow(last.fragment);
                 let content_end = fit - child.border.bottom - child.padding.bottom;
                 if let Some(i) = self.adjoining_tail(content_end) {
                     self.candidates[i].pos = end;
@@ -920,7 +925,11 @@ impl Cutter<'_, '_> {
             && last_in_flow(ctx, parent).is_some_and(|last| last.fragment == id)
             && has_out_of_flow_tail(ctx, parent.node, true)
         {
-            self.break_before_tail(parent.node, fit, holds_content);
+            // A descendant may already have forced this break before
+            // end padding that will move with the float.
+            if self.adjoining.is_none() {
+                self.break_before_tail(parent.node, fit, holds_content);
+            }
             return Ok(leading);
         }
         if forced {

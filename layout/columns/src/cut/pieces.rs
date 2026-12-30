@@ -8,9 +8,9 @@ impl Pieces<'_, '_> {
         style.float != FloatSide::None || positioned(style)
     }
 
-    /// When the preceding piece kept its end decoration, the forced
-    /// break discards the last child's collapsed end margin. Unbroken
-    /// float offsets still include that margin.
+    /// A forced break discards the last child's collapsed end margin.
+    /// A float following the child starts below its deferred decoration.
+    /// A float inside the child starts above it.
     fn float_origin(
         &self,
         frag: &Fragment,
@@ -23,17 +23,28 @@ impl Pieces<'_, '_> {
         else {
             return Ok(None);
         };
-        if !self
-            .open
-            .iter()
-            .any(|b| b.node == frag.node && b.end == BlockEnd::Placed)
-        {
+        let resumes = self.open.iter().any(|b| {
+            b.node == frag.node
+                && (b.end == BlockEnd::Placed
+                    || b.end == BlockEnd::Deferred
+                        && self.after.is_some_and(|at| at.owner == frag.node))
+        });
+        if !resumes {
             return Ok(None);
         }
         let child = self.ctx.arena.borrow(last.fragment);
         let margin = edges::end_margin(self.ctx, frag, child.node)?;
         let end = bottom(&child, last.offset.y) + edges::with_end_strut(margin, &child);
-        Ok(Some(piece_top - end))
+        let deferred = self
+            .open
+            .iter()
+            .any(|b| b.node == child.node && b.end == BlockEnd::Deferred);
+        let origin = if deferred {
+            end - child.padding.bottom - child.border.bottom
+        } else {
+            end
+        };
+        Ok(Some(piece_top - origin))
     }
 
     pub(super) fn children(
