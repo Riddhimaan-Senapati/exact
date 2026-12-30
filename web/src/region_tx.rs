@@ -511,17 +511,10 @@ fn split_tx(
                 false,
                 false,
             )?);
-            let mut derives: String = facts
-                .derive_functions
-                .borrow()
-                .values()
-                .map(String::as_str)
-                .collect();
-            facts
-                .action_functions
-                .borrow()
-                .values()
-                .for_each(|b| derives.push_str(b));
+            let mut derives = crate::derive::emit_definitions(&selected_plan);
+            for body in facts.action_functions.borrow().values() {
+                derives.push_str(body);
+            }
             let view_code =
                 shapes.runtime(&selected_plan, reached_len, true) + &local.view_functions.take();
             let fns = crate::expr::fns::definitions(

@@ -43,7 +43,7 @@ func macPaneSuccessor(
 
   func restore(_ host: SessionView) {
     for (route, split) in macSplits where split.choice {
-      if let key = host.splitKey(route), UserDefaults.standard.bool(forKey: key + ".hidden") {
+      if let key = host.splitKey(route), MacSplitSetting(key: key + ".hidden").hidden {
         waiting[route] = true
       }
     }
@@ -57,7 +57,7 @@ func macPaneSuccessor(
     let hidden = !hides(pane)
     waiting[pane.route] = hidden
     if let key = host.splitKey(pane.route) {
-      UserDefaults.standard.set(hidden, forKey: key + ".hidden")
+      MacSplitSetting(key: key + ".hidden").hidden = hidden
     }
     if send(host) { host.take() }
   }
@@ -100,6 +100,7 @@ extension SessionView: NSUserInterfaceValidations {
     guard available, let pane = splitPane, let view = views[pane.node] else {
       if let current {
         if available { page.track(nil) }
+        sidebarLists.untrack()
         current.view.removeFromSuperview()
         paneChoice.header = nil
       }
@@ -107,7 +108,7 @@ extension SessionView: NSUserInterfaceValidations {
     }
     let header = current ?? RouteHeader(page)
     paneChoice.header = header
-    let frame = view.convert(view.bounds, to: page)
+    let frame = sidebarLists.routeFrame(self, pane, view, in: page)
     let leading =
       page.userInterfaceLayoutDirection == .rightToLeft
       ? page.bounds.maxX - frame.minX : frame.maxX
@@ -139,8 +140,8 @@ extension SessionView: NSUserInterfaceValidations {
   }
 }
 
-/// Project just the title bar into a native split. The scene owns both page frames and the
-/// draggable divider below it. A toolbar action changes the same choice as the View menu.
+/// AppKit tracks the toolbar and supplies the sidebar surface behind the scene.
+/// The scene owns both page frames and the draggable divider.
 @MainActor private final class RouteHeader: NSSplitViewController {
   private let width: NSLayoutConstraint
   private unowned let host: SessionView
@@ -162,7 +163,7 @@ extension SessionView: NSUserInterfaceValidations {
       width, view.leadingAnchor.constraint(equalTo: page.leadingAnchor),
       view.trailingAnchor.constraint(equalTo: page.trailingAnchor),
       view.topAnchor.constraint(equalTo: page.topAnchor),
-      view.bottomAnchor.constraint(equalTo: page.safeAreaLayoutGuide.topAnchor),
+      host.sidebarLists.track(view, in: page),
     ])
   }
 
