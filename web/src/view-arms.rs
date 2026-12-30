@@ -536,13 +536,14 @@ pub(super) fn regions(
         let page = lazy_window
             .filter(|window| !reader && window.item_only_key)
             .and_then(|_| crate::derive::page_view(plan, region.subject));
+        let fixed = plan.baked_arms().get(&RegionsId(id as u32));
         let subject = if let Some(subject) = baked_row {
             subject
         } else if let Some(ref view) = page {
             census.list_windows.page_items_indexed = Some(crate::expr::indexed(plan));
             view.clone()
         } else {
-            match plan.baked_arms().get(&exact_plan::RegionsId(id as u32)) {
+            match fixed {
                 Some(&branch) => {
                     let Some(arm) = region.arms.iter().nth(branch) else {
                         continue;
@@ -624,6 +625,17 @@ pub(super) fn regions(
         }
         if census.literal_regions && arms.iter().all(|(arm, _)| arm.is_none()) {
             continue;
+        }
+        // A fixed condition binds no item. Its chosen arm can supply all the
+        // children directly unless the enclosing arm has locals to initialize.
+        if let Some(&branch) = fixed {
+            if scope.flat
+                && !scope.root_text
+                && (parent.is_some() || arm.is_some_and(|a| plan.local_slots(a).is_empty()))
+                && plan.sole_children(parent, arm) == Some((&[], &[id]))
+            {
+                return Ok(arms[branch].0.take());
+            }
         }
         let value = if scope.flat {
             emit(
