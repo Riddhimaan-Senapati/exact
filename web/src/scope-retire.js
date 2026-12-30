@@ -9,8 +9,8 @@ function addAll(s){
   if(s.children)for(const c of s.children.values())addAll(c);
 }/*}else{*//*}fast*/const /*locals{*/locals=new Map(),/*}else{*//*}locals*/entries=new Map();
 function diff(a,b,m){
-/*fast{*/if(a&&b&&a.size===b.size&&a.isSubsetOf?.(b))return;/*}else{*//*}fast*/
-if(a)for(const k of a)if(!b?.has(k))m.set(k,(m.get(k)||0)-1);
+/*fast{*/if(a&&b&&a.size===b.size&&a.isSubsetOf?.(b))return;
+/*}else{*//*}fast*/if(a)for(const k of a)if(!b?.has(k))m.set(k,(m.get(k)||0)-1);
 if(b)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);
 }
 function walk(a,b){
