@@ -17,6 +17,17 @@ if(reads!==1)throw Error('nested row checked '+reads+' times');
 if(sets!==2)throw Error('expected one path set and one retained entry set, got '+sets);
 if(kept.entries.size!==1||!kept.entries.has('r|1|'+sibling))throw Error('wrong entries');
 if(kept.children.size!==1||!kept.children.has('n2|'+sibling))throw Error('wrong children');
+const regionCache=new Map(),cacheEqual=()=>false;
+const before=['p|'+gone,'p|'+sibling,'p|[[2,1]]','p|[[2,2]]','p|[[2,3]]'];
+const old={members:before,memberInputs:[],scope};
+const update=(old,next)=>scopeCovered('id',old,()=>[1],()=>next);
+sets=0;
+const added=update(old,['p|'+nested,...before]);
+if(sets||added.invalid||added.scope!==scope)throw Error('indexed unchanged rows');
+const reordered=update(added,[...added.members].reverse());
+if(reordered.invalid)throw Error('discarded a moved row');
+const after=update(reordered,[before[1]]);
+if(!after.invalid||after.scope.entries.size!==1)throw Error('missed a removal');
 "#;
     crate::tests::run_js(&format!(
         "let sets=0,reads=0;
