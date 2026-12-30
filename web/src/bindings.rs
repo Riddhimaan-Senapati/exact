@@ -450,6 +450,92 @@ pub(crate) struct ValueBinding {
     cache: Option<(BindingsId, crate::derive::BindingInputs)>,
 }
 
+// A flat cache already passes its inputs to the callback on a miss.
+// Build the key from one read per run, then use the very same fields
+// to compute the value. No record or row survives into another call.
+fn projected_value(
+    plan: &Plan,
+    scope: &Scope,
+    inputs: &crate::derive::BindingInputs,
+    id: &str,
+    js: &str,
+    census: &mut crate::census::Census,
+) -> Option<String> {
+    if inputs.values.len() < 3
+        || !inputs.values.iter().any(|v| v.contains("('')?.["))
+        || js.contains("env")
+        || !scope.flat
+        || scope.root_text
+        || scope.fixed_fields
+        || scope.visit.is_some()
+        || !scope.uses_route_frames(plan)
+        || plan.facts.development
+        || plan.facts.test_hooks
+    {
+        return None;
+    }
+    fn field(dep: &str) -> Option<(&str, usize)> {
+        let (call, index) = dep.split_once("?.[")?;
+        index.strip_suffix(']')?.parse::<u32>().ok()?;
+        let id = call.strip_prefix('d')?.strip_suffix("('')")?.parse().ok()?;
+        Some((call, id))
+    }
+    let mut replacements = Vec::new();
+    let mut deps = Vec::new();
+    for run in inputs
+        .values
+        .chunk_by(|a, b| field(a).is_some_and(|key| Some(key) == field(b)))
+    {
+        let head = field(&run[0]).filter(|&(_, index)| {
+            let d = &plan.derives[index];
+            run.len() >= 3
+                && d.owner.is_none()
+                && !d.unsettled
+                && plan.type_(d.ty).kind == TypeKind::Record
+        });
+        for (i, dep) in run.iter().enumerate() {
+            if let Some((call, _)) = head {
+                let suffix = &dep[call.len()..];
+                replacements.push((
+                    format!("{call}{}", &suffix[2..]),
+                    format!("env[{}]", deps.len()),
+                ));
+                deps.push(if i == 0 {
+                    format!("($={call}){suffix}")
+                } else {
+                    format!("${suffix}")
+                });
+            } else {
+                deps.push(dep.clone());
+            }
+        }
+    }
+    if replacements.is_empty() {
+        return None;
+    }
+    // Only a reader in code can match. A label can spell the same call.
+    let body = if replacements.iter().any(|(from, _)| js.contains(from)) {
+        let rules = replacements
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect::<Vec<_>>();
+        crate::embed_build::rewrite_code(js, &rules).ok()?
+    } else {
+        js.to_owned()
+    };
+    let params = if body == js { "items,k" } else { "items,k,env" };
+    let compute = census
+        .view_functions
+        .declare(params, &format!("return {body}"));
+    let frame = pick(!inputs.separate_frame, ",items");
+    let call = format!(
+        "let $;return kept(id,k,[{}{frame}],fn,items)",
+        deps.join(",")
+    );
+    let shared = census.view_functions.declare("id,k,items,fn", &call);
+    Some(format!("{shared}({id},k,items,{compute})"))
+}
+
 impl ValueBinding {
     fn plain(js: String) -> Self {
         Self { js, cache: None }
@@ -460,6 +546,9 @@ impl ValueBinding {
             return self.js;
         };
         let id = format!("\"binding:{}\"", runtime_id(plan, id));
+        if let Some(value) = projected_value(plan, scope, &inputs, &id, &self.js, census) {
+            return value;
+        }
         // The inputs already include any forwarded values. Only a miss can
         // need the enclosing rows, and only if the callback refers to them.
         if inputs.separate_frame {

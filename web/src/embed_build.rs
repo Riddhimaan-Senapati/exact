@@ -181,7 +181,7 @@ fn sanitize_embed_body(
 }
 
 /// Replace the first rule that starts at each code token. Strings and comments stay.
-fn rewrite_code(raw_js: &str, rules: &[(&str, &str)]) -> Result<String, String> {
+pub(crate) fn rewrite_code(raw_js: &str, rules: &[(&str, &str)]) -> Result<String, String> {
     use oxc_parser::{config::TokensParserConfig, Kind, ParseOptions, Parser};
 
     let arena = oxc_allocator::Allocator::default();
