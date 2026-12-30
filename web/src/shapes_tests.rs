@@ -564,3 +564,25 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
         "#
     ));
 }
+
+#[test]
+fn nested_differences_skip_unchanged_siblings() {
+    let bindings = form(crate::bindings::RUNTIME, &["shaped", "wide"]);
+    let script = r#"
+let reads=0;
+const a=Array(64).fill(0),b=a.slice();
+const x=a.slice(),y=x.slice();
+a[63]=x;
+b[63]=y;
+for(const row of [a,x])Object.defineProperty(row,0,{get(){reads++;return 0}});
+y[62]=-0;
+if(shapeSameInputs(a,b))throw Error('missed change');
+reads=0;
+if(shapeSameInputs(a,b)||reads)throw Error('repeated prefix');
+y[62]=0;
+if(!shapeSameInputs(a,b))throw Error('stale result');
+b[3]=1;
+if(shapeSameInputs(a,b))throw Error('missed earlier change');
+"#;
+    crate::tests::run_js(&format!("{bindings}{script}"));
+}

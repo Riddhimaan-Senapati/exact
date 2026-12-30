@@ -1229,6 +1229,12 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            // Repeated reads of one reply often differ at the same nested field.
+            // The path stores width and index at each depth, never a value.
+            (
+                "wide",
+                facts.flat_view.get() && plan.types.iter().any(|ty| ty.fields.len >= 32),
+            ),
             ("shaped", shaped),
             (
                 "frame",
