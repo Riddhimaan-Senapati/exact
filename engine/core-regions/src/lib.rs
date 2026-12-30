@@ -4,6 +4,7 @@
 extern crate alloc;
 use alloc::{format, string::String, vec, vec::Vec};
 pub mod template;
+use exact_core::keyed::instances::{prop_bit, prop_mask};
 use exact_core_eval::{Scope, Trap};
 #[cfg(exact_shared_derives)]
 use exact_core_eval::{Shareable, Shared};
@@ -51,6 +52,7 @@ pub(crate) struct Item<'a> {
     region: Option<u32>,
     value: Option<&'a Value>,
     index: Option<usize>,
+    outer_props: u64,
     outer: &'a mut dyn Scope,
     context: exact_core::keyed::instances::Context<Value>,
     initializing: BTreeMap<u32, Value>,
@@ -86,6 +88,7 @@ impl<'a> Item<'a> {
             region,
             value,
             index: None,
+            outer_props: outer.prop_mask(),
             outer,
             context: Default::default(),
             initializing: BTreeMap::new(),
@@ -162,6 +165,9 @@ macro_rules! forward_frame {
 }
 
 impl Scope for Item<'_> {
+    fn prop_mask(&self) -> u64 {
+        self.context.prop_mask() | self.outer_props
+    }
     fn component_prop(
         &mut self,
         plan: &Plan,
@@ -171,6 +177,7 @@ impl Scope for Item<'_> {
     ) -> Result<Option<Value>, Trap> {
         let value = match self.context.component_prop(derive) {
             Some(value) => Some(value.clone()),
+            None if self.outer_props & prop_bit(derive) == 0 => return Ok(None),
             None => self.outer.component_prop(plan, derive, pc, depth)?,
         };
         if let (Some(_), Some(record)) = (&value, self.track) {
@@ -279,6 +286,13 @@ fn caller_depth(depth: u16, pc: usize) -> Result<u16, Trap> {
 }
 
 impl Scope for ComponentFrame<'_> {
+    fn prop_mask(&self) -> u64 {
+        let len = match &self.props {
+            Props::Captured(values) => values.len(),
+            Props::Lazy { args, .. } => args.len(),
+        };
+        prop_mask(self.props_start, len) | self.outer.prop_mask()
+    }
     fn component_prop(
         &mut self,
         plan: &Plan,

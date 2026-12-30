@@ -40,6 +40,9 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
     fn reads(&mut self) -> Option<&mut BTreeSet<usize>> {
         Some(&mut self.reads)
     }
+    fn prop_mask(&self) -> u64 {
+        self.context.prop_mask()
+    }
     fn component_prop(
         &mut self,
         _plan: &Plan,

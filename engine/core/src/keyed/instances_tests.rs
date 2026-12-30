@@ -24,13 +24,22 @@ fn a_row_reads_the_nearest_property_and_still_sees_higher_outer_slots() {
     assert_eq!(row.component_prop(20), Some(&4));
     assert_eq!(row.component_prop(21), Some(&2));
     assert_eq!(row.component_prop(22), None);
-    // The bound answers before any frame is read.
+    // The filter answers before any frame is read.
     let closed = Context(Some(Rc::new(Frame {
         component_use: Some((0, 20, Rc::from([1u32]))),
-        prop_end: 20,
+        props: 0,
         ..Frame::default()
     })));
     assert_eq!(closed.component_prop(20), None);
+}
+
+#[test]
+fn a_property_range_can_cross_the_last_bit() {
+    let mask = prop_mask(511, 10);
+    assert_eq!(mask, prop_bit(511) | prop_bit(512) | prop_bit(520));
+    assert_eq!(prop_mask(u32::MAX, 1), prop_bit(u32::MAX));
+    assert_eq!(prop_mask(7, 0), 0);
+    assert_eq!(prop_mask(7, usize::MAX), u64::MAX);
 }
 
 #[test]

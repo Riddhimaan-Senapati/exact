@@ -11,6 +11,20 @@ use core::cell::{Cell, Ref, RefCell};
 
 pub type LocalWrites<V> = BTreeMap<String, BTreeMap<u32, V>>;
 
+/// One bit per eight consecutive derive IDs, repeating every 512 IDs.
+/// Collisions only send a lookup through the ordinary frame walk.
+pub fn prop_bit(id: u32) -> u64 {
+    1u64.rotate_left(id / 8)
+}
+
+pub fn prop_mask(start: u32, len: usize) -> u64 {
+    if len == 0 {
+        return 0;
+    }
+    let blocks = ((start % 8) as usize + len.min(512)).div_ceil(8);
+    (u64::MAX >> 64usize.saturating_sub(blocks)).rotate_left(start / 8)
+}
+
 pub struct Context<V>(Option<Rc<Frame<V>>>);
 impl<V> Clone for Context<V> {
     fn clone(&self) -> Self {
@@ -79,8 +93,8 @@ struct Frame<V> {
     /// Optional mounted `component_uses` id and captured value-prop arguments for framed
     /// component action/handler dispatch (`LLP 1243.002` D1/D2).
     component_use: Option<(u32, u32, Rc<[V]>)>,
-    /// Exclusive upper bound for captured properties in this frame and its callers.
-    prop_end: u64,
+    /// Possible captured properties in this frame and its callers.
+    props: u64,
 }
 impl<V> Default for Frame<V> {
     fn default() -> Self {
@@ -94,7 +108,7 @@ impl<V> Default for Frame<V> {
             index: None,
             locals: None,
             component_use: None,
-            prop_end: 0,
+            props: 0,
         }
     }
 }
@@ -207,9 +221,13 @@ impl<V> Context<V> {
             }
         })
     }
+    pub fn prop_mask(&self) -> u64 {
+        self.0.as_ref().map_or(0, |frame| frame.props)
+    }
+
     /// Look up the nearest captured value prop (LLP 1243.002 D2).
     pub fn component_prop(&self, derive: u32) -> Option<&V> {
-        if u64::from(derive) >= self.0.as_ref()?.prop_end {
+        if self.prop_mask() & prop_bit(derive) == 0 {
             return None;
         }
         self.component_frames()
@@ -350,10 +368,9 @@ impl<V: Clone> Instances<V> {
     }
 
     fn push_frame(&mut self, mut frame: Frame<V>) -> Context<V> {
-        frame.prop_end = frame.outer.0.as_ref().map_or(0, |f| f.prop_end);
+        frame.props = frame.outer.prop_mask();
         if let Some((_, start, args)) = &frame.component_use {
-            let end = u64::from(*start).saturating_add(args.len() as u64);
-            frame.prop_end = frame.prop_end.max(end);
+            frame.props |= prop_mask(*start, args.len());
         }
         let key = frame.address.clone();
         let frame = Rc::new(frame);

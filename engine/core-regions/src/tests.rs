@@ -7,6 +7,9 @@ struct ListScope {
     list: Value,
 }
 impl Scope for ListScope {
+    fn prop_mask(&self) -> u64 {
+        0
+    }
     fn slot(&mut self, _: SlotsId, _: usize) -> Result<Value, Trap> {
         Ok(self.list.clone())
     }
@@ -198,5 +201,45 @@ fn a_forest_knows_from_its_plan_which_rows_can_pass_on_their_children() {
     for (arm, passes) in rows {
         assert_eq!(forest.forwards(arm), passes, "arm {}", arm.0);
         assert!(!forest.scoped(arm.0 as usize), "arm {}", arm.0);
+    }
+}
+
+#[test]
+fn a_window_observes_a_lazy_property_across_nested_rows() {
+    let mut b = PlanBuilder::new(1, 1);
+    b.node(0, None, None, 0, &[], &[], None);
+    let code = b.constant(&Value::Bool(true));
+    let plan = b.finish().unwrap();
+    let mut root = ListScope { list: Value::Unit };
+    let mut frame = ComponentFrame {
+        carrier_region: 0,
+        props_start: 511,
+        props: Props::Lazy {
+            args: Rc::from([template::ExecBody::Literal(code)]),
+            cache: Vec::new(),
+        },
+        outer: &mut root,
+        context: Default::default(),
+        initializing: Default::default(),
+        track_owned: false,
+        forward_siblings: false,
+        #[cfg(exact_shared_derives)]
+        shared: Default::default(),
+    };
+    let seen = core::cell::Cell::new(None);
+    let track = |read| {
+        if let template::WindowRead::Prop(id) = read {
+            seen.set(Some(id));
+        }
+    };
+    let mut window = Item::inputs(&Default::default(), &mut frame, Some(&track));
+    let mut row = Item::branch(&mut window, Some(1), None);
+    for id in [17, 1023, 511, 511] {
+        let hit = id == 511;
+        assert_eq!(
+            row.component_prop(&plan, id, 0, 0).unwrap(),
+            hit.then_some(Value::Bool(true))
+        );
+        assert_eq!(seen.take(), hit.then_some(id));
     }
 }

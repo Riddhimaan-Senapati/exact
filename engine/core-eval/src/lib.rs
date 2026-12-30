@@ -425,6 +425,11 @@ pub trait Scope {
     ) -> Result<Option<Value>, Trap> {
         Ok(None)
     }
+    /// A missing bit guarantees that this scope and all its callers return
+    /// `Ok(None)` without observing the read, for the lifetime of a nested frame.
+    fn prop_mask(&self) -> u64 {
+        u64::MAX
+    }
     /// Whether [`Scope::component_prop`] can answer derives in a plan without components.
     fn indexes_derives(&self) -> bool {
         false
