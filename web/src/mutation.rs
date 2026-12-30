@@ -451,6 +451,7 @@ pub(crate) fn script(
         &f.covered_regions,
         &f.member_collection,
         &f.member_version,
+        &f.stamps_rows,
         &f.visit_resource_inputs,
     ] {
         flag.set(false);
@@ -466,6 +467,18 @@ pub(crate) fn script(
     let cold_writer = !platform && !focus && !retire && (!restore_controls || controls.ordinary);
     f.keeps_static
         .set(!variable_address && cold_writer && crate::tx_opt::keeps_static(plan, census));
+    // A history restore can replace a kept visit without writing a local.
+    // Split scripts and component frames also have their own key layouts.
+    f.can_stamp_rows.set(
+        !development
+            && !f.tx_split
+            && !census.split_regions
+            && !cold
+            && instance_slots.ordinary
+            && !instance_slots.keeps()
+            && plan.component_def_frames.is_empty()
+            && plan.keyed_fills().is_empty(),
+    );
     let view = view(plan, None, None, census, instances);
     if plan.facts.tx_split {
         census.list_windows.include_siblings(plan, cap_plan);

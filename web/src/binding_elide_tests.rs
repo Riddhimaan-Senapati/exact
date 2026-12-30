@@ -239,3 +239,41 @@ component App:
     assert_eq!(elides(&scope, true), [false; 5]);
     assert_eq!(elides(&scope, false), [true, true, true, true, false]);
 }
+
+#[test]
+fn a_nested_edit_reaches_its_group_and_keeps_other_groups() {
+    use crate::component_factories::component_dom;
+    let page = crate::expr_tests::build(
+        r#"component App:
+  view:
+    column:
+      for group in ["A", "B"] key=group:
+        column:
+          for item in [1, 2] key=item:
+            Counter(name=group)
+
+component Counter(name: string):
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    button press=add:
+      text `${name}${count}`
+"#,
+    )
+    .unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(&page),
+        r#"
+const assert = require('node:assert/strict');
+const [a, b, c, d] = buttons(root);
+const group = a.parentElement;
+const before = group._row;
+d.onclick(ev());
+assert.deepEqual(walk(root), ['A0', 'A0', 'B0', 'B1']);
+assert.ok(before && group._row === before);
+b.onclick(ev());
+assert.deepEqual(walk(root), ['A0', 'A1', 'B0', 'B1']);
+"#,
+    );
+}

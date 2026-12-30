@@ -101,7 +101,14 @@ pub(crate) fn instances(
     let graph = plan.facts.binding_graph.get();
     let observers = !mutations.is_empty();
     if graph {
-        runtime = crate::bindings::scope_runtime(plan, &runtime, snapshot.then_some(reached.len()));
+        let mut width = reached.len();
+        if plan.facts.stamps_rows.get() {
+            runtime.after("$bv[slot]++;", "rowEdit(slot,key);")?;
+            // Snapshot the row counters with the slot revisions. A collision only redraws more rows.
+            runtime.push_script(include_str!("row-versions.js"));
+            width += 256;
+        }
+        runtime = crate::bindings::scope_runtime(plan, &runtime, snapshot.then_some(width));
         if observers {
             runtime.patch("routeLocals.delete(k);", "detachMutation(k);")?;
         }
