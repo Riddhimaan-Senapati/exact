@@ -101,6 +101,87 @@ fn a_lifted_last_child_still_needs_room_for_the_end_padding() {
 }
 
 #[test]
+fn an_unspent_maximum_separates_the_following_whole_siblings() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(5.));
+    let mut capped = block(None);
+    capped.max_size[1] = LengthValue::Px(15.);
+    let parent = tree.insert(Some(root), capped);
+    tree.insert(Some(parent), contained(13.));
+    let moved = tree.insert(Some(parent), contained(2.));
+    let next = tree.insert(Some(root), contained(15.));
+    let last = tree.insert(Some(root), contained(3.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 2 * w, 19 * 64)]);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 5 * 64, w, 14 * 64), (1, w, 0, w, 64)]
+    );
+    assert_eq!(geometry(&job, id, moved), [(0, w, 0, w, 2 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, w, 64, w, 15 * 64)]);
+    assert_eq!(geometry(&job, id, last), [(0, w, 16 * 64, w, 3 * 64)]);
+}
+
+#[test]
+fn an_unspent_maximum_can_leave_room_beside_an_overflowing_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(12.));
+    let outer = tree.insert(Some(root), block(None));
+    let mut capped = block(None);
+    capped.max_size[1] = LengthValue::Px(24.);
+    let parent = tree.insert(Some(outer), capped);
+    tree.insert(Some(parent), block(Some(5.)));
+    let moved = tree.insert(Some(parent), contained(21.));
+    let mut next = contained(5.);
+    next.margin[0] = LengthValue::Px(-2.);
+    let next = tree.insert(Some(outer), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    let first = (0, 0, 12 * 64, w, 8 * 64);
+    assert_eq!(geometry(&job, id, parent), [first, (1, w, 0, w, 16 * 64)]);
+    assert_eq!(geometry(&job, id, moved), [(0, w, 0, w, 21 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, w, 14 * 64, w, 5 * 64)]);
+    assert_eq!(geometry(&job, id, outer), [first, (1, w, 0, w, 19 * 64)]);
+}
+
+#[test]
+fn an_unspent_maximum_leaves_space_for_part_of_the_next_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(12.));
+    let outer = tree.insert(Some(root), block(None));
+    let mut capped = block(None);
+    capped.max_size[1] = LengthValue::Px(28.);
+    capped.padding[2] = LengthValue::Px(4.);
+    let parent = tree.insert(Some(outer), capped);
+    tree.insert(Some(parent), block(Some(5.)));
+    let whole = tree.insert(Some(parent), contained(25.));
+    let mut next = block(Some(50.));
+    next.margin[0] = LengthValue::Px(3.);
+    let next = tree.insert(Some(outer), next);
+    let last = tree.insert(Some(outer), contained(6.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    let height = (103 * 64 + 2) / 3;
+    let remaining = (12 + 28 + 4) * 64 - height;
+    let offset = remaining + 3 * 64;
+    let rest = 50 * 64 - (height - offset);
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 3 * w, height)]);
+    assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 25 * 64)]);
+    assert_eq!(
+        geometry(&job, id, next),
+        [(0, w, offset, w, height - offset), (1, 2 * w, 0, w, rest)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, 2 * w, rest, w, 6 * 64)]);
+}
+
+#[test]
 fn a_nested_sibling_starts_after_the_remaining_border_box() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));

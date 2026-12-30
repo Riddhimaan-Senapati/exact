@@ -22,8 +22,9 @@ impl Pieces<'_, '_> {
             .any(|b| b.node == node && b.end == BlockEnd::Deferred)
     }
 
-    // A final divisible sibling can start beside the overflowing
-    // child. A whole sibling or another break needs its own fit test.
+    // Moving the last whole child can spend the gap to the column
+    // edge. The next sibling starts after the unspent height, even
+    // when the moved child overflows it.
     fn resume_after_limit(&mut self, parent: &Fragment, i: usize, end: U) {
         let (Some(at), Some(open)) = (self.stop_at, self.next.last()) else {
             return;
@@ -31,32 +32,54 @@ impl Pieces<'_, '_> {
         let Some(remaining) = open.remaining_max else {
             return;
         };
-        if parent.node != self.ctx.node {
-            if i + 2 != parent.children.len() {
-                return;
-            }
-            let ctx = self.ctx;
-            let block = parent.children.get(i).unwrap();
-            let sibling = parent.children.get(i + 1).unwrap();
-            if at
-                .moved_child(ctx, &ctx.arena.borrow(block.fragment))
-                .is_some()
-                && leading::divisible(ctx, &ctx.arena.borrow(sibling.fragment))
+        let ctx = self.ctx;
+        if at.leaves_tail() {
+            if parent.node == ctx.node
+                && self.row.last != Some(open.node)
+                && open.node != at.owner
+                && edges::absolute_tail(ctx, at.owner)
             {
-                self.next_start = self.next_start.max(end - remaining);
+                // Nested padding stays with the static position. Only the
+                // enclosing block's unspent height separates its sibling.
+                match open.end {
+                    BlockEnd::Placed if remaining == Z => self.next_start = end,
+                    BlockEnd::Deferred => self.next_start = self.next_start.max(end - remaining),
+                    _ => {}
+                }
             }
-        } else if at.leaves_tail()
-            && self.row.last != Some(open.node)
-            && open.node != at.owner
-            && edges::absolute_tail(self.ctx, at.owner)
-        {
-            // Nested padding stays with the static position. Only the
-            // enclosing block's unspent height separates its sibling.
-            match open.end {
-                BlockEnd::Placed if remaining == Z => self.next_start = end,
-                BlockEnd::Deferred => self.next_start = self.next_start.max(end - remaining),
-                _ => {}
-            }
+            return;
+        }
+        let Some(sibling) = parent.children.get(i + 1) else {
+            return;
+        };
+        let block = parent.children.get(i).unwrap();
+        let child = ctx.arena.borrow(block.fragment);
+        if at.moved_child(ctx, &child).is_none() {
+            return;
+        }
+        let origin = end - remaining;
+        let at_edge = origin == self.end && self.stop == Some(self.next_start);
+        let continues = remaining > Z && (self.after.is_none() || open.index > 1);
+        let share = if parent.node == ctx.node {
+            // A retained column cannot depend on the sizes of later
+            // top-level siblings. Balancing will try the rest of the row.
+            at_edge
+                && continues
+                && child.padding.bottom + child.border.bottom == Z
+                && ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Balance
+        } else {
+            let divisible = leading::divisible(ctx, &ctx.arena.borrow(sibling.fragment));
+            let rest = parent.size.height - bottom(&child, block.offset.y);
+            let fits = continues
+                && edges::in_flow(ctx, sibling.fragment)
+                && remaining + rest <= self.end - self.start;
+            divisible && i + 2 == parent.children.len()
+                || at_edge
+                    && parent.padding.bottom + parent.border.bottom == Z
+                    && (divisible || fits)
+        };
+        if share {
+            self.next_start = self.next_start.max(origin);
         }
     }
 
