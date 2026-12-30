@@ -142,18 +142,44 @@ pub(crate) fn collection_product(
     }
     reject_if!(selected.hrefs =>
         "In the macOS account collection `{name}`, use an internal link with target=\"_blank\" and no press handler, or a button with openWindow.");
-    reject_if!(selected.native_events
-        || selected.non_scroll_commands(plan)
-        || selected.custom_fonts
-        // `selected.nav_chrome` is also true for header buttons alone, which this app can show.
-        || selection::navigation_chrome(plan)
-        || selected.webview
-        || selected.video
-        || selected.audio
-        || selected.menus
-        || selected.needs_window_geometry(plan)
-        || selected.reads_window_preferences() =>
-        "The macOS account collection `{name}` supports plain text, input, buttons and lists. Remove native controls and events, custom fonts, host commands other than scrolling, navigation bars, embedded pages, audio, video, menus and viewport reads other than size, orientation and Liquid Glass availability.");
+    for (used, feature) in [
+        (
+            selected.non_scroll_commands(plan),
+            "host commands other than scrolling",
+        ),
+        (selected.custom_fonts, "custom fonts"),
+        (selection::navigation_chrome(plan), "navigation bars"),
+        (selected.webview, "embedded pages"),
+        (selected.video, "video"),
+        (selected.audio, "audio"),
+        (selected.menus, "menus"),
+        (
+            selected.needs_window_geometry(plan) || selected.reads_window_preferences(),
+            "viewport reads other than size, orientation and Liquid Glass availability",
+        ),
+    ] {
+        reject_if!(used => "Remove {feature} from the macOS account collection `{name}`.");
+    }
+    if selected.native_events {
+        use exact_schema::ControlKind::*;
+        for node in plan.nodes.iter() {
+            match selection::control_kind(plan, &node) {
+                None
+                | Some(Button | Progress | ProgressBar | Switch | Checkbox | Select | Range) => {}
+                Some(kind) => {
+                    return Err(format!(
+                        "Remove the {kind:?} control from the macOS account collection `{name}`."
+                    ))
+                }
+            }
+        }
+        if let Some(event) = selected.unsupported_account_event(plan) {
+            let feature = event.replace('_', " ");
+            return Err(format!(
+                "Remove {feature} from the macOS account collection `{name}`."
+            ));
+        }
+    }
     exact_core_link::admit_ios_account(plan)?;
     Ok(Some(account))
 }

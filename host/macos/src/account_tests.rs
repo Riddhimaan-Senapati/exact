@@ -1249,3 +1249,73 @@ fn a_local_collection_explains_why_it_cannot_open_a_second_window() {
     let error = crate::admit::admit_collection(&compiled).unwrap_err();
     assert!(error.contains("target=\"_blank\""), "{error}");
 }
+
+fn account_controls_app() -> tempfile::TempDir {
+    let app = tempfile::tempdir().unwrap();
+    let notes = super::root().join("apps/notes/release");
+    fs::copy(notes.join("app.json"), app.path().join("app.json")).unwrap();
+    fs::copy(
+        "tests/account/controls.contract",
+        app.path().join("app.contract"),
+    )
+    .unwrap();
+    app
+}
+
+#[test]
+fn account_controls_post_to_the_mounted_view() {
+    use super::{compile_presented_app, emit_links, MacosAppConfig};
+    let app = account_controls_app();
+    let presented = compile_presented_app(app.path(), None, false).unwrap();
+    let mut config = MacosAppConfig::load(app.path()).unwrap();
+    let selected = presented.select(&mut config, true);
+    let (header, swift) = emit_links(&selected);
+    assert!(header.contains("bool exact_account_view_native("));
+    assert!(swift.contains("exact_account_view_native(session, &t, kind, request"));
+    assert!(!swift.contains("exact_origin_view_native("));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "links the AppKit account archive and its Swift controls"]
+fn macos_account_controls_link() {
+    let app = account_controls_app();
+    super::build_app(
+        app.path(),
+        &crate::MacosBuildOptions {
+            release: true,
+            unsigned: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_account_control_does_not_admit_other_inputs() {
+    let app = account_controls_app();
+    let path = app.path().join("app.contract");
+    let source = fs::read_to_string(&path).unwrap().replace(
+        "  action save:",
+        "  action measure(w: number, h: number):\n    volume = w + h\n  action save:",
+    );
+    for (extra, expected) in [
+        (
+            r#"input type="date" value="2026-12-23" aria-label="Start""#,
+            "Date",
+        ),
+        (r#"text "Size" resize=measure"#, "geometry observers"),
+    ] {
+        fs::write(
+            &path,
+            source.replace(
+                "        button \"Save\"",
+                &format!("        {extra}\n        button \"Save\""),
+            ),
+        )
+        .unwrap();
+        let compiled = contract::compile_path_collection_mapped(&path).unwrap();
+        let error = crate::admit::admit_collection(&compiled).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+}
