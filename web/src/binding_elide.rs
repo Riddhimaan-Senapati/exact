@@ -53,8 +53,8 @@ pub(crate) fn is_proven_o1_scalar_leaf(plan: &Plan, code: Code) -> bool {
 fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
     let ops = crate::plan::decode(plan, code).ok()?;
     (1..=MAX_LEAF_OPS).contains(&ops.len()).then_some(())?;
-    // A flat row already reads the cached condition. Neither literal adds
-    // another input, so the choice needs no cache entry of its own.
+    // A flat row already reads the cached condition. Choosing a literal or
+    // a field from the row needs no second cache lookup.
     if cached_condition && ops[0].op == Opcode::LoadDerive {
         use Opcode as Op;
         let literal = |op| matches!(op, Op::Bool | Op::Number | Op::Str | Op::None);
@@ -71,9 +71,10 @@ fn scalar_leaf(plan: &Plan, code: Code, cached_condition: bool) -> Option<()> {
             }
             _ => body,
         };
-        if matches!(choice, [branch, yes, jump, no]
-            if branch.op == Op::JumpIfFalse && jump.op == Op::Jump && end.op == Op::Return
-                && literal(yes.op) && literal(no.op))
+        let direct = |op| literal(op) || matches!(op, Op::LoadItem | Op::Field | Op::Jump);
+        if matches!(choice, [branch, arms @ ..]
+            if branch.op == Op::JumpIfFalse && end.op == Op::Return
+                && arms.iter().all(|i| direct(i.op)))
         {
             return Some(());
         }
