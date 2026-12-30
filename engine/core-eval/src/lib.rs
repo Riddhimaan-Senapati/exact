@@ -955,55 +955,81 @@ pub mod op {
     }
     fn load<const SHARE: bool>(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let derive = f.index(s, f.plan.derives.len())?;
-        let value = derive_value::<SHARE>(f, derive, s.pc)?;
+        let value = match source(f.plan, f.scope, derive, s.pc, f.depth)? {
+            Source::Settled(value) => value,
+            Source::Prop(value) => {
+                #[cfg(exact_shared_derives)]
+                f.fuel.record(shared::Input::Prop(derive));
+                value
+            }
+            Source::Body(region) => evaluate::<SHARE>(f, derive, region, s.pc)?,
+        };
         f.stack.push(value);
         Ok(())
     }
 
-    /// A standalone load shares the bytecode evaluator's lexical cut and call limits.
+    /// A standalone load needs an evaluation frame only when it runs a body.
     pub fn direct_derive(
         plan: &Plan,
         scope: &mut dyn Scope,
         id: u32,
         depth: usize,
     ) -> Result<Value, Trap> {
-        let (mut scratch, mut eval) = <(Scratch, Evaluation)>::default();
         if id as usize >= plan.derives.len() {
             return Err(Trap::Malformed { pc: 0 });
         }
+        let region = match source(plan, scope, id, 0, depth)? {
+            Source::Settled(value) | Source::Prop(value) => return Ok(value),
+            Source::Body(region) => region,
+        };
+        let (mut scratch, mut eval) = <(Scratch, Evaluation)>::default();
         let mut frame = Frame::new(&[], plan, scope, &mut scratch, &mut eval);
         frame.depth = depth;
-        derive_value::<false>(&mut frame, id, 0)
+        evaluate::<false>(&mut frame, id, region, 0)
     }
 
-    fn derive_value<const SHARE: bool>(
+    enum Source {
+        Settled(Value),
+        Prop(Value),
+        Body(Option<u32>),
+    }
+
+    #[inline]
+    fn source(
+        plan: &Plan,
+        scope: &mut dyn Scope,
+        id: u32,
+        pc: usize,
+        depth: usize,
+    ) -> Result<Source, Trap> {
+        let Some(row) = plan.unsettled_body(id) else {
+            return scope.derive(id, pc).map(Source::Settled);
+        };
+        // Only a component has props. A scope with an index can answer other derives.
+        if !plan.component_defs.is_empty() || scope.indexes_derives() {
+            if let Some(value) = scope.component_prop(plan, id, pc, depth)? {
+                return Ok(Source::Prop(value));
+            }
+        }
+        Ok(Source::Body(row.owner.map(|arm| plan.arm(arm).region.0)))
+    }
+
+    fn evaluate<const SHARE: bool>(
         f: &mut Frame<'_>,
         derive: u32,
+        region: Option<u32>,
         pc: usize,
     ) -> Result<Value, Trap> {
-        if let Some(row) = f.plan.unsettled_body(derive) {
-            // Only a component has props. A scope with an index can answer other derives.
-            if !f.plan.component_defs.is_empty() || f.scope.indexes_derives() {
-                if let Some(prop_val) = f.scope.component_prop(f.plan, derive, pc, f.depth)? {
-                    #[cfg(exact_shared_derives)]
-                    f.fuel.record(shared::Input::Prop(derive));
-                    return Ok(prop_val);
-                }
-            }
-            let region = row.owner.map(|id| f.plan.arm(id).region.0);
-            let cut = f
-                .scope
-                .cut(region)
-                .filter(|cut| *cut >= f.cut)
-                .ok_or(Trap::BadScope { pc, depth: 0 })?;
-            #[cfg(exact_shared_derives)]
-            if SHARE {
-                return shared::read(f, derive, region, cut, |f| derive_body(f, derive, cut, pc));
-            }
-            derive_body(f, derive, cut, pc)
-        } else {
-            f.scope.derive(derive, pc)
+        let cut = f
+            .scope
+            .cut(region)
+            .filter(|cut| *cut >= f.cut)
+            .ok_or(Trap::BadScope { pc, depth: 0 })?;
+        #[cfg(exact_shared_derives)]
+        if SHARE {
+            return shared::read(f, derive, region, cut, |f| derive_body(f, derive, cut, pc));
         }
+        derive_body(f, derive, cut, pc)
     }
     fn derive_body(f: &mut Frame<'_>, derive: u32, cut: u16, pc: usize) -> Result<Value, Trap> {
         if f.depth >= super::MAX_CALL_DEPTH {
