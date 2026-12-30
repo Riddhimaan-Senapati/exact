@@ -13,9 +13,13 @@ fn repeated_sibling_rows_share_read_sets_and_preserve_merged_parent_reads() {
 
     let mut reads = BTreeSet::new();
     for (i, path) in paths.iter().enumerate() {
+        if i == 1 {
+            reads = BTreeSet::from([17]);
+        }
         assert!(sib
             .begin(i, path, &mut reads, (i, i * 8, 0), 10_000, false, |_| true)
             .is_none());
+        assert!(reads.is_empty());
         reads.insert(2);
         reads.insert(7);
         if i == 8 {
@@ -23,10 +27,10 @@ fn repeated_sibling_rows_share_read_sets_and_preserve_merged_parent_reads() {
         }
         sib.finish(i, &mut reads, (i + 1, (i + 1) * 8, 0), false);
     }
-    assert_eq!(reads, BTreeSet::from([2, 7, 99]));
-    // Identical consecutive siblings share the same Rc<BTreeSet<usize>> allocation.
+    assert_eq!(reads, BTreeSet::from([2, 7, 17, 99]));
     let first = sib.parts[0].reads.as_ref().expect("row 0 reads");
-    for i in 1..8 {
+    assert_eq!(first.as_ref(), &BTreeSet::from([2, 7]));
+    for i in (1..16).filter(|&i| i != 8) {
         let cur = sib.parts[i].reads.as_ref().expect("row reads");
         assert!(Rc::ptr_eq(first, cur), "row {i} should share Rc with row 0");
     }

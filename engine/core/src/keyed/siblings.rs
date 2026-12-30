@@ -157,6 +157,8 @@ pub struct Siblings<V> {
     stack: Vec<Frame<V>>,
     // Empty child buffers live only for this pass, at most one per level.
     spare: Vec<Vec<Part<V>>>,
+    // Only an exact match can reuse one of these sets during this render.
+    recent: [Option<Rc<BTreeSet<usize>>>; 8],
     changed: BTreeSet<usize>,
     writes: Vec<String>,
     disabled: bool,
@@ -512,17 +514,32 @@ impl<V: Clone + Default> Siblings<V> {
         };
         let mut children = core::mem::replace(&mut self.parts, frame.parents);
         let own_reads = core::mem::replace(reads, frame.earlier);
-        let shared = (!own_reads.is_empty()).then(|| {
+        let mut merged = false;
+        let shared = own_reads.first().copied().map(|first| {
             let prior = self.parts[index].reads.as_ref();
             let prev = index
                 .checked_sub(1)
                 .and_then(|p| self.parts[p].reads.as_ref());
-            prior
+            let recent = &mut self.recent[(first ^ own_reads.len()) % 8];
+            let found = prior
                 .into_iter()
                 .chain(prev)
-                .find(|r| r.as_ref() == &own_reads)
-                .cloned()
-                .unwrap_or_else(|| Rc::new(own_reads))
+                .chain(recent.as_ref())
+                .find(|r| r.as_ref() == &own_reads);
+            if let Some(found) = found {
+                // The child no longer needs this copy. Move the smaller set
+                // into the larger one when the caller has collected less.
+                if reads.len() < own_reads.len() {
+                    let earlier = core::mem::replace(reads, own_reads);
+                    reads.extend(&earlier);
+                    merged = true;
+                }
+                found.clone()
+            } else {
+                let fresh = Rc::new(own_reads);
+                *recent = Some(fresh.clone());
+                fresh
+            }
         });
         let part = &mut self.parts[index];
         part.first_else = first_else;
@@ -533,7 +550,9 @@ impl<V: Clone + Default> Siblings<V> {
         }
         part.leaves = None;
         part.reads = shared;
-        part.merge_reads(reads);
+        if !merged {
+            part.merge_reads(reads);
+        }
         part.flat = frame.flat;
         part.rows = if part.flat {
             part.child_slice().iter().map(|row| row.rows).sum()
