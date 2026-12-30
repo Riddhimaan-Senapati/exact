@@ -216,3 +216,34 @@ fn covered_rows_extend_the_encoded_owner_path() {
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
 }
+
+#[test]
+fn covered_rows_share_only_taken_page_reads_within_one_walk() {
+    let source = include_str!("../tests/fixtures/turn-covered.contract")
+        .replace(
+            "  action remove:",
+            "  derive enabled = !shown\n  action remove:",
+        )
+        .replace(
+            "                Editor(id=id)",
+            "                if id == 3 || enabled:\n                  Editor(id=id)",
+        );
+    let html = crate::expr_tests::build(&source).unwrap();
+    let reader = html
+        .split("function ")
+        .find(|s| s.contains("'p|'+k"))
+        .unwrap();
+    let checks = r#"
+const s0=true,each=(rows,key,emit)=>rows.flatMap(v=>emit(v,key(v)));
+let reads=0;
+const d0=()=>++reads>1;
+function check(page, expected, calls) {
+  const members=walk([[0,page]],'[[2,0]]');
+  if(reads!==calls||members.length!==expected)throw Error([page,reads,...members]);
+}
+check('other',0,0);
+check('home',2,1);
+check('home',4,2);
+"#;
+    crate::tests::run_js(&format!("const walk=function {reader};{checks}"));
+}
