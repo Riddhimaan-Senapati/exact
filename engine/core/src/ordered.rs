@@ -257,15 +257,17 @@ fn insert<K: Ord + Clone, V: Clone>(link: &mut Link<K, V>, key: K, value: V) -> 
         return true;
     };
     let node = Rc::make_mut(root);
-    let added = match key.cmp(&node.key) {
-        Ordering::Less => insert(&mut node.left, key, value),
-        Ordering::Greater => insert(&mut node.right, key, value),
+    let child = match key.cmp(&node.key) {
+        Ordering::Less => &mut node.left,
+        Ordering::Greater => &mut node.right,
         Ordering::Equal => {
             node.value = value;
             return false;
         }
     };
-    if added {
+    let before = height(child);
+    let added = insert(child, key, value);
+    if height(child) != before {
         balance(root);
     }
     added
