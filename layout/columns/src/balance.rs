@@ -284,10 +284,10 @@ impl Balancer {
                 if let Some(shortage) = cut.shortage {
                     *least = Some(least.map_or(shortage, |l| l.min(shortage)));
                 }
-                if next.is_none() && !containers.is_empty() {
+                if !containers.is_empty() {
                     let remaining = unit((*count - *column).saturating_mul(i64::from(low.raw())));
                     if let Some(shortage) =
-                        positioned_flow::bottom_shortage(ctx, containers, &cut.children, remaining)
+                        positioned_flow::bottom_shortage(ctx, containers, &cut, remaining)
                     {
                         *violated = true;
                         *least = Some(least.map_or(shortage, |l| l.min(shortage)));

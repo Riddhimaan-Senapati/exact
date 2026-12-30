@@ -76,20 +76,21 @@ pub(super) struct FlowContainer {
     pub last_end: Option<(u32, U)>,
 }
 
-/// An earlier break can move a bottom-aligned child past the last
-/// available column. The remaining tracks can still take its overflow.
+/// The last piece of each containing block sets its child's bottom
+/// inset, even when later siblings need another column.
 pub(super) fn bottom_shortage(
     ctx: &StepContext<'_>,
     containers: &FlowContainers,
-    children: &[PlacedChild],
+    column: &cut::Column,
     remaining: U,
 ) -> Option<U> {
-    children
+    column
+        .children
         .iter()
         .filter_map(|c| {
             let piece = ctx.arena.borrow(c.fragment);
             let overflow = containers.get(&piece.node)?.bottom_overflow?;
-            if overflow == ZERO {
+            if overflow == ZERO || column.continues(piece.node) {
                 return None;
             }
             let end = c.offset.y + piece.size.height + overflow;

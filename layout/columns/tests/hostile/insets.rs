@@ -96,6 +96,36 @@ fn a_block_moved_whole_must_still_fit_its_bottom_inset() {
 }
 
 #[test]
+fn a_bottom_inset_can_outgrow_the_columns_after_a_finished_block() {
+    for (count, inset, height, y) in [
+        (3, -12., 11 * 64 + 21, 5 * 64 + 43),
+        (3, -13., 12 * 64, 6 * 64),
+        (4, -24., 12 * 64, 5 * 64),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        let mut contained = block(Some(10.));
+        contained.size_containment_mut();
+        tree.insert(Some(root), contained.clone());
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        tree.insert(Some(parent), contained.clone());
+        let child = tree.insert(Some(parent), from_bottom(5., inset));
+        tree.insert(Some(root), contained);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(job.arena().get(id).size.height.raw(), height);
+        assert_eq!(geometry(&job, id, parent), [(0, w, 0, w, 10 * 64)]);
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, 600 * 64 - w, y, 20 * 64, 5 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_negative_bottom_inset_can_extend_the_last_column() {
     for (count, inset, expected) in [(2, -12., 22), (3, -12., 15), (4, -15., 15)] {
         let mut tree = SimpleTree::default();

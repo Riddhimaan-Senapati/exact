@@ -171,6 +171,12 @@ pub struct Column {
 }
 
 impl Column {
+    pub(crate) fn continues(&self, node: NodeKey) -> bool {
+        self.next
+            .as_ref()
+            .is_some_and(|resume| resume.open.iter().any(|b| b.node == node))
+    }
+
     pub fn release(self, arena: &FragmentArena) {
         for id in self.inserted {
             arena.release(id);
