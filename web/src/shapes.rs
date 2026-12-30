@@ -288,46 +288,52 @@ pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<Stri
     fn index(dep: &str) -> Option<usize> {
         dep.strip_prefix("$bv[")?.strip_suffix(']')?.parse().ok()
     }
-    // Keep narrow literals small. For wider reads, concat copies each
-    // slice in bulk and preserves the positions of nested literal values.
-    // Bound the number of arguments even for widely scattered versions.
-    let join = (64..=16_384).contains(&deps.len());
-    let (open, close, spread) = if join {
-        ("[", "]", "")
-    } else {
-        ("", "", "...")
-    };
-    let mut parts = Vec::new();
-    let mut first = 0;
-    let mut pos = 0;
-    for run in
-        deps.chunk_by(|a, b| matches!((index(a), index(b)), (Some(i), Some(j)) if j == i + 1))
-    {
-        if run.len() >= 4 {
-            if first < pos {
-                parts.push(format!("{open}{}{close}", deps[first..pos].join(",")));
-            }
-            let start = index(&run[0]).unwrap();
-            let end = start + run.len();
-            if run.len() == deps.len() {
-                return format!("$bv.slice({start},{end})");
-            }
-            parts.push(format!("{spread}$bv.slice({start},{end})"));
-            first = pos + run.len();
+    // Record each slice once, in dependency order. Short runs remain literals.
+    let mut runs = Vec::new();
+    let mut versions = deps.iter().map(|dep| index(dep)).enumerate().peekable();
+    while let Some((pos, slot)) = versions.next() {
+        let Some(start) = slot else { continue };
+        let mut end = start + 1;
+        while versions.next_if(|(_, id)| *id == Some(end)).is_some() {
+            end += 1;
         }
-        pos += run.len();
+        if end - start == deps.len() {
+            return format!("$bv.slice({start},{end})");
+        }
+        if end - start >= 4 {
+            runs.push((pos, start, end));
+        }
     }
-    if first == 0 {
+    if runs.is_empty() {
         return format!("[{}]", deps.join(","));
     }
-    if first < deps.len() {
-        parts.push(format!("{open}{}{close}", deps[first..].join(",")));
+    // Twelve spreads cost 36 dots. Even 13 bracketed gaps and a concat
+    // call cost less. Bound the number of arguments on very large pages.
+    use std::fmt::Write;
+    let bulk = (128..=8192).contains(&deps.len()) && runs.len() >= 12;
+    let mut out = String::new();
+    let mut prefix = if bulk { "" } else { "[" };
+    let mut pieces = runs.into_iter().peekable();
+    let mut pos = 0;
+    while pos < deps.len() {
+        out.push_str(prefix);
+        prefix = if prefix.is_empty() { ".concat(" } else { "," };
+        if let Some((_, start, end)) = pieces.next_if(|&(at, _, _)| at == pos) {
+            out.push_if(!bulk, "...");
+            let _ = write!(out, "$bv.slice({start},{end})");
+            pos += end - start;
+        } else {
+            let next = pieces.peek().map_or(deps.len(), |&(at, _, _)| at);
+            out.push_if(bulk, "[");
+            for (i, value) in deps[pos..next].iter().enumerate() {
+                out.push_if(i > 0, ",");
+                out.push_str(value);
+            }
+            out.push_if(bulk, "]");
+            pos = next;
+        }
     }
-    if join {
-        format!("{}.concat({})", parts[0], parts[1..].join(","))
-    } else {
-        format!("[{}]", parts.join(","))
-    }
+    out + if bulk { ")" } else { "]" }
 }
 
 pub(crate) fn capture(plan: &Plan, scope: &crate::expr::Scope) -> String {

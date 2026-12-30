@@ -492,7 +492,7 @@ fn version_runs_keep_their_positions_and_read_the_current_snapshot() {
         "$bv[13]", "k",
     ];
     let encoded = inputs(&plan, &scope, deps.map(String::from).into());
-    let runtime = crate::bindings::scope_runtime(&plan, "", Some(80));
+    let runtime = crate::bindings::scope_runtime(&plan, "", Some(192));
     assert!(!runtime.contains("$br"));
     assert!(encoded.len() < deps.join(",").len());
     let range = inputs(
@@ -507,9 +507,16 @@ fn version_runs_keep_their_positions_and_read_the_current_snapshot() {
         format!("[{}]", short.join(","))
     );
     let mut wide = vec!["s0".to_owned()];
-    wide.extend((0..64).map(|i| format!("$bv[{i}]")));
-    wide.extend(["k".into(), "frame".into()]);
-    wide.extend((65..80).map(|i| format!("$bv[{i}]")));
+    for run in 0..12 {
+        let start = run * 16;
+        wide.extend((start..start + 12).map(|i| format!("$bv[{i}]")));
+        wide.push("frame".into());
+        if run == 10 {
+            let dense = inputs(&plan, &scope, wide.clone());
+            assert!(!dense.contains(".concat("));
+        }
+    }
+    wide.push("k".into());
     let joined = inputs(&plan, &scope, wide.clone());
     assert!(joined.contains(".concat("));
     assert!(!joined.contains("..."));
