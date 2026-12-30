@@ -13,13 +13,13 @@
   /*templates{*/const generation = ++maskGeneration;
   for (const icon of icons) {
     const image = icon.querySelector('image');
-    if (!image) continue;
-    const href = image.getAttribute('href');
+    const source = image?.getAttributeNode('href'), href = source?.value;
+    if (!href?.startsWith('/assets/')) continue;
     image.decode().catch(() => {
-      if (generation !== maskGeneration || !r.contains(image) || image.getAttribute('href') !== href) return;
-      // Firefox ignores a write of the same URL.
-      image.removeAttribute('href');
-      image.setAttribute('href', href);
+      if (generation !== maskGeneration || !r.contains(image) || source.ownerElement !== image || source.value !== href) return;
+      // Firefox needs the original asset attribute detached before a retry.
+      image.removeAttributeNode(source);
+      image.setAttributeNode(source);
     });
   }
   /*}else{*//*}templates*/}
