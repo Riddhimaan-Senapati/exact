@@ -1255,7 +1255,12 @@ Check short stacks before operand types, at the operator's wire position.
 Record and list instructions move operands directly from the stack into
 shared storage. A size check counts every occurrence against the value
 limit. It caches large nested containers when shared, including contents
-shared through an option. The row allocation test loads ten and then
+shared through an option. In a list of 64 or more items, count the
+initial run of nonempty records with fewer than 64 nodes using one
+total per row. An option with a value adds one level and contributes
+the nodes of its payload. Stop at the first other item or possible
+limit failure. The full walk starts there and determines which error
+to report. The row allocation test loads ten and then
 100 records with 100 numbers apiece. Each extra row costs at most six
 allocations on average, with the row count and last cell checked after
 each load.

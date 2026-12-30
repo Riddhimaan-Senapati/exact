@@ -420,6 +420,18 @@ fn string_stdlib_and_native_props_match_unicode_and_number_edges() {
 }
 
 #[test]
+fn charge_repeated_optional_fields_at_each_position() {
+    let field = Value::some(Value::record(vec![Value::str("abc"), Value::list(vec![])]));
+    let row = Value::record(vec![field.clone(), field]);
+    let mut size = exact_core_eval::ValueSize::container();
+    let (nodes, bytes) = size.remaining();
+    let mut rows = vec![row; 64];
+    rows[1] = Value::record(vec![Value::Unit; 63]);
+    size.add_value(&Value::list(rows), 5).unwrap();
+    assert_eq!(size.remaining(), (nodes - 1 - 63 * 7 - 64, bytes - 63 * 6));
+}
+
+#[test]
 fn bounds_depth_limit_is_exact_at_64_vs_65() {
     let (plan, s0, _) = test_plan();
     let mut empty_deep = Value::list(vec![]);

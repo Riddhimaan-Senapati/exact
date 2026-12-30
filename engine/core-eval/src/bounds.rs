@@ -4,6 +4,8 @@ use alloc::collections::BTreeMap;
 use exact_plan::bytecode::{MAX_STRING, MAX_VALUE_DEPTH, MAX_VALUE_NODES};
 use exact_plan::Items;
 
+const CACHE_MIN: u64 = 64;
+
 #[derive(Clone, Copy)]
 pub struct Size {
     nodes: u64,
@@ -126,7 +128,11 @@ impl Sizes {
                 // Scalar children all have depth zero. Check the byte limit only
                 // where bytes can increase, and keep the original refusal order.
                 out.depth = usize::from(!xs.is_empty());
-                for item in xs.iter() {
+                let mut rest = xs.as_slice();
+                if xs.len() as u64 >= CACHE_MIN && matches!(v, Value::List(_)) {
+                    rest = self.short_rows(rest, level, &mut out, pc)?;
+                }
+                for item in rest {
                     match item {
                         Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
                             out.add(self.measure(item, level + 1, false, seen, pc)?, pc)?;
@@ -147,7 +153,7 @@ impl Sizes {
                 }
                 // A repeated parent reuses its own size. An option can share
                 // its contents without increasing the child's reference count.
-                if out.nodes >= 64 && (through_option || Items::strong_count(xs) > 1) {
+                if out.nodes >= CACHE_MIN && (through_option || Items::strong_count(xs) > 1) {
                     if self
                         .largest
                         .as_ref()
@@ -164,4 +170,63 @@ impl Sizes {
         }
         Ok(out)
     }
+
+    // Stop at the first miss. A trial cannot enter a list large enough
+    // to start a second trial.
+    #[inline(never)]
+    fn short_rows<'a>(
+        &mut self,
+        mut items: &'a [Value],
+        level: usize,
+        out: &mut Size,
+        pc: usize,
+    ) -> Result<&'a [Value], Trap> {
+        while let [Value::Record(fields), rest @ ..] = items {
+            let mut row = Size::container();
+            let mut nan = false;
+            if fields.is_empty()
+                || !small_record(fields, level + 2, &mut row, &mut nan)
+                || row.bytes > MAX_STRING
+            {
+                break;
+            }
+            row.depth -= level + 1;
+            self.saw_nan |= nan;
+            out.add(row, pc)?;
+            items = rest;
+        }
+        Ok(items)
+    }
+}
+
+// Only subtrees below the table threshold can skip the identity checks.
+// A present option contributes its payload's nodes and adds one level.
+fn small_record(xs: &[Value], level: usize, size: &mut Size, nan: &mut bool) -> bool {
+    size.nodes += xs.len() as u64;
+    if size.nodes >= CACHE_MIN || level > MAX_VALUE_DEPTH as usize {
+        return false;
+    }
+    size.depth = size.depth.max(level);
+    for v in xs {
+        let child = match v {
+            Value::Option(Some(x)) => {
+                size.nodes -= 1;
+                core::slice::from_ref(x.as_ref())
+            }
+            Value::Record(items) | Value::List(items) => items.as_slice(),
+            Value::Number(n) => {
+                *nan |= n.is_nan();
+                continue;
+            }
+            exact_plan::str_value!() => {
+                size.bytes = size.bytes.saturating_add(v.text_len());
+                continue;
+            }
+            _ => continue,
+        };
+        if !child.is_empty() && !small_record(child, level + 1, size, nan) {
+            return false;
+        }
+    }
+    true
 }
