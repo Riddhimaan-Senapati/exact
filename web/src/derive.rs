@@ -49,14 +49,30 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, false, false)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(
+        scoped,
+        journal,
+        root_only,
+        group_lists(plan),
+        literal_keys(plan),
+    )
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+// In one release script, each reader and the scope that retires its
+// entries agree on both keys. Split pages can share a different runtime.
+fn literal_keys(plan: &Plan) -> bool {
+    plan.facts.release_single_session
+        && !plan.facts.tx_split
+        && !plan.facts.test_hooks
+        && plan.router.is_some()
+        && crate::bindings::scoped(plan)
+}
+
+fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool, keys: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
@@ -65,6 +81,7 @@ fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> 
             ("root", root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
+            ("keys", keys),
         ],
     )
 }
@@ -693,8 +710,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 definition.push_str("return ");
                 ""
             };
+            let keys = if literal_keys(plan) {
+                let suffix = if d.owner.is_none() { "" } else { "+k" };
+                format!("'{id}|'{suffix},'d|{id}|'{suffix}")
+            } else {
+                format!("{id},k")
+            };
             definition.push_str(&format!(
-                "derived({id},k,{deps},()=>{body}{nested}){close};"
+                "derived({keys},{deps},()=>{body}{nested}){close};"
             ));
         }
         definition.push('}');

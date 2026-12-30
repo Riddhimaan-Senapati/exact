@@ -1089,3 +1089,51 @@ check("A");
     );
     crate::tests::run_js(&script);
 }
+
+#[test]
+fn routed_lists_share_root_keys_and_retire_only_the_missing_row() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/" render=build
+component App:
+  state factor = 2
+  derive total = factor * 2
+  view:
+    column:
+      for row in [1, 2] key=row:
+        let price = row * total
+        text price.toString()
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.derive_cache.set(true);
+    plan.facts.binding_graph.set(true);
+    plan.facts.joined.set(true).unwrap();
+    define(&plan, 1).unwrap();
+    let script = format!(
+        r#"{}{}{}
+let s0=2;
+function paint(rows){{
+    const old=acceptedScope;
+    routeSeen=scopeNew();
+    for(const n of rows)if(d1('row|'+n,[n])!==n*s0*2)throw Error('wrong price');
+    scopeRetire(old,routeSeen);
+    acceptedScope=routeSeen;
+}}
+paint([1,2]);
+if(!deriveCache.has('0|')||!deriveCache.has('1|row|2'))throw Error('missing key');
+s0=5;
+paint([1]);
+if(deriveCache.size!==2||!deriveCache.has('1|row|1'))throw Error('wrong retirement');
+paint([]);
+if(deriveCache.size||cacheRefs.size)throw Error('leaked owner');
+"#,
+        crate::bindings::scope_runtime(&plan, "", None),
+        for_page(&plan, true, false, false),
+        prelude(&plan)
+    );
+    crate::tests::run_js(&script);
+    assert!(script.contains("derived('0|','d|0|',"));
+}
