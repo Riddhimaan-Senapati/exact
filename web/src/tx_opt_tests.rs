@@ -1367,4 +1367,5 @@ fn routed_lists_keep_only_observed_positions() {
     let page = crate::expr_tests::build(&source).unwrap();
     assert_eq!(page.matches(".map((v,i)=>[v,i])").count(), 2);
     assert!(page.contains("const items=[v,0,...a]"));
+    assert!(page.contains("(v,x,a){return [v,x,a[0],a[1]]}"));
 }

@@ -261,6 +261,15 @@ pub(super) fn emit(
                 let position = index
                     .or(omit_index.then_some("0"))
                     .map_or_else(String::new, |i| format!(",{i}"));
+                // Size the array once. Share a constructor per width and cap
+                // its source size for deeply nested lists.
+                if let Some(width @ 2..=24) = key_arguments.then(|| scope.frame_len(plan)) {
+                    let slots = crate::resource::comma((0..width).map(|i| format!("a[{i}]")));
+                    let make = census
+                        .view_functions
+                        .declare("v,x,a", &format!("return [v,x,{slots}]"));
+                    return format!("const items={make}({item}{position},a);");
+                }
                 format!("const items=[{item}{position},...a];")
             });
             // Match the lowered expression so a guard or a projection on an

@@ -104,6 +104,9 @@ impl Scope {
             .count();
         bound * if indexed(plan) { 2 } else { 1 }
     }
+    pub(crate) fn frame_len(&self, plan: &Plan) -> usize {
+        self.frame_offset(plan, self.visible_frames().len() as u64)
+    }
     pub(crate) fn values(&self, plan: &Plan) -> Vec<String> {
         if !self.uses_route_frames(plan) {
             return self
@@ -112,8 +115,7 @@ impl Scope {
                 .flat_map(|(value, index, ..)| value.iter().chain(index.iter()).cloned())
                 .collect();
         }
-        let end = self.frame_offset(plan, self.visible_frames().len() as u64);
-        (self.frame_offset(plan, 0)..end)
+        (self.frame_offset(plan, 0)..self.frame_len(plan))
             .rev()
             .map(|at| format!("items[{at}]"))
             .collect()
