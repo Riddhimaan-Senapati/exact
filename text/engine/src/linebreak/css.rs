@@ -688,24 +688,25 @@ fn css_line_break_override(
         return None;
     }
     use exact_text_tables::Script::{Han, Hiragana, Katakana};
-    let cjk = !before.is_ascii()
-        && matches!(exact_text_tables::script(before), Han | Hiragana | Katakana);
+    let cjk = || {
+        !before.is_ascii() && matches!(exact_text_tables::script(before), Han | Hiragana | Katakana)
+    };
     let loose = config.line_break == LineBreak::Loose;
     match after {
-        '〜' | '゠' => Some(cjk && config.line_break != LineBreak::Strict),
+        '〜' | '゠' => Some(config.line_break != LineBreak::Strict && cjk()),
         '‐' | '–' => {
             Some(loose && (a == ID || config.word_break == WordBreak::BreakAll && word(a)))
         }
         '々' | '〻' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ' => Some(loose),
         '・' | '：' | '；' | '･' | '‼' | '⁇' | '⁈' | '⁉' | '！' | '？' => {
-            Some(loose && cjk)
+            Some(loose && cjk())
         }
         _ if a == IN && b == IN => Some(loose),
         _ if b == PO
             && !after.is_ascii()
             && matches!(east_asian_width(after), Width::A | Width::W | Width::F) =>
         {
-            Some(loose && cjk)
+            Some(loose && cjk())
         }
         _ => None,
     }

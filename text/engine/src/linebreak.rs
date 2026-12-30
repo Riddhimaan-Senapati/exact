@@ -181,10 +181,10 @@ impl BreakState {
         let c = t.class;
         if c != SP {
             self.initial_quote_after_prefix = !ASCII
-                && t.initial_quote()
                 && self.last.is_none_or(|p| {
                     mandatory(p.class) || matches!(p.class, OP | QU | GL | SP | ZW)
-                });
+                })
+                && t.initial_quote();
             self.non_space = Some(c);
         }
         self.numeric_close = matches!(c, CL | CP) && self.numeric;
