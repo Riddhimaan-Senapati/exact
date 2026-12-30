@@ -584,6 +584,26 @@ pub(crate) fn define_used(plan: &Plan, pending: Pending, js: &str) -> Result<(),
     Ok(())
 }
 
+// Checking a cache key would read every flag, even when the first one
+// decides the result. The binding already watches the request.
+fn request_flags(plan: &Plan, body: Code) -> bool {
+    use Opcode::*;
+    instructions(plan.code(body)).all(|i| {
+        matches!(
+            i.unwrap().op,
+            PendingResource
+                | FailedResource
+                | PendingMutation
+                | FailedMutation
+                | Bool
+                | Not
+                | Jump
+                | JumpIfFalse
+                | Return
+        )
+    })
+}
+
 // A short scalar expression can cost less than comparing its enclosing list.
 // An ordering can read two long strings unless one operand is numeric.
 fn row_scalar(plan: &Plan, body: Code, remaining: &mut usize) -> bool {
@@ -650,15 +670,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let d = &plan.derives[id as usize];
         let joined = d.owner.is_some() && crate::routes::joined(plan);
         let thunk = crate::expr::capture_thunk(plan, d);
-        let release_scalar = joined
-            && !thunk
+        let release_scalar = !thunk
             && !plan.facts.development
             && !plan.facts.test_hooks
             && matches!(
                 plan.type_(d.ty).kind,
                 TypeKind::Bool | TypeKind::String | TypeKind::Number
             );
-        let field = release_scalar && row_field(plan, d.body);
+        let field = joined && release_scalar && row_field(plan, d.body);
         let mut declared = Scope::at_arm(plan, d.owner);
         declared.turns = true;
         declared.shares_fns = true;
@@ -700,7 +719,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 _ => false,
             })
             && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
-        let scalar = release_scalar && (field || direct || row_scalar(plan, d.body, &mut 64));
+        let scalar = release_scalar
+            && (joined && (field || direct || row_scalar(plan, d.body, &mut 64))
+                || d.owner.is_none() && request_flags(plan, d.body));
         // A scalar still owns its slots even when it needs no cache entry.
         // A direct projection reads them through its source.
         if !direct && effects(plan, d.body).instance {

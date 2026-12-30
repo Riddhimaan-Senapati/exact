@@ -1144,3 +1144,33 @@ if(deriveCache.size)throw Error("cached label");"#,
         prelude(&plan),
     ));
 }
+
+#[test]
+fn request_flags_follow_the_current_turn_without_a_second_cache() {
+    let source = include_str!("../tests/commit-windows/failure-refresh/app.contract")
+        .replace("  action save:", "  derive busy = pending(saved) || failed(saved) || pending(answer) || failed(answer)\n  action save:")
+        .replace("${pending(saved)}", "${busy}");
+    let compiled = contract::compile(&source).unwrap();
+    for (development, hooks) in [(false, false), (true, false), (false, true)] {
+        let mut plan = Plan::new(&compiled);
+        plan.facts.development = development;
+        plan.facts.test_hooks = hooks;
+        plan.facts.derive_cache.set(true);
+        define(&plan, 0).unwrap();
+        crate::tests::run_js(&format!(
+            r#"{}{}
+const $work={{derives:{{}}}}, resources=[{{}}], mutations=[{{}}];
+for (let bits=15;bits>=0;bits--) {{
+    mutations[0].pending=!!(bits&1);
+    mutations[0].failure=bits&2?['offline']:null;
+    resources[0].pending=!!(bits&4);
+    resources[0].failed=!!(bits&8);
+    if (d0('') !== !!bits) throw Error('stale state '+bits);
+}}
+if (deriveCache.size !== {}) throw Error('unexpected cache size');"#,
+            prelude(&plan),
+            runtime(false, false, false),
+            usize::from(development || hooks),
+        ));
+    }
+}
