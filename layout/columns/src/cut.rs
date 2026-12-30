@@ -7,6 +7,7 @@
 //! first and last pieces (`box-decoration-break: slice`).
 mod constrained;
 mod edges;
+use super::RowKind;
 use constrained::Band;
 pub(super) use constrained::ConstrainedBlock;
 mod margins;
@@ -316,12 +317,10 @@ pub const MAX_DEPTH: u32 = 64;
 
 /// The last top-level box between spanners, including floats. An earlier
 /// box can still need its unbroken edge to position the following sibling.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct RowEnd {
     last: Option<NodeKey>,
-    /// At a spanner both fill modes end the same row. A float on
-    /// the column boundary moves with the adjoining sibling.
-    move_edge_float: bool,
+    kind: RowKind,
     /// Earlier pieces count toward this block’s height, including
     /// the space left before a child that moved whole.
     split: bool,
@@ -518,21 +517,22 @@ impl<'a, 'b> Cutter<'a, 'b> {
     ) -> Self {
         let after = resume.and_then(|r| r.after);
         let cap = resume.map_or(0, |_| segment.len().min(128));
-        let row = segment
+        let last = segment
             .clone()
             .next_back()
             .and_then(|i| content.children.get(i))
-            .map(|c| {
-                let last = ctx.arena.borrow(c.fragment);
-                RowEnd {
-                    last: Some(last.node),
-                    move_edge_float: segment.end < content.children.len()
-                        || ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Auto,
-                    split: resume.is_some_and(|r| r.divides_last(ctx, &last, end - start)),
-                    shared_start: false,
-                }
-            })
-            .unwrap_or_default();
+            .map(|c| ctx.arena.borrow(c.fragment));
+        let row = RowEnd {
+            last: last.as_ref().map(|f| f.node),
+            kind: RowKind::new(
+                ctx.tree.style(ctx.node),
+                segment.end < content.children.len(),
+            ),
+            split: resume
+                .zip(last.as_ref())
+                .is_some_and(|(r, f)| r.divides_last(ctx, f, end - start)),
+            shared_start: false,
+        };
         Self {
             depth: 0,
             used: resume.map_or(Z, |r| r.used),

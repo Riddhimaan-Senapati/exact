@@ -511,6 +511,8 @@ mod ends;
 mod insets;
 #[path = "hostile/limits.rs"]
 mod limits;
+#[path = "hostile/nested.rs"]
+mod nested;
 #[path = "hostile/overflow.rs"]
 mod overflow;
 

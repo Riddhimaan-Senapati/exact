@@ -68,7 +68,7 @@ impl Pieces<'_, '_> {
         // some of the block's unbroken height.
         let origin = end - remaining;
         let at_edge = origin == self.end && at_cut;
-        let balancing = ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Balance;
+        let balancing = self.row.kind.balances();
         let continues = remaining > Z && (self.after.is_none() || open.index > 1);
         let share = if parent.node == ctx.node {
             // A retained column cannot depend on the sizes of later
@@ -712,7 +712,7 @@ impl Pieces<'_, '_> {
             style.float != FloatSide::None
                 && bottom > top
                 && (index as usize) + 1 == i
-                && self.row.move_edge_float
+                && self.row.kind.moves_edge_float()
                 && at.is_some_and(|at| {
                     !at.forced
                         && at.ordinal == u32::MAX

@@ -164,6 +164,31 @@ fn spans(style: &BoxStyle) -> bool {
         )
 }
 
+// Every row before a spanner balances, even with column-fill: auto.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    BeforeSpanner,
+    Final(ColumnFill),
+}
+
+impl RowKind {
+    fn new(style: &BoxStyle, before_spanner: bool) -> Self {
+        if before_spanner {
+            Self::BeforeSpanner
+        } else {
+            Self::Final(style.column_style().fill)
+        }
+    }
+
+    fn balances(self) -> bool {
+        self != Self::Final(ColumnFill::Auto)
+    }
+
+    fn moves_edge_float(self) -> bool {
+        self != Self::Final(ColumnFill::Balance)
+    }
+}
+
 #[derive(Default)]
 enum Phase {
     #[default]
@@ -357,9 +382,8 @@ impl Columns {
         Ok(self.ask_content(ctx))
     }
 
-    // A spanner ends a balanced row even with column-fill: auto.
     fn balances_row(&self, style: &BoxStyle) -> bool {
-        style.column_style().fill == ColumnFill::Balance || self.segment + 1 < self.segments.len()
+        RowKind::new(style, self.segment + 1 < self.segments.len()).balances()
     }
 
     /// Returns the row height or starts a search for it in `self.balancer`.

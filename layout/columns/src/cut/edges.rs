@@ -1457,14 +1457,15 @@ impl Cutter<'_, '_> {
                 SiblingCut::Cut { pos, fit } => (pos, fit),
             };
             let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
-            // A final balanced row can still need an earlier cut inside the
-            // preceding block if the sibling needs an entire column.
+            // A float on the edge moves with its sibling. In the final
+            // balanced row, a sibling that needs the whole column can
+            // still force an earlier cut inside the preceding block.
             let mut at = at;
             if !forced
                 && pos == self.end
                 && fit == pos
                 && next.top == pos
-                && (self.row.move_edge_float
+                && (self.row.kind.moves_edge_float()
                     || leading::divisible(ctx, &child) && child.size.height < self.end - self.start)
             {
                 if let Some(float) = next.preceding_float.filter(|f| f.top == pos && f.end > pos) {
