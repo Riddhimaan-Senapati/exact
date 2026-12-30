@@ -216,6 +216,7 @@ extension MacImageLoader {
     precondition(pixels("wifi", 0.5, draw) == wifi, "a color-only symbol lost its level")
     for appearance in [NSAppearance.Name.aqua, .darkAqua] {
       view.appearance = NSAppearance(named: appearance)
+      precondition(view.effectiveAppearance.name == appearance)
       let flat = pixels("flame.fill", 0.5, 1 << 7)
       precondition(pixels("flame.fill", 0.5, 2 << 7) != flat, "gradient stayed flat")
       precondition(pixels("flame.fill", 0.5, 1 << 7) == flat, "flat kept the gradient")
