@@ -748,6 +748,33 @@ fn a_retained_column_leaves_its_pending_padding_for_the_next_piece() {
 }
 
 #[test]
+fn a_retained_column_keeps_the_static_position_before_a_lifted_sibling() {
+    let work = edited_equals_fresh(
+        || {
+            let (mut tree, root) = sequential(15.);
+            restyle(&mut tree, root, |s| s.position = Position::Relative);
+            let mut first = contained(13.);
+            first.margin[2] = LengthValue::Px(4.);
+            tree.insert(Some(root), first);
+            let mut absolute = common::sized(10., 2.);
+            absolute.position = Position::Absolute;
+            tree.insert(Some(root), absolute);
+            let mut second = contained(15.);
+            second.margin[0] = LengthValue::Px(-4.);
+            tree.insert(Some(root), second);
+            tree.insert(Some(root), contained(15.));
+            tree.insert(Some(root), contained(15.));
+            let last = tree.insert(Some(root), contained(4.));
+            (tree, root, last)
+        },
+        |tree, node| restyle(tree, node, |s| s.size[1] = LengthValue::Px(6.)),
+    );
+    if cfg!(debug_assertions) {
+        assert!(work[1] >= 2);
+    }
+}
+
+#[test]
 fn a_saved_column_keeps_the_remaining_maximum_height() {
     let work = edited_equals_fresh(
         || {

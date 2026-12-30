@@ -26,6 +26,44 @@ impl Resume {
             .find_map(|(i, c)| edges::in_flow(ctx, c.fragment).then_some(i))
     }
 
+    /// A static position follows the preceding block across a soft
+    /// break. Its unbroken offset can lie on the wrong side of a
+    /// negative margin or an empty continuation.
+    pub(crate) fn static_edge(
+        &self,
+        ctx: &StepContext<'_>,
+        column: u32,
+        previous: &RecordedColumn,
+        pieces: &[PlacedChild],
+    ) -> Option<(NodeKey, (u32, U))> {
+        let at = self.after?;
+        let earlier = column.checked_sub(1)?;
+        let last = previous
+            .pieces
+            .iter()
+            .rfind(|c| edges::in_flow(ctx, c.fragment))?;
+        let before = ctx.arena.borrow(last.fragment);
+        let end = bottom(&before, last.offset.y);
+        if at.ordinal == u32::MAX {
+            let next = pieces.iter().find(|c| edges::in_flow(ctx, c.fragment))?;
+            let piece = ctx.arena.borrow(next.fragment);
+            if piece.node != before.node
+                || piece.index == 0
+                || piece.size.height != Z
+                || !ctx.tree.style(piece.node).size[1].is_auto()
+            {
+                return None;
+            }
+            // With no height left, only the child continues in overflow.
+            if !self.open.iter().any(|b| b.remaining_max == Some(Z)) {
+                return Some((piece.node, (column, next.offset.y)));
+            }
+        } else if at.owner != ctx.node || previous.start + end < self.start {
+            return None;
+        }
+        Some((before.node, (earlier, end)))
+    }
+
     pub fn forced(&self) -> bool {
         self.after.is_some_and(|at| at.forced)
     }

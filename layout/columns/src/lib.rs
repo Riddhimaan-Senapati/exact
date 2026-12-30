@@ -222,6 +222,7 @@ struct Columns {
     flow_containers: positioned_flow::FlowContainers,
     placed_containers: Vec<(usize, u32)>,
     static_anchors: std::collections::HashMap<NodeKey, (usize, LayoutPoint)>,
+    soft_edges: positioned_flow::SoftEdges,
     refs: Vec<FragmentId>,
     arena: Option<FragmentArena>,
     scroll: ScrollContent,
@@ -775,6 +776,8 @@ impl Columns {
         let tracks = self.tracks.as_ref().unwrap();
         let style = ctx.tree.style(ctx.node);
         let origin = self.metrics.start;
+        let direct_edges =
+            Self::direct_positions(ctx, content, std::mem::take(&mut self.soft_edges));
         for e in content.out_of_flow.iter() {
             let tree = ctx.tree;
             let positioned = tree.style(e.node);
@@ -849,6 +852,10 @@ impl Columns {
                         );
                     };
                     anchor.resolve(&self.record, y)
+                } else if let Some(&(column, delta)) =
+                    direct_edges.get(&e.node).filter(|_| plain && auto(0, 2))
+                {
+                    (column, y + delta)
                 } else {
                     let in_first =
                         auto(0, 2) && matches!(anchor, Some(positioned_flow::StaticStart::In(0)));
@@ -1029,7 +1036,7 @@ impl Columns {
         for child in &column.pieces {
             self.place(ctx, position, *child, budget);
         }
-        self.record.push(column);
+        self.record_column(ctx, content, column);
         Some(match next {
             Some(next) => {
                 self.column = self.column.checked_add(1).expect("column ordinal overflow");
@@ -1109,12 +1116,16 @@ impl SolverFrame for Columns {
                     self.place(ctx, position, *child, budget);
                 }
                 let next = column.next.clone();
-                self.record.push(RecordedColumn {
-                    pieces: column.children.clone(),
-                    next: next.as_ref().map(Resume::to_bytes),
-                    start: self.resume.start(),
-                    reach: column.reach,
-                });
+                self.record_column(
+                    ctx,
+                    &content,
+                    RecordedColumn {
+                        pieces: column.children.clone(),
+                        next: next.as_ref().map(Resume::to_bytes),
+                        start: self.resume.start(),
+                        reach: column.reach,
+                    },
+                );
                 column.release(&ctx.arena);
                 if let (Some(retained), Some(next)) = (&mut self.retained, &next) {
                     retained.tail = retained.converge(ctx, &content, next);

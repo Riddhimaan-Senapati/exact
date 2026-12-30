@@ -357,7 +357,58 @@ impl PositionedRuns {
     }
 }
 
+pub(super) type SoftEdges = std::collections::HashMap<NodeKey, (u32, U)>;
+
 impl Columns {
+    pub(super) fn record_column(
+        &mut self,
+        ctx: &StepContext<'_>,
+        content: &Fragment,
+        column: RecordedColumn,
+    ) {
+        if !self.forced && self.segments.len() == 1 && !content.out_of_flow.is_empty() {
+            if let Some((node, edge)) = self.record.last().and_then(|previous| {
+                self.resume
+                    .static_edge(ctx, self.column, previous, &column.pieces)
+            }) {
+                self.soft_edges.insert(node, edge);
+            }
+        }
+        self.record.push(column);
+    }
+
+    /// Keep the distance from the preceding border edge, including
+    /// collapsed margins. A later sibling cannot move that edge.
+    pub(super) fn direct_positions(
+        ctx: &StepContext<'_>,
+        content: &Fragment,
+        mut ends: SoftEdges,
+    ) -> SoftEdges {
+        let mut positions = SoftEdges::new();
+        if ends.is_empty() {
+            return positions;
+        }
+        for c in content.children.iter() {
+            let fragment = ctx.arena.borrow(c.fragment);
+            if let Some((_, y)) = ends.get_mut(&fragment.node) {
+                *y = *y - (c.offset.y + fragment.size.height);
+            }
+        }
+        let mut previous = None;
+        let mut children = BoxChildren::measured(ctx.node);
+        for node in std::iter::from_fn(|| children.step(ctx.tree)).flatten() {
+            let style = ctx.tree.style(node);
+            if exact_layout_block::positioned(style) {
+                if let Some(edge) = previous {
+                    positions.insert(node, edge);
+                }
+            } else if style.float == FloatSide::None {
+                previous = ends.get(&node).copied();
+            }
+        }
+        positions
+    }
+
     pub(super) fn static_starts(&self, ctx: &StepContext<'_>) -> StaticStarts {
         let content = ctx.arena.borrow(self.content.unwrap());
         // A final in-flow sibling can force a nested static position

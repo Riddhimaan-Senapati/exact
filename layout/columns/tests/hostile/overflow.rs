@@ -311,6 +311,54 @@ fn a_float_and_the_next_block_follow_an_empty_continuation() {
 }
 
 #[test]
+fn a_direct_static_position_follows_the_last_piece_with_height_left() {
+    for (limit, height, x, y) in [(10., 15., 0, 10), (15., 5., 0, 15), (16., 5., 150, 0)] {
+        let mut tree = SimpleTree::default();
+        let mut columns = container(4, Some(15.), ColumnFill::Auto);
+        columns.position = Position::Relative;
+        let root = tree.insert(None, columns);
+        lifted_child(&mut tree, root, limit, 2.);
+        let mut absolute = at_static_position(2., 0.);
+        absolute.inset[3] = LengthValue::Auto;
+        let child = tree.insert(Some(root), absolute);
+        tree.insert(Some(root), contained(height));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, x * 64, y * 64, 20 * 64, 2 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_direct_static_position_keeps_the_margin_before_a_lifted_sibling() {
+    for margin in [-4, 4] {
+        let mut tree = SimpleTree::default();
+        let mut columns = container(4, Some(15.), ColumnFill::Auto);
+        columns.position = Position::Relative;
+        let root = tree.insert(None, columns);
+        let mut first = contained(13.);
+        first.margin[2] = LengthValue::Px(margin as f32);
+        tree.insert(Some(root), first);
+        let mut absolute = at_static_position(2., 0.);
+        absolute.inset[3] = LengthValue::Auto;
+        let child = tree.insert(Some(root), absolute);
+        let mut last = contained(15.);
+        last.margin[0] = LengthValue::Px(-4.);
+        let last = tree.insert(Some(root), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, 0, (13 + margin) * 64, 20 * 64, 2 * 64)]
+        );
+        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 15 * 64)]);
+    }
+}
+
+#[test]
 fn shifting_an_empty_piece_cannot_change_the_column_of_a_sibling() {
     for (limit, gap, height, lifted, extra) in [
         (10., 0., 5., 2., true),
