@@ -9,7 +9,7 @@ const b=scopeNew();
 let changed=false;
 /*locals{*/if(a.locals)for(const k of a.locals)if(locals.has(k)||within(owner(k),paths))changed=true;else(b.locals??=new Set()).add(k);
 /*}else{*//*}locals*/if(a.entries)for(const k of a.entries){
-const p=path(path(k));
+const p=path(/*derives{*/scopeEntryKey(k)/*}else{*/path(k)/*}derives*/);
 if(!rows.has(p))rows.set(p,within(p,/*locals{*/cache/*}else{*/paths/*}locals*/));
 if(rows.get(p))changed=true;else(b.entries??=new Set()).add(k);
 }
