@@ -317,3 +317,43 @@ for (const s2 of [true, false]) for (const s3 of [true, false]) {{
 }}"#
     ));
 }
+
+#[test]
+fn repeated_statement_arms_keep_their_captures() {
+    let text = "x".repeat(16 * 1024);
+    let compiled = contract::compile(&format!(
+        r#"component App:
+  state left = true
+  state label = "item"
+  state end = ""
+  action pick:
+    let first = label + "1"
+    let second = label + "2"
+    if left:
+      label = first + "{text}"
+    else:
+      label = second + "{text}"
+    end = end + "!"
+  view:
+    button press=pick:
+      text (label + end)
+"#
+    ))
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let scope = Scope {
+        turns: true,
+        ..Scope::default()
+    };
+    let action = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert_eq!(action.matches(&text).count(), 1);
+    crate::tests::run_js(&format!(
+        r#"for (const s0 of [false,true]) {{
+    const s1 = "item", s2 = "", $concat = (a,b) => a+b;
+    const writes = [], write = (slot, value) => writes.push([slot, value]);
+    {action}
+    const label = (s0 ? "item1" : "item2") + "x".repeat(16384);
+    if (JSON.stringify(writes) !== JSON.stringify([[1, label], [2, "!"]])) throw Error("wrong writes");
+}}"#
+    ));
+}

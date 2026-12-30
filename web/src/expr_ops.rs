@@ -1240,6 +1240,11 @@ pub(super) fn lower_ops(
                 .collect::<String>();
             statements.insert_str(0, &declarations);
         }
+        if action && statements.len() >= 32 * 1024 {
+            if let Some(shared) = crate::chunk_api::share_arms(&statements) {
+                statements = shared;
+            }
+        }
         match (statements.is_empty(), stack.len()) {
             // Every input can be a literal, leaving only the deferred writes.
             (_, 0) if straight_stores => {

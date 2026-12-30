@@ -264,3 +264,114 @@ pub(crate) fn action_call(
         (params.join(","), args.join(","), out)
     })
 }
+
+/// A repeated statement arm stays in its action. It can keep that action's
+/// write queue and step counter, even if the handler itself isn't shared.
+pub(crate) fn share_arms(body: &str) -> Option<String> {
+    const BEFORE: &str = "const $arm=";
+    const AFTER: &str = ";$arm();";
+    if body.match_indices(BEFORE).nth(1).is_none() || body.contains("$_") {
+        return None;
+    }
+    module(body, |semantic| {
+        let scope = semantic.scoping();
+        let mut nodes = semantic.nodes().iter().peekable();
+        let mut groups = BTreeMap::<String, Vec<_>>::new();
+        while let Some(node) = nodes.next() {
+            let AstKind::Function(f) = node.kind() else {
+                continue;
+            };
+            let span = f.span;
+            let (start, end) = (span.start as usize, span.end as usize);
+            if !body[..start].ends_with(BEFORE) || !body[end..].starts_with(AFTER) {
+                continue;
+            }
+            let mut locals = BTreeMap::new();
+            let mut reads = BTreeMap::new();
+            let mut args = Vec::new();
+            let mut sites = Vec::new();
+            while let Some(inner) = nodes.next_if(|n| span.contains_inclusive(n.kind().span())) {
+                let (id, written) = match inner.kind() {
+                    AstKind::BindingIdentifier(n) => (n.symbol_id.get()?, true),
+                    AstKind::IdentifierReference(n) => {
+                        let r = scope.get_reference(n.reference_id.get()?);
+                        let Some(id) = r.symbol_id() else { continue };
+                        (id, r.is_write())
+                    }
+                    AstKind::ObjectProperty(p) if p.shorthand => return None,
+                    AstKind::AssignmentTargetPropertyIdentifier(_) => return None,
+                    _ => continue,
+                };
+                let name = scope.symbol_name(id);
+                let token = if span.contains_inclusive(scope.symbol_span(id)) {
+                    let next = locals.len();
+                    let idx = locals.entry(id).or_insert(next);
+                    format!("$_{idx}")
+                } else if scope.symbol_scope_id(id) != scope.root_scope_id()
+                    || name
+                        .strip_prefix('l')
+                        .is_some_and(|s| s.parse::<u32>().is_ok())
+                {
+                    // A match can bind a name inside its own arm. A deferred
+                    // write can read a temporary after the arm has returned.
+                    if written {
+                        return None;
+                    }
+                    let idx = reads.entry(id).or_insert_with(|| {
+                        args.push(format!("()=>{name}"));
+                        args.len() - 1
+                    });
+                    format!("$_r{idx}()")
+                } else {
+                    continue;
+                };
+                sites.push((inner.kind().span(), token));
+            }
+            let mut text = String::new();
+            let mut at = start;
+            sites.sort_unstable_by_key(|(span, _)| span.start);
+            for (site, token) in sites {
+                text.push_str(body.get(at..site.start as usize)?);
+                text.push_str(&token);
+                at = site.end as usize;
+            }
+            text.push_str(&body[at..end]);
+            let params = (0..reads.len())
+                .map(|i| format!("$_r{i}"))
+                .collect::<Vec<_>>();
+            let key = format!(
+                "function({}){}",
+                params.join(","),
+                text.strip_prefix("function()")?
+            );
+            groups.entry(key).or_default().push((
+                start - BEFORE.len(),
+                end + AFTER.len(),
+                args.join(","),
+            ));
+        }
+        let mut replacements = Vec::new();
+        let mut out = String::new();
+        for (i, (definition, calls)) in groups.into_iter().filter(|(_, c)| c.len() > 1).enumerate()
+        {
+            let name = format!("$_f{i}");
+            out.push_str(&format!("const {name}={definition};"));
+            for (start, end, args) in calls {
+                replacements.push((start, end, format!("{name}({args});")));
+            }
+        }
+        if replacements.is_empty() {
+            return None;
+        }
+        let mut at = 0;
+        replacements.sort_unstable();
+        for (start, end, call) in replacements {
+            out.push_str(&body[at..start]);
+            out.push_str(&call);
+            at = end;
+        }
+        out.push_str(&body[at..]);
+        (out.len() < body.len()).then_some(out)
+    })
+    .ok()?
+}
