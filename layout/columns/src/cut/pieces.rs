@@ -127,6 +127,13 @@ impl Pieces<'_, '_> {
                 if open.end == BlockEnd::Following {
                     return Ok(piece.end);
                 }
+                // A sibling can move the break origin above this edge.
+                // The block that deferred it has only the decoration left.
+                if open.end == BlockEnd::Deferred
+                    && self.after.is_some_and(|at| at.owner == frag.node)
+                {
+                    return Ok(piece.start + frag.padding.bottom + frag.border.bottom);
+                }
                 return edges::last_piece_end(self.ctx, frag, children, piece);
             }
             return Ok(piece.end);

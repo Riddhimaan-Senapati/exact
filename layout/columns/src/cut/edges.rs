@@ -697,7 +697,25 @@ impl Cutter<'_, '_> {
         }
         // Keep the end edge here if it fits. Otherwise resume before
         // the edge, even when the break is in a descendant.
-        if frag.node == ctx.node || fit > self.end {
+        if frag.node == ctx.node {
+            return;
+        }
+        if fit > self.end {
+            // The child can defer its padding beyond a finished parent.
+            // The next sibling still starts at the parent's unbroken end.
+            if self
+                .remaining_end(frag)
+                .is_some_and(|(_, rest)| rest <= self.end)
+            {
+                let child = ctx.arena.borrow(id);
+                let content_end = fit - child.border.bottom - child.padding.bottom;
+                if let Some(i) = self
+                    .adjoining_tail(content_end)
+                    .filter(|_| end < content_end)
+                {
+                    self.candidates[i].pos = end;
+                }
+            }
             return;
         }
         let Some(index) = self.adjoining_tail(fit) else {
