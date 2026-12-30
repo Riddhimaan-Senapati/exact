@@ -708,9 +708,24 @@ fn dt_helper_len(param_arity: usize, extra_arity: usize) -> usize {
 // Generated calls use d<number>(...). A longer name or a property with
 // the same suffix does not refer to the page's derive.
 pub(super) fn derive_refs(script: &str) -> impl Iterator<Item = (u32, bool)> + '_ {
+    script_refs(script, false)
+}
+
+fn script_derives(script: &str) -> impl Iterator<Item = u32> + '_ {
+    script_refs(script, true).map(|(id, _)| id)
+}
+
+fn script_refs(script: &str, cache: bool) -> impl Iterator<Item = (u32, bool)> + '_ {
     let identifier = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$');
     let bytes = script.as_bytes();
     script.match_indices('d').filter_map(move |(at, _)| {
+        if cache {
+            if let Some(tail) = script[at..].strip_prefix("deriveCache.get(") {
+                let value = tail.strip_prefix(['\'', '"']).unwrap_or(tail);
+                let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+                return Some((value[..digits].parse().ok()?, false));
+            }
+        }
         if at > 0 && (identifier(bytes[at - 1]) || bytes[at - 1] == b'.') {
             return None;
         }
@@ -727,16 +742,6 @@ pub(super) fn derive_refs(script: &str) -> impl Iterator<Item = (u32, bool)> + '
             bytes.get(end) == Some(&b'('),
         ))
     })
-}
-
-fn script_derives(script: &str) -> impl Iterator<Item = u32> + '_ {
-    let calls = derive_refs(script).map(|(id, _)| id);
-    let cached = script.split("deriveCache.get(").skip(1).filter_map(|tail| {
-        let value = tail.strip_prefix(['\'', '"']).unwrap_or(tail);
-        let digits = value.bytes().take_while(u8::is_ascii_digit).count();
-        value[..digits].parse::<u32>().ok()
-    });
-    calls.chain(cached)
 }
 
 // Only declared indices bound the set. The script can mention numbers outside the plan.
