@@ -55,8 +55,8 @@ pub struct Resume {
 struct OpenBox {
     node: NodeKey,
     index: u32,
-    /// A negative margin can put the next origin at the start of an
-    /// end edge even when the preceding piece already holds the edge.
+    /// The end edge is still to be placed. A negative margin can put
+    /// the next origin at that edge even when it was already placed.
     pending_end: bool,
 }
 
@@ -179,7 +179,7 @@ struct Cutter<'a, 'b> {
     band: Option<Band>,
     done: bool,
     tallest: U,
-    start_shortage: Option<U>,
+    required_growth: Option<U>,
     /// The current run can start above or below the row's origin.
     run_start: U,
     /// Whether the content holds a nested multi-column container.
@@ -279,7 +279,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             end,
             done: false,
             tallest: Z,
-            start_shortage: None,
+            required_growth: None,
             run_start: start,
             nested: false,
             after,
@@ -640,7 +640,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 // leaves no content before the next unforced break.
                 if child_top >= self.end {
                     let limit = self.end - self.start;
-                    self.start_shortage = if leading::divisible(ctx, &child) {
+                    self.required_growth = if leading::divisible(ctx, &child) {
                         let target = leading::fit(child_top - self.start, child.size.height, limit);
                         (target > limit).then_some(target - limit)
                     } else {
@@ -853,6 +853,9 @@ struct Pieces<'a, 'b> {
     depth: u32,
     purpose: CutPurpose,
     band: Option<Band>,
+    /// The cut leaves only a static position and possible end decoration
+    /// until an enclosing block has another in-flow child.
+    static_end: bool,
     stop_forced: bool,
     stop_perfect: bool,
     /// The first column, which also holds what a negative margin lifts
@@ -983,7 +986,7 @@ pub fn column_in(
             shortage = Some(needed);
         }
     }
-    if let Some(needed) = cutter.start_shortage {
+    if let Some(needed) = cutter.required_growth {
         violates = true;
         shortage = Some(needed);
     }
@@ -1008,6 +1011,7 @@ pub fn column_in(
         end,
         stop,
         stop_at: chosen.map(|c| c.at),
+        static_end: chosen.is_some_and(|c| c.at.leaves_static_position()),
         stop_forced: chosen.is_some_and(|c| c.forced),
         stop_perfect: chosen.is_some_and(|c| c.appeal == PERFECT),
         after: resume.after,

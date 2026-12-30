@@ -50,6 +50,15 @@ impl Pieces<'_, '_> {
                 children.push(placed);
             }
         }
+        if self.static_end {
+            if let Some(Boundary::Inside(i)) = stop {
+                self.static_end = !frag
+                    .children
+                    .iter()
+                    .skip(i + 1)
+                    .any(|c| edges::in_flow(self.ctx, c.fragment));
+            }
+        }
         Ok(children)
     }
 
@@ -390,8 +399,6 @@ impl Pieces<'_, '_> {
         } else {
             top.max(self.start)
         };
-        let static_break = continues && self.stop_at.is_some_and(Break::leaves_static_position);
-        let ends_here = static_break && self.stop.is_some_and(|end| end >= bottom);
         if self.purpose.placing()
             && style.column_style().clone_decorations
             && (continues || open.is_some())
@@ -419,6 +426,8 @@ impl Pieces<'_, '_> {
         self.depth -= 1;
         self.lifted = outer;
         let children = children?;
+        let static_break = holds_break && self.static_end;
+        let ends_here = static_break && self.stop.is_some_and(|end| end >= bottom);
         let mut baselines = Baselines::default();
         let records = frag.lines.map(|lines| {
             let (records, kept) = line_output::cut_lines_with_baselines(

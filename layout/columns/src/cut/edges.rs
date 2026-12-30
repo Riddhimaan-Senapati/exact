@@ -47,6 +47,21 @@ impl Cutter<'_, '_> {
         }
         let end = bottom(frag, top);
         let ceiling = end - frag.border.bottom - frag.padding.bottom;
+        // After a break inside an automatic block, prefer to grow the
+        // column over leaving only the end decoration for another piece.
+        // A definite column limit can still require that last cut.
+        if ceiling <= self.end
+            && self.end < end
+            && self.start < content_end
+            && content_end <= self.end
+            && self.ctx.tree.style(frag.node).size[1].is_auto()
+            && self
+                .after
+                .is_some_and(|at| at.boundary(self.ctx, frag).is_some())
+            && self.candidates.iter().all(|c| c.appeal == LAST_RESORT)
+        {
+            self.required_growth = Some(end - self.end);
+        }
         if content_end <= self.end && self.end < ceiling {
             self.push_division(frag.node, self.end, avoid);
         } else if end > ceiling
