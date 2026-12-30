@@ -89,8 +89,9 @@ For a display that plays motion, collect the node's color, transform, transition
 Both the complete and sparse companions resolve each repeated declaration and its fallback test name with one keyed row read. The virtualized list test counts reads per collection, compares identity with separate lookups and checks all five labels. A fixed site keeps its direct lookup.
 
 The companion maps each node number to an `Arc<TerminalNodeMeta>`.
-Repeated occurrences of a declaration share their metadata only when all
-its fields agree. A height owner takes a private copy before its flag changes.
+A node can share storage with a repeated sibling or its entry in the previous
+companion. Compute the current facts first and share only if every field agrees.
+A height owner takes a private copy before its flag changes.
 Check sharing, unequal opacity and height ownership with
 `repeated_display_labels_share_equal_metadata_only` and
 `only_the_height_owner_detaches_from_shared_metadata`.

@@ -437,9 +437,9 @@ component App
         for sparse in [false, true] {
             let before: Vec<_> = sources.iter().map(|c| c.row_reads()).collect();
             let display = if sparse {
-                engine.extract_terminal_companion::<true>(comp.revision)
+                engine.extract_terminal_companion::<true>(comp.revision, None)
             } else {
-                engine.extract_terminal_companion::<false>(comp.revision)
+                engine.extract_terminal_companion::<false>(comp.revision, None)
             };
             for (source, start) in sources.iter().zip(before) {
                 assert_eq!(source.row_reads() - start, source.iter().count() as u64);
@@ -507,17 +507,35 @@ fn unsplit_companion_size() {
 fn repeated_display_labels_share_equal_metadata_only() {
     let mut engine = open_terminal(
         r#"component App:
+  state dim = 0
+  action change(k: string):
+    dim = 1
   view:
-    column:
+    column keydown=change:
       for n in range(12) key=n:
-        text `Item ${n}` opacity=(n == 0 ? 0.5 : 1)
+        text `Item ${n}` opacity=(n == dim ? 0.5 : 1)
 "#,
     );
-    let (_, display) = engine.take_revision_with_display(None).unwrap().unwrap();
+    let (rev, display) = engine.take_revision_with_display(None).unwrap().unwrap();
     let mut labels = display.nodes.values().filter(|m| m.paragraph.is_some());
     let first = labels.next().unwrap();
     let second = labels.next().unwrap();
     assert_ne!(first.opacity, second.opacity);
+    assert_eq!(labels.filter(|m| Arc::ptr_eq(m, second)).count(), 10);
+
+    let h = rev.header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    assert!(engine.dispatch_terminal_key(None, None, "x").unwrap());
+    let (_, after) = engine
+        .take_revision_with_display(Some(&display))
+        .unwrap()
+        .unwrap();
+    let mut labels = after.nodes.values().filter(|m| m.paragraph.is_some());
+    assert_eq!(labels.next().unwrap().opacity, 1.);
+    assert_eq!(labels.next().unwrap().opacity, 0.5);
     assert_eq!(labels.filter(|m| Arc::ptr_eq(m, second)).count(), 10);
 }
 

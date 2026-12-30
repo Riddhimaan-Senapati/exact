@@ -135,7 +135,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             None => return Ok(None),
         };
-        let companion = self.extract_terminal_companion::<SPARSE>(rev.header.revision);
+        let companion = self.extract_terminal_companion::<SPARSE>(rev.header.revision, previous);
         Ok(Some((rev, companion)))
     }
 
@@ -1007,6 +1007,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub(super) fn extract_terminal_companion<const SPARSE: bool>(
         &self,
         revision: u64,
+        previous: Option<&TerminalCompanion>,
     ) -> TerminalCompanion {
         let mut companion = TerminalCompanion {
             revision,
@@ -1243,19 +1244,26 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 return None;
             }
             let handle = meta.height_drag.then_some(slot_id);
-            // The declaration only selects a candidate. Per-row data and
-            // inherited style must agree before the two nodes can share it.
+            // Prefer a sibling's storage. A unique ID can still match the
+            // same node in the previous frame. Neither key proves equality.
+            let retain = |meta: TerminalNodeMeta| {
+                previous
+                    .and_then(|prior| prior.nodes.get(&node_num))
+                    .filter(|prior| prior.as_ref() == &meta)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(meta))
+            };
             let shared = if let Some((_, site)) = site_info.filter(|_| repeated) {
                 match last.get(&site.declaration) {
                     Some(previous) if **previous == meta => previous.clone(),
                     _ => {
-                        let value = Arc::new(meta);
+                        let value = retain(meta);
                         last.insert(site.declaration, value.clone());
                         value
                     }
                 }
             } else {
-                Arc::new(meta)
+                retain(meta)
             };
             companion.nodes.insert(node_num, shared);
             handle
