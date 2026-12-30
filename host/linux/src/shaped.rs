@@ -262,15 +262,17 @@ pub(crate) struct Font {
 
 pub(crate) type LabelKey = (u32, u32, Paragraph, ResolvedStyle);
 
-pub(crate) struct Intrinsic {
+pub(crate) struct LabelMetrics {
     pub key: Rc<LabelKey>,
-    widths: [Option<Metrics>; 2],
+    min: Option<Metrics>,
+    max: Option<Metrics>,
+    fixed: Option<(f32, Metrics)>,
 }
 
 #[derive(Default)]
 pub(crate) struct Labels {
     last: Option<Rc<LabelKey>>,
-    pub pages: [HashMap<Box<str>, Intrinsic>; 2],
+    pub pages: [HashMap<Box<str>, LabelMetrics>; 2],
 }
 
 pub(crate) struct Measurer {
@@ -381,15 +383,10 @@ impl StyledPlatform for Measurer {
 
 impl Measurer {
     // A virtual list can remount a caption on a different node. Keep its
-    // intrinsic measurements on this worker, independent of node identity.
+    // measurements on this worker, independent of node identity.
     pub fn label(&self, m: &Measurement<'_>, shape: impl FnOnce() -> Metrics) -> Metrics {
         let (Some(labels), [run]) = (&self.labels, m.runs) else {
             return shape();
-        };
-        let width = match m.width {
-            AxisOffer::MaxContent => 0,
-            AxisOffer::MinContent => 1,
-            AxisOffer::Definite(_) => return shape(),
         };
         if run.text.len() > 128
             || run.inline.is_some()
@@ -414,9 +411,11 @@ impl Measurer {
             if last.as_deref() != Some(&key) {
                 *last = Some(Rc::new(key));
             }
-            Intrinsic {
+            LabelMetrics {
                 key: last.as_ref().unwrap().clone(),
-                widths: [None; 2],
+                min: None,
+                max: None,
+                fixed: None,
             }
         };
         let entry = if let Some(entry) = pages.iter_mut().find_map(|p| p.get_mut(text)) {
@@ -432,7 +431,14 @@ impl Measurer {
             }
             pages[0].entry(text.into()).or_insert_with(fresh)
         };
-        *entry.widths[width].get_or_insert_with(shape)
+        match m.width {
+            AxisOffer::MaxContent => *entry.max.get_or_insert_with(shape),
+            AxisOffer::MinContent => *entry.min.get_or_insert_with(shape),
+            AxisOffer::Definite(width) => match entry.fixed {
+                Some((w, metrics)) if w == width => metrics,
+                _ => entry.fixed.insert((width, shape())).1,
+            },
+        }
     }
 
     pub fn layout(&self, m: &Measurement<'_>, minimum: f32) -> Metrics {
