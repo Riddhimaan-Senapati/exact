@@ -361,13 +361,24 @@ impl Scope {
             .iter()
             .any(|frame| frame.3 == Some(region.0))
     }
-    // A direct field read has the same dependency through a declaration as
-    // it does inline. Other declarations can reach more rows through callees.
+    // A computed label can read several fields of the same group. A callee
+    // can read more rows, and a callback changes the meaning of each depth.
     pub(crate) fn record_inherited_rows(&self, plan: &Plan, body: Code) {
-        if let Some([load, field]) = crate::plan::pair(plan, body) {
-            if load.op == Opcode::LoadItem && field.op == Opcode::Field {
-                self.record_outer_item_read(plan, load.args[0], Some(field.args[0]));
-                return;
+        let mut ops = exact_plan::bytecode::instructions(plan.code(body))
+            .map(Result::unwrap)
+            .peekable();
+        loop {
+            let Some(i) = ops.next() else { return };
+            match i.op {
+                Opcode::LoadItem => self.record_outer_item_read(plan, i.args[0], ops.peek()),
+                Opcode::LoadDerive
+                | Opcode::LoadBound
+                | Opcode::LoadParam
+                | Opcode::NativeProps
+                | Opcode::Map
+                | Opcode::Filter
+                | Opcode::CallFn => break,
+                _ => {}
             }
         }
         let (outer, inner) = self.frames.split_at(self.visible_frames().len());
@@ -383,13 +394,19 @@ impl Scope {
         }
     }
 
-    pub(super) fn record_outer_item_read(&self, plan: &Plan, depth: u64, field: Option<u64>) {
+    pub(super) fn record_outer_item_read(
+        &self,
+        plan: &Plan,
+        depth: u64,
+        next: Option<&exact_plan::bytecode::Instruction>,
+    ) {
         if !plan.facts.flat_view.get() {
             return;
         }
         let Some(frame) = self.frame_region(depth) else {
             return;
         };
+        let field = next.filter(|i| i.op == Opcode::Field).map(|i| i.args[0]);
         let mut reads = plan.facts.outer_item_reads.borrow_mut();
         for child in self
             .frames

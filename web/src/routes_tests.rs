@@ -778,25 +778,36 @@ component App:
     assert_eq!(omitted(&alias), Some(0));
     let projected = "v.map((x,j)=>j===0?x:undefined)";
     assert!(emit(&source.replace("change(i)", "change(group.id)")).contains(projected));
-    let named = source
-        .replace("group.id + 1", "group.id")
-        .replace("change(i)", "change(label)");
+    let named = source.replace("change(i)", "change(label)");
     assert!(emit(&named).contains(projected));
+    assert!(emit(&named.replace("group.id + 1", "group.id")).contains(projected));
     let list = named
-        .replace("label = group.id", "label = group.rows")
+        .replace("group.id + 1", "group.rows")
         .replace("change(label)", "change(label.length)");
     assert!(!emit(&list).contains("items.map((v,i)=>i==="));
     assert!(emit(&between.replace("key=item", "key=(item + group.id)")).contains(projected));
     let pair = source
         .replace("rows: number[]", "rows: number[], size: number")
-        .replace("rows=range(n)", "rows=range(n), size=n")
+        .replace("rows=range(n)", "rows=range(n), size=n");
+    let both = "v.map((x,j)=>j===0||j===2?x:undefined)";
+    let inline = pair
         .replace("change(i)", "change(group.size)")
         .replace("\"Choose\"", "`${group.id}`");
-    assert!(emit(&pair).contains("v.map((x,j)=>j===0||j===2?x:undefined)"));
-    for read in ["group.rows.length", "group.id + group.rows.length", "label"] {
+    assert!(emit(&inline).contains(both));
+    let combined = pair
+        .replace("group.id + 1", "group.id + group.size")
+        .replace("change(i)", "change(label)");
+    assert!(emit(&combined).contains(both));
+    for read in ["group.rows.length", "group.id + group.rows.length"] {
         let js = emit(&source.replace("change(i)", &format!("change({read})")));
         assert!(!js.contains("items.map((v,i)=>i==="), "{read}");
+        assert!(!emit(&named.replace("group.id + 1", read)).contains("items.map((v,i)=>i==="));
     }
+    let indirect = named.replace(
+        "let label = group.id + 1",
+        "let count = group.rows.length\n              let label = group.id + count",
+    );
+    assert!(!emit(&indirect).contains("items.map((v,i)=>i==="));
     for (from, to) in [
         ("change(i)", "change(group.id)"),
         ("change(i)", "change(label)"),
