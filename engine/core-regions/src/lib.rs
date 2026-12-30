@@ -420,7 +420,11 @@ impl<'a, 'h> Run<'a, 'h> {
             if !reads.is_empty() {
                 let style = slot.get_or_insert_with(Default::default);
                 style.checks.push((body.clone(), value.clone()));
-                style.reads.append(reads);
+                if reads.len() != 1 || style.reads.is_empty() {
+                    style.reads.append(reads);
+                } else {
+                    style.reads.extend(core::mem::take(reads));
+                }
             }
         }
         prior.append(reads);
