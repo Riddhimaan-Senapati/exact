@@ -61,10 +61,13 @@ fn a_literal_property_is_the_last_binding_of_its_own_node() {
         b.node(0, None, None, 0, bindings, &[], None);
     }
     let plan = b.plan();
-    let roles: Vec<_> = plan
-        .nodes
-        .iter()
-        .map(|node| literal_text(plan, &node, PropId::AccessibilityRole))
-        .collect();
-    assert_eq!(roles, [Some("last"), None, None, None, Some("first")]);
+    let encoded = Plan::decode_static(plan.encode().leak()).unwrap();
+    for p in [plan, &encoded] {
+        let roles: Vec<_> = p
+            .nodes
+            .iter()
+            .map(|node| literal_text(p, &node, PropId::AccessibilityRole))
+            .collect();
+        assert_eq!(roles, [Some("last"), None, None, None, Some("first")]);
+    }
 }

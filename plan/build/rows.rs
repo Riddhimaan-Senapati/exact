@@ -248,6 +248,29 @@ mod rows {
     }
 
     impl Rows<BindingsRow> {
+        /// Last property in a validated range. A computed value can override a literal.
+        pub fn last_prop(&self, range: super::BindingsRange, id: u16) -> Option<BindingsRow> {
+            let matches = |row: &BindingsRow| row.kind == super::BindingKind::Prop && row.id == id;
+            let start = range.start as usize;
+            let end = start + range.len as usize;
+            let encoded = |bytes: &[u8]| {
+                let width = BindingsRow::WIDTH;
+                bytes[start * width..end * width].chunks_exact(width)
+                    .map(BindingsRow::read).rfind(matches)
+            };
+            match &self.storage {
+                Storage::Owned(rows) => rows[start..end].iter().copied().rfind(matches),
+                Storage::Lent(bytes) => encoded(bytes),
+                Storage::Copied(bytes) => encoded(bytes),
+                Storage::Indexed(table) => match &table.ids {
+                    Ids::U8(ids) => ids[start..end].iter()
+                        .map(|&i| table.values[i as usize]).rfind(matches),
+                    Ids::U16(ids) => ids[start..end].iter()
+                        .map(|&i| table.values[i as usize]).rfind(matches),
+                },
+            }
+        }
+
         /// Small tables need no scratch space. Indexed tables already share facts.
         pub fn cacheable_len(&self) -> usize {
             if self.len() < 128 || matches!(self.storage, Storage::Indexed(_)) {

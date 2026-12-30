@@ -13,7 +13,9 @@ use exact_plan::{BindingKind, NodesId, Opcode, Plan, StrId};
 pub(super) fn sites<const DERIVED: bool>(p: &Plan) -> impl Iterator<Item = (NodesId, bool)> + '_ {
     let binds = |n, prop| node_bindings(p, &p.node(n)).any(|b| b.is_prop(prop));
     p.nodes.iter().enumerate().filter_map(move |(i, node)| {
-        let binding = node_bindings(p, &node).rfind(|b| b.is_prop(PropId::AccessibilityRole))?;
+        let binding = p
+            .bindings
+            .last_prop(node.bindings, PropId::AccessibilityRole as u16)?;
         let code = p.code_at(binding.expr);
         let direct = crate::direct(&code, Opcode::Str);
         let role = direct.or_else(|| {
