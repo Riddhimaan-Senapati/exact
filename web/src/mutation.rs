@@ -787,14 +787,7 @@ pub(crate) fn script(
     )?;
     if (f.binding_graph.get() || f.replies.atoms) && (!delivery || plan.resource_pages.is_empty()) {
         if flat && f.binding_graph.get() {
-            // Wide records can recur in every sibling. Remember four indices per
-            // width bucket, never the values. Recheck the path on each read so
-            // collisions and rollbacks can only change the order of comparisons.
-            js.push_str(choose(
-                plan.types.iter().any(|ty| ty.fields.len >= 64),
-                include_str!("cache-path.js"),
-                "const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));",
-            ));
+            js.push_str("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));");
         } else {
             js.push_str(crate::bindings::EQUALITY);
         }

@@ -1229,6 +1229,12 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            // Wide records can recur in every row. Remember four indices per width
+            // bucket and recheck those fields before walking the unchanged prefix.
+            (
+                "wide",
+                facts.flat_view.get() && plan.types.iter().any(|ty| ty.fields.len >= 64),
+            ),
             ("shaped", shaped),
             (
                 "frame",

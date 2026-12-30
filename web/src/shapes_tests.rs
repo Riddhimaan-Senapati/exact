@@ -567,22 +567,24 @@ fn inline_lists_share_the_builder_and_keep_their_own_keys() {
 
 #[test]
 fn wide_records_recheck_the_last_difference_without_scanning_its_siblings() {
-    let runtime = include_str!("cache-path.js");
+    let runtime = form(crate::bindings::RUNTIME, &["shaped", "wide"]);
     let probe = r#"
 const values=()=>Array.from({length:64},(_,i)=>[i,NaN]);
 const a=values(),b=values();
 a[63]=values();
 b[63]=values();
 b[63][62][0]=-0;
-const same=()=>cacheEqual(a,b);
+const same=()=>shapeSameInputs(a,b);
 if(same())throw Error('missed a nested change');
 let reads=0;
 Object.defineProperty(a,1,{get:()=>{reads++;return [1,NaN]}});
 if(same()||reads)throw Error('scanned an unchanged prefix twice');
 b[63][62][0]=62;
-if(!same())throw Error('reused a stale difference');
+Object.defineProperty(a[63],1,{get:()=>{reads++;return [1,NaN]}});
 b[0][0]=-0;
-if(same())throw Error('missed an earlier change');
+if(same()||reads)throw Error('descended into a stale branch');
+b[0][0]=0;
+if(!same())throw Error('reused a stale difference');
 "#;
     crate::tests::run_js(&format!("{runtime}{probe}"));
 }
