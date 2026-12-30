@@ -1266,3 +1266,32 @@ fn development_counts_a_refused_derive_before_its_check() {
         ));
     }
 }
+
+#[test]
+fn distinct_derives_recheck_shared_inputs_after_an_edit() {
+    let mut source = String::from("component App:\n");
+    for i in 0..40 {
+        source.push_str(&format!("  state quantity{i} = 1\n"));
+    }
+    let sum = (0..40)
+        .map(|i| format!("quantity{i}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    source.push_str(&format!("  derive price = {sum}\n  derive tax = ({sum}) * 2\n  view:\n    text `${{price}} ${{tax}}`\n"));
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    for id in 0..2 {
+        define(&plan, id).unwrap();
+    }
+    let definitions = prelude(&plan);
+    assert_eq!(definitions.matches("function $di").count(), 1);
+    assert!(!emit_reachable_definitions(&plan, &["d0('')"]).contains("$di"));
+    let state: String = (0..40).map(|i| format!("let s{i}=1;")).collect();
+    crate::tests::run_js(&format!(
+        r#"{definitions}{state}{}
+function verify(sum){{if(d0('')!==sum||d1('')!==sum*2)throw Error('stale total')}}
+verify(40);s39=3;verify(42);"#,
+        runtime(false, false, false)
+    ));
+}

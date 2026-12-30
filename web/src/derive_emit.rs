@@ -282,7 +282,7 @@ impl StructuredDerive {
         len
     }
 
-    fn write_raw(&self, id: u32, out: &mut String) {
+    fn write_raw(&self, id: u32, out: &mut String, inputs: Option<&str>) {
         use std::fmt::Write;
         let comma = if self.params.is_empty() { "" } else { "," };
         let _ = write!(out, "function d{id}(k{comma}{}){{", self.params);
@@ -310,13 +310,17 @@ impl StructuredDerive {
             out.push_str("return ");
         }
         let _ = write!(out, "derived({id},k,");
-        write_instantiated(
-            out,
-            &self.deps_template,
-            &self.callees,
-            &self.route_slots,
-            None,
-        );
+        if let Some(call) = inputs {
+            out.push_str(call);
+        } else {
+            write_instantiated(
+                out,
+                &self.deps_template,
+                &self.callees,
+                &self.route_slots,
+                None,
+            );
+        }
         out.push_str(",()=>");
         if self.list_steps {
             out.push_str("$run(()=>");
@@ -634,17 +638,17 @@ impl DeriveEntry {
         }
     }
 
-    pub(crate) fn write_raw(&self, id: u32, out: &mut String) {
+    pub(crate) fn write_raw(&self, id: u32, out: &mut String, inputs: Option<&str>) {
         match self {
             Self::Raw(s) => out.push_str(s),
-            Self::Structured(t) => t.write_raw(id, out),
+            Self::Structured(t) => t.write_raw(id, out, inputs),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn render_raw(&self, id: u32) -> String {
         let mut out = String::with_capacity(self.raw_len(id));
-        self.write_raw(id, &mut out);
+        self.write_raw(id, &mut out, None);
         out
     }
 }
@@ -1044,7 +1048,49 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                 .sum::<usize>();
     }
 
+    // Different formulas can watch the same inputs. Share the reader only
+    // after choosing whole functions, and leave local slot bindings in place.
+    let mut readers = BTreeMap::<_, Vec<u32>>::new();
+    for (&id, entry) in entries.iter() {
+        let DeriveEntry::Structured(t) = entry else {
+            continue;
+        };
+        if t.deps_template.len() < 96
+            || t.development
+            || !t.route_slots.is_empty()
+            || wrapper_lookup.contains_key(&id)
+            || live.is_some_and(|set| !set.contains(&id))
+        {
+            continue;
+        }
+        let args = match (&*t.params, t.joined_frames) {
+            ("", false) => "k",
+            ("items", true) => "k,items,v",
+            _ => continue,
+        };
+        let array = instantiate_callees(&t.deps_template, &t.callees, &[]);
+        readers.entry((args, array)).or_default().push(id);
+    }
+    let mut calls = HashMap::new();
+    let mut declarations = String::new();
+    for ((args, array), ids) in readers {
+        if ids.len() < 2 {
+            continue;
+        }
+        let call = format!("$di{}({args})", ids[0]);
+        let reader = format!("function {call}{{return {array}}}");
+        let cost = reader.len() + ids.len() * call.len();
+        if cost < ids.len() * array.len() {
+            predicted_len -= ids.len() * array.len() - cost;
+            declarations.push_str(&reader);
+            for id in ids {
+                calls.insert(id, call.clone());
+            }
+        }
+    }
+
     let mut out = String::with_capacity(predicted_len);
+    out.push_str(&declarations);
     if !needed_helpers.is_empty() {
         out.push_str("const $D={};");
         for &(pa, ea) in &needed_helpers {
@@ -1099,7 +1145,7 @@ fn emit_definitions_filtered(plan: &Plan, live: Option<&BTreeSet<u32>>) -> Strin
                 t.write_wrapper(id, g.tpl_idx, g.label_prefix, &tabled_ids, &mut out);
             }
         } else {
-            entry.write_raw(id, &mut out);
+            entry.write_raw(id, &mut out, calls.get(&id).map(String::as_str));
         }
     }
     debug_assert_eq!(
