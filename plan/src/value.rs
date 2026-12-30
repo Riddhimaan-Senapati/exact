@@ -1256,8 +1256,16 @@ pub fn scan_plain_json_bytes(bytes: &[u8], mut at: usize) -> usize {
 }
 
 /// Append `s` as a JSON string literal.
+#[inline]
 pub fn quote_json(s: &str, out: &mut String) {
-    use core::fmt::Write;
+    if s.is_empty() {
+        out.push_str("\"\"");
+    } else {
+        quote_nonempty(s, out);
+    }
+}
+
+fn quote_nonempty(s: &str, out: &mut String) {
     out.reserve(s.len() + 2);
     out.push('"');
     let bytes = s.as_bytes();
@@ -1273,7 +1281,10 @@ pub fn quote_json(s: &str, out: &mut String) {
             b'\r' => out.push_str("\\r"),
             b'\t' => out.push_str("\\t"),
             _ => {
-                let _ = write!(out, "\\u{byte:04x}");
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(HEX[usize::from(byte >> 4)] as char);
+                out.push(HEX[usize::from(byte & 15)] as char);
             }
         }
         start = cursor + 1;
