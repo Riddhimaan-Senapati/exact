@@ -899,3 +899,38 @@ fn a_forced_break_before_a_float_reaches_the_bottom_of_the_whole_child() {
         assert_eq!(geometry(&job, id, float), [(0, w, 0, 22 * 64, 4 * 64)]);
     }
 }
+
+#[test]
+fn a_trailing_absolute_needs_its_own_origin_across_a_negative_break_margin() {
+    for parent_positions in [false, true] {
+        for fill in [ColumnFill::Auto, ColumnFill::Balance] {
+            let mut tree = SimpleTree::default();
+            let height = (fill == ColumnFill::Auto).then_some(16.);
+            let mut columns = container(2, height, fill);
+            let mut parent = block(None);
+            if parent_positions {
+                parent.position = Position::Relative;
+            } else {
+                columns.position = Position::Relative;
+            }
+            let root = tree.insert(None, columns);
+            parent.padding[2] = LengthValue::Px(4.);
+            parent.max_size[1] = LengthValue::Px(24.);
+            let parent = tree.insert(Some(root), parent);
+            let mut leaf = block(Some(10.));
+            leaf.margin[2] = LengthValue::Px(-4.);
+            tree.insert(Some(parent), leaf);
+            tree.insert(Some(parent), contained(12.));
+            let mut absolute = from_top(2., 0., 0.);
+            absolute.size[0] = LengthValue::Px(10.);
+            tree.insert(Some(parent), absolute);
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            assert_eq!(
+                run(&mut job, root).0,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "a negative margin before a moved child in a padded column block"
+                ))
+            );
+        }
+    }
+}

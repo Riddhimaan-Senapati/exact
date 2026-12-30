@@ -1393,14 +1393,16 @@ impl Pieces<'_, '_> {
                 maximum,
             )?;
         }
-        // A trapped negative margin shortens this piece, leaving more
-        // of the maximum for the moved child and its enclosing padding.
-        if self.purpose == CutPurpose::Place(ColumnPlacement::DefiniteSequential)
+        // A trapped negative margin shortens this piece. A trailing
+        // absolute can need a different origin even with a top inset.
+        if self.purpose.placing()
             && continues
             && maximum.is_some_and(|m| m > size.height)
             && self
                 .stop_at
-                .is_some_and(|at| at.moved_child(self.ctx, &frag).is_some())
+                .is_some_and(|at| at.before_last_whole(self.ctx, &frag).is_some())
+            && (self.purpose == CutPurpose::Place(ColumnPlacement::DefiniteSequential)
+                || edges::absolute_tail(self.ctx, frag.node))
             && self.margin_before_break(&frag, &children, room, false)? < Z
         {
             return Err(refuse(

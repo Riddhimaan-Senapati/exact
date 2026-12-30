@@ -1,5 +1,43 @@
 use super::*;
 
+// Block layout appends positioned fragments after normal flow.
+// A trailing absolute can also belong to an ancestor’s fragment.
+pub(super) fn last_in_flow_box(ctx: &StepContext<'_>, frag: &Fragment, i: usize) -> bool {
+    i + 1 == frag.children.len()
+        || frag.children.get(i + 1).is_some_and(|c| {
+            positioned(ctx.tree.style(ctx.arena.borrow(c.fragment).node))
+                && edges::last_in_flow_index(ctx, frag) == Some(i)
+        })
+}
+
+impl Break {
+    pub(super) fn before_last_whole(self, ctx: &StepContext<'_>, frag: &Fragment) -> Option<usize> {
+        let i = self.ordinal as usize;
+        if self.forced
+            || self.owner != frag.node
+            || self.ordinal == u32::MAX
+            || !last_in_flow_box(ctx, frag, i)
+            || !ctx.tree.style(frag.node).size[1].is_auto()
+            || ctx.tree.style(frag.node).max_size[1].is_auto()
+        {
+            return None;
+        }
+        let last = frag.children.get(i)?;
+        let child = ctx.arena.borrow(last.fragment);
+        (ctx.tree.style(child.node).size_containment().is_some()
+            && edges::in_flow(ctx, last.fragment))
+        .then_some(i)
+    }
+
+    // A soft break can spend part of the enclosing maximum in the
+    // gap before the last whole child. That child starts at the new
+    // column top even when the next block needs a later resume offset.
+    pub(super) fn moved_child(self, ctx: &StepContext<'_>, frag: &Fragment) -> Option<usize> {
+        self.before_last_whole(ctx, frag)
+            .filter(|_| !edges::absolute_tail(ctx, frag.node))
+    }
+}
+
 impl Resume {
     /// The first top-level child whose in-flow content can still contribute.
     pub fn first_child(&self, ctx: &StepContext<'_>, content: &Fragment) -> Option<usize> {
