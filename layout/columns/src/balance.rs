@@ -70,6 +70,7 @@ enum Stage {
 struct Fit {
     least: Option<U>,
     violated: bool,
+    empty_at_end: bool,
 }
 
 impl Fit {
@@ -112,6 +113,7 @@ impl Fit {
                 let top = origin + child.offset;
                 let end = top + child.height;
                 self.violated |= end > remaining;
+                self.empty_at_end |= child.height == ZERO && end == remaining;
                 if top >= remaining || end <= height {
                     continue;
                 }
@@ -359,7 +361,11 @@ impl Balancer {
                 if !finished && *column < *count {
                     return Ok(None);
                 }
-                if finished && !fit.violated {
+                // A zero-height box at the row end can use the last track
+                // only if in-flow layout reached it. The box itself offers
+                // no shortage, so wait for the other breaks before growing.
+                let empty_overflow = fit.empty_at_end && *column < *count && fit.least.is_some();
+                if finished && !fit.violated && !empty_overflow {
                     return Ok(Some(*low));
                 }
                 match fit.least {

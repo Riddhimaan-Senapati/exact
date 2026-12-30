@@ -244,6 +244,54 @@ fn positioned_overflow_can_move_a_whole_block_back_to_the_first_column() {
 }
 
 #[test]
+fn an_empty_position_at_the_row_end_can_use_the_last_in_flow_column() {
+    for (lead, trailing, top, height, column, y) in [
+        (4., false, 8., 8, 1, 4),
+        (4., true, 8., 4, 2, 4),
+        (18., false, 24., 18, 2, 6),
+        (12., false, 48., 20, 3, 0),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        tree.insert(Some(root), block(Some(lead)));
+        let parent = inset_parent(&mut tree, root, 4.);
+        let empty = tree.insert(Some(parent), from_top(0., top, 0.));
+        if trailing {
+            tree.insert(Some(root), contained(2.));
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, empty),
+            [(0, column * 200 * 64, y * 64, 20 * 64, 0)]
+        );
+    }
+}
+
+#[test]
+fn an_empty_position_can_use_a_shortage_from_an_earlier_or_later_sibling() {
+    for first in [true, false] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let parent = inset_parent(&mut tree, root, 4.);
+        let mut children = [from_top(0., 12., 0.), from_top(6., 3., 0.)];
+        if !first {
+            children.reverse();
+        }
+        let nodes = children.map(|style| tree.insert(Some(parent), style));
+        let empty = nodes[usize::from(!first)];
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), 5 * 64);
+        assert_eq!(
+            geometry(&job, id, empty),
+            [(0, 400 * 64, 2 * 64, 20 * 64, 0)]
+        );
+    }
+}
+
+#[test]
 fn a_positioned_child_can_use_all_balanced_tracks_before_a_spanner() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, Some(45.), ColumnFill::Auto));
