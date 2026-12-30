@@ -875,7 +875,10 @@ pub(super) fn lower_ops(
                     }
                     let known = (record.value.is_some() || scope.credential_alternatives.is_some())
                         .then(|| alternatives::field(&record, id as usize));
-                    let printed = record.project(plan, id);
+                    // Specialize list callbacks. Page reads also use the scalar
+                    // flag to decide whether an optional needs a size check.
+                    let scalar_fields = !callbacks.is_empty() && !scope.page;
+                    let printed = record.project(plan, id, scalar_fields);
                     Some(match known {
                         Some(value) => alternatives::attach(printed, value),
                         None => printed,
@@ -1207,9 +1210,7 @@ pub(super) fn lower_ops(
                 },
             };
             if let Some(mut next) = next {
-                if scope.numeric_style.is_some() || scope.svg_length.is_some() {
-                    next.style_input(plan, scope, i);
-                }
+                next.style_input(plan, scope, i);
                 // A direct return already evaluates the read once, in order.
                 if ordered
                     && i.op == Opcode::LoadDerive

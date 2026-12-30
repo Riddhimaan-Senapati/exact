@@ -31,6 +31,30 @@ fn mutation_pages_compare_lengths_directly_and_lists_by_value() {
 }
 
 #[test]
+fn row_fields_compare_scalars_directly_and_lists_by_value() {
+    let compiled = contract::compile(
+        r#"type Product = {
+  name: string,
+  alias: string,
+  colors: string[],
+  sizes: string[],
+}
+component App:
+  state products: Product[] = []
+  derive named = products.filter(p => p.name == p.alias)
+  derive distinct = products.filter(p => p.colors != p.sizes)
+  view:
+    text (named.length + distinct.length).toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let read = |i: usize| crate::expr::expr(&plan, plan.derives[i].body).unwrap();
+    assert!(read(0).contains("==="));
+    assert!(read(1).contains("!equal("));
+}
+
+#[test]
 fn badge_ink_tests_presence_without_structural_equality() {
     let html = crate::expr_tests::build(
         r#"component App:

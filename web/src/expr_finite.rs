@@ -73,14 +73,20 @@ impl Entry {
         }
     }
 
-    pub(super) fn project(self, plan: &Plan, id: u32) -> Self {
+    pub(super) fn project(self, plan: &Plan, id: u32, scalar_fields: bool) -> Self {
         let js = [self.js.as_str(), "[", &id.to_string(), "]"].concat();
         let mut field = entry(js, false);
         field.projection = Some((self.js, id));
         field.style_type = match self.style_type {
-            Some(StyleType::Record(ty)) => plan
-                .field_type(ty, id as usize)
-                .and_then(|t| payload(plan, t)),
+            Some(StyleType::Record(ty)) => plan.field_type(ty, id as usize).and_then(|t| {
+                // A list of strings has a text payload but still compares by value.
+                field.scalar = scalar_fields
+                    && matches!(
+                        plan.type_(t).kind,
+                        TypeKind::Bool | TypeKind::Number | TypeKind::String
+                    );
+                payload(plan, t)
+            }),
             Some(StyleType::Absent) => Some(StyleType::Absent),
             _ => None,
         };
@@ -95,6 +101,9 @@ impl Entry {
             O::LoadSlot => payload(plan, plan.slots[id].ty),
             O::LoadDerive => payload(plan, plan.derives[id].ty),
             O::Record => Some(StyleType::Record(TypesId(id as u32))),
+            // Comparisons also need the record types above. Reserve the
+            // subject probe and other style facts for style expressions.
+            _ if scope.numeric_style.is_none() && scope.svg_length.is_none() => return,
             O::LoadItem | O::LoadBound => subject_type(plan, scope, op.args[0]),
             O::Number
             | O::LoadIndex
