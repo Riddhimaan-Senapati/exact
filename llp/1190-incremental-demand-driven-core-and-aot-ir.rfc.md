@@ -1238,7 +1238,12 @@ one handler selection per used opcode or standard call. The product checks
 the wire bytes for membership before `lower_linked` resolves a body with
 that selection. The compiler, the product and the dynamic evaluator share
 the instruction reader, operand decoding and jump checks. Generate each
-opcode’s reads in wire order from its operand widths. The evaluator takes
+opcode’s reads in wire order from its operand widths. A native reader
+with ten operand bytes available can read all three fields together.
+The schema fixes the fields at offsets zero, four and eight. Mask away
+unrelated bytes and advance only by the declared width. Read short
+tails field by field so a truncated instruction stops at the first
+incomplete field. The evaluator takes
 the raw bits of a number. The plan decoder puts its value in the separate
 number field and leaves the integer arguments zero.
 

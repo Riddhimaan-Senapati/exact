@@ -971,13 +971,55 @@ fn main() {
         let _ = writeln!(w, "        &[{layout}],");
     }
     let _ = writeln!(w, "    ]; LAYOUTS[self as usize] }}");
-    w.push_str(
-        "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
+    // WebAssembly has a smaller reader when it loads each field separately.
+    if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("wasm") {
+        w.push_str(
+            "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
     pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
         let op = Self::from_wire(r.u8().ok()?)?;
-        let args = match op {
 ",
-    );
+        );
+    } else {
+        // All multi-field instructions place operands at byte offsets 0, 4 and 8.
+        // A mask excludes any following instructions in the same ten-byte window.
+        let mut masks = vec!["None".to_owned(); wire_count];
+        for op in &schema.opcodes {
+            let mut bits = [0u64; 3];
+            let mut size = 0;
+            for (i, field) in op.operands.iter().enumerate() {
+                let width = codec_width(&parse_codec(field));
+                assert!(size == 4 * i && width <= [8, 4, 2][i]);
+                bits[i] = u64::MAX >> (64 - width * 8);
+                size += width;
+            }
+            let [a, b, c] = bits;
+            masks[op.wire_id] = format!("Some((Opcode::{}, {size}, {a}, {b}, {c}))", op.name);
+        }
+        let _ = writeln!(
+            w,
+            "    const FIELDS: &[Option<(Opcode, u8, u64, u32, u16)>] = &[{}];",
+            masks.join(", ")
+        );
+        w.push_str(
+            "    /// Read the opcode and its raw operands. Numbers retain their IEEE 754 bits.
+    #[inline]
+    pub fn read_raw(r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
+        let (op, width, a, b, c) = Self::FIELDS.get(r.u8().ok()? as usize).copied().flatten()?;
+        if let Ok(bytes) = r.clone().bytes(10) {
+            let word = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+            let tail = u16::from_le_bytes(bytes[8..].try_into().unwrap());
+            r.bytes(width as usize).ok()?;
+            return Some((op, [word & a, (word >> 32) & b as u64, (tail & c) as u64]));
+        }
+        op.read_tail(r)
+    }
+    #[inline(never)]
+    fn read_tail(self, r: &mut crate::bytes::Reader<'_>) -> Option<(Self, [u64; 3])> {
+        let op = self;
+",
+        );
+    }
+    w.push_str("        let args = match op {\n");
     for op in &schema.opcodes {
         let mut args = vec!["0".to_owned(); 3];
         for (i, operand) in op.operands.iter().enumerate() {

@@ -553,6 +553,23 @@ mod tests {
     use crate::builder::PlanBuilder;
 
     #[test]
+    fn instruction_lookahead_keeps_only_the_declared_fields() {
+        for op in Opcode::ALL {
+            let mut code = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+            code[0] = op as u8;
+            let mut full = Reader::new(&code);
+            let args = Opcode::read_raw(&mut full).unwrap();
+            if op == Opcode::Send {
+                assert_eq!(args.1, [0x04030201, 0x08070605, 0x0a09]);
+            }
+            // A full window and a short tail must agree, including the cursor.
+            let mut tail = Reader::new(&code[..full.position()]);
+            assert_eq!(Opcode::read_raw(&mut tail), Some(args));
+            assert!(tail.is_empty());
+        }
+    }
+
+    #[test]
     fn checking_a_missing_input_preserves_the_callback_stack_and_pending_branches() {
         use stack::{Detail::Plain, Expression, Input, Resume, StackTypes};
         let builder = PlanBuilder::new(0, 0);
