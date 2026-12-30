@@ -26,14 +26,64 @@ fn list_link(op: Opcode, counts: bool, bytes: &[u8], r: &Reader<'_>, end: usize)
     })
 }
 
+// The sizing pass records instruction boundaries in groups of 64 bytes.
+// The first group fits on the stack. Later groups also store the number of
+// steps before them, so a forward branch needs no search or fixup list.
+#[derive(Default)]
+struct Targets {
+    first: u64,
+    rest: Vec<(usize, u64)>,
+}
+
+impl Targets {
+    fn scan(bytes: &[u8]) -> (Self, usize) {
+        let mut targets = Self::default();
+        let mut pc = 0;
+        let mut count = 0;
+        while let Some(&wire) = bytes.get(pc) {
+            let width = Opcode::WIRE_LENGTHS[wire as usize] as usize;
+            if width == 0 {
+                break;
+            }
+            let bit = 1u64 << (pc % 64);
+            if pc < 64 {
+                targets.first |= bit;
+            } else {
+                let group = pc / 64;
+                if group > targets.rest.len() {
+                    if group == 1 {
+                        targets.rest.reserve_exact((bytes.len() - 1) / 64);
+                    }
+                    targets.rest.push((count, 0));
+                }
+                targets.rest[group - 1].1 |= bit;
+            }
+            count += 1;
+            pc += width;
+        }
+        (targets, count)
+    }
+
+    fn step(&self, target: usize) -> Option<usize> {
+        let (base, starts) = if target < 64 {
+            (0, self.first)
+        } else {
+            *self.rest.get(target / 64 - 1)?
+        };
+        let bit = 1u64 << (target % 64);
+        (starts & bit != 0).then(|| base + (starts & (bit - 1)).count_ones() as usize)
+    }
+}
+
 fn resolve(
     bytes: &[u8],
     counts: bool,
     mut handler: impl FnMut(Opcode, Option<Stdlib>) -> Result<Handler, String>,
 ) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
-    let mut steps = Vec::with_capacity(exact_plan::bytecode::instructions(bytes).count());
-    let mut jumps = Vec::new();
+    let (targets, count) = Targets::scan(bytes);
+    let mut steps = Vec::with_capacity(count);
+    let mut invalid = None;
     while !r.is_empty() {
         let pc = r.position();
         let (op, args) = instruction(&mut r).map_err(|e| format!("{e:?}"))?;
@@ -50,13 +100,23 @@ fn resolve(
             call
         };
         let run = handler(op, link)?;
-        if matches!(
-            op,
-            Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter
-        ) {
-            jumps.push(steps.len());
-        }
         let operand = match op {
+            Opcode::Jump
+            | Opcode::JumpIfFalse
+            | Opcode::JumpIfNone
+            | Opcode::Map
+            | Opcode::Filter => {
+                let target = args[0] as usize;
+                // Decode and link failures take precedence over bad branch targets.
+                if target == bytes.len() {
+                    count as u64
+                } else if let Some(next) = targets.step(target).filter(|_| target > pc) {
+                    next as u64
+                } else {
+                    invalid.get_or_insert((pc, target));
+                    0
+                }
+            }
             // Preserve the field step and its trap. The high word tells a reader
             // which field follows, plus one so a plain load still carries zero.
             Opcode::LoadResource => match bytes.get(r.position()..r.position() + 3) {
@@ -75,19 +135,11 @@ fn resolve(
         };
         steps.push(Step { run, pc, operand });
     }
-    for index in jumps {
-        let target = steps[index].operand as usize;
-        if target <= steps[index].pc {
-            return Err(format!("backward jump at {}", steps[index].pc));
+    if let Some((pc, target)) = invalid {
+        if target <= pc {
+            return Err(format!("backward jump at {pc}"));
         }
-        let next = if target == bytes.len() {
-            steps.len()
-        } else {
-            steps
-                .binary_search_by_key(&target, |s| s.pc)
-                .map_err(|_| format!("invalid jump target {target}"))?
-        };
-        steps[index].operand = next as u64;
+        return Err(format!("invalid jump target {target}"));
     }
     Ok(steps)
 }

@@ -933,6 +933,21 @@ fn main() {
         }
         let _ = writeln!(w, "const BY_BYTE: &[Option<Opcode>] = &[{}]; BY_BYTE.get(v as usize).copied().flatten() }}", by_byte.join(", "));
     }
+    let mut lengths = [0u8; 256];
+    for op in &schema.opcodes {
+        let size = 1 + op
+            .operands
+            .iter()
+            .map(|o| codec_width(&parse_codec(o)))
+            .sum::<usize>();
+        assert!(size <= 64);
+        lengths[op.wire_id] = size as u8;
+    }
+    let _ = writeln!(
+        w,
+        "    /// Bytes per instruction, including the opcode. Zero marks an unknown wire byte."
+    );
+    let _ = writeln!(w, "    pub const WIRE_LENGTHS: [u8; 256] = {lengths:?};");
     let pages = schema
         .opcodes
         .iter()

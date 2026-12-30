@@ -847,3 +847,23 @@ fn operands_keep_their_wire_order() {
     let decoded = exact_plan::bytecode::decode(&mut Reader::new(&body)).unwrap();
     assert_eq!(decoded.args, [7, 8, 9]);
 }
+
+#[test]
+fn forward_targets_count_steps_and_reject_interior_bytes() {
+    let mut code = vec![Opcode::Jump as u8, 0, 0, 0, 0];
+    for _ in 0..40 {
+        code.extend([Opcode::Bool as u8, 1, Opcode::Unit as u8, Opcode::Pop as u8]);
+    }
+    let positions: Vec<_> = exact_plan::bytecode::instructions(&code)
+        .map(|s| s.unwrap().pc)
+        .chain([code.len()])
+        .collect();
+    for target in 1..=code.len() + 1 {
+        code[1..5].copy_from_slice(&(target as u32).to_le_bytes());
+        let found = lower(&code).map(|steps| steps[0].operand as usize);
+        let expected = positions
+            .binary_search(&target)
+            .map_err(|_| format!("invalid jump target {target}"));
+        assert_eq!(found, expected, "byte {target}");
+    }
+}
