@@ -279,9 +279,10 @@ fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &m
     }
     if interpolates {
         // The probe needs names for row and match bindings, but prints none of them.
+        use super::FrameName::Local;
         let scope = Scope {
             shares_fns: true,
-            frames: vec![(Some("v".into()), Some("i".into()), false, None); depth],
+            frames: vec![(Some(Local('v', 0)), Some(Local('i', 0)), false, None); depth],
             ..Scope::default()
         };
         if let Ok(js) = super::lower(probe, code, &scope) {

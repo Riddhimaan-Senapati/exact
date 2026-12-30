@@ -1,4 +1,4 @@
-use super::{lower_checked, Entry, Scope};
+use super::{lower_checked, Entry, FrameName, Scope};
 use crate::plan::Plan;
 use crate::visit_writes::finite_writes;
 use exact_plan::{ArmsId, Code, Opcode, RegionKind, RegionsId, Value};
@@ -248,19 +248,23 @@ impl Scope {
         debug_assert_eq!(self.shift, 0);
         let id = plan.arm(arm).region;
         let region = plan.region(id);
-        let value = || self.next(self.uses_route_frames(plan));
+
         let (value, index, failure) = match region.kind {
             RegionKind::Each => {
-                let v = value();
-                let index = indexed(plan).then(|| format!("x{}", v.trim_start_matches('v')));
-                (Some(v), index, false)
+                let joined = self.uses_route_frames(plan);
+                let index = indexed(plan).then(|| self.name('x', joined));
+                (Some(self.name('v', joined)), index, false)
             }
             RegionKind::Match if region.arms.iter().next() == Some(arm) => {
                 let failure = crate::plan::direct_source(plan, region.subject, region.arm)
                     .is_some_and(|read| {
                         matches!(read.op, Opcode::FailureResource | Opcode::FailureMutation)
                     });
-                (Some(value()), None, failure)
+                (
+                    Some(self.name('v', self.uses_route_frames(plan))),
+                    None,
+                    failure,
+                )
             }
             _ => (None, None, false),
         };
@@ -342,6 +346,7 @@ impl Scope {
         plan: &Plan,
         arms: Vec<(exact_plan::ArmsId, exact_plan::RegionsId)>,
     ) -> Self {
+        self.frames.reserve(arms.len());
         for (arm, _) in arms.into_iter().rev() {
             self = self.in_arm(plan, arm);
         }
@@ -422,7 +427,7 @@ impl Scope {
             self.frame(depth)?.0.as_ref()?;
             Some(format!("items[{}]", self.frame_offset(plan, depth)))
         } else {
-            self.frame(depth)?.0.clone()
+            self.frame(depth)?.0.as_ref().map(FrameName::js)
         }
     }
 }

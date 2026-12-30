@@ -67,7 +67,24 @@ pub(crate) use helpers::{call_form, checked_concat, concat_fits, Helper, Helpers
 /// The names the rows and arms around an expression bind, outermost first,
 /// one frame a row or arm, as the runner pushes them (LoadItem, LoadIndex and
 /// LoadBound count frames from the innermost).
-type Frame = (Option<String>, Option<String>, bool, Option<u32>);
+type Frame = (Option<FrameName>, Option<FrameName>, bool, Option<u32>);
+
+// Most frames only need a depth. Spell their names when an expression reads them.
+#[derive(Clone)]
+enum FrameName {
+    Local(char, usize),
+    Expression(String),
+}
+
+impl FrameName {
+    fn js(&self) -> String {
+        match self {
+            Self::Local(prefix, 0) => prefix.to_string(),
+            Self::Local(prefix, depth) => format!("{prefix}{depth}"),
+            Self::Expression(js) => js.clone(),
+        }
+    }
+}
 
 // Cloned lexical scopes in a fixed row contribute to one set of lazy reads.
 pub(crate) type RangeReads = std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<u32>>>;

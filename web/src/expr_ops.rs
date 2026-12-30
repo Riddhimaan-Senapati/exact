@@ -740,7 +740,7 @@ pub(super) fn lower_ops(
                     {
                         format!("items[{}]", scope.frame_offset(plan, i.args[0]))
                     } else {
-                        name.clone()
+                        name.js()
                     };
                     Some(Entry {
                         failure: *failure,

@@ -21,10 +21,16 @@ impl Scope {
     }
     /// The name the next frame binds its item or match value to.
     pub fn next(&self, joined: bool) -> String {
-        match self.visible_frames().len() {
-            n if n == 0 || joined => "v".into(),
-            n => format!("v{n}"),
-        }
+        self.name('v', joined).js()
+    }
+
+    pub(super) fn name(&self, prefix: char, joined: bool) -> FrameName {
+        let depth = if joined {
+            0
+        } else {
+            self.visible_frames().len()
+        };
+        FrameName::Local(prefix, depth)
     }
     /// The scope inside a row or arm binding `value` and `index`, by name;
     /// `failure` when the value is a resource's failure record.
@@ -32,7 +38,12 @@ impl Scope {
         debug_assert_eq!(self.shift, 0);
         let mut inner = self.clone();
         inner.root_text = false;
-        inner.frames.push((value, index, failure, None));
+        inner.frames.push((
+            value.map(FrameName::Expression),
+            index.map(FrameName::Expression),
+            failure,
+            None,
+        ));
         inner
     }
     pub fn in_region(mut self, region: u32) -> Self {
@@ -63,7 +74,7 @@ impl Scope {
         if self.uses_route_frames(plan) {
             Some(format!("items[{}]", self.frame_offset(plan, depth) + 1))
         } else {
-            self.frame(depth)?.1.clone()
+            self.frame(depth)?.1.as_ref().map(FrameName::js)
         }
     }
     pub(crate) fn slot(&self, plan: &Plan, id: u32, index: usize) -> String {
@@ -109,7 +120,7 @@ impl Scope {
             return self
                 .visible_frames()
                 .iter()
-                .flat_map(|(value, index, ..)| value.iter().chain(index.iter()).cloned())
+                .flat_map(|(value, index, ..)| value.iter().chain(index.iter()).map(FrameName::js))
                 .collect();
         }
         let end = self.frame_offset(plan, self.visible_frames().len() as u64);
@@ -125,9 +136,9 @@ impl Scope {
         self.named_frames = true;
         let outer = self.frames.iter_mut().rev().skip(1);
         for (i, (value, index, ..)) in outer.filter(|frame| frame.0.is_some()).enumerate() {
-            *value = Some(format!("{parent}[{}]", i * width));
+            *value = Some(FrameName::Expression(format!("{parent}[{}]", i * width)));
             if let Some(name) = index {
-                *name = format!("{parent}[{}]", i * width + 1);
+                *name = FrameName::Expression(format!("{parent}[{}]", i * width + 1));
             }
         }
         self
@@ -141,5 +152,33 @@ impl Scope {
     }
     pub(super) fn frame(&self, depth: u64) -> Option<&Frame> {
         self.visible_frames().iter().rev().nth(depth as usize)
+    }
+}
+
+#[test]
+fn row_names_count_empty_frames_and_keep_parent_key_lookups_local() {
+    let compiled = contract::compile(
+        "component App:
+  view:
+    column:
+      for a in [1] key=a:
+        if a > 0:
+          for b, i in [2] key=b:
+            text `${a} ${b} ${i}`
+",
+    )
+    .unwrap();
+    for joined in [false, true] {
+        let plan = Plan::new(&compiled);
+        plan.facts.joined.set(joined).unwrap();
+        let arm = plan.regions[2].arms.iter().next().unwrap();
+        let scope = Scope::at_arm(&plan, arm);
+        let key = scope.clone().key_arguments(&plan, "parent");
+        let (item, index) = if joined { ("v", "x") } else { ("v2", "x2") };
+        assert_eq!(key.values(&plan), ["parent[0]", "parent[1]", item, index]);
+        assert_eq!(
+            scope.item(&plan, 2).unwrap(),
+            if joined { "items[2]" } else { "v" }
+        );
     }
 }
