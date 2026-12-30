@@ -559,11 +559,19 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             define(plan, id)?;
         }
     }
-    Ok(format!(
-        "d{id}({}{}{args})",
-        key,
-        if args.is_empty() { "" } else { "," }
-    ))
+    Ok(reader(plan, id, key, &args))
+}
+
+// Joined rows use the same argument order as a view callback, so a binding
+// that just reads a derive can pass the function itself.
+fn reader(plan: &Plan, id: u32, key: &str, rows: &str) -> String {
+    if rows.is_empty() {
+        format!("d{id}({key})")
+    } else if crate::routes::joined(plan) {
+        format!("d{id}({rows},{key})")
+    } else {
+        format!("d{id}({key},{rows})")
+    }
 }
 
 // Finite style probes replace some calls with literal CSS. Check the remaining
@@ -686,8 +694,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let params = optional(frames, || {
             crate::shapes::environment(plan, &declared).join(",")
         });
-        let comma = if params.is_empty() { "" } else { "," };
-        let mut definition = format!("function d{id}(k{comma}{params}){{");
+        let mut definition = format!("function {}{{", reader(plan, id, "k", &params));
         definition.push_if(joined && frames, "const v=items[0];");
         // A row projection and its negation each depend on just one value.
         let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);

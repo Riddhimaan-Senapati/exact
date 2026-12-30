@@ -95,6 +95,14 @@ impl ViewFunctions {
     }
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
+        if let Some(id) = body
+            .strip_prefix("return d")
+            .and_then(|call| call.strip_suffix("(items,k)"))
+        {
+            if params == "items,k" && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                return format!("d{id}");
+            }
+        }
         let key = (params.to_owned(), body.to_owned());
         if let Some(existing) = self.interned.get(&key) {
             return existing.clone();

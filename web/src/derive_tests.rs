@@ -201,10 +201,13 @@ component Label(title: string, code: string):
     let scope = Scope::at_arm(&plan, plan.derives[2].owner.unwrap());
     let title = call(&plan, 1, &scope).unwrap();
     let code = call(&plan, 3, &scope).unwrap();
+    let mut view = crate::shapes::ViewFunctions::default();
+    let read = view.callback(&plan, &scope, &code);
+    assert!(view.take().is_empty(), "a row reader needs no wrapper");
     let script = format!(
         r#"{}{}
 let s0="new";
-function read(k){{const items=[k];return {title}+{code};}}
+function read(k){{const items=[k];return {title}+{read}(items,k,[]);}}
 if(read('a')!=='n1'||read('b')!=='n2')throw Error('initial');
 s0='used';
 if(read('b')!=='u2'||read('a')!=='u1')throw Error('changed');
@@ -766,16 +769,16 @@ component App:
 const $work={{derives:{{}}}};
 let s0=[true,"Offline"];
 const item=(count,hidden)=>[[1,count,hidden,"Apple","P"]];
-const read=(count,hidden)=>d0('p',item(count,hidden));
+const read=(count,hidden)=>d0(item(count,hidden),'p');
 if(!read(1,false)||read(0,false)||read(1,true)) process.exit(1);
 if(deriveCache.size!=={expected}) process.exit(2);
-if(!d1('p',item(1,false))||deriveCache.size!=={expected}+1) process.exit(3);
-if(d2('p',item(1,false))!=="Apple"||d2('p',item(1,true))!=="Hidden") process.exit(4);
+if(!d1(item(1,false),'p')||deriveCache.size!=={expected}+1) process.exit(3);
+if(d2(item(1,false),'p')!=="Apple"||d2(item(1,true),'p')!=="Hidden") process.exit(4);
 s0=[false,"Closed"];
-if(d2('p',item(1,false))!=="Closed"||deriveCache.size!==2*{expected}+1) process.exit(5);
-if(!d4('p',item(1,false))||d4('p',item(1,true))) process.exit(6);
-if(!d5('p',item(1,false))||d5('p',item(0,false))) process.exit(7);
-if(!d8('p',item(1,false))||d8('p',item(1,true))) process.exit(8);
+if(d2(item(1,false),'p')!=="Closed"||deriveCache.size!==2*{expected}+1) process.exit(5);
+if(!d4(item(1,false),'p')||d4(item(1,true),'p')) process.exit(6);
+if(!d5(item(1,false),'p')||d5(item(0,false),'p')) process.exit(7);
+if(!d8(item(1,false),'p')||d8(item(1,true),'p')) process.exit(8);
 if(deriveCache.size!=={expected}*6+3) process.exit(9);
 "#,
             prelude(&plan),
@@ -886,14 +889,14 @@ component Show(name: string, first: bool):
         plan.facts.indexed.set(true).unwrap();
         define(&plan, 2).unwrap();
         let args = if joined {
-            "[extra,,item,i]"
+            "[extra,,item,i],'p'"
         } else {
-            "item,i,extra"
+            "'p',item,i,extra"
         };
         let script = format!(
             r#"{}{}
 const $work={{derives:{{}}}};
-function read(name,stock,i){{const item=[name,stock],extra=[stock===4?"?":"!",stock];return d2('p',{args});}}
+function read(name,stock,i){{const item=[name,stock],extra=[stock===4?"?":"!",stock];return d2({args});}}
 const seen=[read("A",1,0),read("A",2,0),read("B",2,0),read("B",2,1),read("B",4,0),read("B",2,0)];
 if(seen.join()!=="A!,A!,B!,more,B?,B!")throw Error(seen);
 if($work.derives[2]!==5)throw Error(JSON.stringify($work));
@@ -1002,7 +1005,7 @@ component App:
 const $work={{derives:{{}}}};
 function check(prices,count,price){{
     const items=[[1,prices]];
-    if(d0('row',items)!==count||d1('arm',items)!==price)throw Error(prices);
+    if(d0(items,'row')!==count||d1(items,'arm')!==price)throw Error(prices);
 }}
 check([2,3],2,2);
 check([2,4],2,2);
@@ -1081,9 +1084,9 @@ component Card(row: Row):
 let s0 = 1;
 function check(row) {{
     const items = [row];
-    if (d1("key", items) !== "Label " + row || d2("key", items) !== 1/s0)
+    if (d1(items, "key") !== "Label " + row || d2(items, "key") !== 1/s0)
         throw Error("stale projection");
-    if (d3("key", items) !== (row === "A") || d4("key", items) !== (row !== "B"))
+    if (d3(items, "key") !== (row === "A") || d4(items, "key") !== (row !== "B"))
         throw Error("stale comparison");
 }}
 check("A");
@@ -1091,9 +1094,9 @@ s0 = 2;
 check("B");
 if (deriveCache.size !== 1) throw Error("cached each field");
 s0 = 0;
-if (d1("key", ["A"]) !== "Label A" || !d3("key", ["A"])) throw Error("unread field");
+if (d1(["A"], "key") !== "Label A" || !d3(["A"], "key")) throw Error("unread field");
 let failure;
-try {{ d2("key", ["A"]); }} catch (e) {{ failure = e; }}
+try {{ d2(["A"], "key"); }} catch (e) {{ failure = e; }}
 if (!failure?.message.includes("NonFiniteValue")) throw Error("missing numeric check");
 s0 = 4;
 check("A");
