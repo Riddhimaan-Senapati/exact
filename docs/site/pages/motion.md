@@ -84,6 +84,7 @@ component Drawer:
 - The web and Linux play both. iOS, macOS, Android and Windows refuse both, and a `visibility` that changes: put the panel under an `if` there. An [exit animation](#exit-and-layout-animations) moves it away on every host except Windows.
 - An element with `visibility="visible"` stays on the screen when the box around it hides. An element with its own `transition` of `visibility`, also through `all`, starts it when the box around it hides, so it leaves later.
 - On Linux both need plain boxes between the element and the hidden box. A button, a list or a scroller hides all of its content at once, and `exact check linux` refuses `visibility="visible"` in one that can be hidden: write `"unset"` there. It also refuses `visibility` on a `dialog`, a popover, a shape inside an `svg` and text inside a paragraph. A sticky box, a row that a drag reorders, an `svg` and a box with a `gesture` take `visibility`, but no transition of it.
+- An open popover hides with the box around it. A dialog that `showModal` opens shows, also from inside a hidden box.
 
 ### Skip the transitions of one update
 
