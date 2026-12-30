@@ -5,7 +5,8 @@
 //! unbounded height; the count limits implicit breaks only, so each run
 //! takes a column of its own whatever the count. The first height tried
 //! fits the runs if each can divide evenly, and is at least the tallest
-//! piece no break enters and at least 1 px. A height fits when
+//! piece no break enters. The columns themselves are at least 1 px tall,
+//! even when the balanced row takes less space. A height fits when
 //! the row's content ends within the column count and no column ended at a
 //! break that violates a break-avoidance or line rule; otherwise it grows
 //! by the least shortage, as the browser's balancer stretches. At the
@@ -357,11 +358,12 @@ impl Balancer {
                 column,
                 fit,
             } => {
+                let height = (*low).max(PIXEL);
                 let cut = cut::column_in(
                     ctx,
                     content,
                     at,
-                    *low,
+                    height,
                     self.segment.clone(),
                     row_block,
                     cut::CutPurpose::Balance,
@@ -371,8 +373,9 @@ impl Balancer {
                     fit.shortage(shortage);
                 }
                 if !containers.is_empty() {
-                    let remaining = unit((*count - *column).saturating_mul(i64::from(low.raw())));
-                    fit.positioned_overflow(ctx, containers, at, &cut, *low, remaining);
+                    let remaining =
+                        unit((*count - *column).saturating_mul(i64::from(height.raw())));
+                    fit.positioned_overflow(ctx, containers, at, &cut, height, remaining);
                 }
                 fit.violated |= cut.violates;
                 cut.release(&ctx.arena);
@@ -392,14 +395,14 @@ impl Balancer {
                     return Ok(Some(*low));
                 }
                 match fit.least {
-                    Some(shortage) if *low + shortage < self.maximum => {
+                    Some(shortage) if height + shortage < self.maximum => {
                         *passes += 1;
                         if *passes >= MAX_PASSES {
                             return Err(LayoutRefusal::UnsupportedFragmentation(
                                 "column balancing that does not settle",
                             ));
                         }
-                        *low = *low + shortage;
+                        *low = height + shortage;
                         *at = self.start.clone();
                         *column = 0;
                         *fit = Fit::default();
@@ -408,7 +411,7 @@ impl Balancer {
                     // No taller column fits under the height left: the row
                     // takes it, or the whole run's height if that is less.
                     _ => {
-                        let natural = (self.end - self.start.start()).max(*low);
+                        let natural = (self.end - self.start.start()).max(height);
                         Ok(Some(self.maximum.min(natural)))
                     }
                 }
@@ -460,13 +463,13 @@ impl Balancer {
             share,
         )?;
         let floor = row_block.map_or(natural, |block| block.floor(natural));
-        let mut low = share.max(floor).max(PIXEL);
+        let mut low = share.max(floor);
         if self.segment == (0..1) {
             if let Some(child) = cut::leading::leaf(ctx, content) {
                 let margin = child.offset.y;
-                if margin >= low {
+                if margin >= low.max(PIXEL) {
                     let height = ctx.arena.borrow(child.fragment).size.height;
-                    low = cut::leading::fit(margin, height, low);
+                    low = cut::leading::fit(margin, height, low.max(PIXEL));
                 }
             }
         }

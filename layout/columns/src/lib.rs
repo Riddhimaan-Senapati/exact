@@ -193,6 +193,7 @@ struct Columns {
     phase: Phase,
     size: LayoutSize,
     available_block: U,
+    row_height: U,
     sequential_extent: Option<U>,
     /// The unbroken column content every column is cut from.
     content: Option<FragmentId>,
@@ -503,6 +504,12 @@ impl Columns {
         if self.segments.len() != 1 && alignment_divisor(ctx.tree.style(ctx.node)) != 0 {
             return refuse_step("alignment across column spanners");
         }
+        self.row_height = block;
+        let block = if block > ZERO && self.balances_row(ctx.tree.style(ctx.node)) {
+            block.max(PIXEL)
+        } else {
+            block
+        };
         self.available_block = block;
         self.resume = start;
         self.column = 0;
@@ -530,9 +537,7 @@ impl Columns {
                     self.column > 0 || divisor != 0
                 }
             })
-            .map_or(self.available_block, |extent| {
-                extent.min(self.available_block)
-            });
+            .map_or(self.row_height, |extent| extent.min(self.row_height));
         let shift = if divisor == 0 {
             ZERO
         } else {

@@ -1065,6 +1065,57 @@ fn a_sibling_break_spends_the_height_available_under_a_maximum() {
 }
 
 #[test]
+fn a_fractional_balanced_row_and_its_column_have_different_heights() {
+    for (count, used) in [(2, 32), (3, 22), (4, 16)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Auto));
+        let first = tree.insert(Some(root), block(Some(1.)));
+        let mut span = block(Some(5.));
+        span.column_style_mut().spans_all = true;
+        let span = tree.insert(Some(root), span);
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        let empty = tree.insert(Some(parent), at_static_position(0., 0.));
+        tree.insert(Some(parent), contained(100.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(geometry(&job, id, first), [(0, 0, 0, w, 64)]);
+        assert_eq!(geometry(&job, id, span), [(0, 0, used, 600 * 64, 5 * 64)]);
+        assert_eq!(geometry(&job, id, empty), [(0, 0, 64, 20 * 64, 0)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, used + 5 * 64, w, 100 * 64)]
+        );
+    }
+}
+
+#[test]
+fn the_last_positioned_piece_can_raise_a_fractional_row() {
+    for (height, top, used) in [
+        (1., 0., 64),
+        (1., -1., 16),
+        (2., -1., 64),
+        (0.75, 0., 48),
+        (0.75, 0.75, 32),
+        (0.25, 1., 20),
+        (2., 0., 64),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        let parent = tree.insert(Some(root), relative_block(None, 0.));
+        tree.insert(Some(parent), block(Some(1.)));
+        tree.insert(Some(parent), from_top(height, top, 0.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(
+            job.arena().get(id).size.height.raw(),
+            used,
+            "{height} at {top}"
+        );
+    }
+}
+
+#[test]
 fn an_empty_row_can_place_a_child_in_the_last_column_before_a_spanner() {
     for (fill, height) in [
         (ColumnFill::Auto, None),

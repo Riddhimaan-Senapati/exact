@@ -592,6 +592,12 @@ impl Columns {
             let (placed, done) =
                 self.slice_child(ctx, child, slice, original, py, inner_shift - row.shift)?;
             if done {
+                // A positioned box can use more than the fractional share
+                // of a one-pixel column. Only its last piece sets that edge.
+                if self.row_height < self.available_block {
+                    let end = py + placed.offset.y + ctx.arena.borrow(placed.fragment).size.height;
+                    row.used = row.used.max(end.min(self.available_block));
+                }
                 piece.slice = None;
             }
             placed
