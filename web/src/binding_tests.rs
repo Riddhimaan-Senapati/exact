@@ -1457,44 +1457,44 @@ assert.deepEqual(walk(root), ['Move','Playing C','A','B']);
 
 #[test]
 fn a_list_watches_the_combined_request_status() {
-    let compiled = contract::compile(
+    let (_temp, mut request) = crate::regressions_tests::fixture(
         r#"source load(n: number) -> string:
   url "https://example.com/item/{n}"
 component App:
   resource left = load(1) as shape string else empty()
   resource right = load(2) as shape string else empty()
   derive busy = pending(left) || pending(right)
-  derive label = busy ? "Loading" : "Ready"
-  derive single = pending(right)
+  state names = ["Apple", "Berry", "Carrot"]
+  action add:
+    names = names.concat(["Date"])
   view:
     column:
-      text label
-      text (single ? "Second" : "Done")
+      button "Add" press=add
+      for name in names key=name:
+        column:
+          text name
+          text (busy ? "Checking" : "Ready")
+      text (pending(right) ? "Two" : "Second done")
 "#,
-    )
-    .unwrap();
-    let plan = Plan::new(&compiled);
-    let read = |ids: &[usize]| {
-        let codes = ids.iter().map(|&i| plan.derives[i].body).collect();
-        inputs(&plan, codes, &Scope::default()).unwrap().join(",")
-    };
-    let list = read(&[1]);
-    let both = read(&[1, 2]);
-    let definitions = crate::derive::emit_definitions(&plan);
-    crate::tests::run_js(&format!(
-        r#"{EQUALITY}{}{}{}{definitions}
-const assert = require('node:assert/strict'), resources = [{{pending:true}}, {{pending:true}}];
+    );
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    let key = |site: &str| html.split_once(site).unwrap().1.split_once("],").unwrap().0;
+    let (row, label) = (key("kept('n3',k,["), key("kept('n6',k,["));
+    let counts = crate::tests::run_js(&format!(
+        r#"{EQUALITY}{}
+const v = "Apple", resources = [{{pending:true}}, {{pending:true}}];
 let rows = 0, labels = 0;
-const update = () => [kept('rows', '', [{list}], () => ++rows),
-                      kept('labels', '', [{both}], () => ++labels)];
-assert.deepEqual(update(), [1,1]);
+const update = () => [kept('rows', '', [{row}], () => ++rows),
+                      kept('labels', '', [{label}], () => ++labels)];
+console.log(...update());
 resources[1].pending = false;
-assert.deepEqual(update(), [1,2]);
+console.log(...update());
 resources[0].pending = false;
-assert.deepEqual(update(), [2,3]);
+console.log(...update());
 "#,
-        plain_runtime(),
-        crate::derive::runtime(false, false, false),
-        include_str!("finite.js")
+        plain_runtime()
     ));
+    assert_eq!(counts, b"1 1\n1 2\n2 2\n");
 }

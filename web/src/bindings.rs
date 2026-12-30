@@ -692,12 +692,15 @@ fn version_inputs(
                 }
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
-                let by_value = crate::derive::validates(plan, id)
-                    || kind == Version::Full
+                if !crate::derive::validates(plan, id) {
+                    if kind == Version::Full
                         && !plan.facts.development
                         && !plan.facts.test_hooks
-                        && combined_status(plan, id);
-                if !by_value {
+                        && combined_status(plan, id)
+                    {
+                        values.insert(crate::expr::lower(plan, body, scope)?);
+                        continue;
+                    }
                     if let Some((field, selection, rest)) =
                         row_choice(plan, scope, &plan.derives[id as usize], kind)
                     {
