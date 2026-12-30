@@ -56,9 +56,13 @@ pub(crate) enum Undo {
     NodePage(u32),
     Node(u32, Option<(u32, (Text, Properties))>, TouchStamp),
 }
+// The first page grows with the edit. At 120 bytes per record on a 64-bit
+// host, a full page stays within the 64 KiB retained between turns.
+const UNDO_PAGE: usize = 512;
+
 #[derive(Default)]
 pub struct TxnJournal {
-    records: Vec<Undo>,
+    records: Paged<Undo, UNDO_PAGE, UNDO_PAGE>,
     cells: Vec<CellState>,
     /// Each layout row a turn first touches, and whether it stood before the turn. The
     /// rows that stood are kept apart, in the same order: a row the turn mounts has no
@@ -73,27 +77,24 @@ pub struct TxnJournal {
     meta_marks: Pages<TouchStamp>,
     node_marks: Pages<TouchStamp>,
 }
-/// Growing the journal moves only page handles. Keep four preimages for a
-/// recurring small edit and allocate sixteen at a time for a larger turn.
+/// Beyond the first page, growing the journal moves only page handles.
 ///
 /// A one-element array lets the journal allocate the directory fallibly
 /// and store only its pointer.
 /// Every page but the last is full, so the length needs no word of its own.
-struct Paged<T> {
+struct Paged<T, const PAGE: usize = 16, const FIRST: usize = 4> {
     pages: Option<Box<[Vec<Vec<T>>; 1]>>,
 }
-impl<T> Default for Paged<T> {
+impl<T, const PAGE: usize, const FIRST: usize> Default for Paged<T, PAGE, FIRST> {
     fn default() -> Self {
         Self { pages: None }
     }
 }
-impl<T> Paged<T> {
-    const FIRST: usize = 4;
-    const PAGE: usize = 16;
+impl<T, const PAGE: usize, const FIRST: usize> Paged<T, PAGE, FIRST> {
     fn before_last(pages: usize) -> usize {
         match pages {
             0 | 1 => 0,
-            n => Self::FIRST + (n - 2) * Self::PAGE,
+            n => FIRST + (n - 2) * PAGE,
         }
     }
     fn pages(&self) -> &[Vec<T>] {
@@ -112,16 +113,18 @@ impl<T> Paged<T> {
             self.pages = Some(try_box(Vec::new())?);
         }
         let [pages] = self.pages.as_deref_mut().unwrap();
-        let page_size = |n| if n == 1 { Self::FIRST } else { Self::PAGE };
-        if pages
-            .last()
-            .is_none_or(|last| last.len() == page_size(pages.len()))
-        {
-            let mut page = Vec::new();
-            page.try_reserve_exact(page_size(pages.len() + 1))?;
-            pages.try_reserve(1)?;
-            pages.push(page);
+        if let [first] = pages.as_mut_slice() {
+            if first.len() < FIRST {
+                first.try_reserve(1)?;
+                return Ok(());
+            }
+        } else if pages.last().is_some_and(|tail| tail.len() < PAGE) {
+            return Ok(());
         }
+        let mut page = Vec::new();
+        page.try_reserve_exact(if pages.is_empty() { 4 } else { PAGE })?;
+        pages.try_reserve(1)?;
+        pages.push(page);
         Ok(())
     }
     /// Write an entry into the room [`Self::reserve_one`] made.
@@ -143,14 +146,33 @@ impl<T> Paged<T> {
         let Some([pages]) = self.pages.as_deref_mut() else {
             return;
         };
-        pages.truncate(1 + len.saturating_sub(Self::FIRST).div_ceil(Self::PAGE));
+        pages.truncate(1 + len.saturating_sub(FIRST).div_ceil(PAGE));
         let before = Self::before_last(pages.len());
         if let Some(last) = pages.last_mut() {
             last.truncate(len.saturating_sub(before));
         }
     }
+    fn pop_to(&mut self, len: usize, budget: &mut usize) {
+        while self.len() > len && *budget > 0 {
+            self.pop();
+            *budget -= 1;
+        }
+    }
+    #[cfg(test)]
+    fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+        if let Some(old) = self.pages.take() {
+            let [pages] = *old;
+            for entry in pages.into_iter().flatten().filter(keep) {
+                self.reserve_one().unwrap();
+                self.push(entry);
+            }
+        }
+    }
     fn shrink_idle(&mut self) {
         if let Some([pages]) = self.pages.as_deref_mut() {
+            if let Some(first) = pages.first_mut() {
+                trim_to(first, IDLE_RETAINED);
+            }
             if pages.capacity() > 8 && pages.len() * 4 <= pages.capacity() {
                 pages.shrink_to_fit();
             }
@@ -177,7 +199,7 @@ impl TxnJournal {
         Ok(())
     }
     pub(crate) fn reserve_one(&mut self) -> Result<(), CoreFault> {
-        Ok(self.records.try_reserve(1)?)
+        self.records.reserve_one()
     }
     pub(crate) fn record(&mut self, undo: Undo) {
         self.records.push(undo);
@@ -193,10 +215,14 @@ impl TxnJournal {
     // A caller can inspect a refused turn before replay. Its partially edited
     // order is no longer readable; the retained collection is.
     pub(crate) fn original_keyed(&self) -> Option<&Collections> {
-        self.records.iter().find_map(|undo| match undo {
-            Undo::Keyed(original, _) => Some(original),
-            _ => None,
-        })
+        self.records
+            .pages()
+            .iter()
+            .flatten()
+            .find_map(|undo| match undo {
+                Undo::Keyed(original, _) => Some(original),
+                _ => None,
+            })
     }
     pub(crate) fn before_keyed(&mut self, old: &Collections) -> Result<(), CoreFault> {
         if self.keyed_mark != self.stamp {
@@ -227,7 +253,7 @@ impl TxnJournal {
     }
     pub(crate) fn before_meta(&mut self, slot: u32, old: Meta) -> Result<(), CoreFault> {
         if let Some(mark) = Self::first(&mut self.meta_marks, slot, self.stamp)? {
-            self.records.try_reserve(1)?;
+            self.records.reserve_one()?;
             self.records.push(Undo::Meta(slot, old, *mark));
             *mark = self.stamp;
         }
@@ -258,7 +284,7 @@ impl TxnJournal {
         self.push(Undo::Insets(values))
     }
     pub(crate) fn before_layout_env(&mut self, env: LayoutEnv) -> Result<(), CoreFault> {
-        self.records.try_reserve(1)?;
+        self.records.reserve_one()?;
         self.records.push(Undo::LayoutEnv(Box::new(env)));
         Ok(())
     }
@@ -304,7 +330,7 @@ impl TxnJournal {
             let mut stamp = self.stamp;
             stamp.watermark = !stamp.watermark;
             if *mark != stamp {
-                self.records.try_reserve(1)?;
+                self.records.reserve_one()?;
                 self.records.push(Undo::LayoutText(id, *mark, text.clone()));
                 *mark = stamp;
             }
@@ -320,11 +346,12 @@ impl TxnJournal {
         let Some(mark) = Self::first(&mut self.layout_marks, slot, self.stamp)? else {
             return Ok(());
         };
-        self.records.try_reserve(2)?;
+        self.records.reserve_one()?;
         self.layout_rows.try_reserve(1)?;
         if rows.rows.get(slot).is_none() {
             rows.rows.ensure(slot)?;
             self.records.push(Undo::LayoutPage(slot));
+            self.records.reserve_one()?;
         }
         // Each list has its room reserved before an element is written into it.
         let stood = match rows.rows.get(slot).and_then(Option::as_ref) {
@@ -361,11 +388,11 @@ impl TxnJournal {
         let Some(mark) = Self::first(&mut self.node_marks, slot, self.stamp)? else {
             return Ok(false);
         };
-        let needs_page = nodes.rows.get(slot).is_none();
-        self.records.try_reserve(1 + usize::from(needs_page))?;
-        if needs_page {
+        self.records.reserve_one()?;
+        if nodes.rows.get(slot).is_none() {
             nodes.rows.ensure(slot)?;
             self.records.push(Undo::NodePage(slot));
+            self.records.reserve_one()?;
         }
         self.records.push(Undo::Node(
             slot,
@@ -595,13 +622,12 @@ impl TurnScratch {
                 *budget -= 1;
             }
         }
-        pop_vec(&mut self.journal.records, w.records, &mut budget);
+        self.journal.records.pop_to(w.records, &mut budget);
         pop_vec(&mut self.journal.cells, w.cells, &mut budget);
         pop_vec(&mut self.journal.layout_rows, w.layout_rows, &mut budget);
-        while self.journal.layout_preimages.len() > w.layout_preimages && budget > 0 {
-            self.journal.layout_preimages.pop();
-            budget -= 1;
-        }
+        self.journal
+            .layout_preimages
+            .pop_to(w.layout_preimages, &mut budget);
         pop_vec(&mut self.writes, w.writes, &mut budget);
         pop_vec(&mut self.touched, w.touched, &mut budget);
         pop_vec(&mut self.text_memos, w.text_memos, &mut budget);
@@ -653,17 +679,17 @@ impl TurnScratch {
     /// Return bulk-turn mark pages and excess scratch capacity once a turn is idle.
     pub(crate) fn release_idle(&mut self) {
         let j = &mut self.journal;
-        if j.records.is_empty() {
+        if j.records.len() == 0 {
             j.layout_marks.release_if_bulk();
             j.meta_marks.release_if_bulk();
             j.node_marks.release_if_bulk();
             j.layout_preimages.shrink_idle();
+            j.records.shrink_idle();
         }
         self.trim(IDLE_RETAINED);
     }
     fn trim(&mut self, limit: usize) {
         let j = &mut self.journal;
-        trim_to(&mut j.records, limit);
         trim_to(&mut j.cells, limit);
         trim_to(&mut j.layout_rows, limit);
         trim_to(&mut self.touched, limit);

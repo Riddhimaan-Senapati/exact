@@ -78,6 +78,34 @@ fn publication_keeps_rows_stable_and_reuses_its_small_pages_after_rollback() {
 }
 
 #[test]
+fn a_savepoint_on_a_page_boundary_keeps_the_full_page() {
+    let mut scratch = TurnScratch::default();
+    let start = scratch.mark();
+    for i in 0..UNDO_PAGE {
+        scratch.journal.before_named(i as u32).unwrap();
+    }
+    let end = scratch.mark();
+    let first = scratch.journal.records.pages()[0].as_ptr();
+    scratch.journal.before_named(99).unwrap();
+    scratch.journal.before_named(100).unwrap();
+    assert!(!scratch.reset_step(end, 1));
+    assert!(matches!(
+        scratch.journal.pop_record(),
+        Some(Undo::Named(99))
+    ));
+    scratch.reset(end);
+    assert_eq!(scratch.journal.records.pages()[0].as_ptr(), first);
+    for i in (0..UNDO_PAGE).rev() {
+        assert!(
+            matches!(scratch.journal.pop_record(), Some(Undo::Named(slot)) if slot == i as u32)
+        );
+    }
+    scratch.reset(start);
+    scratch.release_idle();
+    assert!(scratch.journal.records.pages()[0].capacity() * size_of::<Undo>() <= IDLE_RETAINED);
+}
+
+#[test]
 fn failed_first_touch_and_replay_can_record_again_in_the_same_turn() {
     let mut s = crate::CoreSession::new(1);
     let id = s.turn(|t| t.create_text("original")).unwrap();
@@ -124,8 +152,10 @@ fn missing_preimages_and_missing_reserved_record_return_faults() {
     let mut s = crate::CoreSession::new(1);
     let mut j = TxnJournal::default();
     assert_eq!(j.replay(1, &mut s), Err(CoreFault::OutOfBounds));
+    j.reserve_one().unwrap();
     j.record(Undo::Layout(0, TouchStamp::default()));
     assert_eq!(j.replay(0, &mut s), Err(CoreFault::InvalidPlan));
+    j.reserve_one().unwrap();
     j.record(Undo::MetaPage(0));
     assert_eq!(j.replay(0, &mut s), Err(CoreFault::OutOfBounds));
     assert_eq!(
