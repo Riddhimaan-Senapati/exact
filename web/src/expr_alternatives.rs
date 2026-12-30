@@ -13,6 +13,7 @@ const EXHAUSTED: &str = "expression probe exceeded its work budget";
 
 impl Scope {
     pub(super) fn probe(mut self) -> Self {
+        self.inline = None;
         self.alternatives = true;
         self.budget.get_or_insert_default();
         if self.finite_items || self.proof_kind.is_some() {
