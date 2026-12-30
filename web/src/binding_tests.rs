@@ -61,6 +61,14 @@ fn a_count_does_not_retain_the_list_or_text() {
   derive raw = query
   derive heading = query.toUpperCase()
   derive width = heading.length
+  derive single = ids.length == 1
+  derive few = tags.length < 2
+  derive singleton = tags.length == 1
+  derive fractional = tags.length > 1.5
+  derive ready = query.length >= 2
+  derive long = query.length > 3
+  derive large = tags.length > 1 && tags.length != 3
+  derive excerpt = query.length > 100 && query.length <= 200
   action add:
     tags = tags.concat([2])
     query = "pen"
@@ -94,12 +102,20 @@ fn a_count_does_not_retain_the_list_or_text() {
     assert_eq!(read(&[4, 5]), ["d3('')"]);
     assert_eq!(read(&[5, 4]), ["d3('')"]);
     assert_eq!(read(&[6]), ["s0"]);
-    assert_eq!(read(&[7]), ["s0?.length"]);
+    assert_eq!(read(&[7, 15]), ["s0?.length>1"]);
+    assert_eq!(read(&[16, 7, 1]), ["Math.min(2,s0?.length)"]);
+    assert_eq!(read(&[0, 7]), ["s0?.length"]);
     assert_eq!(read(&[8]), ["d3('')?.length>0"]);
     assert_eq!(read(&[9]), ["s1?.length>0"]);
     assert_eq!(read(&[10, 9]), ["s1?.length"]);
     assert_eq!(read(&[9, 11]), ["s1"]);
     assert_eq!(read(&[13]), ["d12('')?.length"]);
+    assert_eq!(read(&[14]), ["Math.min(2,d3('')?.length)"]);
+    assert_eq!(read(&[17]), ["s0?.length"]);
+    assert_eq!(read(&[18]), ["s1?.length>1"]);
+    assert_eq!(read(&[10, 19]), ["s1?.length"]);
+    assert_eq!(read(&[20, 7]), ["Math.max(1,Math.min(4,s0?.length))"]);
+    assert_eq!(read(&[21]), ["Math.max(100,Math.min(201,s1?.length))"]);
 }
 
 #[test]
@@ -1406,6 +1422,11 @@ fn a_count_of_a_reply_is_read_only_by_the_visits_that_show_it() {
     for (read, input) in [
         ("next.length", "?undefined:d0('')?.length"),
         ("next.isEmpty()", "?undefined:d0('')?.length>0"),
+        ("next.length > 1", "?undefined:d0('')?.length>1"),
+        (
+            "next.length > 1 && next.length < 5",
+            "?undefined:Math.max(1,Math.min(5,d0('')?.length))",
+        ),
     ] {
         let source = include_str!("../tests/fixtures/reply-visits.contract")
             .replace(

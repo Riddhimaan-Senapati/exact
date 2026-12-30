@@ -181,7 +181,13 @@ struct InputBody {
 
 struct Projection {
     suffix: String,
-    row_depth: Option<u64>,
+    access: Access,
+}
+
+enum Access {
+    Value,
+    Row(u64),
+    Count(Bounds),
 }
 
 impl InputBody {
@@ -296,9 +302,11 @@ pub(crate) fn binding_inputs(
                 },
             };
             value.push_str(&projection.suffix);
-            // Resolve the declaring row here. Two readers can reach it at different depths.
-            if let Some(depth) = projection.row_depth.filter(|_| rows) {
-                value.push_str(&format!("?.[{}]", index(depth)?));
+            match projection.access {
+                Access::Count(bound) => value = count_key(value, bound),
+                // Two callers can reach the same row at different depths.
+                Access::Row(depth) if rows => value.push_str(&format!("?.[{}]", index(depth)?)),
+                _ => {}
             }
             inputs.insert(value);
         }
@@ -389,11 +397,13 @@ fn check_read(plan: &Plan, id: u32) -> bool {
             && lower_scalar().map_or(true, |lowered| !lowered.value.finite_by_construction())
 }
 
-// A direct length comparison with zero observes only whether the list is empty.
-// Consume only the count and an optional zero. Neither reads another input.
+// A comparison can change only between these two lengths. Keep the
+// whole interval when the expression needs the count itself.
+pub(crate) type Bounds = (u32, u32);
+
 pub(crate) fn count_input(
     ops: &mut std::iter::Peekable<impl Iterator<Item = Instruction>>,
-) -> Option<bool> {
+) -> Option<Bounds> {
     let call = ops.next_if(|i| {
         i.op == Opcode::Call
             && matches!(
@@ -401,23 +411,35 @@ pub(crate) fn count_input(
                 Some(Stdlib::Length | Stdlib::IsEmpty)
             )
     })?;
-    Some(
-        call.args[0] == Stdlib::IsEmpty as u64
-            || ops
-                .next_if(|i| i.op == Opcode::Number && i.number == 0.0)
-                .is_some()
-                && ops.peek().is_some_and(|i| {
-                    matches!(i.op, Opcode::Gt | Opcode::Le | Opcode::Eq | Opcode::Ne)
-                }),
-    )
+    if call.args[0] == Stdlib::IsEmpty as u64 {
+        return Some((0, 1));
+    }
+    let Some(limit) =
+        ops.next_if(|i| i.op == Opcode::Number && i.number == f64::from(i.number as u32))
+    else {
+        return Some((0, u32::MAX));
+    };
+    let n = limit.number as u32;
+    Some(match ops.peek().map(|i| i.op) {
+        Some(Opcode::Gt | Opcode::Le) => (n, n.saturating_add(1)),
+        Some(Opcode::Ge | Opcode::Lt) => (n.saturating_sub(1), n),
+        Some(Opcode::Eq | Opcode::Ne) => (n.saturating_sub(1), n.saturating_add(1)),
+        _ => (0, u32::MAX),
+    })
 }
 
-pub(crate) fn count_field(presence: bool) -> &'static str {
-    if presence {
-        "?.length>0"
-    } else {
-        "?.length"
+pub(crate) fn count_key(value: String, (lo, hi): Bounds) -> String {
+    if hi <= lo.saturating_add(1) {
+        return format!("{value}?.length>{lo}");
     }
+    let mut key = format!("{value}?.length");
+    if hi < u32::MAX {
+        key = format!("Math.min({hi},{key})");
+    }
+    if lo > 0 {
+        key = format!("Math.max({lo},{key})");
+    }
+    key
 }
 
 // A direct projection carries exactly the value read. A row index is a nonnegative
@@ -433,14 +455,15 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> Projec
     }
     let mut view = Projection {
         suffix: value,
-        row_depth: None,
+        access: Access::Value,
     };
     if !collection {
         return view;
     }
     let stack = view.suffix == "nav" && reads.next_if(|i| calls(i, Stdlib::Stack)).is_some();
-    let field = if let Some(presence) = count_input(&mut reads) {
-        count_field(presence)
+    let field = if let Some(bound) = count_input(&mut reads) {
+        view.access = Access::Count(bound);
+        ""
     } else if reads.next_if(|i| calls(i, Stdlib::First)).is_some() {
         "?.[0]"
     } else {
@@ -453,7 +476,7 @@ fn projected(ops: &[Instruction], mut value: String, collection: bool) -> Projec
                 &format!("?.[{}]", i.number as u32)
             }
             Opcode::LoadIndex => {
-                view.row_depth = Some(i.args[0]);
+                view.access = Access::Row(i.args[0]);
                 ""
             }
             _ => return view,
