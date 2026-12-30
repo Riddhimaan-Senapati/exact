@@ -443,7 +443,13 @@ impl Pieces<'_, '_> {
         let unbroken_end = bottom(&frag, top);
         // The unbroken offsets omit the space left by a soft break
         // before a whole child. That space used part of the block height.
-        let resumed = fixed && open.is_some_and(|b| b.end != BlockEnd::Deferred);
+        let resumed = fixed
+            && open.is_some_and(|b| {
+                leaves_tail
+                    || b.end == BlockEnd::Following
+                    || b.end == BlockEnd::InFlow
+                        && edges::soft_gap(self.ctx, &frag, self.last_block, self.after)
+            });
         let bottom = if resumed {
             piece_top + (frag.size.height - used).max(Z)
         } else {

@@ -288,6 +288,27 @@ fn a_nested_break_after_two_children_can_leave_only_free_space() {
 }
 
 #[test]
+fn a_sibling_lifted_beside_deferred_padding_is_refused() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(5, Some(6.), ColumnFill::Auto));
+    let mut relative = relative_block(Some(15.), 8.);
+    relative.margin[2] = LengthValue::Px(-10.);
+    let parent = tree.insert(Some(root), relative);
+    let mut first = block(Some(8.));
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    position_after(&mut tree, parent, contained(5.), 6.);
+    tree.insert(Some(root), block(Some(4.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert!(matches!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "a box that starts beside the rest of a cut one"
+        ))
+    ));
+}
+
+#[test]
 fn a_definite_block_can_keep_empty_space_before_deferred_padding() {
     for (height, margin, limit) in [(15., -15., 20), (25., -19., 30)] {
         let mut tree = SimpleTree::default();

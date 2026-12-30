@@ -872,6 +872,7 @@ struct ChildCut {
 
 struct Pieces<'a, 'b> {
     used: U,
+    last_block: Option<NodeKey>,
     single_row: bool,
     ctx: &'a StepContext<'b>,
     start: U,
@@ -1042,6 +1043,7 @@ pub fn column_in(
     });
     let mut pieces = Pieces {
         used: resume.used,
+        last_block: cutter.last_block,
         single_row: segment.start == 0 && segment.end == content.children.len(),
         ctx,
         band,

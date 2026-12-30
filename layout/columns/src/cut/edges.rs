@@ -106,7 +106,11 @@ impl Cutter<'_, '_> {
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
         let (end, following) = match self.remaining_end(frag) {
             Some((BlockEnd::Following, end)) => (end, true),
-            Some((BlockEnd::InFlow, end)) => (end, false),
+            Some((BlockEnd::InFlow, end))
+                if soft_gap(self.ctx, frag, self.last_block, self.after) =>
+            {
+                (end, false)
+            }
             _ => (bottom(frag, top), false),
         };
         let ceiling = end - frag.border.bottom - frag.padding.bottom;
@@ -584,6 +588,21 @@ pub(super) struct Sibling {
     pub fragment: FragmentId,
     pub top: U,
     pub float_end: Option<U>,
+}
+
+// A following sibling still uses the unbroken edge for its margins.
+pub(super) fn soft_gap(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+    last_block: Option<NodeKey>,
+    after: Option<Break>,
+) -> bool {
+    last_block == Some(frag.node)
+        && after.is_some_and(|b| !b.forced)
+        && last_in_flow(ctx, frag).is_some_and(|c| {
+            let child = ctx.arena.borrow(c.fragment);
+            monolithic(ctx.tree, child.node) || last_whole_start(ctx, &child).is_some()
+        })
 }
 
 fn last_whole_start(ctx: &StepContext<'_>, frag: &Fragment) -> Option<U> {
