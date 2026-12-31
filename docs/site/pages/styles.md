@@ -1063,7 +1063,7 @@ component App:
   view:
     row:
       image "symbol:heart" alt="Progress" -exact-symbol-value=progress -exact-symbol-variable-value-mode="draw"
-      image "symbol:sf/flame.fill" alt="Streak" color="orange" -exact-symbol-color-rendering-mode="gradient"
+      image "symbol:sf/flame.fill" alt="Streak" color="-exact-system-orange" -exact-symbol-color-rendering-mode="gradient"
 ```
 
 - `-exact-symbol-variable-value-mode="draw"` draws more of the symbol as `-exact-symbol-value` increases from 0 to 1. Use `"color"` to reveal layers at their thresholds. Symbols without draw layers use color.
