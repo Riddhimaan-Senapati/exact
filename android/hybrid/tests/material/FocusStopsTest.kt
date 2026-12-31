@@ -188,6 +188,25 @@ abstract class FocusStopCases {
         assertEquals("a disabled element keeps no focus", null, focused())
     }
 
+    @Test fun tabEntersTheOnlyStopAfterItsNeighbourHides() {
+        fields.bindings.getValue(FIRST).view.requestFocusFromTouch()
+        assertTrue(canvas.requestFocus())
+        for (id in listOf(FIRST, LAST)) fields.bindings.getValue(id).view.isFocusable = false
+        scene.nodes.getValue(1).children = intArrayOf(BOX, DRAWING)
+        update()
+        assertEquals(DRAWING, move(View.FOCUS_BACKWARD))
+        scene.nodes.getValue(DRAWING).apply {
+            flags = flags or FLAG_COVERED
+            inert = true
+        }
+        update()
+        assertEquals(null, focused())
+        assertEquals(BOX, move(View.FOCUS_FORWARD))
+        heard.clear()
+        press(KEYCODE_ENTER)
+        assertEquals(listOf("6 Enter", "6 Enter"), heard)
+    }
+
     @Test fun aStopOutOfSightScrollsIntoView() {
         val list = scene.nodes.getValue(1)
         list.kind = KIND_SCROLL
@@ -615,7 +634,8 @@ abstract class FocusStopCases {
             update()
         }
         hide(3)
-        assertEquals(null, canvas.buttons!!.faceFor(scene.nodes.getValue(3)))
+        if (NATIVE_CONTROLS) assertEquals(null, canvas.buttons!!.faceFor(scene.nodes.getValue(3)))
+        else assertEquals(listOf(4), rings())
         assertEquals(4, focused())
         hide(11)
         assertEquals(null, focused())

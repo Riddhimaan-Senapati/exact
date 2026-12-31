@@ -152,7 +152,7 @@ pub(crate) fn changing_panel(p: &Plan, node: &NodesRow) -> Option<BindingsRow> {
 }
 
 pub fn has_changing_panel(p: &Plan) -> bool {
-    p.nodes.iter().any(|n| changing_panel(p, &n).is_some())
+    fades(p) || p.nodes.iter().any(|n| changing_panel(p, &n).is_some())
 }
 
 /// A hidden layer keeps the transform from which its next transition starts.

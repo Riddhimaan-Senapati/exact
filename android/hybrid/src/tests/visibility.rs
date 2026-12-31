@@ -51,26 +51,33 @@ fn bound_visibility_covers_the_panel_without_reflow() {
 }
 
 #[test]
-fn dynamic_visibility_refuses_independent_children() {
-    let plan = contract::compile(
-        r#"component Drawer:
+fn dynamic_visibility_refuses_independent_and_native_children() {
+    let drawer = r#"component Drawer:
   state open = true
   view:
     column visibility=(open ? "visible" : "hidden"):
       text "Settings" visibility="visible"
-"#,
-    )
-    .unwrap()
-    .encode();
+"#;
+    let fade = r#"keyframes hide:
+  from visibility="visible"
+  to visibility="hidden"
+component App:
+  view:
+    column animation="hide 600ms both":
+      input aria-label="Name"
+"#;
     let viewport = Viewport {
         width: 390.,
         height: 844.,
         font: 16.,
     };
-    let error = Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure)
-        .err()
-        .unwrap();
-    assert!(error.contains("unset"), "{error}");
+    for (source, repair) in [(drawer, "unset"), (fade, "Move the input")] {
+        let plan = contract::compile(source).unwrap().encode();
+        let error = Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure)
+            .err()
+            .unwrap();
+        assert!(error.contains(repair), "{error}");
+    }
 }
 
 #[test]
@@ -101,6 +108,12 @@ fn visibility_keeps_the_slide_and_cancels_a_pending_hide() {
         ),
         #[cfg(exact_android_canvas)]
         (toggle, r#""all 600ms""#, None),
+        #[cfg(exact_android_canvas)]
+        (
+            toggle,
+            r#"(open ? "NONE" : "translate 600ms, visibility 0s 600ms")"#,
+            Some(400),
+        ),
         #[cfg(exact_android_canvas)]
         (toggle, r#""translate 600ms, visibility 600ms""#, None),
     ];
@@ -244,5 +257,83 @@ fn reduced_motion_finishes_a_drawer_hide() {
         let (geom, _, _) = session.node_sent_geom(panel, &scene.item(panel).unwrap().node, None);
         assert_ne!(geom.wire_flags & FLAG_COVERED, 0);
         assert!(scene.inert(settings));
+    }
+}
+
+#[test]
+#[cfg(all(exact_native, exact_android_canvas, exact_transforms))]
+fn visibility_keyframes_cover_the_panel_at_the_end_of_the_fade() {
+    let plan = contract::compile(
+        r#"keyframes fadeAway:
+  from opacity=1 visibility="visible"
+  to opacity=0 visibility="hidden"
+keyframes hide:
+  from visibility="visible"
+  to visibility="hidden"
+
+component App:
+  state taps = 0
+  action tap:
+    taps = taps + 1
+  view:
+    column:
+      column animation="fadeAway 600ms both":
+        button "Tooltip" press=tap
+      button "Later" animation="hide 600ms 100ms both" press=tap
+      text taps
+"#,
+    )
+    .unwrap()
+    .encode();
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    for reduced in [false, true] {
+        let mut session = Session::boot_with_inputs(
+            &plan,
+            1,
+            viewport,
+            Default::default(),
+            FixedMeasure,
+            crate::BootInputs {
+                reduced_motion: reduced,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        session.set_test_clock_ms(0.);
+        session.take_and_acknowledge_delta().unwrap();
+        let scene = session.snapshot();
+        let root = scene.item(session.roots()[0]).unwrap();
+        let panel = root.children[0];
+        let tip = scene.item(panel).unwrap().children[0];
+        let later = root.children[1];
+        for now in [0, 99, 100, 101, 599, 600, 699, 700] {
+            session.set_test_clock_ms(now as f64);
+            session.run_due(now);
+            let delta = session.take_and_acknowledge_delta();
+            assert_eq!(delta.is_some(), !reduced && matches!(now, 600 | 700));
+            for (owner, button, end) in [(panel, tip, 600), (later, later, 700)] {
+                let scene = session.snapshot();
+                let visible = !reduced && now < end;
+                let (geom, _, _) =
+                    session.node_sent_geom(owner, &scene.item(owner).unwrap().node, None);
+                assert_eq!(geom.wire_flags & FLAG_COVERED == 0, visible, "{now}");
+                assert_eq!(scene.inert(button), !visible, "{now}");
+                if now + 1 == end || now == end {
+                    let revision = scene.header.revision;
+                    let generation = scene.item(button).unwrap().node.generation;
+                    assert_eq!(
+                        session.press(revision, button, generation, now),
+                        visible,
+                        "{now}"
+                    );
+                    assert_eq!(session.take_and_acknowledge_delta().is_some(), visible);
+                }
+            }
+        }
+        assert!(session.next_deadline().is_none());
     }
 }
