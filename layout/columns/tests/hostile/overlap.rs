@@ -1090,3 +1090,63 @@ fn a_split_in_the_preceding_leaf_can_lift_the_next_box_above_the_cut() {
         refuse_overlap(tree, root);
     }
 }
+
+#[test]
+fn lifting_a_scroll_container_can_leave_only_the_padding_for_the_next_column() {
+    for (count, padding, height, end, last, start, avoid) in [
+        (4, [3., 17.], 24., -22., 20., 0., false),
+        (5, [8., 12.], 12., -20., 16., 3., true),
+    ] {
+        let (mut tree, root, outer) = padded_row(count, padding);
+        let mut style = tree.style(outer).clone();
+        style.max_size[1] = LengthValue::Percent(1.);
+        tree.set_style(outer, style);
+        let mut first = contained(height);
+        first.margin[2] = LengthValue::Px(end);
+        tree.insert(Some(outer), first);
+        let mut next = block(Some(last));
+        next.overflow = [Overflow::Hidden; 2];
+        next.margin[0] = LengthValue::Px(start);
+        next.margin[2] = LengthValue::Px(3.);
+        next.column_style_mut().avoid_inside = avoid;
+        tree.insert(Some(outer), next);
+        refuse_overlap(tree, root);
+    }
+}
+
+#[test]
+fn a_scroll_container_inside_the_last_child_can_overlap_an_outer_edge() {
+    let (mut tree, root, outer) = padded_row(6, [3., 9.]);
+    let inner = tree.insert(Some(outer), block(None));
+    let mut first = contained(15.);
+    first.margin[2] = LengthValue::Px(-12.);
+    tree.insert(Some(inner), first);
+    let mut last = block(Some(8.));
+    last.overflow = [Overflow::Hidden; 2];
+    last.column_style_mut().avoid_inside = true;
+    last.margin[0] = LengthValue::Px(3.);
+    last.margin[2] = LengthValue::Px(3.);
+    tree.insert(Some(inner), last);
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn two_overlapping_whole_boxes_can_fit_with_the_outer_padding() {
+    let (mut tree, root, outer) = padded_row(4, [6., 8.]);
+    let inner = tree.insert(Some(outer), block(None));
+    let mut first = contained(13.);
+    first.column_style_mut().avoid_inside = true;
+    first.margin[2] = LengthValue::Px(-18.);
+    tree.insert(Some(inner), first);
+    let mut last = block(Some(12.));
+    last.overflow = [Overflow::Hidden; 2];
+    last.column_style_mut().avoid_inside = true;
+    last.margin[2] = LengthValue::Px(-2.);
+    let last = tree.insert(Some(inner), last);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 19 * 64);
+    assert_eq!(geometry(&job, id, outer), [(0, 0, 0, w, 19 * 64)]);
+    assert_eq!(geometry(&job, id, last), [(0, 0, 64, w, 12 * 64)]);
+}

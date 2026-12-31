@@ -219,6 +219,42 @@ impl Pieces<'_, '_> {
         Ok(())
     }
 
+    // A scroll container can fit beside the preceding whole box
+    // while the enclosing end padding moves to another column. The
+    // break can belong before the scroll container instead.
+    fn overlaps_scroll_container(&self, parent: &Fragment, mut top: U) -> bool {
+        let ctx = self.ctx;
+        let pair = |p: &Fragment| {
+            let mut flow = (0..p.children.len())
+                .rev()
+                .filter_map(|i| p.children.get(i))
+                .filter(|c| edges::in_flow(ctx, c.fragment))
+                .copied();
+            (flow.next(), flow.next())
+        };
+        let mut tail = pair(parent);
+        for _ in 0..MAX_DEPTH {
+            let (Some(last), before) = tail else { break };
+            let child = ctx.arena.borrow(last.fragment);
+            let style = ctx.tree.style(child.node);
+            if monolithic(ctx.tree, child.node) {
+                return style.is_scroll_container()
+                    && before.is_some_and(|prev| {
+                        let first = ctx.arena.borrow(prev.fragment);
+                        monolithic(ctx.tree, first.node)
+                            && top + prev.offset.y >= self.start
+                            && bottom(&first, prev.offset.y) > last.offset.y
+                    });
+            }
+            if !style.size[1].is_auto() || style.display != Display::Block {
+                break;
+            }
+            tail = pair(&child);
+            top = top + last.offset.y;
+        }
+        false
+    }
+
     pub(super) fn check_column_end(
         &self,
         frag: &Fragment,
@@ -227,6 +263,21 @@ impl Pieces<'_, '_> {
         top: U,
         cut: ChildCut,
     ) -> Result<(), LayoutRefusal> {
+        if self.row.kind.balances()
+            && !cut.whole
+            && style.display == Display::Block
+            && style.float == FloatSide::None
+            && !positioned(style)
+            && style.size[1].is_auto()
+            && frag.padding.bottom + frag.border.bottom > Z
+            && (!cut.continues
+                || self.stop_at.is_some_and(|at| {
+                    at.owner == frag.node && at.ordinal == u32::MAX && !at.forced
+                }))
+            && self.overlaps_scroll_container(frag, top)
+        {
+            return Err(refuse("a box that starts beside the rest of a cut one"));
+        }
         // After the parent has spent its maximum, its border edge
         // can fit even when a child still needs another column.
         if !cut.whole
