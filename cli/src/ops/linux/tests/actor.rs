@@ -69,6 +69,22 @@ fn an_app_that_keeps_a_client_gets_its_own_presenter() {
 }
 
 #[test]
+fn the_actor_presenter_refuses_compiled_app_code() {
+    let dir = app(APP, NOTES, json!({}));
+    std::fs::write(
+        dir.path().join("app.rs"),
+        "exact_app::export!(Notes: notes);",
+    )
+    .unwrap();
+    for dev in [true, false] {
+        assert_eq!(
+            built(dir.path(), dev).err().as_deref(),
+            Some("Remove dataActor from app.json when using app.rs.")
+        );
+    }
+}
+
+#[test]
 fn what_cannot_stand_beside_the_client_is_named_with_the_remedy() {
     let why = |contract: &str, script: &str, more: Value| {
         let dir = app(contract, script, more);
