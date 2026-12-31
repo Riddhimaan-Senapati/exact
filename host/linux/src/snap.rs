@@ -105,6 +105,15 @@ impl Stops {
         Some(self.held(from.into(), rest.into(), page, upper) as f32)
     }
 
+    /// Whether the stops reach as far as `wanted`. A list that builds only the items near its port
+    /// knows no others.
+    pub fn reach(&self, from: f64, wanted: f64, page: f64, upper: f64) -> bool {
+        let way = (wanted - from).signum();
+        let rests = |area| self.rest(area, wanted, page, upper);
+        let mut places = self.areas.iter().filter_map(rests);
+        places.any(|at| way * (at - wanted) >= 0.)
+    }
+
     /// Where a step from `from` to `wanted` rests. A step that would fall back goes on to the
     /// next stop, or to the first place that no stop holds. There can be neither.
     #[cfg(feature = "pointing")]

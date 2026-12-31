@@ -290,11 +290,19 @@ impl Rows {
 /// Where the swipe of each axis began, until it has come to rest.
 pub(super) type Swipes = Rc<[Cell<Option<f64>>; 2]>;
 
-/// The stops of each axis, and where `scrollBy` last put it.
+/// The stops of each axis, and its last `scrollBy` until it settles.
 #[derive(Default)]
 pub(super) struct Snap {
     stops: RefCell<[Stops; 2]>,
-    stepped: [Cell<Option<f64>>; 2],
+    asked: [Cell<Option<Asked>>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Asked {
+    from: f64,
+    wanted: f64,
+    /// Where it put the port.
+    at: f64,
 }
 
 pub(super) struct Scroll {
@@ -492,16 +500,21 @@ impl Scroll {
                                     rows.sync(&axis, target, &tx);
                                     return glib::ControlFlow::Break;
                                 }
-                                // `scrollBy` has already chosen where the port rests.
-                                if snap.stepped[i].take() == Some(axis.value()) {
-                                    return glib::ControlFlow::Break;
-                                }
-                                let value = snap.stops.borrow()[i].destination(
-                                    axis.value(),
-                                    axis.page_size(),
-                                    axis.upper(),
-                                );
-                                if (value - axis.value()).abs() >= 0.5 {
+                                let (at, page) = (axis.value(), axis.page_size());
+                                // The items where `scrollBy` went can be new, with their stops.
+                                let asked = snap.asked[i].take().filter(|asked| asked.at == at);
+                                let value = {
+                                    let stops = &snap.stops.borrow()[i];
+                                    let rest = asked.and_then(|Asked { from, wanted, .. }| {
+                                        let (from, wanted) = (from as f32, wanted as f32);
+                                        stops.moved(from, wanted, page, axis.upper())
+                                    });
+                                    rest.map_or_else(
+                                        || stops.destination(at, page, axis.upper()),
+                                        f64::from,
+                                    )
+                                };
+                                if (value - at).abs() >= 0.5 {
                                     axis.set_value(value);
                                 }
                             }
@@ -1158,18 +1171,18 @@ pub(super) fn scroll_by(port: &ScrolledWindow, snap: &Snap, delta: [f32; 2]) {
         if wanted == from {
             continue;
         }
-        let rest = {
+        let at = {
             let stops = &snap.stops.borrow()[i];
-            if stops.is_empty() {
-                Some(wanted)
-            } else {
+            if stops.reach(from, wanted, page, upper) {
                 let rest = stops.moved(from as f32, wanted as f32, page, upper);
                 rest.map(f64::from)
+            } else {
+                Some(stops.held(from, wanted, page, upper))
             }
         };
-        if let Some(rest) = rest {
-            snap.stepped[i].set(Some(rest));
-            axis.set_value(rest);
+        if let Some(at) = at {
+            snap.asked[i].set(Some(Asked { from, wanted, at }));
+            axis.set_value(at);
         }
     }
 }
