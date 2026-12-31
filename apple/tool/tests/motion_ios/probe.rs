@@ -486,6 +486,26 @@ pub(crate) fn run_ios_simulator_motion_host_probe() {
     let held_translation_checks = held_translation::checks();
     let round3_checks = round3::swift_checks();
     let shadow_checks = include_str!("KeyframeShadows.swift");
+    let returning = |key: u8, enter: bool| {
+        let mut slide = anim_op("leave", 2000., 0., 1., 0, 3, false, 1., 0.);
+        slide.stops.remove(0);
+        slide.stops[0].translate = Some([100., 0., 0., 0.]);
+        slide.stops[0].scale = Some([0.5, 0.5]);
+        slide.stops[0].rotate = Some(30.);
+        let appear = anim_op("appear", 300., 0., 1., 0, 3, false, 0., 1.);
+        exact_scene::motion::encode_base64_addressed(
+            if enter {
+                std::slice::from_ref(&appear)
+            } else {
+                &[]
+            },
+            &[slide],
+            None,
+            Some(&[0, key]),
+        )
+        .unwrap()
+    };
+    let turns = [returning(1, false), returning(2, false), returning(2, true)];
     let exit_checks = include_str!("ExitSnapshots.swift");
     let route_motion = include_str!("../../../motion/RouteMotion.swift");
     let mock_scene = include_str!("MockScene.swift");
@@ -1296,6 +1316,7 @@ func runProbe() {{
   let pausedAlpha2 = ptView.alpha
   check(pausedAlpha2 > pausedAlpha1 + 0.08, "second pause after resume must advance monotonically: \(pausedAlpha1) -> \(pausedAlpha2)")
 {round3_checks}
+  checkReturningExit(session, snap, {turns:?})
   checkExitSnapshots(session, snap, exitWire, exitBgWire)
   {axis_scale_checks}
   checkContrastBackground(session, snap, r4ElapsedOpBgWire)
@@ -1411,6 +1432,7 @@ MainActor.assumeIsolated {{ runProbe() }}
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/motion_ios/ListPixels.swift"
             ),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../motion/ExitReturn.swift"),
             motion_host.to_str().unwrap(),
             shadow_exit.to_str().unwrap(),
             concat!(

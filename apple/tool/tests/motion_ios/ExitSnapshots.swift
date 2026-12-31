@@ -206,3 +206,124 @@ private func checkReleasedTap(_ parent: SessionView, _ wire: String) {
     }
   }
 }
+
+@MainActor
+func checkReturningExit(_ session: SessionView, _ snap: Snapshot, _ wires: [String]) {
+  let parent = UIView(frame: session.bounds)
+  session.addSubview(parent)
+  let host = MotionHost.ensure(on: session)
+  let initial = host.activeGhostCount
+  var generation: UInt32 = 0
+  func mount(_ id: UInt32, _ wire: String, as type: UIView.Type? = UILabel.self) -> CALayer {
+    generation += 1
+    snap.nodes[id] = ExactSceneNode(node: id, generation: generation, width: 100, height: 32)
+    snap.keyframeAnims[id] = ExactSceneKeyframeAnim(node: id, flags: 2)
+    snap.keyframeWires[id] = Array(wire.utf8)
+    let frame = CGRect(x: 0, y: 0, width: 100, height: 32)
+    let layer: CALayer
+    if let type {
+      let view = returningView(session, id, type) ?? type.init()
+      view.frame = frame
+      (view as? UILabel)?.text = "Tooltip"
+      parent.addSubview(view)
+      session.views[id] = view
+      layer = view.layer
+    } else {
+      layer = returningLayer(session, id) ?? CALayer()
+      layer.frame = frame
+      parent.layer.addSublayer(layer)
+      session.layers[id] = layer
+    }
+    session.syncMotionApply([id])
+    return layer
+  }
+  func leave(_ id: UInt32) -> CALayer {
+    snap.nodes[id] = nil
+    session.prepareExitMotion(id)
+    session.retireMotion(id)
+    session.views.removeValue(forKey: id)?.removeFromSuperview()
+    session.layers.removeValue(forKey: id)?.removeFromSuperlayer()
+    check(host.activeGhostCount == initial + 1, "expected a single departing picture")
+    return parent.layer.sublayers!.last!
+  }
+  func clear(_ id: UInt32) {
+    session.retireMotion(id)
+    session.views.removeValue(forKey: id)?.removeFromSuperview()
+    session.layers.removeValue(forKey: id)?.removeFromSuperlayer()
+    snap.nodes[id] = nil
+    snap.keyframeAnims[id] = nil
+    snap.keyframeWires[id] = nil
+  }
+  let sample = motionSampler()
+  func checkPose(_ layer: CALayer, after time: Double, fraction: Double, opacity: Double) {
+    let shown = sample(layer, time)
+    let t = shown.transform
+    check(abs(Double(shown.opacity) - opacity) < 0.01, "opacity \(shown.opacity) at \(time)")
+    check(abs(t.m41 - 100 * fraction) < 0.01, "translation \(t.m41) at \(time)")
+    check(abs(hypot(t.m11, t.m12) - (1 - fraction / 2)) < 0.01, "scale at \(time)")
+    check(abs(atan2(t.m12, t.m11) * 180 / .pi - fraction * 30) < 0.1, "angle at \(time)")
+  }
+
+  _ = mount(701, wires[0])
+  beginMotionResults(session)
+  let departing = leave(701)
+  var cancelled: Bool?
+  MotionResults.of(session).follow(701) { _, finished in
+    cancelled = !finished
+    return true
+  }
+  beginMotionResults(session)
+  let other = mount(701, wires[1])
+  check(
+    departing.superlayer === parent.layer && other.animationKeys()?.isEmpty != false,
+    "a different key with the same number took the exit")
+  checkPose(departing, after: 0.8, fraction: 0.4, opacity: 0.6)
+  session.exitTime += 0.8
+  session.exitPresentation = { sample($0, session.exitTime) }
+  let back = mount(702, wires[0])
+  check(
+    host.activeGhostCount == initial && parent.layer.sublayers?.count == 2,
+    "the returning key still has two copies")
+  session.exitPresentation = { _ in nil }
+  check(back === departing, "the label lost its layer at the turn")
+  check(other.animationKeys()?.isEmpty != false, "return moved the other key")
+  checkPose(back, after: 0, fraction: 0.4, opacity: 0.6)
+  session.syncMotionApply([702])
+  checkPose(back, after: 0.4, fraction: 0.2, opacity: 0.8)
+  let deadline = Date().addingTimeInterval(5)
+  while cancelled == nil && Date() < deadline {
+    RunLoop.main.run(mode: .default, before: deadline)
+  }
+  check(cancelled == true, "the interrupted exit must report cancellation")
+
+  // Half of the 800 ms return was left. A new 200 ms exit takes 600 ms to undo.
+  session.exitTime += 0.4
+  session.exitPresentation = { sample($0, 0.4) }
+  let again = leave(702)
+  session.exitTime += 0.2
+  session.exitPresentation = { _ in nil }
+  checkPose(again, after: 0.2, fraction: 0.28, opacity: 0.72)
+  let twice = mount(702, wires[0])
+  checkPose(twice, after: 0.3, fraction: 0.14, opacity: 0.86)
+
+  // Without a presentation layer, the session clock supplies the sample.
+  // The new entrance owns opacity for 300 ms. The slide still takes 800 ms.
+  _ = leave(701)
+  session.exitTime += 0.8
+  let entered = mount(701, wires[2])
+  checkPose(entered, after: 0.15, fraction: 0.325, opacity: 0.8)
+  clear(701)
+  clear(702)
+  for type: UIView.Type? in [UIView.self, nil] {
+    _ = mount(703, wires[0], as: type)
+    let box = leave(703)
+    session.exitTime += 0.8
+    let returned = mount(703, wires[0], as: type)
+    check(
+      box === returned && box.contents == nil, "the box must reuse its layer without the picture")
+    checkPose(returned, after: 0.4, fraction: 0.2, opacity: 0.8)
+    clear(703)
+  }
+  session.exitPresentation = { $0.presentation() }
+  parent.removeFromSuperview()
+}

@@ -159,7 +159,7 @@ extension SessionView {
     case .layer:
       #if APPEARANCE
         if views[id] != nil { removePresentation(id, hold: hold) }
-        let item = layers[id] ?? takePooledLayer() ?? CALayer()
+        let item = layers[id] ?? returningLayer(self, id) ?? takePooledLayer() ?? CALayer()
         suppressLayerActions(item)
         layers[id] = item
       #else
@@ -203,14 +203,16 @@ extension SessionView {
         if layers[id] != nil && views[id] == nil { removePresentation(id) }
       #endif
       let view: UIView
-      if let held = views[id] {
+      let held = views[id]
+      let returning = held == nil ? returningView(self, id, type) : nil
+      if let held {
         view = held
-      } else if let pooled = takePooledView(type) {
+      } else if returning == nil, let pooled = takePooledView(type) {
         (view, views[id], pooled.tag) = (pooled, pooled, Int(id))
         worked("created", id)
         if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
       } else {
-        view = makeControlView(self, type) ?? type.init()
+        view = returning ?? makeControlView(self, type) ?? type.init()
         if n.flags & SceneFlag.pressable != 0 && !isSystemPicker(self, view) {
           (view as? UIControl)?.addTarget(self, action: #selector(press), for: .touchUpInside)
         }
@@ -621,3 +623,9 @@ private func hasHoverLook<T>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func detachTemplate<T>(_: T, _: UInt32) -> Bool { false }
 
 @MainActor private func bindFocusEffect<T>(_: T, _: UIView, _: UInt32) {}
+
+@inline(__always) private func returningView(_: some UIView, _: UInt32, _: UIView.Type) -> UIView? {
+  nil
+}
+
+@inline(__always) private func returningLayer(_: some UIView, _: UInt32) -> CALayer? { nil }
