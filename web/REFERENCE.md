@@ -254,10 +254,10 @@ component App:
     text "Our shop" font-family="Brand, system-ui"
 ```
 
-`mount()` puts the `@font-face` rules into the page's `<head>`, because browsers
-ignore them in a ShadowRoot, and removes them when the last mount of that
-`index.js` ends. The build adds a mark to the family's name, such as
-`Brand f8638cb4`. Two versions of an app thus each draw with their own `Brand`, and
+`mount()` puts the `@font-face` rules into the `<head>` of the document that holds
+`host`, because browsers ignore them in a ShadowRoot, and removes them when the last
+mount of that `index.js` there ends. The build adds a mark to the family's name, such
+as `Brand f8638cb4`. The name of an installed font, such as `Georgia`, stays as it is. Two versions of an app thus each draw with their own `Brand`, and
 so does a page that has a font of that name. The page itself cannot use the app's
 font as `Brand`.
 

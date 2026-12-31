@@ -1054,13 +1054,13 @@ fn quoted_css(value: &str) -> String {
     )
 }
 
-/// The name of a declared family in CSS. The page around an embedded app can have another family of
-/// that name, so the app's own has a mark.
+/// The name of a family in CSS. The page around an embedded app can have another family of that
+/// name, so one with files of the app has a mark. A family without files is one of the system.
 fn family_css(plan: &crate::plan::Plan, family: &exact_plan::FamiliesRow) -> String {
     let name = plan.str(family.name);
     match &plan.facts.embedded_faces {
-        Some(faces) => quoted_css(&format!("{name} {}", faces.mark)),
-        None => quoted_css(name),
+        Some(faces) if family.faces.len > 0 => quoted_css(&format!("{name} {}", faces.mark)),
+        _ => quoted_css(name),
     }
 }
 

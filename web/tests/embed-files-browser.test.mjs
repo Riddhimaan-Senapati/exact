@@ -86,19 +86,25 @@ component App:
   view:
     column:
       text "iiii" class=Body testId="fixed"
+      text "iiii" font-size=20 font-family="Installed, serif" testId="installed"
       text "iiii" font-size=20 font-family=(own ? "Brand, sans-serif" : "serif") testId="chosen"
       button "Swap" press=swap
 `,
   'assets/Brand.ttf': readFileSync(join(import.meta.dir, '../..', font)),
 });
+const MONO = 'fonts/exchequer-mono/ExchequerMono-Regular.ttf';
 // The second folder has every character that HTML or CSS could read as its own.
 const FIRST = '/apps/files/v1/', SECOND = "/apps/it's (v2)&copy/";
 const engine = process.env.EXACT_WINDOW_BROWSER ?? 'chromium';
-let root, browser, sites;
+let root, browser, sites, brands;
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'exact-embed-files-'));
   browser = await suiteBrowser(engine);
   sites = {[FIRST]: publish('red', files('red')), [SECOND]: publish('blue', files('blue'))};
+  brands = {
+    [FIRST]: publish('square', brand('red', 'layout/corpus/data/flow-square.ttf')),
+    [SECOND]: publish('mono', brand('blue', MONO)),
+  };
 }, 120_000);
 /** Builds the embedded app `name` from its files, and returns the folder of its output. */
 function publish(name, sources) {
@@ -156,6 +162,18 @@ async function open(server) {
   return {page, errors, shows};
 }
 
+const width = item => item.evaluate(node => {
+  const text = node.ownerDocument.createRange();
+  text.selectNodeContents(node);
+  return Math.round(text.getBoundingClientRect().width);
+});
+/** Waits until the text of `item` has the width. */
+const draws = async (item, wanted) => {
+  let seen;
+  await until(async () => (seen = await width(item)) === wanted, 'width').catch(() => {});
+  expect(seen).toBe(wanted);
+};
+
 test.each(['its own origin', 'another origin'])('two apps from folders of %s show their own files', async place => {
   const asked = [], stray = [];
   const store = serve(sites, asked), host = place === 'another origin' ? serve({}, stray) : store;
@@ -199,29 +217,18 @@ test.each(['its own origin', 'another origin'])('two apps from folders of %s sho
 }, 60_000);
 
 test('two versions of an app draw with their own font and sheet', async () => {
-  const versions = {
-    [FIRST]: publish('square', brand('red', 'layout/corpus/data/flow-square.ttf')),
-    [SECOND]: publish('mono', brand('blue', 'fonts/exchequer-mono/ExchequerMono-Regular.ttf')),
-  };
-  const asked = [], stray = [], store = serve(versions, asked), host = serve({}, stray);
+  const asked = [], stray = [], store = serve(brands, asked), host = serve({}, stray);
   const {page, errors} = await open(host);
   try {
-    const width = item => item.evaluate(node => {
-      const text = document.createRange();
-      text.selectNodeContents(node);
-      return Math.round(text.getBoundingClientRect().width);
-    });
-    const draws = async (item, wanted) => {
-      let seen;
-      await until(async () => (seen = await width(item)) === wanted, 'width').catch(() => {});
-      expect(seen).toBe(wanted);
-    };
-    // The page has a family of that name too, which it draws with a system font.
-    await page.evaluate(() => {
+    // The page has a family of that name too, which it draws with a system font. Its other font
+    // stands for one that is installed on the machine.
+    const none = await page.evaluate(async mono => {
+      document.fonts.add(await new FontFace('Installed', `url(data:font/ttf;base64,${mono})`).load());
       const own = Object.assign(document.createElement('p'), {id: 'page', textContent: 'iiii'});
       own.style.font = '20px Brand,sans-serif';
       document.body.append(own);
-    });
+      return document.fonts.size;
+    }, readFileSync(join(import.meta.dir, '../..', MONO)).toString('base64'));
     const before = await width(page.locator('#page'));
     for (const shadow of [true, false]) {
       await page.evaluate(async ([addresses, shadow]) => {
@@ -236,6 +243,7 @@ test('two versions of an app draw with their own font and sheet', async () => {
       for (const [i, size] of sizes.entries()) {
         const place = places.nth(i);
         await draws(place.getByTestId('fixed'), size);
+        await draws(place.getByTestId('installed'), 48);
         await place.getByTestId('fixed').hover();
         expect(await place.getByTestId('fixed').evaluate(node => getComputedStyle(node).color)).toBe(`rgb(${colours[i]})`);
         await place.getByRole('button', {name: 'Swap'}).click();
@@ -248,10 +256,10 @@ test('two versions of an app draw with their own font and sheet', async () => {
       expect(await faces(0)).toBe(all);
       await draws(places.nth(1).getByTestId('fixed'), 80);
       const second = await faces(1);
-      expect(second).toBeGreaterThan(0);
+      expect(second).toBeGreaterThan(none);
       expect(second).toBeLessThan(all);
       await draws(places.nth(2).getByTestId('fixed'), 48);
-      expect(await faces(2)).toBe(0);
+      expect(await faces(2)).toBe(none);
       await page.evaluate(() => document.querySelectorAll('section').forEach(place => place.remove()));
     }
     for (const folder of [FIRST, SECOND]) expect(asked.some(path => path.startsWith(`${folder}assets/Brand.`))).toBe(true);
@@ -261,6 +269,34 @@ test('two versions of an app draw with their own font and sheet', async () => {
     await page.context().close();
     store.stop(true);
     host.stop(true);
+  }
+}, 60_000);
+
+test('an app in a frame draws with its font there', async () => {
+  const store = serve(brands, []), {page, errors} = await open(store);
+  try {
+    const sheets = () => page.evaluate(() => [document, frame.contentDocument].map(doc => doc.head.querySelectorAll('style:not([data-exact-scope])').length));
+    await page.evaluate(() => { window.frame = document.body.appendChild(document.createElement('iframe')); });
+    for (const shadow of [true, false]) {
+      await page.evaluate(async ([address, shadow]) => {
+        const {mount} = await import(address);
+        window.apps = [document, frame.contentDocument].map(doc => mount(doc.body.appendChild(doc.createElement('section')), {shadow}));
+      }, [new URL(encodeURI(FIRST) + 'index.js', store.url).href, shadow]);
+      const inside = page.frameLocator('iframe').getByTestId('fixed');
+      await draws(page.locator('section').getByTestId('fixed'), 80);
+      await draws(inside, 80);
+      expect(await sheets()).toEqual([1, 1]);
+      await page.evaluate(() => apps[0].destroy());
+      expect(await sheets()).toEqual([0, 1]);
+      await draws(inside, 80);
+      await page.evaluate(() => apps[1].destroy());
+      expect(await sheets()).toEqual([0, 0]);
+      await page.evaluate(() => [document, frame.contentDocument].forEach(doc => doc.querySelector('section').remove()));
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    await page.context().close();
+    store.stop(true);
   }
 }, 60_000);
 

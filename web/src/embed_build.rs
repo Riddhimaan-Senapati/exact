@@ -454,12 +454,24 @@ r.exactDestroy=()=>{routeEmbedAc.abort();};"
     };
 
     let faces = plan.facts.embedded_faces.as_ref().map(|faces| {
-        adapter.push_str(
-            "if(!__faceMounts++){__faceSheet=document.createElement('style');__faceSheet.textContent=__FACES;document.head.append(__faceSheet);}\
-routeEmbedAc.signal.addEventListener('abort',()=>{if(!--__faceMounts)__faceSheet.remove();},{once:true});",
-        );
+        adapter.push_str("__faces(host.ownerDocument,routeEmbedAc.signal);");
         let rules = crate::resource::quote(&faces.rules);
-        format!("const __FACES={rules};\nlet __faceMounts=0,__faceSheet;\n")
+        // A page can mount the app in the document of a frame too, which has fonts of its own.
+        format!(
+            "const __faceSheets=new WeakMap();\n\
+function __faces(doc,signal){{\n\
+  let st=__faceSheets.get(doc);\n\
+  if(!st){{\n\
+    st=doc.createElement('style');\n\
+    st.textContent={rules};\n\
+    st.mounts=0;\n\
+    doc.head.append(st);\n\
+    __faceSheets.set(doc,st);\n\
+  }}\n\
+  st.mounts++;\n\
+  signal.addEventListener('abort',()=>{{if(!--st.mounts){{st.remove();__faceSheets.delete(doc);}}}},{{once:true}});\n\
+}}\n"
+        )
     });
     let faces = faces.unwrap_or_default();
 
