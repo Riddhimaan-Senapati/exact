@@ -9,6 +9,16 @@ struct EmptyPiece {
     overlap_shift: Option<U>,
 }
 
+impl ChildCut {
+    fn start_edge(self, frag: &Fragment) -> U {
+        if self.open.is_none() {
+            frag.border.top + frag.padding.top
+        } else {
+            Z
+        }
+    }
+}
+
 impl Pieces<'_, '_> {
     /// A float or positioned box, whose place is not in flow order.
     fn beside(&self, c: &PlacedChild) -> bool {
@@ -481,11 +491,7 @@ impl Pieces<'_, '_> {
             return Ok(piece.end);
         }
         if self.purpose == CutPurpose::Measure {
-            let start_edge = if open.is_none() {
-                frag.border.top + frag.padding.top
-            } else {
-                Z
-            };
+            let start_edge = cut.start_edge(frag);
             let end_edge = frag.border.bottom + frag.padding.bottom;
             let keeps = end_edge > Z && self.stop_at.is_some_and(|at| at.owner == frag.node);
             // End padding can hold a margin before the break. Only
@@ -547,7 +553,8 @@ impl Pieces<'_, '_> {
         if shared_static {
             // End padding traps the collapsed margin before the
             // break even when the child fills more than one column.
-            let margin = self.margin_before_break(frag, children, self.end - piece.start, false)?;
+            let margin =
+                self.margin_before_break(frag, children, self.end - piece.start, cut, false)?;
             return Ok((end.max(held) + margin).max(piece.start));
         }
         if self.break_margin < Z && self.ctx.tree.style(frag.node).size[1].is_auto() {
@@ -1131,6 +1138,7 @@ impl Pieces<'_, '_> {
         frag: &Fragment,
         children: &[PlacedChild],
         room: U,
+        cut: ChildCut,
         keep_edge: bool,
     ) -> Result<U, LayoutRefusal> {
         let edge = frag.padding.bottom + frag.border.bottom;
@@ -1146,10 +1154,11 @@ impl Pieces<'_, '_> {
         let child = self.ctx.arena.borrow(c.fragment);
         let own = margins::end_margin(self.ctx, frag, child.node)?;
         let extent = room.max(c.offset.y + child.size.height);
+        let decoration = cut.start_edge(frag) + edge;
         let margin = margins::with_end_strut(own, &child);
         Ok((margin + if keep_edge { edge } else { Z })
             .min(Z)
-            .max(edge.min(room) - extent))
+            .max(decoration.min(room) - extent))
     }
 
     fn finish_piece(
@@ -1206,7 +1215,7 @@ impl Pieces<'_, '_> {
             // has been spent. Keep its decoration here without giving
             // the next child any of that height back.
             let keep_edge = maximum.is_some_and(|m| m <= room);
-            self.break_margin = self.margin_before_break(&frag, &children, room, keep_edge)?;
+            self.break_margin = self.margin_before_break(&frag, &children, room, cut, keep_edge)?;
             spent_here = keep_edge && self.break_margin < Z;
         }
         let capped_end = if continues
@@ -1323,7 +1332,7 @@ impl Pieces<'_, '_> {
                 .is_some_and(|at| at.before_last_whole(self.ctx, &frag).is_some())
             && (self.purpose == CutPurpose::Place(ColumnPlacement::DefiniteSequential)
                 || edges::absolute_tail(self.ctx, frag.node))
-            && self.margin_before_break(&frag, &children, room, false)? < Z
+            && self.margin_before_break(&frag, &children, room, cut, false)? < Z
         {
             return Err(refuse(
                 "a negative margin before a moved child in a padded column block",

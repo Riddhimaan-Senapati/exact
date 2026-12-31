@@ -222,6 +222,34 @@ fn overflow_that_splits_after_a_forced_break_preserves_the_bottom_inset() {
 }
 
 #[test]
+fn only_the_first_piece_reserves_start_padding_at_a_forced_break() {
+    for (bottom, height) in [(2, 10), (5, 12)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut padded = block(None);
+        padded.padding[0] = LengthValue::Px(4.);
+        padded.padding[2] = LengthValue::Px(bottom as f32);
+        let parent = tree.insert(Some(root), padded);
+        let mut first = contained(6.);
+        first.margin[2] = LengthValue::Px(-6.);
+        insert_forced_blocks(&mut tree, parent, [first.clone(), first]);
+        tree.insert(Some(parent), contained(7.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let width = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 0, width, (4 + bottom) * 64),
+                (1, width, 0, width, (height - 6) * 64),
+                (2, 2 * width, 0, width, (7 + bottom) * 64)
+            ]
+        );
+    }
+}
+
+#[test]
 fn a_forced_break_limits_the_trailing_margin_to_the_capped_block() {
     for (index, limit, height) in [(0, 0., 4), (0, 3., 5), (0, 6., 8), (1, 7., 5)] {
         let mut tree = SimpleTree::default();
