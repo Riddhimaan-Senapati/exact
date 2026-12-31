@@ -777,20 +777,30 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
 }
 
 #[test]
+fn quick_look_needs_app_files_without_an_image_loader() {
+    let mut config = super::super::CoreArchivePlan::default();
+    config.uikit.show_file = true;
+    let mut sources = Vec::new();
+    SwiftHooks::default().attach_image_sources(&mut sources, &config);
+    assert_eq!(sources.len(), 1);
+    assert!(sources[0].ends_with("ExactAppFiles.swift"));
+}
+
+#[test]
 fn a_picture_source_alone_links_only_the_pixel_reader() {
     let pixels = crate::selection::SymbolIndex::parse("0000 T _ImagePixels\n").unwrap();
     let mut hooks = SwiftHooks::default();
     assert!(super::product::check_image_roots(&hooks, &pixels).is_err());
     hooks.source_pictures = true;
     let mut sources = Vec::new();
-    hooks.attach_image_sources(&mut sources, false);
+    hooks.attach_image_sources(&mut sources, &Default::default());
     assert!(sources.is_empty(), "{sources:?}");
-    assert!(!hooks.needs_app_files(false));
+    assert!(!hooks.needs_app_files(&Default::default()));
     super::product::check_image_roots(&hooks, &pixels).unwrap();
     let loader = crate::selection::SymbolIndex::parse("0000 T _ImageLoader\n").unwrap();
     assert!(super::product::check_image_roots(&hooks, &loader).is_err());
     hooks.images = true;
-    hooks.attach_image_sources(&mut sources, false);
+    hooks.attach_image_sources(&mut sources, &Default::default());
     for file in [
         "ExactAppFiles.swift",
         "ImageLoader.swift",
@@ -1392,4 +1402,52 @@ fn activity_press_parameters_keep_reflection_in_release() {
     assert!(!flags
         .iter()
         .any(|flag| flag == "-disable-reflection-metadata"));
+}
+
+#[test]
+fn label_ink_has_one_provider_for_each_unguarded_reader() {
+    for (attributes, reader) in [
+        (r#"text-wrap-style="balance""#, "GlyphTextView.swift"),
+        (
+            r#"text-wrap-style="balance" color="red""#,
+            "GlyphTextView.swift",
+        ),
+        (r#"user-select="text""#, "SelectableParagraph.swift"),
+        (
+            r#"user-select="text" writing-mode="vertical-rl""#,
+            "ColumnReader.swift",
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    text \"Shaped\" {attributes} width=200\n"
+        ))
+        .unwrap();
+        let (tier2_text, _, _, _, mut sources) = crate::build::core_product_tier2_plan_check(&plan);
+        let mut hooks = SwiftHooks {
+            tier2_text,
+            ..Default::default()
+        };
+        super::super::swift_hooks::window_hooks::attach_text_selection(
+            &mut hooks,
+            &plan,
+            false,
+            &mut sources,
+        );
+        hooks.appearance = hooks.select_appearance(&plan, false, &mut sources);
+        assert!(
+            sources.iter().any(|path| path.ends_with(reader)),
+            "{attributes}"
+        );
+        let style = sources.iter().any(|path| path.ends_with("Style.swift"));
+        assert_eq!(
+            style,
+            attributes.contains("color") || !tier2_text,
+            "{attributes}"
+        );
+        assert_ne!(
+            style,
+            emitted(hooks).contains("func labelInk("),
+            "{attributes}"
+        );
+    }
 }

@@ -94,6 +94,7 @@ fn check(source: &str, before: Names, press: &str, after: Names, web: Web) {
                 let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
                 assert!(html.contains(&format!(r#"data-exact-ref-aria-labelledby="{ids}""#)));
                 assert!(!html.contains(" aria-label="));
+                assert!(!html.contains("aria-activedescendant"));
             }
             Labels(labels, refs) => {
                 let site = prepare(&build).unwrap();
@@ -303,7 +304,7 @@ fn literal_lists_respect_order_visibility_and_control_boundaries() {
             ("hidden", "Hidden"),
             ("secret", "Secret"),
             ("self", "Caption"),
-            ("del", "Remove"),
+            ("del", "Remove Alpha"),
             ("dup", "Alpha Alpha"),
         ],
         "",
@@ -323,12 +324,23 @@ fn literal_lists_respect_order_visibility_and_control_boundaries() {
     check(
         &form(
             r#"text "Alpha" id="a"
-      button "Caption" id="b" aria-label="Remove" aria-labelledby="b a" testId="target""#,
+      button "Remove" id="b" aria-labelledby="b a" testId="first"
+      button "Delete" id="c" aria-labelledby="a c" aria-label="Remove" testId="last"
+      button press=flip id="d" aria-labelledby="a d" testId="nested":
+        row:
+          text (on ? "Undo" : "Remove")
+          text "item"
+      button "Other" aria-labelledby="b a" testId="other""#,
         ),
-        &[("target", "Remove")],
-        "",
-        &[],
-        Labels(&["Remove"], &["b a"]),
+        &[
+            ("first", "Remove Alpha"),
+            ("last", "Alpha Remove"),
+            ("nested", "Alpha Remove item"),
+            ("other", "Other"),
+        ],
+        "nested",
+        &[("nested", "Alpha Undo item")],
+        Labels(&["Remove"], &["b a", "a c", "a d", "b a"]),
     );
 }
 

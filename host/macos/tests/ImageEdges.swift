@@ -2,12 +2,16 @@ private final class CardResponse: URLProtocol {
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() {
-    precondition(request.url?.path == "/absent.png")
+    let name = request.url!.lastPathComponent
+    precondition(["absent.png", "kept.png", "broken.png"].contains(name))
+    let stored = name == "absent.png" ? nil : ["Cache-Control": "immutable"]
     let response = HTTPURLResponse(
-      url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+      url: request.url!, statusCode: 200, httpVersion: nil, headerFields: stored)!
     client!.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-    client!.urlProtocol(
-      self, didLoad: try! Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png")))
+    let png = try! Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png"))
+    client!.urlProtocol(self, didLoad: name == "broken.png" ? Data(count: 9) : png)
+    // Foundation reads a small file and maps a larger one.
+    if name == "kept.png" { client!.urlProtocol(self, didLoad: Data(count: 1 << 20)) }
     client!.urlProtocolDidFinishLoading(self)
   }
   override func stopLoading() {}
@@ -186,6 +190,63 @@ extension MacImageLoader {
     precondition(reports.count == count && view.currentImage === bold)
   }
 
+  @MainActor static func checkSymbolModes() {
+    guard #available(iOS 26, macOS 26, *) else {
+      var style = ExactSceneImageStyle()
+      style.symbol_rendering = 2 << 5 | 2 << 7
+      precondition(symbolPaint(style, .red, "heart", nil) == nil)
+      return
+    }
+    let frame = CGRect(x: 0, y: 0, width: 64, height: 64)
+    let loader = MacImageLoader()
+    let view = SceneImageView(nodeId: 7, frame: frame)
+    func pixels(_ name: String, _ level: Float, _ flags: UInt32, _ tint: NSColor? = .red) -> Data {
+      var style = ExactSceneImageStyle()
+      style.symbol_rendering = flags
+      if name == "flame.fill" {
+        style.symbol_ink = (1...255).map { UInt32($0) }.first {
+          nativeSymbolInk($0) == .systemOrange
+        }!
+      }
+      let tint = macImageTint(style, view.appearance?.name == .darkAqua) ?? tint
+      if name == "flame.fill" { precondition(tint == .systemOrange) }
+      view.symbolPaintConfiguration = symbolPaint(style, tint, "sf/" + name, view)
+      view.configure(
+        source: "sf/" + name, kind: 2, fit: 2, tint: tint, label: "Progress",
+        symbolPointSize: 48, symbolValue: level.bitPattern + 1, scale: 2, loader: loader,
+        onNatural: nil)
+      view.layout()
+      precondition(view.frame == frame && view.accessibilityLabel() == "Progress")
+      return view.currentImage!.dataProvider!.data! as Data
+    }
+    let draw: UInt32 = 2 << 5
+    let alert = NSAlert()
+    var icon = ExactSceneImageStyle()
+    icon.symbol_rendering = draw
+    let icons = [Float(0), 0.5, 1].map { level in
+      icon.palette_count = (level.bitPattern + 1) << 2
+      return macAlertSymbol("sf/heart", .regular, 64, icon, .red, alert)!.tiffRepresentation!
+    }
+    precondition(Set(icons).count == 3, "alert ignored draw progress")
+    let frames = [Float(0), 1, 0.5].map { pixels("heart", $0, draw) }
+    precondition(Set(frames).count == 3, "draw ignored progress")
+    precondition(pixels("heart", 0.5, 1 << 5) != frames.last!, "mode kept the drawn heart")
+    precondition(pixels("heart", 0.5, draw) == frames.last!, "draw did not return")
+    let wifi = pixels("wifi", 0.5, 1 << 5)
+    precondition(pixels("wifi", 0.5, draw) == wifi, "a color-only symbol lost its level")
+    for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+      view.appearance = NSAppearance(named: appearance)
+      precondition(view.effectiveAppearance.name == appearance)
+      for ink: NSColor? in [nil, .red] {
+        let plain = pixels("cloud.sun.fill", 0.5, 0, ink)
+        precondition(pixels("cloud.sun.fill", 0.5, 1 << 7, ink) == plain, "flat lost template ink")
+      }
+      let flat = pixels("flame.fill", 0.5, 1 << 7)
+      precondition(pixels("flame.fill", 0.5, 2 << 7) != flat, "gradient stayed flat")
+      precondition(pixels("flame.fill", 0.5, 1 << 7) == flat, "flat kept the gradient")
+    }
+  }
+
   @MainActor static func checkSymbols() {
     let loader = MacImageLoader()
     let view = SceneImageView(nodeId: 7, frame: NSMakeRect(0, 0, 24, 20))
@@ -194,10 +255,13 @@ extension MacImageLoader {
     parent.addSubview(view)
     var reports: [CGSize] = []
     var generation: UInt32 = 0
-    func configure(_ scale: CGFloat, _ tint: NSColor = .red, label: String = "Star") {
+    func configure(
+      _ scale: CGFloat, _ tint: NSColor = .red, label: String = "Star", symbolScale: UInt32 = 0
+    ) {
       view.configure(
         source: "sf/star.fill", kind: 2, fit: 2, tint: tint, generation: generation, label: label,
-        scale: scale, loader: loader, onNatural: { if let size = $0 { reports.append(size) } })
+        symbolScale: symbolScale, scale: scale, loader: loader,
+        onNatural: { if let size = $0 { reports.append(size) } })
       view.layout()
     }
     for scale: CGFloat in [2, 1, 2] {
@@ -237,6 +301,21 @@ extension MacImageLoader {
     view.symbolPaintConfiguration = nil
     configure(2)
     precondition(pixels() == red, "symbol kept the old paint mode")
+    let plain = reports.last!
+    func scaled(_ scale: UInt32) -> CGSize {
+      configure(2, symbolScale: scale)
+      return reports.last!
+    }
+    let config = NSImage.SymbolConfiguration(pointSize: NSFont.systemFontSize, weight: .regular)
+    for (raw, scale) in [(3, NSImage.SymbolScale.large), (1, .small), (2, .medium)] {
+      let native = NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)!
+        .withSymbolConfiguration(config.applying(.init(scale: scale)))!
+      let size = scaled(UInt32(raw))
+      precondition(size.width == native.size.width, "scale \(raw) reported \(size)")
+    }
+    precondition(scaled(3).width > scaled(2).width && scaled(2).width > scaled(1).width)
+    precondition(scaled(0) == plain && pixels() == red, "symbol kept the old scale")
+    reports = [plain]
     let retained = view.currentImage
     generation += 1
     configure(2)
@@ -611,6 +690,84 @@ extension MacImageLoader {
     loader.expectNoNetwork()
   }
 
+  @MainActor func checkArrival() throws {
+    precondition(!shouldFadeImage(after: 0.05, reduced: false))
+    precondition(shouldFadeImage(after: 0.051, reduced: false))
+    precondition(!shouldFadeImage(after: 1, reduced: true))
+    let name = "https://example.org/large"
+    let request = Request(url: URL(string: name)!, kind: CacheOnlyField(0))
+    let png = try Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png"))
+    let small = "data:image/png;base64," + png.base64EncodedString()
+    let box = NSRect(x: 0, y: 0, width: 80, height: 80)
+    let view = SceneImageView(nodeId: 1, frame: box)
+    var sizes: [CGSize?] = []
+    var fade: CFTimeInterval?
+    func show(_ preview: String) {
+      view.prepareArrival(name, 0, preview, 250)
+      view.configure(
+        source: name, kind: 0, fit: 3, tint: nil, label: "", scale: 1, loader: self
+      ) {
+        fade = view.imageLayer.animation(forKey: "transition")?.duration
+        sizes.append($0)
+      }
+    }
+    func wait(_ condition: () -> Bool) {
+      let deadline = Date().addingTimeInterval(5)
+      while !condition() && Date() < deadline {
+        _ = RunLoop.main.run(mode: .default, before: deadline)
+      }
+      precondition(condition())
+    }
+    let thumb = URL(string: "HTTPS://example.org/thumb")!
+    let thumbnail = Request(url: thumb, kind: CacheOnlyField(0))
+    flights[thumbnail] = Flight()
+    flights[request] = Flight()
+    autoreleasepool {
+      let transient = SceneImageView(nodeId: 5, frame: box)
+      transient.prepareArrival(name, 0, "  " + thumb.absoluteString, 0)
+      transient.configure(
+        source: name, kind: 0, fit: 3, tint: nil, label: "", scale: 1, loader: self,
+        onNatural: nil)
+      withExtendedLifetime(transient) {
+        precondition(flights[thumbnail]?.waiters.count == 1 && flights[request]?.waiters.count == 1)
+      }
+    }
+    precondition(flights[thumbnail] == nil && flights[request] == nil)
+
+    let flight = Flight()
+    flights[request] = flight
+    show(small)
+    wait { view.imageLayer.contents != nil }
+    precondition(sizes.isEmpty && view.currentImage == nil && view.imageLayer.frame == box)
+    precondition(view.imageLayer.contentsGravity == .resizeAspectFill)
+    let old = flight.waiters.values.first!.done
+    view.resetForRecycle(newId: 2)
+    old(.success(try Self.decodeCGImage(ImagePixels.source(png), pixels: box.size, fit: 3)))
+    precondition(sizes.isEmpty && view.imageLayer.contents == nil)
+    flights[request] = Flight()
+    show(small)
+    let preview = view.imageLayer.contents as AnyObject?
+    precondition(preview != nil)
+    fail(request, flights[request]!, URLError(.badServerResponse))
+    wait { !sizes.isEmpty }
+    precondition(sizes == [nil] && view.imageLayer.contents as AnyObject? === preview)
+    view.resetForRecycle(newId: 3)
+    flights[request] = Flight()
+    show(small)
+    view.arrival?.started = CACurrentMediaTime() - 1
+    decodeAndFinish(request, flight: flights[request]!, data: png)
+    wait { sizes.count == 2 }
+    precondition(
+      NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        ? fade == nil : fade == 0.25)
+    precondition(view.currentImage === view.imageLayer.contents as AnyObject?)
+    precondition(
+      view.imageLayer.frame == box && view.imageLayer.contentsGravity == .resizeAspectFill)
+    view.resetForRecycle(newId: 4)
+    show("https://example.org/unused")
+    precondition(sizes.count == 3 && !hasPendingLoads && view.imageLayer.animationKeys() == nil)
+  }
+
   @MainActor func checkRemoteSVG() {
     let svg = Data(
       """
@@ -888,6 +1045,23 @@ extension MacImageLoader {
     show(absent, 3, hit: true)
     precondition(view.currentImage === downloaded)
 
+    // The uniform renderer's picture has its bytes in the file that was just stored.
+    func whole(_ name: String) -> (MacLoadedImage?, URL) {
+      let url = URL(string: "https://cards.example/\(name)")!
+      var result: Result<MacLoadedImage, Error>?
+      loadRemote(url, pixels: ImagePixels.whole, fit: 2) { result = $0 }
+      while result == nil && Date() < deadline {
+        _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+      }
+      return (try? result!.get(), diskQueue.sync { diskFile(for: url) })
+    }
+    let (kept, file) = whole("kept.png")
+    precondition(kept?.natural == natural && Self.maps(file), "A picture kept a copy of its file")
+    let (broken, none) = whole("broken.png")
+    diskQueue.sync {
+      precondition(broken == nil && !FileManager.default.fileExists(atPath: none.path))
+    }
+
     // The small thumbnail survives in memory after the disk entry is evicted.
     let small = CGSize(width: 64, height: 64)
     let thumb = MacLoadedImage(cgImage: downloaded!, natural: CGSize(width: 512, height: 256))
@@ -901,6 +1075,19 @@ extension MacImageLoader {
     precondition(view.currentImage === thumb.cgImage)
     show(source, 3, hit: false)
     precondition(view.layer!.sublayers!.first!.contents == nil)
+  }
+
+  /// Whether this process has a file in its address space.
+  private static func maps(_ file: URL) -> Bool {
+    var region = proc_regionwithpathinfo()
+    let size = Int32(MemoryLayout<proc_regionwithpathinfo>.size)
+    var at: UInt64 = 0
+    while proc_pidinfo(getpid(), PROC_PIDREGIONPATHINFO, at, &region, size) == size {
+      let path = withUnsafeBytes(of: region.prp_vip.vip_path) { String(cString: Array($0) + [0]) }
+      if path.hasSuffix(file.lastPathComponent) { return true }
+      at = region.prp_prinfo.pri_address + region.prp_prinfo.pri_size
+    }
+    return false
   }
 
   func expectNoNetwork() {
@@ -937,12 +1124,14 @@ MainActor.assumeIsolated {
   try! MacImageLoader.checkDecodedEviction()
   MacImageLoader.checkDecodedTrim()
   MacImageLoader.checkCancelledStart()
+  try! MacImageLoader().checkArrival()
   MacImageLoader().checkRemoteSVG()
   try! MacImageLoader().checkDiskBudget()
   try! MacImageLoader().checkFreshDiskHit()
   try! MacImageLoader.checkAppFiles()
   MacImageLoader.checkRasterChanges()
   MacImageLoader.checkSymbols()
+  MacImageLoader.checkSymbolModes()
   MacImageLoader.checkIntrinsicSymbol()
   MacImageLoader.checkSymbolLine()
   MacImageLoader.checkSymbolFit()

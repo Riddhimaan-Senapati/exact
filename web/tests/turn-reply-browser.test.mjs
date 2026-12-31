@@ -53,8 +53,12 @@ function instrument(html) {
 
 function maskPrefixMatch(html) {
   return editActivation(html, (nodes, root, source) => {
+    // The shared visits read Detail.labels, the first field of the reply.
+    const readsLabels = node => node.type === 'ChainExpression'
+      && node.expression.type === 'MemberExpression' && node.expression.property.value === 0
+      && resourceValue(node.expression.object, 1);
     const {test} = exactlyOne(guardedVisitInputs(nodes).filter(dep =>
-      resourceValue(dep.alternate, 1) && excludedVisits(dep.test).includes('other')), 'shared reply input');
+      readsLabels(dep.alternate) && excludedVisits(dep.test).includes('other')), 'shared labels input');
     const comparison = [...syntax(test)].find(node => node.type === 'BinaryExpression');
     const itemName = source.slice(comparison.left.start, comparison.left.end);
     return [[test.end, test.end, `||${itemName}==="homeDetail"`]];
@@ -68,7 +72,10 @@ function refusePreparedReply(html, loseCache) {
     const split = root.id?.name === 'regionLibrary';
     const owner = split ? '$c.' : '';
     const scope = split ? root.body.start + 1 : root.end;
-    const prepared = exactlyOne([...syntax(body(split ? 'regionTurn' : 'turn'))].filter(node => node.type === 'ExpressionStatement'
+    // An unsplit turn can live in a region library. Recovery can prepare a separate view.
+    const turn = nodes.some(node => node.type === 'FunctionDeclaration' && node.id?.name === 'regionTurn')
+      ? 'regionTurn' : 'turn';
+    const prepared = exactlyOne([...syntax(body(turn))].filter(node => node.type === 'ExpressionStatement'
       && node.expression.left?.name === 'prepared' && node.expression.right?.callee?.name === 'view'), 'prepared reply view');
     const undo = exactlyOne(body('cacheRefuse').body.filter(node => node.type === 'IfStatement'), 'cache journal rollback');
     const restore = body('putBack');

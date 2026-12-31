@@ -122,6 +122,9 @@ fn takes(tag: &str, a: &contract_syntax::Attr) -> bool {
                 | SymbolRendering
                 | SymbolEffect
                 | SymbolPalette
+                | SymbolScale
+                | SymbolColorRenderingMode
+                | SymbolVariableValueMode
                 | SymbolVariant
         ),
     })

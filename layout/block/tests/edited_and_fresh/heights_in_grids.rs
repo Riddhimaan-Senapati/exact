@@ -417,6 +417,30 @@ fn a_percentage_flex_basis_counts_in_the_row_of_a_column() {
     }
 }
 
+/// A table cell without a height of its own fills its row, but that height is not definite, also
+/// where the table is a grid. The cell keeps the layout that measured the row.
+#[test]
+fn a_cell_as_high_as_its_row_keeps_its_layout() {
+    let cell = |inside| {
+        let part = Some(BoxPart::TableCell);
+        node(with(style(Display::Block), |s| s.part = part), inside)
+    };
+    let picture = node(sized(px(20.), FULL), vec![]);
+    let small = node(style(Display::Grid), vec![picture, high(30.)]);
+    let mut table = style(Display::Grid);
+    table.grid.columns = vec![GridTrackSize::Length(px(100.)); 2];
+    let words = text(style(Display::Block), SHORT + 5);
+    let tree = |height| {
+        let cells = vec![
+            cell(vec![small.clone(), words.clone()]),
+            cell(vec![high(height)]),
+        ];
+        node(style(Display::Block), vec![node(table.clone(), cells)])
+    };
+    let edits = [90., 10.].map(|height| Edit::Style(8, high(height).0));
+    assert_fresh(tree(10.), &edits);
+}
+
 /// A percentage row of lanes has no height until the lanes have that of their row, and then
 /// half of it. What can be scrolled in them follows. The numbers are Chromium's.
 #[test]
@@ -439,5 +463,32 @@ fn a_percentage_row_of_lanes_counts_in_the_row_of_the_lanes() {
             let (_, _, size, (over, _)) = &boxes[0][1];
             assert_eq!([size.height, over.height], [height, scrolled].map(units));
         }
+    }
+}
+
+/// Texts in one flexible column, narrower than it, whose height follows from that of their row.
+#[test]
+fn an_edit_in_a_flexible_column_shows_at_a_height_that_follows_the_row() {
+    let ratio = |s: &mut BoxStyle| s.aspect_ratio = Some(AspectRatio::new(2., 1.));
+    let half = |s: &mut BoxStyle| s.size[1] = HALF;
+    let full = |s: &mut BoxStyle| s.size[1] = FULL;
+    for given in [&ratio as &dyn Fn(&mut BoxStyle), &half, &full] {
+        let words = |n| text(with(style(Display::Block), given), n);
+        let mut around = style(Display::Grid);
+        around.grid.columns = vec![GridTrackSize::Fr(1.); 2];
+        let items = vec![words(3), high(50.), words(5), words(2)];
+        let tree = node(page(300.), vec![node(around, items)]);
+        let width = |width| Edit::Style(0, page(width));
+        let edits = [
+            Edit::Text(2, 9),
+            width(200.),
+            Edit::Text(4, 12),
+            Edit::Text(2, 1),
+            width(90.),
+            Edit::Text(5, 7),
+            Edit::Style(3, high(20.).0),
+            Edit::Text(4, 2),
+        ];
+        assert_fresh(tree, &edits);
     }
 }

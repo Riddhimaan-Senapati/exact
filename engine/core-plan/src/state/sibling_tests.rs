@@ -1035,6 +1035,12 @@ fn keyed_siblings_retain_local_writes_across_insertions_and_key_changes() {
     names = ["a:/", "a"]
   action append:
     names = ["a:/", "a", "b"]
+  action replace:
+    names = ["a:/", "a", "b:/"]
+  action first:
+    names = ["c", "a:/", "a:/0"]
+  action swap:
+    names = ["a:/", "c", "a:/0"]
   view:
     column:
       if open:
@@ -1058,10 +1064,21 @@ component Counter(label: string):
     .unwrap();
     let mut sessions = pair(&p, FRAMES);
     let slot = sessions[0].target("count-a:/").unwrap();
-    for (turn, id) in [0, 1, 0, 2, 3, 0].into_iter().enumerate() {
+    assert!(action(&mut sessions, 5) >= 4, "both later counters stand");
+    assert!(action(&mut sessions, 6) >= 2, "the last counter stands");
+    for (turn, id) in [0, 1, 0, 2, 3, 4, 3, 2, 3, 0].into_iter().enumerate() {
         let kept = action(&mut sessions, id);
-        if id == 3 {
+        if id == 3 || id == 4 {
             assert!(kept >= 4, "both earlier buttons and labels stand");
+        }
+        if id == 3 {
+            saved_nodes(&mut sessions, |s| {
+                let label = s.target("count-b").unwrap();
+                assert_eq!(s.reader().get(label).unwrap().text, "b 0");
+                let button = s.target("b").unwrap();
+                s.dispatch(button, EventKind::Press, None).unwrap();
+                assert_eq!(s.reader().get(label).unwrap().text, "b 1");
+            });
         }
         let saved = saved_nodes(&mut sessions, |s| {
             let button = s.target("a:/").unwrap();
@@ -1297,6 +1314,23 @@ fn a_guard_that_stays_on_the_same_arm_keeps_its_rows() {
 
 #[test]
 fn a_resource_field_wakes_only_the_rows_that_read_it() {
+    catalog_fields(
+        "resource stock = read() as shape Catalog",
+        "resource sale = getDiscount() as shape Discount",
+        1,
+    );
+}
+
+#[test]
+fn a_derived_field_wakes_only_the_rows_that_read_it() {
+    catalog_fields(
+        "resource inventory = read() as shape Catalog\n  derive stock = inventory",
+        "resource discount = getDiscount() as shape Discount\n  derive sale = discount",
+        2,
+    );
+}
+
+fn catalog_fields(stock: &str, sale: &str, title_work: usize) {
     for rows in [
         "column:",
         "list virtualized=true height=96 width=200 estimated-item-height=24:",
@@ -1306,16 +1340,25 @@ fn a_resource_field_wakes_only_the_rows_that_read_it() {
   items: number[],
   available: bool,
 }
+type Discount = { active: bool }
 component App:
-  resource stock = read() as shape Catalog
+  STOCK
+  SALE
+  resource other = getDiscount() as shape Discount
   view:
     column:
       text stock.title testId="title"
       ROWS
         for n in stock.items key=n:
-          text (stock.available ? `sold ${n}` : `item ${n}`) testId=`row-${n}` height=24
+          text (stock.available || sale.active ? `sold ${n}` : `item ${n}`) testId=`row-${n}` height=24
 "#;
-        let p = contract::compile(&source.replace("ROWS", rows)).unwrap();
+        let p = contract::compile(
+            &source
+                .replace("ROWS", rows)
+                .replace("STOCK", stock)
+                .replace("SALE", sale),
+        )
+        .unwrap();
         let mut sessions = pair(&p, crate::DYNAMIC);
         let mut change = |title: &str, items: &[u8], sold: bool| {
             let value = Value::record(vec![
@@ -1341,10 +1384,23 @@ component App:
             sessions[0].state.as_ref().unwrap().evaluations - before
         };
         change("a", &[1, 2, 3], false);
-        assert_eq!(change("b", &[1, 2, 3], false), 1);
+        assert_eq!(change("b", &[1, 2, 3], false), title_work);
         change("b", &[1, 2, 3], true);
         change("b", &[1, 3, 4], false);
-        assert_eq!(change("c", &[1, 3, 4], false), 1);
+        assert_eq!(change("c", &[1, 3, 4], false), title_work);
+        let bindings = |s: &Session| s.core.table_work().read().bindings_run;
+        let before = bindings(&sessions[0]);
+        for (id, expected) in [(2, "item 1"), (1, "sold 1")] {
+            saved_nodes(&mut sessions, |s| {
+                let active = Value::record(vec![Value::Bool(true)]);
+                s.overlay_resources(vec![(id, active)]).unwrap();
+                let row = s.reader().get(s.target("row-1").unwrap()).unwrap();
+                assert_eq!(row.text.try_string().unwrap(), expected);
+            });
+            if id == 2 {
+                assert_eq!(bindings(&sessions[0]), before);
+            }
+        }
     }
 }
 

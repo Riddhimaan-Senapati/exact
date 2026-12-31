@@ -170,13 +170,20 @@ pub fn missing_session_helpers(
     module_source: &str,
     required: &[&str],
 ) -> Result<Vec<String>, String> {
+    missing_bindings(module_source, |name| required.contains(&name))
+}
+
+pub(crate) fn missing_bindings(
+    module_source: &str,
+    required: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
     module(module_source, |semantic| missing(semantic, required))
 }
 
-fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> {
+fn missing(semantic: &oxc_semantic::Semantic, required: impl Fn(&str) -> bool) -> Vec<String> {
     let mut missing = Vec::new();
     for (name, _) in semantic.scoping().root_unresolved_references() {
-        if required.contains(&name.as_str()) {
+        if required(name.as_str()) {
             missing.push(name.as_str().to_owned());
         }
     }
@@ -189,15 +196,16 @@ fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> 
 pub(crate) fn action_call(
     body: &str,
     required: &[&str],
+    large: bool,
 ) -> Result<(String, String, String), String> {
     use oxc_ast::ast::Argument;
     module(body, |semantic| {
-        let mut params = missing(semantic, required);
+        let mut params = missing(semantic, |name| required.contains(&name));
         let unchanged = || {
             let params = params.join(",");
             (params.clone(), params, body.to_owned())
         };
-        if body.len() < super::HOIST_THRESHOLD_BYTES {
+        if !large {
             return unchanged();
         }
         let scope = semantic.scoping();
@@ -227,9 +235,15 @@ pub(crate) fn action_call(
             }
         }
 
-        // Use first occurrence order so the same pattern shares one body. No other
-        // generated name is a dollar and a digit, and a name this short rarely
-        // costs a handler without a twin any bytes.
+        // Values saved for deferred writes are also named $0, $1 and so on. A parameter
+        // takes a name that no scope of the action declares and that the action does not
+        // read from outside, so nothing can replace or hide an address.
+        let taken = |name: &str| {
+            scope.symbol_names().any(|declared| declared == name)
+                || scope.root_unresolved_references().contains_key(name)
+        };
+        // Use first occurrence order so the same pattern shares one body. A name this
+        // short rarely costs a handler without a twin any bytes.
         sites.sort_unstable();
         let mut args = params.clone();
         let mut slots = BTreeMap::new();
@@ -242,7 +256,10 @@ pub(crate) fn action_call(
             }
             let at = slots.len();
             let name = slots.entry(value).or_insert_with(|| {
-                let name = format!("${at}");
+                let mut name = format!("${at}");
+                while taken(&name) {
+                    name.insert(0, '$');
+                }
                 params.push(name.clone());
                 args.push(value.to_owned());
                 name

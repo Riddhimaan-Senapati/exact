@@ -31,7 +31,12 @@ extension SessionView {
       let hidden = NSWindow()
       app.keptWindow.window = hidden
       await deliver("", action: UNNotificationDefaultActionIdentifier, to: center)
-      precondition(view.answers.count == 1 && view.answers[0]["id"] == "tea", "missing Mac click")
+      precondition(
+        view.answers.count == 1
+          && view.answers[0] == [
+            "id": "tea", "title": "Visitor", "body": "At the gate", "action": "", "reply": "",
+            "data": "{}",
+          ], "missing Mac click")
       precondition(hidden.title == "shown", "window stayed hidden")
       await deliver("/timers/1", action: UNNotificationDefaultActionIdentifier, to: center)
       precondition(app.opened == ["/timers/1"] && view.answers.count == 1, "lost Mac route")
@@ -67,7 +72,10 @@ extension SessionView {
       await deliver(response(5, id: id, action: UNNotificationDismissActionIdentifier))
       precondition(view.answers.count == 4)
       precondition(
-        view.answers[2] == ["action": "reply", "reply": "Gate", "id": "gate.1", "data": "{}"])
+        view.answers[2] == [
+          "title": "Visitor", "body": "At the gate", "action": "reply", "reply": "Gate",
+          "id": "gate.1", "data": "{}",
+        ])
       precondition(view.answers[3]["action"] == "")
       let scene = UIWindowScene()
       let screen = ScreenController()
@@ -77,14 +85,36 @@ extension SessionView {
       await deliver(response(7, id: "exact.1.1.old", path: ""))
       precondition(view.answers.last?["id"] == "old", "stale owner blocked click")
 
+      func ownedReply(_ day: Double) async {
+        let note = response(day, id: "exact.app.owned", path: "").notification
+        let content = note.request.content as! UNMutableNotificationContent
+        content.userInfo["exact.actionOwner"] = UInt64(9)
+        let answer = UNTextInputNotificationResponse(note, "reply", nil)
+        answer.userText = "Yard"
+        await deliver(answer)
+      }
+      do {
+        let owner = SessionView()
+        owner.identity = 9
+        readyForClicks(owner)
+        await ownedReply(10)
+        precondition(owner.answers.first?["reply"] == "Yard", "live owner missed reply")
+      }
+      await ownedReply(11)
+      precondition(view.answers.last?["reply"] == "Yard", "closed owner blocked reply")
+
       let next = AppDelegate()
       UIApplication.shared.delegate = next
       receiveReminderTaps(next)
       let current = SessionView()
       current.identity = 2
-      await deliver(response(8, id: "exact.1.1.cold", path: ""))
+      let cold = UNTextInputNotificationResponse(
+        response(8, id: "exact.app.cold", path: "").notification, "reply", nil)
+      cold.userText = "Gate"
+      await deliver(cold)
       readyForClicks(current)
       precondition(current.answers.first?["id"] == "cold")
+      precondition(current.answers.first?["reply"] == "Gate")
       await deliver(response(9, id: "exact.1.1.warm", path: ""))
       precondition(current.answers.last?["id"] == "warm")
       for day in 1...125 {

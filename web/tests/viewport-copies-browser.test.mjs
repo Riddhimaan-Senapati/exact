@@ -110,7 +110,7 @@ function bindingProbe(html, observe = '') {
   const head = html.match(/function kept\(id,key,inputs,compute(?:,site)?\)\{/g);
   expect(head?.length).toBe(1);
   return once(html, head[0], head[0] +
-    `const computeBinding=compute;compute=(...args)=>{const value=computeBinding(...args);if(id.startsWith('binding:')){reading.bindings++;${observe}}return value;};`);
+    `const computeBinding=compute;compute=(...args)=>{const value=computeBinding(...args);if(typeof id==='number'){reading.bindings++;${observe}}return value;};`);
 }
 
 const retirementProbe = html => bindingProbe(measures(html), `
@@ -120,8 +120,8 @@ const retirementProbe = html => bindingProbe(measures(html), `
 
 beforeAll(async () => {
   out = mkdtempSync(join(tmpdir(), 'exact-vp-copies-'));
-  const process = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test',
-    'viewport_copies', '--', '--nocapture'], {
+  const process = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'all',
+    'viewport_copies::', '--', '--nocapture'], {
     env: {...Bun.env, EXACT_VIEWPORT_COPIES_OUTPUT: out}, stdout: 'inherit', stderr: 'inherit',
   });
   expect(await process.exited).toBe(0);

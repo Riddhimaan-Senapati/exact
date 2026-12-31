@@ -18,6 +18,7 @@
 //! component-owned resource reads start with the root's instead
 //! ([`early_states`]).
 
+use super::use_node::with_lets;
 use super::*;
 use crate::ast::{BinOp, ResourceEach};
 
@@ -33,7 +34,7 @@ pub(super) fn inline_each(
     subst: &mut Subst<'_, Expr>,
     ctx: &mut Ctx<'_>,
     out: &mut Vec<Node>,
-) -> Result<(), SyntaxError> {
+) {
     let Node::Each {
         var,
         index,
@@ -90,8 +91,8 @@ pub(super) fn inline_each(
         ctx.row = Some(Box::new(Row {
             each: ResourceEach {
                 item: var.clone(),
-                list: list.clone(),
-                key: Some(key.clone()),
+                list: with_lets(list.clone(), &ctx.lets),
+                key: Some(with_lets(key.clone(), &ctx.lets)),
                 span: *span,
             },
             index: index.clone(),
@@ -106,7 +107,7 @@ pub(super) fn inline_each(
     } else {
         Gate::Row
     };
-    let body = ctx.in_arm(tag, 0, gate, |ctx| inline_nodes(body, subst, ctx));
+    let mut body = ctx.in_arm(tag, 0, gate, |ctx| inline_nodes(body, subst, ctx));
     if receiver {
         ctx.slot_keys.pop();
     }
@@ -114,7 +115,6 @@ pub(super) fn inline_each(
         index = ctx.row.take().and_then(|row| row.index);
     }
     ctx.tabs = tabs;
-    let mut body = body?;
     local_ids::bind_key(&mut body, capture);
     let mut each = Node::Each {
         tag,
@@ -127,7 +127,6 @@ pub(super) fn inline_each(
     };
     local_ids::bind_source(&mut each, source);
     out.push(each);
-    Ok(())
 }
 
 impl Ctx<'_> {
@@ -444,12 +443,14 @@ pub(super) fn framed_row(ctx: &Ctx<'_>) -> bool {
             .any(|g| matches!(g, Gate::Local | Gate::Panel))
 }
 
+/// What shows the current site, read at the root.
 /// A fixed panel needs no gate. Other arms need a root expression.
 fn placement(ctx: &Ctx<'_>, span: crate::Span) -> Option<Option<Expr>> {
     if ctx.fixed_panel() {
         return Some(None);
     }
-    ctx.gates
+    let shown = ctx
+        .gates
         .iter()
         .try_fold(None, |shown: Option<Expr>, gate| {
             let Gate::Shown(gate) = gate else {
@@ -460,7 +461,13 @@ fn placement(ctx: &Ctx<'_>, span: crate::Span) -> Option<Option<Expr>> {
                 None => gate,
                 Some(outer) => Expr::Binary(BinOp::And, Box::new(outer), Box::new(gate), span),
             }))
-        })
+        })?;
+    Some(shown.map(|gate| with_lets(gate, &ctx.lets)))
+}
+
+fn hold_lets(expr: &mut Expr, lets: &[(String, Expr)]) {
+    let span = expr.span();
+    *expr = with_lets(std::mem::replace(expr, absent(span)), lets);
 }
 
 fn gated(shown: &Option<Expr>, own: Option<Expr>, span: crate::Span) -> Option<Expr> {
@@ -483,7 +490,8 @@ pub(super) fn lift(
     value_names: &BTreeSet<String>,
     span: crate::Span,
     routed: bool,
-    state_owner: Owner,
+    // A task keeps the state at the root, but not the mutations.
+    (state_owner, request_owner): (Owner, Owner),
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let name = &c.name;
@@ -495,7 +503,7 @@ pub(super) fn lift(
         shown
     } else {
         let message = if keyed_mount(ctx) {
-            format!("`{name}` owns a resource that cannot follow a component `key=`. Move the request to the parent and pass its value as a prop.")
+            format!("`{name}` owns a resource, so its call cannot have a `key=`. Without one, `{name}` keeps its state when its arguments change. To start it again for each item, put the call in a row of its own outside any `if`, as in `for id in [selected] key=id:`. An empty list shows nothing.")
         } else {
             format!("`{name}` cannot own a read here. Keep it mounted for the whole row of one nonvirtualized `for`, or declare the resource in the root and pass its value as a prop.")
         };
@@ -534,14 +542,23 @@ pub(super) fn lift(
         framed.extend(c.states.iter().map(|s| lifted(&s.name, n)));
     }
     framed.extend(arm_mutations(&ctx.extra_mutations, &ctx.requests).cloned());
-    if matches!(state_owner, Owner::Arm { .. }) {
+    if matches!(request_owner, Owner::Arm { .. }) {
         framed.extend(c.mutations.iter().map(|m| owned[&m.name].clone()));
     }
     let mut renamed = Subst::new(subst, ctx.records).with_value_only(value_names);
     let mut resources = Vec::new();
     for r in c.resources.iter().filter(|r| owned.contains_key(&r.name)) {
-        let (args, pages) = super::subst::subst_request(r, &mut renamed);
-        let own = r.gate.as_ref().map(|g| subst_expr(g, &mut renamed));
+        let (mut args, mut pages) = super::subst::subst_request(r, &mut renamed);
+        for arg in &mut args {
+            hold_lets(arg, &ctx.lets);
+        }
+        if let Some(pages) = &mut pages {
+            hold_lets(&mut pages.next, &ctx.lets);
+        }
+        let own = r
+            .gate
+            .as_ref()
+            .map(|g| with_lets(subst_expr(g, &mut renamed), &ctx.lets));
         let gate = gated(&shown, own, span);
         let mut lifted = ResourceDecl {
             name: owned[&r.name].clone(),
@@ -600,7 +617,7 @@ pub(super) fn lift(
     let mut wrappers = Vec::new();
     for m in &c.mutations {
         if routed
-            || (matches!(state_owner, Owner::Arm { .. })
+            || (matches!(request_owner, Owner::Arm { .. })
                 && ctx.gates.iter().any(|g| !matches!(g, Gate::Shown(_))))
         {
             ctx.instance_mutations.insert(owned[&m.name].clone());
@@ -626,7 +643,10 @@ pub(super) fn lift(
                 .iter()
                 .find(|action| action.name == *a)
                 .map_or(&[][..], |action| action.params.as_slice());
-            (callback(a, *at, subst, wrapper, params, &mut wrappers), *at)
+            (
+                callback(a, *at, subst, &ctx.lets, wrapper, params, &mut wrappers),
+                *at,
+            )
         };
         ctx.extra_mutations.push(MutationDecl {
             name: owned[&m.name].clone(),
@@ -676,11 +696,13 @@ fn row_refusal(r: &ResourceDecl) -> Option<String> {
 }
 
 /// A lifted action takes its captured props before any argument from the
-/// scheduler. Only actions with captures need a wrapper to supply them.
-fn callback(
+/// scheduler. Only actions with captures need a wrapper to supply them. The
+/// wrapper stands outside the view, so it takes the `lets` that the props read.
+pub(super) fn callback(
     action: &str,
     at: crate::Span,
     subst: &BTreeMap<String, Expr>,
+    lets: &[(String, Expr)],
     wrapper: impl FnOnce() -> String,
     params: &[Param],
     wrappers: &mut Vec<Action>,
@@ -692,7 +714,7 @@ fn callback(
         return f.clone();
     }
     let name = wrapper();
-    let mut args = held.clone();
+    let mut args: Vec<_> = held.iter().map(|e| with_lets(e.clone(), lets)).collect();
     let mut params = params.to_vec();
     for (p, name) in params.iter_mut().zip(["@outcome", "@key"]) {
         p.name = name.into();
@@ -729,6 +751,20 @@ impl Component {
     }
 }
 
+/// Both the root timer and the checks on a framed task read its inputs outside the view.
+pub(super) fn task_inputs(
+    task: &crate::ast::Task,
+    child: &mut Subst<'_, Expr>,
+    lets: &[(String, Expr)],
+) -> (Option<Expr>, Option<Expr>, Expr) {
+    let mut bind = |e: &Expr| with_lets(subst_expr(e, child), lets);
+    (
+        task.gate.as_ref().map(&mut bind),
+        task.key.as_ref().map(&mut bind),
+        bind(&task.timer.0),
+    )
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -751,7 +787,16 @@ pub(super) fn lift_tasks(
                 .any(|g| matches!(g, Gate::Row | Gate::Local)),
         };
         let frame = if screen {
-            " Or, outside the web, move the task and its state to a component that this screen shows.".into()
+            let mut remedy = String::new();
+            if c.states.is_empty() {
+                remedy.push_str(&format!(" Or, outside the web, declare a `state` in `{name}` to run tasks on this screen."));
+            }
+            if let Some((option, _, _)) = c.tasks.iter().flat_map(|t| &t.options).next() {
+                remedy.push_str(&format!(
+                    " To keep the task on this screen outside the web, remove `{option}=`."
+                ));
+            }
+            remedy
         } else if !framed || !c.states.is_empty() {
             String::new()
         } else {
@@ -761,28 +806,22 @@ pub(super) fn lift_tasks(
             };
             format!(" Or{hosts} declare a `state` in `{name}`, even one that nothing reads: each {each} then keeps its own tasks.")
         };
-        ctx.refuse(
-            "syntax-child-request-place",
-            format!(
-                "`{name}` owns task `{task}`. A root timer cannot reach state in a `for` row, an optional `match` arm, a repeated or conditional tab panel or a route screen. Declare the task and the state that it uses in the root, and pass them to `{name}` as props. A route screen takes them with `inject` (`contract vocab task`).{frame}"
-            ),
-            span,
-        );
+        let rule = match page {
+            true => format!("`{name}` owns task `{task}`, which cannot run on this route screen. Move the task and the state that it uses to the root component, `provide` them there and take them in `{name}` with `inject` (`contract vocab task`)."),
+            false => format!("`{name}` owns task `{task}`. A root timer cannot reach state in a `for` row, an optional `match` arm, a repeated or conditional tab panel or a route screen. Declare the task and the state that it uses in the root, and pass them to `{name}` as props. A route screen takes them with `inject` (`contract vocab task`)."),
+        };
+        ctx.refuse("syntax-child-request-place", rule + &frame, span);
         return None;
     };
     let mut wrappers = Vec::new();
     for t in &c.tasks {
-        let (delay, action, at) = &t.timer;
-        let own = t.gate.as_ref().map(|g| subst_expr(g, child));
+        let (_, action, at) = &t.timer;
+        let (own, key, delay) = task_inputs(t, child, &ctx.lets);
         let gate = gated(&shown, own, t.span);
-        let key = t.key.as_ref().map(|k| subst_expr(k, child));
-        let delay = subst_expr(delay, child);
         // The action's substitution is a call with its captured props.
-        let exprs = gate
-            .iter()
-            .chain(&key)
-            .chain([&delay])
-            .chain(child.map().get(action));
+        let call = child.map().get(action);
+        let call = call.map(|call| with_lets(call.clone(), &ctx.lets));
+        let exprs = gate.iter().chain(&key).chain([&delay]).chain(&call);
         if let Some(read) = framed_read(ctx, exprs) {
             let name = c.declared_name();
             ctx.refuse(
@@ -796,7 +835,15 @@ pub(super) fn lift_tasks(
             continue;
         }
         let wrapper = || lifted(&format!("@task:{}", t.name), n);
-        let action = callback(action, *at, child.map(), wrapper, &[], &mut wrappers);
+        let action = callback(
+            action,
+            *at,
+            child.map(),
+            &ctx.lets,
+            wrapper,
+            &[],
+            &mut wrappers,
+        );
         ctx.extra_tasks.push(crate::ast::Task {
             name: lifted(&t.name, n),
             kind: t.kind,
@@ -868,15 +915,17 @@ pub(super) fn check_task_actions(
     if root.tasks.is_empty() {
         return;
     }
-    let framed: BTreeSet<_> = root
+    let states: BTreeSet<_> = root
         .states
         .iter()
         .zip(owners)
         .filter(|(_, owner)| matches!(owner, Owner::Arm { .. }))
         .map(|(s, _)| s.name.as_str())
-        .chain(arm_mutations(&root.mutations, requests).map(String::as_str))
         .collect();
-    if framed.is_empty() {
+    let mutations: BTreeSet<_> = arm_mutations(&root.mutations, requests)
+        .map(String::as_str)
+        .collect();
+    if states.is_empty() && mutations.is_empty() {
         return;
     }
     let actions: HashMap<_, _> = root.actions.iter().map(|a| (&a.name, a)).collect();
@@ -887,17 +936,27 @@ pub(super) fn check_task_actions(
         let mut names = BTreeSet::new();
         derives::stmt_reads(&action.body, &mut names);
         names.extend(action.effects().iter().map(|effect| effect.target));
-        if let Some(state) = names.intersection(&framed).next() {
-            let state = state.split('#').next().unwrap();
-            let task_name = task.name.split('#').next().unwrap();
-            errors.push(SyntaxError {
-                id: "syntax-child-request-state",
-                message: format!(
-                    "The action for task `{task_name}` uses `{state}` from an enclosing arm. Move `{state}` and the action outside the arm so the timer can reach them."
-                ),
-                span: task.span,
-            });
-        }
+        // Declaring the task beside a mutation does not make it reachable, so name a mutation first.
+        let mutation = names.intersection(&mutations).next();
+        let Some(used) = mutation.or_else(|| names.intersection(&states).next()) else {
+            continue;
+        };
+        let used = used.split('#').next().unwrap();
+        let task_name = task.name.split('#').next().unwrap();
+        let remedy = if mutation.is_some() {
+            format!("Move `{used}` and the action outside the arm so the timer can reach them.")
+        } else {
+            format!(
+                "Declare the task in the component that owns `{used}`, which then keeps its value while the arm is hidden. To start over each time the arm shows, also add `key=` to the call of that component."
+            )
+        };
+        errors.push(SyntaxError {
+            id: "syntax-child-request-state",
+            message: format!(
+                "The action for task `{task_name}` uses `{used}` from an enclosing arm. {remedy}"
+            ),
+            span: task.span,
+        });
     }
 }
 

@@ -3,21 +3,36 @@
 use crate::{err, LowerError};
 use contract_syntax::{Attr, Expr};
 
-/// UIKit places only the search field of a header.
 pub(crate) fn check_placement(
     tag: &str,
     in_header: bool,
+    bottom_toolbar_parent: bool,
     attrs: &[Attr],
 ) -> Result<(), LowerError> {
     let Some(a) = attrs.iter().find(|a| a.name == "searchBarPlacement") else {
         return Ok(());
     };
+    if bottom_toolbar_parent && is_search(tag, attrs) {
+        let mut words = Vec::new();
+        crate::values::string_leaves(&a.value, &mut words);
+        if words
+            .iter()
+            .any(|(word, _)| !matches!(*word, "button" | "automatic"))
+        {
+            return err(
+                "lower-attr-value",
+                r#"use searchBarPlacement="button" or "automatic" in a bottom toolbar. Only a header can use "stacked"."#,
+                a.span,
+            );
+        }
+        return Ok(());
+    }
     if in_header && is_search(tag, attrs) {
         return Ok(());
     }
     err(
         "lower-attr-tag",
-        "use searchBarPlacement on an input type=\"search\" in a route’s header",
+        "use searchBarPlacement on an input type=\"search\" in a route’s header or directly inside its bottom toolbar row",
         a.span,
     )
 }
@@ -28,22 +43,33 @@ pub(crate) fn is_search(tag: &str, attrs: &[Attr]) -> bool {
     tag == "input" && attrs.iter().any(kind)
 }
 
-pub(crate) fn check_results(
+pub(crate) fn check_header(
     tag: &str,
     parent: Option<&str>,
     attrs: &[Attr],
 ) -> Result<(), LowerError> {
+    let Some(option) = attrs.iter().find(|a| {
+        matches!(
+            a.name.as_str(),
+            "searchResultsPlacement" | "hidesNavigationBar"
+        )
+    }) else {
+        return Ok(());
+    };
+    if parent != Some("header") || !is_search(tag, attrs) {
+        return err(
+            "lower-attr-tag",
+            format!(
+                "put {} on an input type=\"search\" directly inside a header",
+                option.name
+            ),
+            option.span,
+        );
+    }
     let Some(request) = attrs.iter().find(|a| a.name == "searchResultsPlacement") else {
         return Ok(());
     };
     let value = |key: &str| attrs.iter().find(|a| a.name == key).map(|a| &a.value);
-    if parent != Some("header") || !is_search(tag, attrs) {
-        return err(
-            "lower-attr-tag",
-            "use searchResultsPlacement on a header’s input type=\"search\"",
-            request.span,
-        );
-    }
     if !value("aria-controls").is_some_and(|v| !matches!(v, Expr::Str(s, _) if s.trim().is_empty()))
     {
         return err(

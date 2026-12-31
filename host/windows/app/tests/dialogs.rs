@@ -578,3 +578,312 @@ fn seeded_another_item_opens_the_dialog_anew() {
     click(&mut display, "cancel");
     told(&display, false, "", "B34;A12;B34;", "1");
 }
+
+/// What has the focus, by its label or text.
+fn focused(display: &Display<Standard>) -> String {
+    let host = &display.host;
+    let name = host.focus().and_then(|node| host.snapshot().name(node));
+    name.unwrap_or_else(|| "nothing".into())
+}
+
+fn walk(display: &mut Display<Standard>, steps: &[(&'static str, &str)]) {
+    for (at, &(chord, name)) in steps.iter().enumerate() {
+        let key = chord.strip_prefix("shift+");
+        let held = Held {
+            shift: key.is_some(),
+            ..Held::default()
+        };
+        send(display, Input::Stroke(key.unwrap_or(chord), held, false));
+        show(display);
+        assert_eq!(focused(display), name, "step {at}: {chord}");
+    }
+}
+
+const ROWS: &str = r##"component App:
+  state rows = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  state pending: number? = none
+  state held = false
+  derive target = match pending { case some(row) => row, case none => 0 }
+  action ask(row: number):
+    pending = some(row)
+  action remove:
+    rows = rows.filter(row => row != target)
+    close("confirm")
+  action early:
+    rows = rows.filter(row => row != target && row != 4)
+  action hold:
+    held = true
+  view:
+    column align-items="start":
+      for row in rows key=row:
+        row:
+          text `Row ${row}`
+          button `Delete ${row}` press=ask(row) disabled=(held && row == 2)
+      dialog id="confirm" bind=pending aria-label="Delete the row?":
+        button "Remove" press=remove
+        button "Early" press=early
+        button "Hold" press=hold
+"##;
+
+#[test]
+fn seeded_tab_goes_on_from_a_row_that_its_dialog_deleted() {
+    let mut display = open(ROWS);
+    let reach = |display: &mut Display<Standard>, name: &str| {
+        for _ in 0..10 {
+            key(display, "Tab");
+            if focused(display) == name {
+                return;
+            }
+        }
+        panic!("Tab does not reach {name}");
+    };
+    reach(&mut display, "Delete 5");
+    walk(
+        &mut display,
+        &[
+            ("Enter", "Remove"),
+            ("Enter", "nothing"),
+            ("Tab", "Delete 6"),
+            // The row before it goes too, while the dialog is open.
+            ("Enter", "Remove"),
+            ("Tab", "Early"),
+            ("Enter", "Early"),
+            ("Escape", "nothing"),
+            ("shift+Tab", "Delete 3"),
+            ("shift+Tab", "Delete 2"),
+            ("shift+Tab", "Delete 1"),
+            ("shift+Tab", "Delete 10"),
+            ("Enter", "Remove"),
+            ("Enter", "nothing"),
+            // Nothing follows the last row, so Tab goes around.
+            ("Tab", "Delete 1"),
+            // An opener that is off cannot take the focus back, and keeps its place.
+            ("Tab", "Delete 2"),
+            ("Enter", "Remove"),
+            ("shift+Tab", "Hold"),
+            ("Enter", "Hold"),
+            ("Escape", "nothing"),
+            ("Tab", "Delete 3"),
+        ],
+    );
+}
+
+#[test]
+fn seeded_a_control_that_cannot_keep_the_focus_leaves_its_place_to_tab() {
+    let mut display = open(
+        r##"component App:
+  state off = ""
+  action turn(name: string):
+    off = name
+  view:
+    column align-items="start":
+      button "First"
+      box inert=(off == "inert"):
+        button "Inert" press=turn("inert")
+      button "Second"
+      button "Disabled" press=turn("disabled") disabled=(off == "disabled")
+      button "Third"
+      column display=(off == "gone" ? "none" : "flex"):
+        button "Gone" press=turn("gone")
+      button "Last"
+"##,
+    );
+    walk(
+        &mut display,
+        &[
+            ("Tab", "First"),
+            ("Tab", "Inert"),
+            ("Enter", "nothing"),
+            ("Tab", "Second"),
+            ("Tab", "Disabled"),
+            ("Enter", "nothing"),
+            ("shift+Tab", "Second"),
+            ("Tab", "Third"),
+            ("Tab", "Gone"),
+            ("Enter", "nothing"),
+            ("Tab", "Last"),
+        ],
+    );
+    // A press on the page itself starts Tab at the top again.
+    walk(&mut display, &[("shift+Tab", "Third")]);
+    press(&mut display, 390, 390);
+    walk(&mut display, &[("Tab", "First")]);
+}
+
+#[test]
+fn seeded_a_toolbar_button_that_its_dialog_removes_gives_its_neighbour_the_focus() {
+    let mut display = open(
+        r##"component App:
+  state tools: string[4] = ["Bold", "Italic", "Underline", "Code"]
+  state pending: string? = none
+  action ask(tool: string):
+    pending = some(tool)
+  action remove:
+    tools = tools.filter(tool => some(tool) != pending)
+    close("confirm")
+  view:
+    column:
+      row role="toolbar" aria-label="Formatting":
+        for tool in tools key=tool:
+          button tool press=ask(tool)
+      dialog id="confirm" bind=pending aria-label="Remove this tool?":
+        button "Remove" press=remove
+        button "Keep" commandfor="confirm" command="close"
+"##,
+    );
+    walk(
+        &mut display,
+        &[
+            ("Tab", "Bold"),
+            ("ArrowRight", "Italic"),
+            ("Enter", "Remove"),
+            ("Enter", "Underline"),
+            ("ArrowRight", "Code"),
+            ("Enter", "Remove"),
+            ("Enter", "Underline"),
+        ],
+    );
+}
+
+#[test]
+fn seeded_another_page_starts_tab_at_its_top() {
+    let mut display = open(
+        r##"routes nav:
+  home "/" Home:
+    item "/item/:id" Item
+component App:
+  view:
+    column align-items="start":
+      button "Menu"
+      button "Search"
+      outlet
+component Home:
+  action enter:
+    nav = push(nav, "/item/1")
+  view:
+    button "Open" press=enter
+component Item(id: string):
+  state off = false
+  action turn:
+    off = true
+  action next:
+    nav = replace(nav, "/item/2")
+  view:
+    column align-items="start":
+      text id
+      button "Off" press=turn disabled=off
+      button "Next" press=next
+      button "Below"
+"##,
+    );
+    walk(
+        &mut display,
+        &[
+            ("Tab", "Menu"),
+            ("Tab", "Search"),
+            ("Tab", "Open"),
+            // The page below keeps the focus, and its button has no name there.
+            ("Enter", ""),
+            ("Tab", "Off"),
+            // The same page goes on from the place.
+            ("Enter", "nothing"),
+            ("Tab", "Next"),
+            ("Enter", "nothing"),
+            ("Tab", "Menu"),
+            ("Tab", "Search"),
+            ("Tab", "Off"),
+            ("Enter", "nothing"),
+            ("Tab", "Next"),
+            ("BrowserBack", "nothing"),
+            ("Tab", "Menu"),
+        ],
+    );
+}
+
+const DRAWER: &str = r##"component App:
+  view:
+    column background-color="#fff" height="100%":
+      view width=200 height=80 background-color="#000"
+      button "Open" command="show-modal" commandfor="drawer" testId="open"
+      dialog id="drawer" aria-label="Drawer" background-color="#fff" padding=24 width=200 height=100 closedby="any":
+        ::backdrop:
+          background-color="#00000066"
+          backdrop-filter="blur(8px)"
+        text "Hello"
+"##;
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires desktop composition and transparency effects, with battery saver off"]
+fn directwrite_blurs_the_page_under_the_tint() {
+    check_blur(painted(DRAWER, 96));
+}
+
+#[test]
+fn seeded_blur_softens_the_page_before_the_dialog_is_drawn() {
+    #[cfg(not(windows))]
+    check_blur(open(DRAWER));
+    let mut flat = open(&DRAWER.replace("8px", "0px"));
+    click(&mut flat, "open");
+    assert_eq!(pixel(&flat, 199, 40), 0);
+    assert_eq!(pixel(&flat, 200, 40), 0x999999);
+}
+
+fn check_blur(mut display: Display<Standard>) {
+    click(&mut display, "open");
+    let red = |x| pixel(&display, x, 40) >> 16;
+    assert_eq!((red(100), red(300)), (0, 153));
+    let edge = (red(199), red(200));
+    eprintln!("Red across the tinted edge {edge:?}");
+    assert!(edge.0 > 50 && edge.0 < edge.1 && edge.1 < 103, "{edge:?}");
+    let card = display.host.presented().unwrap().card.unwrap();
+    assert_eq!(pixel(&display, card.x + 12, card.y + 12), 0xffffff);
+    press(&mut display, 2, 2);
+    assert_eq!(pixel(&display, 200, 40), 0xffffff);
+}
+
+#[test]
+fn only_a_positive_backdrop_blur_needs_the_standard_runner() {
+    use exact_windows_api::{admit, App, Runner};
+    let runner =
+        |source: &str| admit(&contract::compile(source).unwrap(), &App::default()).unwrap();
+    assert_eq!(runner(DRAWER), Runner::Standard);
+    assert_eq!(runner(&DRAWER.replace("8px", "0px")), Runner::Plain);
+    assert_eq!(
+        runner(&DRAWER.replace(r#"backdrop-filter="blur(8px)""#, "")),
+        Runner::Plain
+    );
+}
+
+#[test]
+fn effects_changes_repaint_only_an_open_blurred_dialog() {
+    fn frames(display: &mut Display<Standard>) -> usize {
+        let mut count = 0;
+        let message = display.targets().capture(Input::EffectsChanged);
+        display
+            .deliver(message, |frame, _| {
+                count += 1;
+                Ok(frame)
+            })
+            .unwrap();
+        count
+    }
+    let mut display = open(&format!(
+        r#"{DRAWER}
+      button "Flat" command="show-modal" commandfor="flat" testId="flat"
+      dialog id="flat" aria-label="Flat":
+        ::backdrop:
+          background-color="red"
+          backdrop-filter="blur(0px)"
+        text "Flat"
+"#
+    ));
+    assert_eq!(frames(&mut display), 0);
+    click(&mut display, "open");
+    assert_eq!(frames(&mut display), 1);
+    key(&mut display, "Escape");
+    assert_eq!(frames(&mut display), 0);
+
+    click(&mut display, "flat");
+    assert_eq!(frames(&mut display), 0);
+}

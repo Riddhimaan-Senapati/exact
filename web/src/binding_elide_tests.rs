@@ -13,7 +13,9 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
             "  count: number,\n",
             "  tags: string[],\n",
             "}}\n\n",
+            "type Screen = {{ width: number }}\n",
             "component App\n",
+            "  resource screen = exactViewport() as shape Screen\n",
             "  state selected: string = \"a\"\n",
             "  state filterText: string = \"\"\n",
             "  state activeTags: string[] = [\"x\"]\n",
@@ -28,6 +30,7 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
             "  view\n",
             "    column\n",
             "{pad}",
+            "      text `Width ${{screen.width}}`\n",
             "      input type=\"text\" value=filterText input=setFilter aria-label=\"Filter\"\n",
             "      button press=addItem\n",
             "        text \"Add\"\n",
@@ -48,10 +51,12 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
     );
     let compiled = contract::compile(&src).unwrap();
     let mut plan = Plan::new(&compiled);
+    crate::bindings::select_graph(&plan);
     let mut scalar_elided = 0usize;
+    let mut resource_refused = 0usize;
     let mut derive_refused = 0usize;
     let mut list_eq_refused = 0usize;
-    for b in plan.bindings.iter() {
+    for (index, b) in plan.bindings.iter().enumerate() {
         if b.kind != exact_plan::BindingKind::Prop
             || b.id != exact_kernel_style::PropId::Text as u16
         {
@@ -60,12 +65,29 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
         let ops = crate::active::walk(&plan, vec![b.expr]);
         let has_derive = ops.iter().any(|op| op.op == Opcode::LoadDerive);
         let has_eq = ops.iter().any(|op| op.op == Opcode::Eq);
-        let is_o1 = is_proven_o1_scalar_leaf(&plan, b.expr);
-        if has_derive {
+        let is_o1 = elide_value_binding(&plan, b.expr, &Scope::default(), false).unwrap();
+        if ops.iter().any(|op| op.op == Opcode::LoadResource) {
+            assert!(!is_o1, "the viewport still has its own cache entry");
+            resource_refused += 1;
+        } else if has_derive {
             assert!(
                 !is_o1,
                 "LoadDerive binding must NOT be elided as O(1) scalar leaf"
             );
+            // The derive already supplies the text while checking the binding's inputs.
+            let scope = Scope::default();
+            let mut census = crate::census::Census::default();
+            let read = census.expression(&plan, b.expr, &scope, "label");
+            let id = exact_plan::BindingsId(index as u32);
+            let binding = |value, census: &mut crate::census::Census| {
+                crate::bindings::value(&plan, b.expr, &scope, id, value, census).unwrap()
+            };
+            assert_eq!(binding(read.clone(), &mut census), read);
+            let formatted = binding(format!("String({read})"), &mut census);
+            assert!(formatted.starts_with("kept("), "{formatted}");
+            census.development = true;
+            let counted = binding(read, &mut census);
+            assert!(counted.contains("$work.bindings++"), "{counted}");
             derive_refused += 1;
         } else if has_eq && ops.iter().any(|op| op.op == Opcode::LoadSlot) {
             let is_tags_eq = ops.iter().any(|op| {
@@ -96,6 +118,7 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
         scalar_elided >= 4,
         "expected >= 4 O(1) scalar leaves elided, got {scalar_elided}"
     );
+    assert_eq!(resource_refused, 1);
     assert_eq!(derive_refused, 1, "expected LoadDerive leaf refused");
     assert_eq!(list_eq_refused, 1, "expected list-equality leaf refused");
 
@@ -113,25 +136,23 @@ fn seeded_tx_scalar_leaf_elision_and_cost_soundness() {
     let (row, inner) = enter_row(&plan, 0, false, &column, false).unwrap();
     assert!(row.is_none() && inner.is_none());
 
-    // End-to-end release check: O(1) scalar leaves inside `for` omit `kept(` while LoadDerive
-    // and list-equality keep `kept(` in the emitted script.
+    // Only the smaller page needs separate entries for the viewport and list comparison.
     let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("out");
     std::fs::write(
         dir.path().join("app.json"),
         r#"{"name":"Elide","app":{"id":"test.elide","name":"Elide"}}"#,
     )
     .unwrap();
-    std::fs::write(dir.path().join("app.contract"), src).unwrap();
-    let html = crate::tests::publish(dir.path(), &out);
-    assert!(
-        !html.contains("kept('p") || !html.contains("=>item[1]"),
-        "direct scalar field reads inside `for` must not wrap in kept()"
-    );
-    assert!(
-        html.contains("kept("),
-        "LoadDerive / list-equality / structural region must still retain kept()"
-    );
+    for (source, count) in [(&src, 0), (&src.replace(&pad, ""), 2)] {
+        std::fs::write(dir.path().join("app.contract"), source).unwrap();
+        let html = crate::tests::publish(dir.path(), &dir.path().join(format!("out{count}")));
+        let numeric = html
+            .split("kept(")
+            .skip(1)
+            .filter(|call| call.starts_with(|c: char| c.is_ascii_digit()))
+            .count();
+        assert_eq!(numeric, count);
+    }
 }
 
 #[test]
@@ -206,18 +227,21 @@ fn a_fixed_button_holds_its_literal_caption_in_its_own_entry() {
 }
 
 #[test]
-fn a_choice_of_literals_keeps_only_the_derived_condition() {
+fn a_cached_condition_supplies_literal_choices_and_boolean_text() {
     let compiled = contract::compile(
         r##"fn badge(enabled: bool) -> string = enabled ? "On" : "Off"
 component App:
   state count = 1
   state label = "Ready"
   derive available = count > 0
+  derive total = count + 2
   view:
     column width=(available ? 96 : "100%") color=(available ? none : "#123456"):
       text (available ? "Open" : "Closed")
       text badge(available)
       text (available ? label : "Closed")
+      text available.toString()
+      text total.toString()
 "##,
     )
     .unwrap();
@@ -231,9 +255,55 @@ component App:
             .map(|b| elide_value_binding(&plan, b.expr, scope, development).unwrap())
             .collect::<Vec<_>>()
     };
-    assert_eq!(elides(&scope, false), [false; 5]);
+    assert_eq!(elides(&scope, false), [false; 7]);
     plan.facts.derive_cache.set(true);
-    assert_eq!(elides(&Scope::default(), false), [false; 5]);
-    assert_eq!(elides(&scope, true), [false; 5]);
-    assert_eq!(elides(&scope, false), [true, true, true, true, false]);
+    assert_eq!(elides(&Scope::default(), false), [false; 7]);
+    assert_eq!(elides(&scope, true), [false; 7]);
+    assert_eq!(
+        elides(&scope, false),
+        [true, true, true, true, false, true, true]
+    );
+}
+
+#[test]
+fn scalar_work_can_use_one_eager_derive_without_another_cache() {
+    let src = r#"component App:
+  state count = 1
+  state names = ["Moon"]
+  derive selected = count == 1
+  derive next = count == 1 ? 2 : count
+  derive saved = names
+  derive inverse = 1 / count
+  derive fixed = 8
+  view:
+    column:
+      text `${!selected}`
+      text `${next + 2}`
+      text `${count == next}`
+      text `${selected ? 1 : 0}`
+      text `${next + next}`
+      text `${saved == names}`
+      text `${inverse + 1}`
+      text `${count + fixed}`
+"#;
+    let compiled = contract::compile(src).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.derive_cache.set(true);
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let decisions = |scope: &Scope, development| {
+        plan.bindings
+            .iter()
+            .filter(|b| b.kind == exact_plan::BindingKind::Prop)
+            .map(|b| elide_value_binding(&plan, b.expr, scope, development).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        decisions(&scope, false),
+        [true, true, true, false, false, false, false, false]
+    );
+    assert_eq!(decisions(&scope, true), [false; 8]);
+    scope.visit = Some("visit");
+    assert_eq!(decisions(&scope, false), [false; 8]);
 }

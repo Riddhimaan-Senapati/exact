@@ -991,10 +991,10 @@ test('a reader grants same-origin workers only with an inventoried app worker', 
   view:
     text content markup="markdown"
 `);
-    function build(worker, destination = out) {
+    function build(worker, destination = out, settings = {web_live_markdown:true}) {
       writeFileSync(join(app, 'app.json'),JSON.stringify({
         app:{id:'dev.test.worker',name:'Test'}, modules:['app-sources'],
-        web_live_markdown:true, web_source_worker:worker,
+        ...settings, web_source_worker:worker,
       }));
       return Bun.spawnSync([cli,'--static-web','build',app,'--out',destination,'--json']);
     }
@@ -1008,6 +1008,17 @@ test('a reader grants same-origin workers only with an inventoried app worker', 
     writeFileSync(out+'.json',result.stdout);
     const {found} = await staticPublication(out)('/');
     expect(found.policy).toContain("worker-src 'self';");
+    expect(found.policy).toContain("'wasm-unsafe-eval'");
+    const contract = readFileSync(join(app, 'app.contract'), 'utf8');
+    writeFileSync(join(app, 'app.contract'), contract.replace(/    (text .*)/, `    column:
+      $1
+      remote-surface testId="slot":
+        text "Slot"`));
+    const screen = join(app, 'screen'), withScreen = build('work.mjs', screen);
+    expect(withScreen.exitCode,withScreen.stdout.toString().slice(0,850)).toBe(0);
+    writeFileSync(screen+'.json',withScreen.stdout);
+    expect((await staticPublication(screen)('/')).found.policy).toContain("frame-src 'none'; worker-src 'self';");
+    writeFileSync(join(app, 'app.contract'), contract);
     const record = JSON.parse(result.stdout);
     let digest = record.receipt.input.inputs_sha256;
     for (const [file, source] of [['index.mjs', 'export function implementation(){return {load:()=>"yo"}}'],
@@ -1022,6 +1033,28 @@ test('a reader grants same-origin workers only with an inventoried app worker', 
     delete record.result.reader_worker;
     writeFileSync(out+'.json',JSON.stringify(record));
     expect(() => staticPublication(out)).toThrow('Invalid recorded policy');
+
+    for (const surface of [false, true]) {
+      const shell = join(app, 'shell-' + surface);
+      writeFileSync(join(app, 'app.contract'), `routes nav:
+  home "/"
+    note "/notes/:id"
+component App:
+  resource content = load() as shape string
+  action visit(url: string):
+    nav = push(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=visit:
+      text content
+${surface ? '      remote-surface testId="slot":\n        text "Slot"' : ''}
+`);
+      const built = build('work.mjs', shell, {web_routes:{client_shell:true}});
+      expect(built.exitCode, built.stdout.toString().slice(0,850)).toBe(0);
+      writeFileSync(shell + '.json', built.stdout);
+      const {found} = await staticPublication(shell)('/');
+      expect(found.policy).toContain("worker-src 'self';");
+      expect(found.policy).not.toContain("'wasm-unsafe-eval'");
+    }
   } finally { rmSync(app,{recursive:true,force:true}); }
 },30000);
 

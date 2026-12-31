@@ -1135,7 +1135,7 @@ fn negative_literals_under_sub_and_neg_are_parenthesized() {
 }
 
 #[test]
-fn only_state_access_needs_the_page_slot_numbers() {
+fn only_emitted_state_reads_need_page_slot_numbers() {
     let compiled = contract::compile(
         r#"component Counter
   state count = 0
@@ -1145,7 +1145,7 @@ fn only_state_access_needs_the_page_slot_numbers() {
     column
       text "Counter"
       button press=add
-        text `${count}`
+        text `count-${count}`
 "#,
     )
     .unwrap();
@@ -1157,6 +1157,12 @@ fn only_state_access_needs_the_page_slot_numbers() {
     let label = texts.next().unwrap().expr;
     let value = texts.next().unwrap().expr;
     assert_eq!(crate::expr::expr(&plan, label).unwrap(), r#""Counter""#);
+    let scope = crate::expr::Scope::default();
+    assert!(crate::expr::constant(&plan, value, &scope).is_none());
+    assert!(matches!(
+        crate::expr::id_text(&plan, value, &scope),
+        Some(crate::projection::props::idref::IdText::Edges { prefix, .. }) if prefix == "count-"
+    ));
     assert!(plan.facts.reached.get().is_none());
     assert!(crate::expr::expr(&plan, value).unwrap().contains("s0"));
     assert_eq!(plan.facts.reached.get().unwrap().slots, [0]);
@@ -1371,4 +1377,82 @@ fn seeded_nested_text_uses_the_enclosing_rows_cache() {
         assert_ne!(changed, source);
         assert!(caches(&changed), "a read outside the cell lost its cache");
     }
+}
+
+#[test]
+fn unused_record_fields_emit_no_action_statements() {
+    let source = r#"type Row = {
+  id: string,
+  title: string,
+  body: string,
+}
+component App:
+  state row: Row = Row(id="a", title="T", body="B")
+  action only(r: Row):
+    let u = r.body
+  action read(e: Row):
+    let u = e.title
+  action hear(key: string, e: KeyboardEvent):
+    let u = e.key
+  view:
+    column:
+      button "Only" press=only(row) keydown=hear
+      for item in [row] key=item.id:
+        button item.title press=read(item)
+"#;
+    let parameters = source
+        .replace("r.body", "r")
+        .replace("e.title", "e")
+        .replace("e.key", "e");
+    let html = build(source).unwrap();
+    assert!(html == build(&parameters).unwrap());
+}
+
+#[test]
+fn unused_unwrapped_index_still_refuses_out_of_bounds() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder};
+
+    let mut builder = PlanBuilder::new(0, 1);
+    let mut body = Asm::new();
+    body.number(7.0)
+        .list(1)
+        .number(1.0)
+        .call(Stdlib::At)
+        .simple(Opcode::Unwrap)
+        .bind_local()
+        .drop_local();
+    let code = builder.code(body);
+    builder.action("read", &[], &[], code);
+    let plan = builder.finish().unwrap();
+    let plan = crate::plan::Plan::new(&plan);
+    let mut scope = crate::expr::Scope::default();
+    let refusal = crate::expr::lower(&plan, code, &scope).unwrap_err();
+    assert!(refusal.contains("state assignment"), "{refusal}");
+
+    scope.turns = true;
+    let js = crate::expr::lower(&plan, code, &scope).unwrap();
+    crate::tests::run_js(&format!(
+        r#"try {{
+    {js}
+    throw Error("discarded the bounds check");
+}} catch (error) {{
+    if (error.message !== "UnwrapNone") throw error;
+}}"#
+    ));
+}
+
+#[test]
+fn literal_comparisons_fold_outside_timer_gates() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder};
+    let mut builder = PlanBuilder::new(0, 0);
+    let codes = [Opcode::Eq, Opcode::Ne].map(|op| {
+        let mut body = Asm::new();
+        body.number(0.).number(-0.).simple(op).simple(Opcode::Not);
+        builder.code(body)
+    });
+    let plan = crate::plan::Plan::new(builder.plan());
+    assert_eq!(
+        codes.map(|code| super::expr::expr(&plan, code).unwrap()),
+        ["false", "true"]
+    );
 }

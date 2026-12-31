@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 import { once } from '../support/differential.mjs';
-import { routeScripts } from '../support/route-scripts.mjs';
+import { splitSite } from '../support/split-site.mjs';
+import { declaredSplitFocusTests } from './declared-split-focus.mjs';
+import { declaredSplitWorkTests } from './declared-split-work.mjs';
 import { apply, facts, run, world, stackOf, topOf } from './model/session.mjs';
 
 const engines = ['chromium', 'firefox', 'webkit'];
@@ -15,27 +18,8 @@ export function declaredSplitTests({ test, afterAll }) {
   const publications = new Map();
   const servers = new Map();
   function serve(name, directory, mutate) {
-    if (servers.has(name)) return servers.get(name);
-    const scripts = routeScripts();
-    const server = Bun.serve({
-      hostname: '127.0.0.1', port: 0,
-      async fetch(req) {
-        const url = new URL(req.url);
-        if (url.pathname === '/index.js') return new Response(Bun.file(join(directory, 'index.js')));
-        if (url.pathname === '/mount') return new Response(
-          '<!doctype html><div id="a" style="width:699px"></div><div id="b" style="width:700px"></div>',
-          { headers: { 'content-type': 'text/html' } });
-        if (url.pathname.startsWith('/regions/')) return scripts.region(directory, url.pathname);
-        const file = Bun.file(join(directory, url.pathname, 'index.html'));
-        if (!await file.exists()) return new Response('', { status: 404 });
-        const headers = { 'content-type': 'text/html' };
-        if (url.searchParams.has('cold')) headers['content-security-policy'] = "script-src 'none'";
-        const body = mutate ? scripts.edit(directory, await file.text(), mutate) : file;
-        return new Response(body, { headers });
-      },
-    });
-    servers.set(name, server);
-    return server;
+    if (!servers.has(name)) servers.set(name, splitSite(directory, mutate));
+    return servers.get(name);
   }
 
   function fixtures(variant = '') {
@@ -44,8 +28,7 @@ export function declaredSplitTests({ test, afterAll }) {
   }
 
   async function publish(variant) {
-    if (variant) await fixtures();
-    else root = await mkdtemp(join(tmpdir(), 'exact-split-'));
+    root ??= mkdtempSync(join(tmpdir(), 'exact-split-'));
     const args = variant ? ['declared_split_regression_publication', '--', '--ignored'] : ['declared_split_has_separate_top_markup'];
     const child = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-web-routes-check', ...args], {
       env: { ...process.env, EXACT_DECLARED_SPLIT_SITE: root, EXACT_DECLARED_SPLIT_VARIANT: variant },
@@ -70,6 +53,10 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.goBack();
     await frames(page);
   }
+  function scrollRecord(which) {
+    const entry = which === 'current' ? navigation.currentEntry : navigation.entries().at(-2);
+    return [entry.key, entry.getState().scroll.nodes.map(([, , y]) => y)];
+  }
   async function paneFacts(page) {
     return page.locator('[data-route-top]').evaluateAll(panes => panes.map(pane => {
       const shown = getComputedStyle(pane).visibility === 'visible' && pane.getClientRects().length > 0;
@@ -77,28 +64,96 @@ export function declaredSplitTests({ test, afterAll }) {
     }));
   }
 
-  async function withPage(engine, width, check) {
-    await fixtures();
+  async function withPage(engine, width, check, variant = '') {
+    await fixtures(variant);
     const browser = await suiteBrowser(engine);
     try {
       const page = await browser.newPage({ viewport: { width, height: 760 } });
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
-      await check(page, errors);
-      assert.deepEqual(errors, [], 'the split page reported no script error');
+      await check(page);
+      assert.deepEqual(errors, [], 'the document reported no page error');
     } finally { await browser.close(); }
   }
 
   function regressionTest(variant, width, title, check, browsers = ['chromium']) {
     for (const engine of browsers) for (const profile of profiles) {
       const suffix = engine === 'chromium' ? profile : engine + '/' + profile;
-      test(`declared split ${title}/${suffix}`, async () => {
-        await fixtures(variant);
-        const {url} = servers.get(variant + profile);
-        await withPage(engine, width, (page, errors) => check(page, url, errors, engine));
-      }, 45_000);
+      test(`declared split ${title}/${suffix}`, () =>
+        withPage(engine, width, page =>
+          check(page, servers.get(variant + profile).url, engine), variant), 45_000);
     }
   }
+
+  function homeTest(variant, width, title, check, browsers) {
+    regressionTest(variant, width, title, async (page, url) => {
+      await page.goto(url.href);
+      await check(page);
+    }, browsers);
+  }
+
+  async function fillFilter(page, url, value) {
+    await page.goto(url.href);
+    // WebKit can still apply document autofocus after a scripted fill before first paint.
+    await page.waitForFunction(() => document.activeElement.matches('[aria-label=Filter]'));
+    const field = page.getByLabel('Filter');
+    await field.fill(value);
+    return field;
+  }
+
+  regressionTest('split-editor', 900, 'keeps typing in the visible list after opening a detail', async (page, url) => {
+    for (const width of [599, 900]) {
+      await resizeAndPaint(page, width);
+      const field = await fillFilter(page, url, 'ab');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('Enter');
+      if (width === 900) await page.keyboard.press('x');
+      await frames(page);
+      assert.ok(await page.getByTestId('detail').isVisible());
+      assert.equal(await page.getByTestId('saved').textContent(), '1');
+      if (width === 900) assert.equal(await field.inputValue(), 'axb');
+      else assert.ok(await page.getByTestId('detail').evaluate(node => node.contains(document.activeElement)));
+    }
+  }, engines);
+
+  declaredSplitFocusTests({ regressionTest, engines, fillFilter, frames });
+
+  regressionTest('split-default', 800, 'shows the default child without a visit', async (page, url) => {
+    const row = page.getByRole('link', { name: 'All Decks' });
+    const title = page.getByRole('heading', { name: 'All Decks' });
+    const deck = page.getByText('One deck');
+    await page.goto(url.href);
+    await frames(page);
+    assert.equal(await row.getAttribute('aria-current'), 'page');
+    assert.ok(await title.isVisible());
+    assert.equal(await page.locator('[data-exact-visit]').count(), 1);
+    await page.getByRole('link', { name: 'Open deck' }).click();
+    await deck.waitFor();
+    assert.equal(new URL(page.url()).pathname, '/deck');
+    assert.equal(await title.count(), 0);
+    await resizeAndPaint(page, 500);
+    assert.ok(await deck.isVisible());
+    await resizeAndPaint(page, 800);
+    assert.ok(await deck.isVisible());
+    assert.equal(await row.getAttribute('aria-current'), 'false');
+    await resizeAndPaint(page, 500);
+    await backAndPaint(page);
+    assert.equal(new URL(page.url()).pathname, '/');
+    assert.ok(await row.isVisible());
+    assert.equal(await title.count(), 0);
+    await row.click();
+    await title.waitFor();
+    assert.equal(new URL(page.url()).pathname, '/all');
+    await backAndPaint(page);
+    assert.equal(await title.count(), 0);
+    await resizeAndPaint(page, 800);
+    assert.ok(await title.isVisible());
+    await page.goto(new URL('/deck', url).href);
+    await frames(page);
+    assert.ok(await deck.isVisible());
+    assert.equal(await row.getAttribute('aria-current'), 'false');
+    assert.equal(await title.count(), 0);
+  }, engines);
 
   regressionTest('split-reader', 699, 'reads splitCollapsed from the outlet', async (page, url) => {
     const list = page.getByRole('button', { name: 'Book list' });
@@ -122,10 +177,15 @@ export function declaredSplitTests({ test, afterAll }) {
     const { x, y, height } = await separator.boundingBox();
     await page.mouse.move(x + 4, y + height / 2);
     await page.mouse.down();
+    await separator.evaluate(node => node.addEventListener('pointermove',
+      event => node.releasePointerCapture(event.pointerId), { once: true }));
     await page.mouse.move(x + 44, y + height / 2);
+    await page.mouse.move(x + 100, y + height / 2);
     await page.mouse.up();
-    assert.equal(await separator.getAttribute('aria-valuenow'), '300');
+    await page.mouse.move(x + 46, y + height / 2);
+    assert.equal(await separator.getAttribute('aria-valuenow'), '300', 'hover after capture loss leaves the split in place');
     await check(true);
+    assert.equal((await page.locator('[data-route-split-empty]').boundingBox()).x, 300);
     await resizeAndPaint(page, 699);
     await check(false);
     await list.click();
@@ -182,7 +242,7 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.deepEqual(retired, ['/', '/'], 'a retired split cannot navigate or start observing again');
   }, engines);
 
-  regressionTest('split-embed', 980, 'cancels splitCollapsed before activation and after refusal', async (page, url, errors) => {
+  regressionTest('split-embed', 980, 'cancels splitCollapsed before activation and after refusal', async (page, url) => {
     await page.goto(new URL('/mount', url).href);
     const active = await page.evaluate(async () => {
       const { mount } = await import('/index.js');
@@ -196,13 +256,11 @@ export function declaredSplitTests({ test, afterAll }) {
       app.destroy();
       return [refused.includes('escape'), app.url, mounted];
     });
-    assert.deepEqual(errors, []);
     assert.deepEqual(active, [true, '/', false]);
   }, engines);
 
   for (const width of [900, 550]) {
-    regressionTest('split-covered', width, `keeps the split below a sheet at ${width}px`, async (page, url) => {
-      await page.goto(url.href);
+    homeTest('split-covered', width, `keeps the split below a sheet at ${width}px`, async page => {
       const panel = page.locator('#panel-one');
       const list = panel.locator('[data-exact-visit]').first();
       const empty = await panel.locator('[data-route-split-empty]').elementHandle();
@@ -239,8 +297,7 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.deepEqual(await page.evaluate(() => firstPane), [id, 560, 'true']);
   }, engines);
 
-  regressionTest('split-covered', 900, 'reads splitCollapsed in the tab switch itself', async (page, url) => {
-    await page.goto(url.href);
+  homeTest('split-covered', 900, 'reads splitCollapsed in the tab switch itself', async page => {
     await page.addStyleTag({ content: '#panel-two{width:520px!important}' });
     for (const tab of ['Two', 'One', 'Two', 'Renew']) {
       const result = await page.getByRole('button', { name: tab, exact: true }).evaluate(button => {
@@ -253,8 +310,7 @@ export function declaredSplitTests({ test, afterAll }) {
     }
   }, engines);
 
-  regressionTest('split-covered', 550, 'defers splitCollapsed updates in covered panes', async (page, url) => {
-    await page.goto(url.href);
+  homeTest('split-covered', 550, 'defers splitCollapsed updates in covered panes', async page => {
     const reading = page.locator('#panel-one').getByTestId('press');
     for (const button of ['Two', 'Open', 'Other']) {
       await resizeAndPaint(page, 550);
@@ -262,7 +318,9 @@ export function declaredSplitTests({ test, afterAll }) {
       await press(page, button);
       await resizeAndPaint(page, 900);
       assert.ok(await reading.evaluate(node => !!node.closest('[inert]')));
-      assert.equal(await reading.textContent(), 'true', 'the covered primary keeps its last text');
+      // A sheet leaves the primary on screen.
+      const shown = button === 'Open';
+      assert.equal(await reading.textContent(), String(!shown), 'a covered primary keeps its last text');
       await (button === 'Open' ? page.goBack() : press(page, button === 'Two' ? 'One' : 'Back'));
       await frames(page);
       assert.equal(await reading.textContent(), 'false', 'the primary catches up when shown');
@@ -308,9 +366,28 @@ export function declaredSplitTests({ test, afterAll }) {
     }
   }, ['chromium', 'firefox']);
 
+  homeTest('split-live-bounded', 1024, 'keeps only the dimensions of the current pane role', async page => {
+    const sizes = () => page.getByTestId('list').evaluate(node =>
+      Array.from(node.style).filter(name => name.startsWith('--exact-')).sort());
+    await page.getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('slider').fill('280');
+    await frames(page);
+    assert.deepEqual(await sizes(), ['--exact-col-offset', '--exact-col-width']);
+    await backAndPaint(page);
+    assert.deepEqual(await sizes(), ['--exact-detail-offset']);
+  });
+
   regressionTest('split-live-bounded', 1024, 'bounds the width a pane asks for', async (page, url) => {
     await page.goto(url.href);
+    const observed = await page.getByTestId('list').evaluateHandle(list => {
+      let writes = 0;
+      const observer = new MutationObserver(records => writes += records.length);
+      observer.observe(list, { attributeFilter: ['inert'] });
+      return () => { observer.disconnect(); return writes; };
+    });
     await page.getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('slider').waitFor();
+    assert.equal(await observed.evaluate(stop => stop()), 0, 'opening the column keeps the list interactive');
     for (const [value, width] of [['0', 320], ['50', 200], ['900', 400], ['280', 280], ['1', 320]]) {
       await page.getByRole('slider').fill(value);
       await frames(page);
@@ -330,8 +407,7 @@ export function declaredSplitTests({ test, afterAll }) {
   for (const [name, widths] of [
     ['split-live-nested', { 0: [320, 200], 300: [300, 300], 700: [700, 323], 2000: [1022, 1] }],
     ['split-live-nested-bounded', { 300: [300, 300], 900: [900, 123] }],
-  ]) regressionTest(name, 1024, `keeps every column in the window (${name})`, async (page, url) => {
-    await page.goto(url.href);
+  ]) homeTest(name, 1024, `keeps every column in the window (${name})`, async page => {
     await page.getByRole('button', { name: 'Open' }).click();
     const slider = page.getByRole('slider', { includeHidden: true });
     for (const [value, [first, second]] of Object.entries(widths)) {
@@ -357,8 +433,7 @@ export function declaredSplitTests({ test, afterAll }) {
     .map(pane => pane.getBoundingClientRect()).map(box => [box.left, box.width]).sort(([a], [b]) => a - b));
 
   // The engine's test `a_split_opens_beside_the_pages_already_in_its_column` expects these widths too.
-  regressionTest('split-revisit', 1024, 'opens a split beside the pages already in its column', async (page, url) => {
-    await page.goto(url.href);
+  homeTest('split-revisit', 1024, 'opens a split beside the pages already in its column', async page => {
     const two = [[0, 320], [320, 704]], three = [[0, 320], [320, 320], [640, 384]];
     for (const [press, expected] of [[null, two], ['Detail', two], ['Home', three], ['Detail', three], ['Home', three]]) {
       // Both lists stay on screen, so the last button in the document is the newest.
@@ -370,8 +445,7 @@ export function declaredSplitTests({ test, afterAll }) {
     }
   }, engines);
 
-  regressionTest('split-revisit-fixed', 600, 'fits two visits to one fixed list', async (page, url) => {
-    await page.goto(url.href);
+  homeTest('split-revisit-fixed', 600, 'fits two visits to one fixed list', async page => {
     for (const name of ['Detail', 'Home', 'Detail']) await page.getByRole('button', { name }).last().click();
     for (const [width, expected] of [
       [600, [[0, 400], [400, 199], [599, 1]]],
@@ -384,7 +458,8 @@ export function declaredSplitTests({ test, afterAll }) {
   }, engines);
 
   // The engine's test `dragging_the_outer_split_can_shrink_the_inner_split_to_its_minimum` expects these widths too.
-  regressionTest('split-dividers', 1000, 'grows the first list until the second has its minimum', async (page, url) => {
+  // The page at /note is only text.
+  for (const path of ['/', '/note']) regressionTest('split-dividers', 1000, `grows the first list until the second has its minimum from ${path}`, async (page, url) => {
     const first = page.getByRole('separator').first(), second = page.getByRole('separator').nth(1);
     const check = async (widths, cause) => {
       await frames(page);
@@ -393,9 +468,26 @@ export function declaredSplitTests({ test, afterAll }) {
         ['aria-valuenow', 'aria-valuemax'].map(name => Number(sep.getAttribute(name)))));
       assert.deepEqual(sizes, [[widths[0], 540], [widths[1], Math.min(420, 760 - widths[0])]], cause);
     };
-    await page.goto(url.href);
-    for (const name of ['Detail', 'Home']) await page.getByRole('button', { name }).click();
+    await page.goto(new URL(path, url).href);
+    if (path === '/') for (const name of ['Detail', 'Home']) await page.getByRole('button', { name }).click();
     await check([240, 300, 460], 'the declared widths');
+    await first.focus();
+    const free = await first.evaluate(divider => [
+      { key: 'ArrowLeft', altKey: true },
+      { key: 'ArrowRight', metaKey: true },
+      { key: 'Home', ctrlKey: true },
+      { key: 'Enter', shiftKey: true },
+      { key: 'End', isComposing: true },
+    ].every(options => divider.dispatchEvent(new KeyboardEvent('keydown', { cancelable: true, ...options }))));
+    assert.ok(free, 'the divider leaves shortcuts and composition to their owners');
+    await first.evaluate(divider => {
+      const key = new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true });
+      key.preventDefault();
+      divider.dispatchEvent(key);
+    });
+    await check([240, 300, 460], 'a handled key leaves both lists in place');
+    await first.press('Shift+ArrowRight');
+    await check([304, 300, 396], 'Shift grows the list by a larger step');
     await first.press('End');
     await check([540, 220, 240], 'End');
     await first.press('Enter');
@@ -410,6 +502,24 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.mouse.up();
     await second.press('End');
     await check([240, 420, 340], 'the second list');
+    const repeat = await second.evaluate(divider => {
+      const style = CSSStyleDeclaration.prototype, set = style.setProperty;
+      let writes = 0;
+      style.setProperty = function (...args) {
+        if (args[0] === '--exact-col-width') writes++;
+        return set.apply(this, args);
+      };
+      try {
+        const key = new KeyboardEvent('keydown', { key: 'End', cancelable: true });
+        divider.dispatchEvent(key);
+        return [key.defaultPrevented, writes];
+      } finally { style.setProperty = set; }
+    });
+    assert.deepEqual(repeat, [true, 0], 'repeating End leaves column widths alone');
+    assert.equal(await first.getAttribute('aria-label'), 'Sidebar width');
+    assert.equal(await second.getAttribute('aria-label'), 'Second column width');
+    await page.getByRole('button', { name: 'Detail' }).click();
+    assert.equal(new URL(page.url()).pathname, '/detail', 'the first list takes a press');
   }, engines);
 
   regressionTest('split-hide-first', 1024, 'keeps the divider in use when another list closes', async (page, url) => {
@@ -434,9 +544,11 @@ export function declaredSplitTests({ test, afterAll }) {
     await press('Hide');
     assert.deepEqual(await columns(page), [[0, 320], [320, 704]]);
     assert.ok(await focused(), 'the second list keeps its divider');
+    assert.equal(await divider.getAttribute('aria-label'), 'Sidebar width');
     await press('Hide');
     assert.equal(await page.getByRole('separator').count(), 2);
     assert.ok(await focused(), 'the first list gets another divider before it');
+    assert.equal(await divider.getAttribute('aria-label'), 'Second column width');
     const { x, y } = await divider.boundingBox();
     await page.mouse.move(x + 4, y + 200);
     await page.mouse.down();
@@ -447,8 +559,7 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.mouse.up();
   }, engines);
 
-  regressionTest('split-empty-reader', 699, 'reads splitCollapsed from the empty pane', async (page, url) => {
-    await page.goto(url.href);
+  homeTest('split-empty-reader', 699, 'reads splitCollapsed from the empty pane', async page => {
     const nothing = page.getByTestId('nothing');
     for (const width of [699, 700, 699, 900]) {
       await resizeAndPaint(page, width);
@@ -463,29 +574,92 @@ export function declaredSplitTests({ test, afterAll }) {
       await page.goto(new URL(path, url).href);
       for (const [width, middle] of [[900, 400], [700, 299]]) {
         await resizeAndPaint(page, width);
-        const boxes = await page.locator('[data-exact-visit]').evaluateAll(panes => panes.map(pane => {
-          const box = pane.getBoundingClientRect();
-          return [box.left, box.width];
-        }));
-        assert.deepEqual(boxes, [[0, 400], [400, middle], [400 + middle, width - 400 - middle]], path);
+        assert.deepEqual(await columns(page), [[0, 400], [400, middle], [400 + middle, width - 400 - middle]], path);
       }
     }
   });
 
-  regressionTest('split-scroll', 1024, 'keeps both lists in place on a detail push', async (page, url) => {
-    await page.goto(new URL('/first', url).href);
-    const lists = page.locator('[data-testid=list-scroll], [data-testid=detail-scroll]');
-    assert.deepEqual(await lists.evaluateAll(nodes => nodes.map((node, i) => {
-      node.scrollTop = 80 * (i + 1);
-      return node.scrollTop;
-    })), [80, 160]);
-    await page.getByTestId('more').click();
+  const paint = page => page.locator('[data-exact-visit],[data-route-split-empty]').evaluateAll(panes => panes.map(pane => {
+    const { left, width } = pane.getBoundingClientRect(), { visibility, clipPath } = getComputedStyle(pane);
+    return visibility === 'visible' && clipPath === 'none' && width ? [left, width] : null;
+  }));
+
+  const uncovered = page => page.locator('[data-exact-visit]:not([inert]),[data-route-split-empty]:not([inert])')
+    .evaluateAll(panes => panes.map(pane => pane.textContent.trim()));
+
+  for (const [variant, deep] of [
+    ['split-sheets', [[0, 200], [200, 700], [0, 900]]],
+    ['split-sheets-empty', [[0, 200], [200, 200], [0, 900], [400, 500]]],
+  ]) regressionTest(variant, 900, `places the columns under a sheet before scripts run (${variant})`, async (page, url) => {
+    for (const path of ['/sheet', '/deep']) for (const width of [900, 500, 340]) {
+      await resizeAndPaint(page, width);
+      await page.goto(new URL(path + '?cold', url).href);
+      const cold = await paint(page), reachable = await uncovered(page);
+      if (path === '/deep' && width === 900) assert.deepEqual(cold, deep);
+      assert.deepEqual(reachable, ['Book'], `${path} leaves only its sheet reachable`);
+      await page.goto(new URL(path, url).href);
+      await frames(page);
+      assert.deepEqual(cold, await paint(page), `${path} at ${width}px`);
+      assert.deepEqual(reachable, await uncovered(page), `${path} at ${width}px`);
+    }
+  }, engines);
+
+  regressionTest('split-widths', 340, 'covers a compact list before scripts run', async (page, url, engine) => {
+    await page.goto(new URL('/book?cold', url).href);
+    const list = page.locator('[data-route-list]');
+    const clip = () => list.evaluate(node => getComputedStyle(node).clipPath);
+    assert.equal(await clip(), 'polygon(0px 0px)');
+    await resizeAndPaint(page, 900);
+    assert.equal(await clip(), 'none');
+    if (engine !== 'chromium') return;
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 340, height: 760, deviceScaleFactor: 1, mobile: true,
+      displayFeature: { orientation: 'vertical', offset: 170, maskLength: 0 },
+    });
     await frames(page);
-    assert.equal(new URL(page.url()).pathname, '/second');
-    assert.deepEqual(await lists.evaluateAll(nodes => nodes.map(node => node.scrollTop)), [80, 160, 0]);
+    assert.deepEqual(await paint(page), [[0, 170], null, [170, 170]], 'a fold shows the list at any width');
+  }, engines);
+
+  regressionTest('split-dividers', 900, 'holds a detail in its column while a patch covers it', async (page, url) => {
+    await page.goto(new URL('/detail', url).href);
+    await frames(page);
+    const boxes = await page.locator('[data-route-split-detail]').evaluate(pane => {
+      const box = () => [pane.getBoundingClientRect().left, pane.getBoundingClientRect().width];
+      const shown = box();
+      pane.dataset.routeTop = 'false';
+      return [shown, box()];
+    });
+    assert.deepEqual(boxes, [[240, 660], [240, 660]]);
+  }, engines);
+
+  for (const role of ['link', 'button']) regressionTest('split-' + role, 800,
+    `refreshes a revealed list after opening a detail with a ${role}`, async (page, url) => {
+      await page.goto(url.href);
+      await page.getByRole(role).click();
+      await page.getByTestId('detail').waitFor();
+      await resizeAndPaint(page, 599);
+      assert.deepEqual(await columns(page), [[0, 599]]);
+      await resizeAndPaint(page, 600);
+      assert.deepEqual(await columns(page), [[0, 320], [320, 280]]);
+      assert.equal(await page.getByTestId('list').textContent(), 'Open 600');
+    }, engines);
+
+  regressionTest('split-widths', 900, 'restores a column that lost its position in the page cache', async (page, url) => {
+    await page.goto(new URL('/shelf', url).href);
+    await frames(page);
+    const list = page.getByTestId('home-scroll');
+    await list.evaluate(node => {
+      node.scrollTop = 180;
+      dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      node.scrollTop = 0;
+      dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await frames(page);
+    assert.equal(await list.evaluate(node => node.scrollTop), 180);
   });
 
-  regressionTest('split-widths', 900, 'reads splitCollapsed for independent split routes', async (page, url, errors, engine) => {
+  regressionTest('split-widths', 900, 'reads splitCollapsed for independent split routes', async (page, url, engine) => {
     const layout = page.getByTestId('layout');
     await page.goto(new URL('/book?cold', url).href);
     assert.equal(await layout.textContent(), 'false true 390', 'the static snapshot uses its own width');
@@ -505,7 +679,6 @@ export function declaredSplitTests({ test, afterAll }) {
       assert.equal(await layout.textContent(), reading + ' 900', 'the window stays wide');
       assert.equal(await page.locator('[data-exact-visit]:visible:not([inert])').count(), count);
     }
-    assert.deepEqual(errors, []);
     if (engine !== 'chromium') return;
     const cdp = await page.context().newCDPSession(page);
     await page.evaluate(() => document.documentElement.style.width = '349px');
@@ -523,14 +696,12 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.equal((await listeners()).length, 1);
     await page.evaluate(() => document.body.dispatchEvent(new Event('exact-retire')));
     assert.equal((await listeners()).length, 0, 'the retired reader releases its display listener');
-    assert.deepEqual(errors, []);
   }, engines);
 
-  regressionTest('viewport', 900, `activates a viewport document`, async (page, url, errors) => {
+  regressionTest('viewport', 900, `activates a viewport document`, async (page, url) => {
     const response = await page.goto(new URL('/first', url).href);
     assert.equal(response.status(), 200, 'the publication serves the document');
     await frames(page);
-    assert.deepEqual(errors, [], 'the split script runs without throwing');
     assert.equal(await page.locator('#panel-home').getAttribute('data-route-top'), 'true');
     assert.equal(await page.locator('#panel-other').getAttribute('data-route-top'), 'false');
   });
@@ -542,8 +713,7 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.equal(await page.locator('[data-route-top=true][data-testid=detail]').textContent(), 'next');
   });
 
-  regressionTest('root-replace', 899, `keeps the root position on a query replacement`, async (page, url) => {
-    await page.goto(url.href);
+  homeTest('root-replace', 899, `keeps the root position on a query replacement`, async page => {
     const list = page.getByTestId('list-scroll');
     assert.equal(await list.evaluate(node => (node.scrollTop = 127, node.scrollTop)), 127);
     await page.getByTestId('replace-root').click();
@@ -551,6 +721,118 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.equal(new URL(page.url()).search, '?q=new', 'the real root replacement committed');
     assert.equal(await page.getByTestId('root-query').textContent(), 'new');
     assert.equal(await list.evaluate(node => node.scrollTop), 127, 'the root keeps its position');
+  }, engines);
+
+  for (const [reason, variant, start = '/', button, destination, width = 900, folded = false] of [
+    ['across the first and next detail', 'split-composition'],
+    ['when the list opens a sibling detail', 'split-composition-switch'],
+    ['in a list with viewport groups', 'split-composition-range'],
+    ['in a row of a virtualized list', 'split-composition-window'],
+    ['in a virtualized list that builds every row', 'split-composition-window-built'],
+    ['a sheet', 'split-composition', '/', 'sheet-link', 'sheet'],
+    ['a sheet replacing a detail', 'split-composition-switch', '/first', 'sheet-link', 'sheet'],
+    ['a sheet over viewport groups', 'split-composition-range', '/', 'sheet-link', 'sheet'],
+    ['a conditional modal', 'split-departure', '/', 'sheet-link', 'sheet'],
+    ['a removed filter', 'filter-removed', '/', 'first-link', 'pane-first'],
+    ['a filter losing autofocus', 'filter-unfocused', '/', 'first-link', 'pane-first'],
+    ['a disabled filter', 'filter-disabled', '/', 'first-link', 'pane-first'],
+    ['a read-only filter in a virtualized list', 'filter-windowed-readonly', '/', 'first-link', 'pane-first'],
+    ['a read-only filter', 'filter-readonly', '/', 'first-link', 'pane-first'],
+    ['a hidden filter', 'filter-hidden', '/', 'first-link', 'pane-first'],
+    ['an inert ancestor', 'filter-inert', '/', 'first-link', 'pane-first'],
+    ['a narrow screen', 'split-composition', '/', 'first-link', 'pane-first', 599],
+    ['a collapsed list', 'split-departure', '/first', 'rename', 'pane-second'],
+    ['a folded list', 'split-departure', '/first', 'more', 'pane-second', 900, true],
+    ['a tab change', 'split-departure', '/first', 'back', 'other'],
+    ['a fragment', 'split-fragment', '/', 'first-link', 'pane-first'],
+  ]) {
+    const title = button ? `ends marked text before mounting the destination for ${reason}` : `keeps marked text ${reason}`;
+    regressionTest(variant, width, title, async (page, url) => {
+      const input = await page.context().newCDPSession(page);
+      if (folded) await input.send('Emulation.setDeviceMetricsOverride', {
+        width, height: 760, deviceScaleFactor: 1, mobile: true,
+        displayFeature: { orientation: 'vertical', offset: 450, maskLength: 1 },
+      });
+      await page.goto(new URL(start, url).href);
+      const field = page.getByRole('textbox', { name: 'Filter' });
+      await field.focus();
+      await input.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+      assert.equal(await field.inputValue(), 'に');
+      const saved = page.getByTestId('saves');
+      if (!button) {
+        // Open each detail without a pointer press moving focus first.
+        for (const [link, pane] of [['first-link', 'pane-first'], ['more', 'pane-second']]) {
+          await page.getByTestId(link).evaluate(button => button.click());
+          await page.getByTestId(pane).waitFor();
+          await frames(page);
+        }
+        if (variant === 'split-composition-switch') assert.equal(await page.getByTestId('pane-first').count(), 0);
+        await input.send('Input.insertText', { text: '二' });
+        assert.equal(await field.inputValue(), '二');
+        assert.equal(await saved.textContent(), '0');
+        await page.keyboard.press('Tab');
+        assert.equal(await saved.textContent(), '1');
+        return;
+      }
+      await field.evaluate((node, destination) => {
+        window.mountedAtBlur = [];
+        node.addEventListener('blur', () =>
+          window.mountedAtBlur.push(!!document.querySelector(`[data-testid="${destination}"]`)));
+      }, destination);
+      await page.getByTestId(button).evaluate(node => node.click());
+      await frames(page);
+      assert.ok(await page.getByTestId(destination).isVisible(), 'the push committed');
+      assert.deepEqual(await page.evaluate(() => window.mountedAtBlur), [false], 'blur once before mount');
+      if (variant.startsWith('filter-')) assert.equal(await saved.textContent(), '1');
+    });
+  }
+
+  for (const profile of profiles) test(`declared split keeps no value of a row that ending marked text removes/${profile}`, async () => {
+    const variant = 'filter-windowed-readonly';
+    await fixtures(variant);
+    const { url } = serve('built-row-' + profile, join(root, variant, profile), source =>
+      once(source, 'function routeSplitKeepsField(', `
+        window.unowned = () => [...bindingCache.keys()].filter(key => !cacheRefs.has('b|' + key));
+        function routeSplitKeepsField(`));
+    await withPage('chromium', 900, async page => {
+      await page.goto(url.href);
+      await page.getByRole('textbox', { name: 'Filter' }).focus();
+      const input = await page.context().newCDPSession(page);
+      await input.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+      await page.getByTestId('first-link').evaluate(node => node.click());
+      await page.getByTestId('pane-first').waitFor();
+      await frames(page);
+      assert.equal(await page.getByRole('textbox', { name: 'Filter' }).count(), 0, 'the blur removed the row');
+      assert.deepEqual(await page.evaluate(() => window.unowned()), []);
+    });
+  }, 45_000);
+
+  regressionTest('split-fragment-scroll', 900, 'places the scrolling list of a fragment', async (page, url) => {
+    await page.goto(url.href);
+    const list = page.getByTestId('list-scroll'), detail = page.getByTestId('detail-scroll');
+    const top = box => box.evaluate(node => node.scrollTop);
+    const scroll = (box, y) => box.evaluate((node, y) => (node.scrollTop = y, node.scrollTop), y);
+    const size = () => page.getByTestId('list').evaluate(node => [node.offsetWidth, node.offsetHeight]);
+    const shown = await size();
+    assert.equal(await scroll(list, 127), 127);
+    await page.getByTestId('first-link').evaluate(node => node.click());
+    await frames(page);
+    assert.equal(new URL(page.url()).pathname, '/first');
+    assert.ok(await page.getByTestId('pane-first').isVisible());
+    assert.equal(await list.isVisible(), false, 'a fragment shows one page');
+    assert.deepEqual(await size(), shown, 'the covered list keeps its size');
+    assert.equal(await scroll(detail, 40), 40);
+    await page.getByTestId('more').click();
+    await frames(page);
+    assert.equal(new URL(page.url()).pathname, '/second');
+    assert.equal(await top(page.getByTestId('pane-second').getByTestId('detail-scroll')), 0, 'a new page starts at its top');
+    await backAndPaint(page);
+    assert.equal(new URL(page.url()).pathname, '/first');
+    assert.equal(await top(page.getByTestId('pane-first').getByTestId('detail-scroll')), 40);
+    await backAndPaint(page);
+    assert.equal(new URL(page.url()).pathname, '/');
+    assert.ok(await list.isVisible());
+    assert.equal(await top(list), 127, 'Back returns to the place in the list');
   }, engines);
 
   regressionTest('modal-tabs', 900, `ignores modals in another stack`, async (page, url) => {
@@ -594,9 +876,8 @@ export function declaredSplitTests({ test, afterAll }) {
       assert.equal(await visible.textContent(), '1', 'each visit has its own count');
     }
   }
-  regressionTest('shared-root', 900, 'separates visits to the same list', async (page, url, errors) => {
+  regressionTest('shared-root', 900, 'separates visits to the same list', async (page, url) => {
     await sharedRoot(page, url);
-    assert.deepEqual(errors, []);
     await page.goto(new URL('/two?cold', url).href);
     assert.equal(await page.locator('#panel-one').getByTestId('press').isVisible(), false);
     assert.equal((await page.locator('#panel-two').getByTestId('press').boundingBox()).width, 240);
@@ -622,17 +903,15 @@ export function declaredSplitTests({ test, afterAll }) {
     const server = serve('same-visit', join(root, 'shared-root', 'release'), source =>
       once(source, 'function patch(parent,rows){', `function patch(parent,rows){
         for(const {attrs} of rows)if(attrs['data-exact-visit']!==undefined)attrs['data-exact-visit']=0;`));
-    await assert.rejects(() => withPage('chromium', 900, page => sharedRoot(page, server.url)),
+    await assert.rejects(() => withPage('chromium', 900, page => sharedRoot(page, server.url), 'shared-root'),
       error => error.code === 'ERR_ASSERTION' && error.message.startsWith('only the selected tab has a separator'));
   }, 45_000);
 
-  regressionTest('field-tab', 900, 'restores width across a form with a field named style', async (page, url, errors) => {
-    await page.goto(url.href);
+  homeTest('field-tab', 900, 'restores width across a form with a field named style', async page => {
     const list = page.locator('#panel-one').getByTestId('press');
     await page.getByRole('separator').press('ArrowRight');
     assert.equal((await list.boundingBox()).width, 256);
     await press(page, 'Two');
-    assert.deepEqual(errors, []);
     const field = page.getByLabel('Search');
     assert.ok(await field.isVisible(), 'the tab switch reaches the form');
     assert.equal(await field.getAttribute('id'), 'style@field');
@@ -640,27 +919,24 @@ export function declaredSplitTests({ test, afterAll }) {
     await field.fill('draft');
     await press(page, 'One');
     await frames(page);
-    assert.deepEqual(errors, []);
     assert.equal((await list.boundingBox()).width, 256, 'the returning list keeps its width');
     await page.reload();
     await frames(page);
     assert.equal((await list.boundingBox()).width, 256, 'the saved width survives a reload');
   }, engines);
 
-  regressionTest('shared-field', 900, 'sizes a submit form as the list', async (page, url, errors) => {
+  regressionTest('shared-field', 900, 'sizes a submit form as the list', async (page, url) => {
     const form = page.locator('#panel-two > form');
     await page.goto(new URL('/two?cold', url).href);
     assert.equal((await form.boundingBox())?.width, 240);
     await page.goto(url.href);
     await press(page, 'Two');
-    assert.deepEqual(errors, []);
     await page.getByRole('separator').press('ArrowRight');
     await form.getByLabel('Search').fill('draft');
     assert.equal((await form.boundingBox()).width, 256);
     await page.reload();
     await frames(page);
     assert.equal((await form.boundingBox()).width, 256, 'the form keeps its width on reload');
-    assert.deepEqual(errors, []);
   }, engines);
 
   for (const variant of ['empty-tabs', 'shared-detail', 'field-tab', 'guarded-tab']) {
@@ -694,9 +970,23 @@ export function declaredSplitTests({ test, afterAll }) {
     });
   }
 
+  homeTest('empty-tabs', 900, 'keeps the resized detail in place in an inactive tab', async page => {
+    await page.getByRole('separator').press('End');
+    const empty = page.locator('#panel-one > [data-route-split-empty]');
+    assert.equal(await empty.evaluate(node => node.offsetLeft), 400);
+    await press(page, 'Open');
+    await page.getByRole('separator').press('End');
+    const detail = page.locator('#panel-one > [data-route-split-detail]');
+    const box = () => detail.evaluate(node => [node.offsetLeft, node.offsetWidth]);
+    assert.deepEqual(await box(), [400, 240]);
+    await press(page, 'Two');
+    await frames(page);
+    assert.equal(new URL(page.url()).pathname, '/two');
+    assert.deepEqual(await box(), [400, 240]);
+  }, engines);
+
   for (const variant of ['empty-tabs', 'authored-tabs']) {
-    regressionTest(variant, 900, `resizes the active tab's split (${variant})`, async (page, url) => {
-      await page.goto(url.href);
+    homeTest(variant, 900, `resizes the active tab's split (${variant})`, async page => {
       const width = name => page.locator(`#panel-${name}>[data-route-top=false]`)
         .evaluate(node => node.getBoundingClientRect().width);
       for (const name of ['one', 'two', 'one']) {
@@ -725,8 +1015,7 @@ export function declaredSplitTests({ test, afterAll }) {
     });
   }
 
-  regressionTest('fixed-tab', 900, 'ends a resize when the next tab has a fixed list', async (page, url) => {
-    await page.goto(url.href);
+  homeTest('fixed-tab', 900, 'ends a resize when the next tab has a fixed list', async page => {
     const list = page.locator('#panel-one').getByTestId('press');
     const width = async () => (await list.boundingBox()).width;
     await page.getByRole('button', { name: 'Two' }).focus();
@@ -751,8 +1040,7 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.equal(await width(), 380, 'the saved width survives a reload');
   }, engines);
 
-  regressionTest('flat-tabs', 900, `releases the list of the tab it leaves`, async (page, url) => {
-    await page.goto(url.href);
+  homeTest('flat-tabs', 900, `releases the list of the tab it leaves`, async page => {
     const lists = () => page.getByTestId('press').evaluateAll(nodes => nodes.map(node =>
       [getComputedStyle(node).visibility, !!node.closest('[inert]')]));
     await press(page, 'Open');
@@ -765,21 +1053,22 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.deepEqual(await lists(), [['visible', false], ['hidden', true]]);
   });
 
-  // WebKit does not focus a slider that is dragged, so no blur ends the drag.
-  regressionTest('flat-tabs', 900, `ends a drag in the tab it leaves`, async (page, url) => {
-    await page.goto(url.href);
+  // WebKit can blur a held slider before it sends change on release.
+  homeTest('flat-tabs', 900, `ends a drag in the tab it leaves`, async page => {
     await press(page, 'Open');
     const level = page.getByLabel('Level');
     const { x, y, height } = await level.boundingBox();
     await page.mouse.move(x + 8, y + height / 2);
     await page.mouse.down();
     await page.mouse.move(x + 120, y + height / 2);
+    await level.focus();
     assert.notEqual(await level.inputValue(), '0');
     await page.getByRole('button', { name: 'Two', exact: true }).evaluate(node => node.click());
     await frames(page);
     assert.equal(await level.inputValue(), '0', 'the list drops the value it never sent');
     await page.mouse.up();
-  }, ['chromium', 'webkit']);
+    assert.equal(await level.inputValue(), '0', 'releasing the thumb cannot restore the edit');
+  }, engines);
 
   regressionTest('empty-tabs', 900, `observes the active tab with one observer`, async (page, url) => {
     await page.addInitScript(() => {
@@ -800,16 +1089,14 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.equal(await page.evaluate(() => window.observers), before);
   });
 
-  regressionTest('empty-tabs', 900, `keeps the separator in the active tab through a new root`, async (page, url) => {
-    await page.goto(url.href);
+  homeTest('empty-tabs', 900, `keeps the separator in the active tab through a new root`, async page => {
     await page.locator('#panel-one').getByTestId('press').click();
     await press(page, 'Renew');
     assert.equal(await page.locator('#panel-one').getByTestId('press').textContent(), '0', 'the root is a new visit');
     assert.deepEqual(await activePanels(page), ['panel-one', 'panel-one']);
   });
 
-  regressionTest('list-wait', 900, `settles a pending restore when its list is covered`, async (page, url) => {
-    await page.goto(url.href);
+  homeTest('list-wait', 900, `settles a pending restore when its list is covered`, async page => {
     await page.getByTestId('first-link').click();
     await page.getByTestId('grow-list').click();
     const list = page.getByTestId('list-scroll');
@@ -839,12 +1126,11 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.ok(end > 48, 'keyboard scrolling reaches a new detail position');
     await page.getByTestId('more').click();
     assert.equal(new URL(page.url()).pathname, '/second');
-    assert.deepEqual(await page.evaluate(() => navigation.entries().at(-2).getState().scroll.nodes.map(([, , y]) => y)),
+    assert.deepEqual((await page.evaluate(scrollRecord, 'previous'))[1],
       [end], 'departure captures the detail after the hidden list finishes');
   });
 
-  regressionTest('retained-tab-8', 900, `retains the returning tab's detail scroller`, async (page, url) => {
-    await page.goto(url.href);
+  homeTest('retained-tab-8', 900, `retains the returning tab's detail scroller`, async page => {
     await page.getByTestId('first-link').click();
     const detail = page.getByTestId('pane-first').getByTestId('detail-scroll');
     await frames(page);
@@ -896,7 +1182,7 @@ export function declaredSplitTests({ test, afterAll }) {
   }, engines);
 
   function paneReaders(profile, seed) {
-    return withPage('chromium', 900, async (page, errors) => {
+    return withPage('chromium', 900, async page => {
       const server = serve('readers-' + profile + (seed ?? ''), join(root, profile), seed === 'focus'
         ? html => once(html, /node=(?:Array\.from\([^;]*?\)\.find\(routeVisible\)|routeHeading\([^;]*?\)\|\|routeHeading\(''\));/,
           "node=r.querySelector('[data-route-list] [data-testid=list-heading]');if(!routeVisible(node))throw Error('seed requires the shown list heading');")
@@ -939,7 +1225,6 @@ export function declaredSplitTests({ test, afterAll }) {
         active: document.activeElement.dataset.testid,
         visits: window.fallbackFocus,
       }));
-      assert.deepEqual(errors, [], 'the document reported no page error');
       assert.ok(!entry.focus?.length, 'the returning browser entry has no saved focus');
       const visit = model.s.nav.tabs.flatMap(tab => tab.stack).find(visit => visit.id === model.screen.focus.pane);
       const heading = 'heading-' + visit.route;
@@ -960,86 +1245,12 @@ export function declaredSplitTests({ test, afterAll }) {
     }
   }, 45_000);
 
-  async function tabResetWork(browser, rows, width, profile, seed = false) {
-    const name = 'retained-tab-' + rows;
-    await fixtures(name);
-    const server = serve('work-' + name + profile + seed, join(root, name, profile),
-      seed ? html => once(html, 'function* routeScrollReset(selection,skip){',
-        'function* routeScrollReset(selection,skip){(function visit(node){if(node.inert||node.hidden)return;for(const child of node.children)visit(child);})(r);') : undefined);
-    const page = await browser.newPage({ viewport: { width, height: 760 } });
-    try {
-      if (profile === 'dev') await page.addInitScript(() => {
-        const work = window.tabResetWork = { rows: 0, scrollers: 0, ancestors: 0 };
-        const frame = window.requestAnimationFrame.bind(window);
-        let measuring = false;
-        window.requestAnimationFrame = callback => frame(time => {
-          measuring = window.measureTabReset;
-          try { callback(time); } finally { measuring = false; }
-        });
-        const children = Object.getOwnPropertyDescriptor(Element.prototype, 'children');
-        Object.defineProperty(Element.prototype, 'children', {
-          ...children,
-          get() {
-            if (measuring && this.dataset?.testid?.startsWith('retained-')) work.rows++;
-            return children.get.call(this);
-          },
-        });
-        const parent = Object.getOwnPropertyDescriptor(Node.prototype, 'parentElement');
-        Object.defineProperty(Node.prototype, 'parentElement', {
-          ...parent,
-          get() {
-            if (measuring) {
-              if (this.dataset?.testid === 'detail-scroll') work.scrollers++;
-              work.ancestors++;
-            }
-            return parent.get.call(this);
-          },
-        });
-      });
-      await page.goto(server.url.href);
-      await page.getByTestId('first-link').click();
-      await frames(page);
-      const detail = page.getByTestId('pane-first').getByTestId('detail-scroll');
-      assert.equal(await detail.locator('[data-testid^=retained-]').count(), rows);
-      assert.equal(await detail.evaluate(node => (node.scrollTop = 230, node.scrollTop)), 230);
-      await page.getByTestId('tab-other').evaluate(node => node.click());
-      await frames(page);
-      assert.equal(new URL(page.url()).pathname, '/other');
-      const start = performance.now();
-      await page.getByTestId('tab-home').evaluate(node => {
-        window.measureTabReset = true;
-        node.click();
-      });
-      await frames(page);
-      const ms = +(performance.now() - start).toFixed(2);
-      await page.evaluate(() => { window.measureTabReset = false; });
-      assert.equal(new URL(page.url()).pathname, '/first');
-      assert.equal(await detail.evaluate(node => node.scrollTop), 230, 'the indexed visit keeps its live position');
-      if (profile === 'dev') {
-        const work = await page.evaluate(() => window.tabResetWork);
-        assert.equal(work.rows, 0, 'tab return reads no ordinary detail row');
-        assert.equal(work.scrollers, 1, 'tab return considers its one mounted scroller');
-        assert.ok(work.ancestors <= 5, 'tab return walks at most five ownership ancestors');
-        console.log('split tab reset work', { retained: rows, width, ...work, ms });
-      }
-    } finally { await page.close(); }
-  }
-
-  test('declared split indexes the returning tab’s scroller among retained rows', async () => {
-    const browser = await suiteBrowser('chromium');
-    try {
-      for (const rows of [8, 64]) for (const width of [899, 900]) {
-        for (const profile of profiles) await tabResetWork(browser, rows, width, profile);
-      }
-      await assert.rejects(() => tabResetWork(browser, 64, 900, 'dev', true),
-        error => error.code === 'ERR_ASSERTION' && error.message.startsWith('tab return reads no ordinary detail row'));
-      console.log('SEED unindexed tab reset refused by the ordinary row bound');
-    } finally { await browser.close(); }
-  }, 60_000);
+  declaredSplitWorkTests({
+    test, fixtures, serve, frames, resizeAndPaint, site: (...path) => join(root, ...path),
+  });
 
   for (const cover of ['hidden', 'inert']) {
-    regressionTest('panel-scroll', 900, `retries a saved scroller inside a ${cover} panel`, async (page, url) => {
-      await page.goto(url.href);
+    homeTest('panel-scroll', 900, `retries a saved scroller inside a ${cover} panel`, async page => {
       await page.getByTestId('first-link').click();
       await frames(page);
       const pane = page.getByTestId('pane-first');
@@ -1048,10 +1259,7 @@ export function declaredSplitTests({ test, afterAll }) {
       assert.equal(await scroller.evaluate(node => (node.scrollTop = 240, node.scrollTop)), 240);
       await pane.getByTestId('more').click();
       assert.equal(new URL(page.url()).pathname, '/second');
-      const saved = await page.evaluate(() => {
-        const entry = navigation.entries().at(-2);
-        return [entry.key, entry.getState().scroll.nodes.map(([, , y]) => y)];
-      });
+      const saved = await page.evaluate(scrollRecord, 'previous');
       assert.ok(saved[1].includes(240), 'the previous entry saved the disclosure scroll');
       await scroller.evaluate(node => { node.scrollTop = 0; });
       await panel.evaluate((node, name) => { node[name] = true; }, cover);
@@ -1065,87 +1273,6 @@ export function declaredSplitTests({ test, afterAll }) {
         'revealing the panel completes its saved restore in the current entry');
     });
   }
-
-  async function widthWork(browser, rows, scroll, tabs, profile, seed = false) {
-    const name = `law-${rows}-${scroll}-${tabs}`;
-    const server = serve(name + profile, join(root, name, profile));
-    const page = await browser.newPage({ viewport: { width: 899, height: 760 } });
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    try {
-      if (seed) await page.addInitScript(() => {
-        const match = window.matchMedia.bind(window);
-        window.matchMedia = query => {
-          const list = match(query);
-          if (query !== '(min-width:900px)') return list;
-          const listen = list.addEventListener.bind(list);
-          list.addEventListener = (event, call, options) => listen(event, value => {
-            call(value);
-            if (event === 'change' && value.matches) {
-              call({ matches: false });
-              call(value);
-            }
-          }, options);
-          return list;
-        };
-      });
-      const work = () => page.evaluate(() => {
-        const reading = document.body.turnWork ?? {};
-        return [reading.splitRegions ?? 0, reading.splitRows ?? 0, reading.turns ?? 0];
-      });
-      if (tabs) {
-        await page.goto(new URL('/first?cold', server.url).href);
-        assert.equal(await page.locator('#panel-home').getAttribute('data-route-top'), 'true',
-          'the cold selected stack carries its top');
-        assert.equal(await page.locator('#panel-other').getAttribute('data-route-top'), 'false',
-          'the cold inactive stack is non-top');
-      }
-      await page.goto(server.url.href);
-      const initial = await work();
-      await resizeAndPaint(page, 900);
-      assert.deepEqual(await work(), initial, 'a width change with the list already shown does no region work');
-      await resizeAndPaint(page, 899);
-      assert.deepEqual(await work(), initial);
-      await page.getByTestId('first-link').click();
-      await page.getByTestId('rename').click();
-      assert.equal(await page.getByTestId('list-label').textContent(), 'initial', 'the covered list skips its changed region');
-      assert.equal(await page.locator('[data-testid^=retained-]').count(), rows, 'the retained detail has the requested size');
-      const before = await work();
-      const start = performance.now();
-      await resizeAndPaint(page, 900);
-      const end = performance.now();
-      const [regions, touched, turns] = (await work()).map((value, i) => value - before[i]);
-      const listRows = await page.getByTestId('list').locator('[data-k]').count();
-      if (profile === 'dev') {
-        assert.equal(regions, 1, 'one changed pane is reconsidered per width event');
-        assert.ok(touched > 0 && touched <= listRows,
-          `resize only patches rows in the changed list (touched ${touched}, present ${listRows}, ${name})`);
-      }
-      assert.equal(turns, 0, 'resize delivers zero application turns');
-      assert.equal(await page.getByTestId('list-label').textContent(), 'updated');
-      assert.equal(await page.getByTestId('list').evaluate(node => getComputedStyle(node).visibility), 'visible');
-      const after = await work();
-      await resizeAndPaint(page, 901);
-      await resizeAndPaint(page, 899);
-      assert.deepEqual(await work(), after, 'an unchanged width class and narrowing compute no list rows');
-      assert.deepEqual(errors, []);
-      return { rows, scroll, tabs, regions, touched, listRows, turns, ms: +(end - start).toFixed(2) };
-    } finally { await page.close(); }
-  }
-
-  test('declared split width work follows the changed list across selections', async () => {
-    await fixtures();
-    const browser = await suiteBrowser('chromium');
-    try {
-      for (const rows of [8, 64]) for (const scroll of [false, true]) for (const tabs of [false, true]) {
-        console.log('split width work', await widthWork(browser, rows, scroll, tabs, 'dev'));
-        await widthWork(browser, rows, scroll, tabs, 'release');
-      }
-      await assert.rejects(() => widthWork(browser, 8, true, false, 'dev', true), error =>
-        error.code === 'ERR_ASSERTION' && error.message.startsWith('one changed pane is reconsidered'));
-      console.log('SEED repeated width delivery refused by the region bound');
-    } finally { await browser.close(); }
-  }, 90_000);
 
   function waitingScroll(engine, profile, seed = false) {
     return withPage(engine, 899, async page => {
@@ -1206,7 +1333,7 @@ export function declaredSplitTests({ test, afterAll }) {
       () => waitingScroll(engine, profile), 45_000);
 
     test(`declared split follows the narrow model/${engine}/${profile}`, () =>
-      withPage(engine, 899, async (page, errors) => {
+      withPage(engine, 899, async page => {
         await page.goto(servers.get(profile).url.href);
         await page.getByTestId('first-link').click();
         await frames(page);
@@ -1232,11 +1359,10 @@ export function declaredSplitTests({ test, afterAll }) {
         assert.equal(await page.title(), 'first');
         assert.equal(await page.locator('meta[name=description]').getAttribute('content'), 'first description');
         assert.equal(await page.getByTestId('authored-marker').textContent(), '/*split-top{*/');
-        assert.deepEqual(errors, []);
       }), 45_000);
 
     test(`declared split widens only the selected list/${engine}/${profile}`, () =>
-      withPage(engine, 899, async (page, errors) => {
+      withPage(engine, 899, async page => {
         page.setDefaultTimeout(3500);
         const first = new URL('/first', servers.get(profile).url);
         await page.goto(first.href);
@@ -1266,21 +1392,15 @@ export function declaredSplitTests({ test, afterAll }) {
         await page.getByTestId('list-scroll').evaluate(node => { node.scrollTop = 64; });
         await page.getByTestId('more').click();
         assert.equal(new URL(page.url()).pathname, '/second');
-        const savedListEntry = await page.evaluate(() => {
-          const entry = navigation.entries().at(-2);
-          return [entry.key, entry.getState().scroll.nodes.map(([, , y]) => y)];
-        });
+        const savedListEntry = await page.evaluate(scrollRecord, 'previous');
         assert.ok(savedListEntry[1].includes(64), 'the departing record includes the shown list scroller');
         await page.setViewportSize({ width: 899, height: 760 });
         await backAndPaint(page);
         assert.equal(new URL(page.url()).pathname, '/first');
-        assert.deepEqual(await page.evaluate(() => {
-          const entry = navigation.currentEntry;
-          return [entry.key, entry.getState().scroll.nodes.map(([, , y]) => y)];
-        }), savedListEntry, 'Back restores the exact entry that recorded the shown list');
+        assert.deepEqual(await page.evaluate(scrollRecord, 'current'), savedListEntry, 'Back restores the exact entry that recorded the shown list');
         await page.locator('[data-route-top=true]').getByTestId('detail-scroll').evaluate(node => { node.scrollTop = 48; });
         await page.getByTestId('more').click();
-        const captured = await page.evaluate(() => navigation.entries().at(-2).getState().scroll.nodes.map(([, , y]) => y));
+        const captured = (await page.evaluate(scrollRecord, 'previous'))[1];
         assert.deepEqual(captured, [48], 'a hidden saved list is finished and the next capture records the detail');
         await resizeAndPaint(page, 900);
         await page.getByTestId('sheet-link').click();
@@ -1306,11 +1426,10 @@ export function declaredSplitTests({ test, afterAll }) {
         assert.deepEqual(await paneFacts(page), cold, 'activation preserves cold pane facts');
         const paints = await page.evaluate(() => window.listPaints);
         assert.ok(paints.length >= 2 && paints.every(shown => shown === 'visible'), 'the list paints through activation without being covered');
-        assert.deepEqual(errors, []);
       }), 45_000);
 
     for (const width of [899, 900]) test(`declared split settles focus and scroll/${engine}/${profile}/${width}`, () =>
-      withPage(engine, width, async (page, errors) => {
+      withPage(engine, width, async page => {
         page.setDefaultTimeout(3500);
         const focus = () => page.evaluate(() => document.activeElement.dataset.testid);
         const scroll = (id, value) => (id === 'detail-scroll'
@@ -1350,7 +1469,6 @@ export function declaredSplitTests({ test, afterAll }) {
         assert.equal(new URL(page.url()).pathname, '/');
         assert.equal(await focus(), 'first-link', 'Back restores the list control');
         if (width === 900) assert.equal(await scroll('list-scroll'), 134, 'the returning list keeps its still-shown scroller');
-        assert.deepEqual(errors, []);
       }), 45_000);
   }
 }

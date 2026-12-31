@@ -1,10 +1,61 @@
 //! Writes wait for the window thread and expire when focus leaves.
 use std::collections::VecDeque;
 
+/// Whether the window lost the focus. `keeps` says whether the window that takes it, such as a
+/// text editor, belongs to this one. While a child has the focus, only WM_ACTIVATE reports a
+/// switch to another window.
+pub(crate) fn expires(message: u32, wparam: usize, keeps: impl FnOnce(usize) -> bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    match message {
+        WM_CANCELMODE | WM_CLOSE | WM_ENDSESSION => true,
+        WM_KILLFOCUS => !keeps(wparam),
+        WM_ACTIVATE => wparam as u32 & 0xffff == WA_INACTIVE,
+        _ => false,
+    }
+}
+
 pub(crate) enum Output {
     Copy(String),
     #[cfg(feature = "outside")]
     Open(String),
+    #[cfg(feature = "outside")]
+    Preview(Box<dyn FnOnce() + Send>),
+}
+
+impl Output {
+    pub(crate) fn for_window(self, active: bool) -> Option<Self> {
+        #[cfg(feature = "outside")]
+        if !active && matches!(self, Self::Preview(_)) {
+            eprintln!("showFile: the press expired before the window could open the file");
+        }
+        active.then_some(self)
+    }
+}
+
+#[cfg(feature = "outside")]
+pub(crate) fn preview(
+    pending: &std::sync::Mutex<Pending>,
+    press: u64,
+    launch: impl FnOnce() + Send + 'static,
+    wake: impl FnOnce() -> bool,
+) -> Result<(), &'static str> {
+    let output = Output::Preview(Box::new(launch));
+    if !pending.lock().unwrap().queue(Some(press), output, || true) {
+        return Err("the press expired or the window queue is full");
+    }
+    if !wake() {
+        // Each window has one preview worker. No later preview can be in the queue yet.
+        let mut queue = pending.lock().unwrap();
+        if let Some(index) = queue
+            .writes
+            .iter()
+            .rposition(|w| matches!(w, Output::Preview(_)))
+        {
+            queue.writes.remove(index);
+        }
+        return Err("could not notify the window");
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -43,7 +94,9 @@ impl Pending {
 
     pub(crate) fn cancel(&mut self) {
         self.interval += 1;
-        self.writes.clear();
+        for write in self.writes.drain(..) {
+            drop(write.for_window(false));
+        }
         #[cfg(feature = "text-export")]
         self.save.take();
     }
@@ -58,6 +111,8 @@ impl Pending {
             Output::Copy(text) => text,
             #[cfg(feature = "outside")]
             Output::Open(address) => address,
+            #[cfg(feature = "outside")]
+            Output::Preview(_) => "",
         };
         if press != Some(self.interval)
             || text.len() > 64 * 1024

@@ -2,6 +2,9 @@ use super::*;
 
 #[test]
 fn short_circuit_chains_print_each_operand_once() {
+    assert_eq!(conditional("ready", "true", "false"), "ready");
+    assert_eq!(conditional("ready", "allow", "false"), "(ready&&allow)");
+    assert_eq!(conditional("ready", "true", "allow"), "(ready||allow)");
     let mut js = "(start)".to_owned();
     for _ in 0..6 {
         js = conditional(&js, "ready", &js);
@@ -10,6 +13,22 @@ fn short_circuit_chains_print_each_operand_once() {
     assert_eq!(js.matches("start").count(), 1);
     assert_eq!(js.matches("||").count(), 6);
     assert_eq!(js.matches("&&").count(), 6);
+    assert_eq!(conditional("check()", &js, &js), format!("(check(),{js})"));
+}
+
+#[test]
+fn mutation_pages_compare_lengths_directly_and_lists_by_value() {
+    let source = include_str!("../../apps/web-fixture/requests/scalar.contract").replace(
+        "  action save:",
+        r#"  derive unchanged = answers == [Answer(title="First")]
+  derive ready = answers.length != 0
+  action save:"#,
+    );
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    let read = |i: usize| crate::expr::expr(&plan, plan.derives[i].body).unwrap();
+    assert!(read(0).contains("equal("));
+    assert!(read(1).contains("!=="));
 }
 
 #[test]
@@ -171,6 +190,7 @@ fn large_statement_arms_keep_the_turn_and_the_join() {
     scope.turns = true;
     let action = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
     assert_eq!(action.matches("const $arm=").count(), 1);
+    assert!(!action.contains("else{}"));
     crate::tests::run_js(&format!(
         r#"const finite = n => n, s1 = "first", s3 = 4, text = s1 + "x".repeat(16384);
 for (const s0 of [false, true]) {{
@@ -231,26 +251,127 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
         r#"component App:
   state name = "item"
   state first = true
+  state names: string[] = []
+  action choose:
+    name = (names.at(0) ?? (name + "!")).trim()
   action pick:
     name = first ? name + "!" : (name + "?").trim()
   view:
-    button press=pick:
-      text name
+    column:
+      button "Choose" press=choose
+      button press=pick:
+        text name
 "#,
     )
     .unwrap();
     let plan = Plan::new(&compiled);
     let mut scope = Scope::default();
     scope.turns = true;
-    let pick = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    let [choose, pick] =
+        [0, 1].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
+    assert!(choose.contains("??$concat("), "{choose}");
     assert_eq!(pick.matches("var ").count(), 1, "{pick}");
     crate::tests::run_js(&format!(
         r#"for (const s1 of [true, false]) {{
     const s0 = " item", trace = [];
     const $concat = (a,b) => {{ trace.push(b); return a+b; }};
     const write = (id, value) => trace.push(value);
+    const s2 = s1 ? [""] : [];
+    {choose}
+    if (JSON.stringify(trace) !== JSON.stringify(s1 ? [""] : ["!", "item!"])) throw Error(trace);
+    trace.length = 0;
     {pick}
     if (trace.join() !== (s1 ? "!, item!" : "?,item?")) throw Error(trace);
 }}"#
     ));
+}
+
+#[test]
+fn nested_choices_keep_their_results_until_the_writes_run() {
+    let compiled = contract::compile(
+        r#"component App:
+  state price = 12
+  state total = 0
+  state first = true
+  state second = false
+  state label = ""
+  action adjust:
+    let old = price
+    price = first ? (second ? old / 3 : old / 6) : old / 2
+    total = second ? old / 4 : (first ? old / 3 : old / 6)
+    label = label + "!"
+  view:
+    button press=adjust:
+      text `${price}:${total}:${label}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    // Each choice declares its result in both arms. The label takes one more name.
+    assert_eq!(body.matches("var ").count(), 5, "{body}");
+    crate::tests::run_js(&format!(
+        r#"const s0 = 12, s4 = "", finite = x => x;
+for (const s2 of [true, false]) for (const s3 of [true, false]) {{
+    const writes = [], write = (slot, value) => writes.push([slot, value]);
+    const run = $concat => {{ {body} }};
+    try {{
+        run(() => {{ throw Error("stop"); }});
+        throw Error("missing refusal");
+    }} catch (e) {{
+        if (e.message !== "stop" || writes.length) throw e;
+    }}
+    run((a,b) => a+b);
+    const expected = [[0, s2 ? (s3 ? 4 : 2) : 6], [1, s3 ? 3 : (s2 ? 4 : 2)], [4, "!"]];
+    if (JSON.stringify(writes) !== JSON.stringify(expected)) throw Error(writes);
+}}"#
+    ));
+}
+
+#[test]
+fn record_projection_copies_only_the_result_fields() {
+    let fields = |n: usize, value: &dyn Fn(usize) -> String| {
+        (0..n).map(value).collect::<Vec<_>>().join(", ")
+    };
+    let ty = |n| fields(n, &|i| format!("f{i}: number"));
+    let values = fields(25, &|i| format!("f{i}={i}"));
+    // The result has one field less than its source.
+    for (changed, copy) in [(true, "$ru(s1,24,0,"), (false, "s1.slice(0,24)")] {
+        let source = format!(
+            "type Wide = {{ {} }}
+type Narrow = {{ {} }}
+component App:
+  state other = Wide({values})
+  state w = Wide({values})
+  derive a = Narrow({})
+  view:
+    text `${{a.f2}} ${{other.f1}}`
+",
+            ty(25),
+            ty(24),
+            fields(24, &|i| match i {
+                0 if changed => "f0=other.f0".into(),
+                2 if changed => "f2=99".into(),
+                _ => format!("f{i}=w.f{i}"),
+            })
+        );
+        let compiled = contract::compile(&source).unwrap();
+        let plan = Plan::new(&compiled);
+        let scope = Scope {
+            shares_fns: true,
+            ..Scope::default()
+        };
+        let js = crate::expr::lower(&plan, plan.derives[0].body, &scope).unwrap();
+        assert!(js.starts_with(copy), "{js}");
+        assert_eq!(Helper::RecordUpdate.needed(&plan), changed);
+        let helper = Helper::RecordUpdate.source();
+        let (first, third) = if changed { (42, 99) } else { (0, 2) };
+        crate::tests::run_js(&format!(
+            "{helper}
+const s0=[42],s1=Object.freeze(Array.from({{length:25}},(_,i)=>i)),result={js};
+if(result.length!==24 || result.some((v,i)=>v!==(i===0?{first}:i===2?{third}:i))) throw Error(result);"
+        ));
+    }
 }

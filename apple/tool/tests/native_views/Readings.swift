@@ -6,6 +6,12 @@ import XCTest
     app.launch()
     let text = app.textViews.firstMatch
     XCTAssertTrue(text.waitForExistence(timeout: 5))
+    let row = app.buttons["東京駅から新宿駅まで"]
+    XCTAssertTrue(row.waitForExistence(timeout: 3))
+    let bounds = row.frame
+    XCTAssertFalse(app.textViews.allElementsBoundByIndex.contains { $0.frame.intersects(bounds) })
+    row.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+    XCTAssertTrue(app.staticTexts["Visits: 1"].waitForExistence(timeout: 3))
     let frame = text.frame
     XCTAssertEqual(text.value as? String, "明日は東京に行きます。")
     let capital = text.coordinate(withNormalizedOffset: .zero)
@@ -29,5 +35,11 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Tap 東 or 京"].exists)
     capital.tap()
     XCTAssertTrue(app.staticTexts["Tap 東 or 京"].exists)
+    app.buttons["Practice"].tap()
+    XCTAssertTrue(app.buttons["Show answers"].waitForExistence(timeout: 3))
+    XCTAssertEqual(text.value as? String, "明日は空欄空欄に行きます。")
+    XCTAssertEqual(text.frame, frame)
+    east.tap()
+    XCTAssertTrue(app.staticTexts["east"].waitForExistence(timeout: 3))
   }
 }

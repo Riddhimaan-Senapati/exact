@@ -152,7 +152,8 @@ final class PanelModule: ExactModule {
   override class var views: [String: ExactNativeFactory] {
     [
       "sample-panel": ExactNativeFactory(for: PanelModule.self, firstFrame: true) { _, _, events in
-        Panel(events: events)
+        print("Creating sample panel")
+        return Panel(events: events)
       },
       "sample-typist": ExactNativeFactory(for: PanelModule.self) { _, _, events in
         Typist(events: events)
@@ -196,7 +197,18 @@ final class Typist: ExactNativeInstance {
         run_with_probe_and_script(&host.executable, &app.join("report"), Some(script))
     };
 
-    check_refusals(run, &["press:locked"]);
+    let stdout = app.join("stdout");
+    check_refusals(
+        |script| {
+            let mut cmd = Command::new(&host.executable);
+            cmd.stdout(fs::File::create(&stdout).unwrap());
+            run_probe(&mut cmd, &app.join("report"), Some(script))
+        },
+        &["press:locked"],
+    );
+    assert!(fs::read_to_string(stdout)
+        .unwrap()
+        .contains("Creating sample panel"));
 
     // A field that already owns its editor still counts. Refusals keep it focused.
     let focus = run("focus:query;focus:query;focus:frozen;focus:label");
@@ -476,7 +488,10 @@ fn seeded_probe_settings_stay_in_the_selected_directory() {
         r#"component App:
   state n = 0 persist
   action inc():
-    n = n + 1
+    if n == 1:
+      forget n
+    else:
+      n = n + 1
   view:
     button(testId="inc", press=inc()):
       text `Count ${n}`
@@ -553,6 +568,9 @@ fn seeded_probe_settings_stay_in_the_selected_directory() {
         .unwrap()
         .path();
     assert_eq!(fs::read(&slot).unwrap(), b"1");
+    in_dir("A", true, Ok("Count 0"));
+    assert!(!slot.exists());
+    in_dir("A", false, Ok("Count 0"));
     let mut value = vec![b'1'];
     value.resize(256 * 1024, b' ');
     fs::write(&slot, &value).unwrap();
@@ -659,9 +677,10 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
     check_focus(&left, "", 3, &["blur:locked", "blur:echo", "blur:query"]);
     assert!(probe_texts(&left).contains(&"Blurs 1"), "{left}");
 
-    // A key goes to the app's listeners, never into the field with the focus.
-    let keyed = run("key:o:31;focus:query;key:o:31;type:query:ok");
-    check_focus(&keyed, "query", 3, &["key:o:31"]);
+    // A key other than a character goes to the app's listeners only.
+    let keyed = run("key:o:31;focus:query;key:o:31;key:k:40;key:\u{1b}:53");
+    check_focus(&keyed, "query", 4, &["key:\u{1b}:53"]);
+    assert!(probe_texts(&keyed).contains(&"echo:ok"), "{keyed}");
     let reason = keyed["script"]["reasons"][0]["reason"].as_str().unwrap();
     assert!(reason.contains("write type:<testId>:<text>"), "{keyed}");
 

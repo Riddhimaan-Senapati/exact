@@ -10,6 +10,8 @@ fn only_window_commands_select_customization_even_without_a_router() {
     let config = MacosAppConfig::defaults_for("toolbar");
     let source = r#"component App:
   state count = 0
+  action report(value: string):
+    count = count + 1
   action archive:
     count = count + 1
   view:
@@ -17,18 +19,20 @@ fn only_window_commands_select_customization_even_without_a_router() {
       row role="toolbar" toolbarPlacement="window" id="mail":
         button "Archive" id="archive" press=archive
 "#;
-    for window in [false, true] {
-        let placement = if window {
-            " toolbarPlacement=\"window\""
-        } else {
-            ""
-        };
+    for (attrs, window, reports) in [
+        ("", false, false),
+        (r#"toolbarPlacement="window""#, true, false),
+        (r#"toolbarPlacement="window" change=report"#, true, true),
+    ] {
         let plan =
-            contract::compile(&source.replace(" toolbarPlacement=\"window\"", placement)).unwrap();
+            contract::compile(&source.replace(r#"toolbarPlacement="window""#, attrs)).unwrap();
         let selected = select_for_plan(&plan, &config, true);
         let (_, swift) = emit_links(&selected);
         assert_eq!(selected.archive_plan.bar_placement, window);
         assert_eq!(swift.contains("bar.autosavesConfiguration = true"), window);
+        assert_eq!(selected.archive_plan.toolbar_changes, reports);
+        assert_eq!(swift.contains("class MacToolbarDisplay"), reports);
+        assert_eq!(swift.contains(".reportChanges("), reports);
     }
 }
 
@@ -140,6 +144,11 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         ..placed
             .find("  @discardableResult\n  func reorderSubviews")
             .unwrap()];
+    // An app without slots takes this fallback.
+    let slot = placed
+        .lines()
+        .find(|line| line.contains("func nativeSlot<T>("))
+        .unwrap();
     let route = include_str!("../../swift/RoutePlacement.swift");
     let attach = &route[route.find("  func attachRoute(").unwrap()..];
     let cached = &applier[applier.find("    var parentCache:").unwrap()
@@ -167,7 +176,7 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         include_str!("../../swift/GeometryOnly.swift"),
         fields, "  }", sample,
         include_str!("../PageZoom.swift"),
-        grid, document_grid,
+        grid, document_grid, slot,
         "extension SessionView { func swiped(_ frame: CGRect, _: UInt32, _: Snapshot) -> CGRect { frame } }",
         "extension SessionView {", placement, attach,
         "extension SessionView { func appliedFrame(_ id: UInt32, _ snapshot: Snapshot) -> CGRect {",

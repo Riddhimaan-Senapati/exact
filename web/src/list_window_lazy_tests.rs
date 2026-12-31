@@ -2,10 +2,11 @@ use crate::list_window::Selection;
 use crate::plan::Plan;
 
 #[test]
-fn page_windows_select_only_complete_projections_with_local_keys() {
+fn windows_reuse_only_local_keys_and_complete_page_projections() {
     let source = r#"type Page = { items: number[64], after: number? }
 component App:
   state offset = 0
+  state stable = [3, 4]
   resource feed = read(cursor)
     pages cursor: number
     next page => page.after
@@ -34,11 +35,7 @@ component App:
         let region = &plan.regions[0];
         let rows =
             crate::resource::children(&plan, region.parent, region.arm, &mut census).unwrap();
-        assert_eq!(
-            census.list_windows.page_items_indexed,
-            field.map(|_| true),
-            "{source}"
-        );
+        assert_eq!(census.list_windows.pages, field.is_some(), "{source}");
         if let Some(field) = field {
             assert!(
                 rows.starts_with(&format!("windowEach(pageView(resources[0],{field}),")),
@@ -47,14 +44,20 @@ component App:
         }
     }
     let (declarations, _) = source.split_once("  view:").unwrap();
-    for key in ["(item + outer)", "outerIndex"] {
+    for (subject, key) in [
+        ("rows", "(item + outer)"),
+        ("rows", "outerIndex"),
+        ("stable", "(item + outer)"),
+        ("stable", "outerIndex"),
+    ] {
         let nested = format!(
             r#"{declarations}  view:
     column:
       for outer, outerIndex in [1, 2] key=outer:
         list listStyle="none" virtualized=true height=96 width=120:
-          for item in rows key={key}:
-            view height=24
+          for item in {subject} key={key}:
+            column height=24:
+              text item.toString()
 "#
         );
         let compiled = contract::compile(&nested).unwrap();
@@ -65,12 +68,90 @@ component App:
 }
 
 #[test]
+fn a_key_that_chooses_by_its_own_row_is_reused() {
+    for (key, own) in [
+        ("item", true),
+        ("(item > 3 ? item : i)", true),
+        ("(item > 3 && i > 2)", true),
+        ("([\"a\"].at(i) ?? \"none\")", true),
+        ("(words.at(i) ?? \"none\")", false),
+        ("tag(item)", true),
+        ("(item > 3 ? item : offset)", false),
+        ("(outer > 3 ? item : i)", false),
+        ("(item > 3 ? item : outerIndex)", false),
+    ] {
+        let source = format!(
+            r#"fn tag(n: number) -> string = `t${{n}}`
+component App:
+  state offset = 0
+  state words = ["a"]
+  state rows = [3, 4]
+  view:
+    column:
+      for outer, outerIndex in [1, 2] key=outer:
+        list listStyle="none" virtualized=true height=96 width=120:
+          for item, i in rows key={key}:
+            column height=24:
+              text item.toString() id=`t${{item}}`
+"#
+        );
+        let compiled = contract::compile(&source).unwrap_or_else(|e| panic!("{key}: {e:?}"));
+        let plan = Plan::new(&compiled);
+        let window = crate::list_window::windows(&plan).values().next().unwrap();
+        assert!(window.fragments);
+        // Rows with ids wait for their key, so they are built on demand only when it is reused.
+        assert_eq!((window.item_only_key, window.lazy), (own, own), "{key}");
+    }
+}
+
+#[test]
+fn lazy_rows_restore_the_parent_id_suffix_on_return_and_throw() {
+    let runtime = super::super::runtime(
+        false,
+        (false, false),
+        false,
+        Selection {
+            element: true,
+            proven: true,
+            lazy: true,
+            ..Selection::default()
+        },
+        false,
+        Default::default(),
+        false,
+        (false, false),
+        (false, false, true, true),
+    )
+    .unwrap();
+    let check = r#"
+const $ids=['outer'];
+$ids.suffix='parent';
+const rows=windowEach([1,2],v=>v,(v,key)=>{
+  if($ids.suffix!=null||$ids.join('/')!=='outer/'+key)throw Error('wrong row scope');
+  $ids.suffix='child';
+  if(v===2)throw 'stop';
+  return [v];
+},[''],'n1',0,false);
+for(const [i,expected] of [1,'stop'].entries()){
+  let value;
+  try{value=windowResolve(null,rows[i])}catch(error){value=error}
+  if(value!==expected)throw Error('unexpected result '+value);
+  if($ids.suffix!=='parent'||$ids.join('/')!=='outer')throw Error('lost parent');
+}
+"#;
+    crate::tests::run_js(&format!(
+        "const r={{addEventListener(){{}}}};{runtime}{check}"
+    ));
+}
+
+#[test]
 fn page_windows_key_and_discover_only_the_appended_rows() {
     let selection = Selection {
         element: true,
         proven: true,
         lazy: true,
-        page_items_indexed: Some(true),
+        pages: true,
+        indexed: true,
         ..Selection::default()
     };
     let runtime = super::super::runtime(
@@ -82,7 +163,7 @@ fn page_windows_key_and_discover_only_the_appended_rows() {
         Default::default(),
         false,
         (false, false),
-        (false, false, false),
+        (false, false, false, false),
     )
     .unwrap();
     let check = r#"
@@ -105,6 +186,11 @@ function commit({items,next,rows},work){
   if(state.keys.size!==values.length)throw Error('missing keys');
   return rows;
 }
+const list=[3,3],build=label=>windowEach(list,key,row,['',label],'n1',2,1);
+const old=build('old'),updated=build('new');
+if(keys!==2||updated[1].key!=='n1r2:3:1'||updated._same!==old._same)throw Error('rebuilt keys');
+if(windowResolve(null,updated[1]).text!=='3/1/new'||windowResolve(null,old[1]).text!=='3/1/old')throw Error('stale indexed site');
+keys=0;
 const first=commit(draft([0,1,2]),3);
 const unchanged={chain,version,previous:null,length:first.length,at(){throw Error('same version read')}};
 const same=windowEach(unchanged,key,row,['','same'],'n1',2,1);
@@ -143,6 +229,7 @@ if(table.bytes!==limit)throw Error('exact key budget');
             "rescan",
             runtime.replace("rows._publish?.(before)??0", "(rows._publish(before),0)"),
         ),
+        ("pairs", runtime.replace("windowKeyCache.get(src)", "null")),
         ("ordinals", runtime.replace("counts.get(id)??0", "0")),
         ("length", runtime.replace("i<0||i>=length", "i<0")),
         (
@@ -213,11 +300,19 @@ component Row:
             .expect("window admitted")
     };
     let targets = routed.replace("text item.title", "text item.title id=item.id");
-    for (source, fragments) in [(routed, false), (targets.as_str(), true)] {
+    let native = routed.replace(" appearance=\"none\"", "");
+    for (source, fragments) in [
+        (routed, false),
+        (native.as_str(), false),
+        (targets.as_str(), true),
+    ] {
         let w = window(source);
         assert_eq!(w.fragments, fragments);
         assert!(w.lazy, "stateless rows must be lazy");
-        assert!(w.recycle, "control-free rows must admit slot recycling");
+        assert!(
+            w.recycle,
+            "rows of boxes, text and buttons must admit slot recycling"
+        );
         assert!(w.item_only_key, "item.id key must be item-only");
     }
 
@@ -252,6 +347,12 @@ component Clock:
         assert!(html.contains(helper), "missing {helper}");
     }
 
+    let indexed = routed
+        .replace("for item in", "for item, i in")
+        .replace("key=item.id", "key=i");
+    let html = crate::expr_tests::build(&indexed).unwrap();
+    assert!(html.contains("windowEach(resources[0].value,"));
+
     // Seeded check: adding a native checkbox control disables slot recycling while keeping lazy evaluation.
     let with_control = routed.replace(
         "text item.title",
@@ -260,4 +361,29 @@ component Clock:
     let w2 = window(&with_control);
     assert!(w2.lazy, "control row still admits lazy evaluation");
     assert!(!w2.recycle, "control row must refuse slot recycling");
+}
+
+#[test]
+fn parts_of_a_view_agree_on_the_margins_of_its_lists() {
+    use crate::events::reach::EdgeMargin;
+    let selection = |margin: &str, end: bool| crate::list_window::Selection {
+        reach: true,
+        end,
+        margin: Some(match EdgeMargin::parse(margin) {
+            uniform if end => uniform.unwrap(),
+            uniform => EdgeMargin::start_only(uniform),
+        }),
+        ..Default::default()
+    };
+    let merged = |mut a: crate::list_window::Selection, b: crate::list_window::Selection| {
+        a.merge_from(&b);
+        a.margin
+    };
+    let (near, far) = (selection("20px", true), selection("40px", true));
+    assert!(merged(near, near) == near.margin);
+    assert!(merged(near, Default::default()) == near.margin);
+    assert!(merged(Default::default(), far) == far.margin);
+    // Two different margins leave each list to read its own.
+    assert!(merged(near, far).is_none());
+    assert!(merged(near, selection("20px", false)) == near.margin);
 }

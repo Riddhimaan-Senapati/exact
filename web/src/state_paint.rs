@@ -47,6 +47,10 @@ fn state_selector<'a>(
         .worlds
         .admits(plan, &plan.node(exact_plan::NodesId(site as u32)));
     match selector {
+        // The hidden field of an input method has the focus in place of its canvas.
+        ":focus-visible" if plan.facts.worlds.types(site) => {
+            ":is(:focus-visible,:has(>canvas[data-exact-world]:is(:focus-visible,[data-world-focused])))"
+        }
         ":focus-visible" if world => {
             ":is(:focus-visible,:has(>canvas[data-exact-world]:focus-visible))"
         }
@@ -167,6 +171,15 @@ fn looks_at(plan: &exact_plan::Plan, site: usize) -> impl Iterator<Item = &exact
         .take_while(move |look| look.node.0 as usize == site)
 }
 
+pub(crate) fn press_styles(
+    plan: &exact_plan::Plan,
+    site: usize,
+) -> impl Iterator<Item = exact_plan::BindingsId> + '_ {
+    looks_at(plan, site)
+        .filter(|look| look.held() == 3)
+        .flat_map(|look| look.bindings.iter())
+}
+
 /// Whether every button that can be disabled takes this look, with no hover or focus look beside
 /// it, so that one default serves them all. An embedded view can stand beside buttons of the page
 /// around it, and a block menu disables buttons of its own.
@@ -195,7 +208,7 @@ pub(crate) fn control_paint(
         let value = crate::expr::constant(plan, b.expr, &Default::default())
             .ok_or_else(|| (site, format!("a literal {selector} style")))?;
         // Contract divides a pressed scale by the element's own; the `scale` property takes the product.
-        let own = (owner.is_none() && selector == ":active" && b.id == StyleId::Scale as u16)
+        let own = (b.id == StyleId::PressScale as u16)
             .then(|| exact_plan::NodesId(site as u32))
             .and_then(|id| crate::mode::style(plan, &plan.node(id), StyleId::Scale))
             .and_then(|own| crate::expr::constant(plan, own.expr, &Default::default()));
@@ -243,7 +256,14 @@ pub(crate) fn control_paint(
                     .worlds
                     .admits(plan, &plan.node(exact_plan::NodesId(site as u32)))
             {
-                rule.push_str(&format!(r#"[data-exact-control="{site}"]>canvas[data-exact-world]:focus-visible{{outline:none}}"#));
+                let ring = if plan.facts.worlds.types(site) {
+                    ":is(:focus-visible,[data-world-focused]){outline:none}"
+                } else {
+                    ":focus-visible{outline:none}"
+                };
+                rule.push_str(&format!(
+                    r#"[data-exact-control="{site}"]>canvas[data-exact-world]{ring}"#
+                ));
             }
             if !css.text.is_empty() {
                 let css = match owner {
@@ -293,6 +313,7 @@ pub(crate) fn control_paint(
             .or_default()
             .push_str(hover("}"));
     }
+    let mut choices = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (site, node) in plan.view_nodes() {
         if dims_disabled(plan, site, &node) && !dims_alike(plan, census) {
             let rule = census.control_paint.entry(site).or_default();
@@ -312,10 +333,7 @@ pub(crate) fn control_paint(
                 eased.push(row);
             }
         };
-        for id in looks_at(plan, site)
-            .filter(|l| l.held() == 3)
-            .flat_map(|l| l.bindings.iter())
-        {
+        for id in press_styles(plan, site) {
             ease(
                 &mut eased,
                 StyleId::from_bit(plan.binding(id).id.into()).expect("a validated style"),
@@ -346,11 +364,21 @@ pub(crate) fn control_paint(
                         continue;
                     }
                     if crate::bindings::styles::live_choice(plan, &b) {
-                        // The live template adds rules to this site after admission.
-                        separate.insert(site);
+                        // Group matching expressions so each number has few choices. The
+                        // template still selects each declaration by its property and digest.
+                        census.control_paint.entry(site).or_default();
+                        if property == StyleId::Cursor {
+                            // A canvas can own the press.
+                            separate.insert(site);
+                        } else {
+                            choices
+                                .entry(site)
+                                .or_default()
+                                .push((b.id, plan.code(b.expr)));
+                        }
                         continue;
                     }
-                    b.id = property as u16;
+                    b.id = super::styles::part_row(b.id, property);
                     if let Some(length) = paint(census, site, None, selector, b)? {
                         slop.insert(property, length);
                     }
@@ -403,7 +431,8 @@ pub(crate) fn control_paint(
             return true;
         }
         let owner = format!(r#"[data-exact-control="{site}"]"#);
-        let number = *first.entry(rules.replace(&owner, "&")).or_insert(site);
+        let key = (rules.replace(&owner, "&"), choices.remove(&site));
+        let number = *first.entry(key).or_insert(site);
         if site == number {
             return true;
         }
