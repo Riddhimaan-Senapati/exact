@@ -206,3 +206,18 @@ pub(super) fn command_arrow(keys: &str) -> bool {
         keys.contains("arrow") || keys.contains(['\u{f700}', '\u{f701}', '\u{f702}', '\u{f703}']);
     arrow && modifiers.iter().any(|m| keys.contains(m))
 }
+
+impl SelectedPlan {
+    /// Whether a button of the page can open a pull-down menu.
+    pub(crate) fn opens_page_menus(&self) -> bool {
+        self.page_menus && self.dialogs && self.native_hints
+    }
+
+    pub(crate) fn collects_menu_rows(&self) -> bool {
+        self.native_hints
+            && (self.context_menus
+                || self.page_menus
+                || self.menu_submenus
+                || (self.status_items && self.dialogs))
+    }
+}
