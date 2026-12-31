@@ -416,13 +416,6 @@ pub fn symbol(source: &str) -> Option<&'static str> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Gesture {
-    Drag,
-    /// Recognizers that need every contact.
-    Photo,
-}
-
 mod refusal;
 use refusal::{desktop_cursor, plain_border, BORDER_REPAIR, CURSOR_REPAIR};
 pub use refusal::{navigation_split, Refusal, Refusals};
