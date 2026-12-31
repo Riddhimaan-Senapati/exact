@@ -340,11 +340,29 @@ impl CapabilityResolver for CapSecResolver {
 pub(crate) fn cap_denied_js(vm: &mut Vm, denial: &DenialRecord) -> JsValue {
     let message = match denial.suggested_minimal_grant.as_deref() {
         Some(LOCAL_NETWORK_GRANT) => {
-            "the address is on the local network. Add `net.fetch local-network` to `grants`"
+            "the address is on the local network. Add `net.fetch local-network` to `grants`".into()
         }
-        _ => "capability denied",
+        Some(hint) if denial.reason == DenialReason::OutsideGrant => {
+            missing_origin(hint).unwrap_or("capability denied".into())
+        }
+        _ => Cow::Borrowed("capability denied"),
     };
-    vm.make_cap_denied_error(denial.reason.as_str(), &denial.cap, message)
+    vm.make_cap_denied_error(denial.reason.as_str(), &denial.cap, &message)
+}
+
+/// Names the line that admits the server of `hint`, and the one that admits every server.
+fn missing_origin(hint: &str) -> Option<Cow<'static, str>> {
+    let (capability, rest) = hint.split_once(" origin=")?;
+    let origin = rest.split(' ').next()?;
+    let (scheme, _) = origin.split_once("://")?;
+    let usual = if scheme == "https" { ":443" } else { ":80" };
+    let origin = origin.strip_suffix(usual).unwrap_or(origin);
+    Some(
+        format!(
+            "capability denied. Add `{capability} {origin}` to `grants`, or `{capability} {scheme}:` for every server"
+        )
+        .into(),
+    )
 }
 
 pub(crate) fn js_str(vm: &Vm, val: JsValue) -> Option<Cow<'_, str>> {
