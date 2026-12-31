@@ -123,7 +123,7 @@ pub struct App {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uniform: bool,
     /// Set in an app with updates at the next launch that has `decorations`. Its window draws them
-    /// without the commands of other windows.
+    /// without the commands of other windows. Only the decoder of updates takes a package with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub updated_ranges: bool,
 }
@@ -282,7 +282,7 @@ fn describe_inner(
     #[cfg(feature = "app-code")]
     return describe_with_app_code(root, plan, dev, payload, None);
     #[cfg(not(feature = "app-code"))]
-    describe_build(root, plan, dev, payload)
+    describe_build(root, plan, dev, payload, false)
 }
 
 #[cfg(feature = "app-code")]
@@ -293,7 +293,7 @@ fn describe_with_app_code(
     payload: Option<Payload>,
     app_code: Option<app_code::AppCode>,
 ) -> Result<App, Refusals> {
-    describe_build(root, plan, dev, payload, app_code)
+    describe_build(root, plan, dev, payload, false, app_code)
 }
 
 fn describe_build(
@@ -301,6 +301,7 @@ fn describe_build(
     plan: &Plan,
     dev: bool,
     payload: Option<Payload>,
+    updated_ranges: bool,
     #[cfg(feature = "app-code")] app_code: Option<app_code::AppCode>,
 ) -> Result<App, Refusals> {
     let mut documents = std::collections::BTreeMap::new();
@@ -364,7 +365,7 @@ fn describe_build(
         vectors,
         hint_delays: hints::delays(&json, plan)?,
         uniform: json["renderer"] == "uniform",
-        updated_ranges: false,
+        updated_ranges,
         id,
         name,
         workspace: workspace::Workspace::read(&json)?,

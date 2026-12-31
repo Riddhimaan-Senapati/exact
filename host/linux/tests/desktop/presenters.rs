@@ -27,11 +27,10 @@ fn the_presenters_name_the_parts_that_they_link() {
         let out = Command::new(program).arg("--protocol").output().unwrap();
         let answer = String::from_utf8(out.stdout).unwrap();
         let parts = answer.trim().strip_prefix(&protocol);
-        for part in [videos::PART, DECORATIONS] {
-            assert!(
-                parts.is_some_and(|parts| parts.contains(part)),
-                "{program}: {part}: {answer}"
-            );
-        }
+        let parts = parts.unwrap_or_else(|| panic!("{program}: {answer}"));
+        assert!(parts.contains(videos::PART), "{program}: {answer}");
+        // A page of server regions is refused with `decorations`.
+        let paints = protocol != Provider::Regions.protocol();
+        assert_eq!(parts.contains(DECORATIONS), paints, "{program}: {answer}");
     }
 }

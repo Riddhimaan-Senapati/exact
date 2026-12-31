@@ -714,7 +714,13 @@ To colour ranges of a field with [`decorations`](../contract-grammar.md#decorati
 cargo install --locked --profile linux --path host/linux --bin exact-linux-updates --features signed-live,signed-network,orientation,field-decorations
 ```
 
-For an app with live activities, add the same feature to `activities` or `activity-queries`. A drawing app builds its own presenter, so it needs no other feature.
+An app with live activities opens in `exact-linux-activities`, or in `exact-linux-activity-queries` if it also has queries in Rust. This command installs both:
+
+```sh
+cargo install --locked --profile linux --path host/linux --bin exact-linux-activities --bin exact-linux-activity-queries --features activity-queries,field-decorations
+```
+
+A drawing app builds its own presenter, so it needs no other feature.
 
 This editor keeps its comment green and italic while a person types in front of it, and through an update:
 

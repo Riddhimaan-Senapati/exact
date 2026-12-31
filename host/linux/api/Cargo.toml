@@ -82,6 +82,6 @@ zune-jpeg = "0.5.15"
 sha2 = "0.10"
 
 [dev-dependencies]
-exact-linux-api = { path = ".", features = ["local-photos", "pasted", "photos", "queries", "videos"] }
+exact-linux-api = { path = ".", features = ["local-photos", "pasted", "photos", "queries", "signed-live", "signed-updates", "videos"] }
 contract = { path = "../../../contract/cli" }
 tempfile = "3"

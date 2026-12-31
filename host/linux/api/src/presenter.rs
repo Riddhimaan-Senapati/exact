@@ -143,17 +143,18 @@ pub(super) fn decorations(p: &Plan) -> Result<(), super::Refusals> {
 impl App {
     /// Whether the app has `decorations` in a window that draws them without needing the commands.
     pub fn draws_ranges(&self, plan: &Plan) -> bool {
-        let alone = self.updated_ranges
-            || match self.provider(plan) {
-                #[cfg(feature = "signed-live")]
-                Provider::Live => true,
-                #[cfg(feature = "activity-queries")]
-                provider => provider.has_activities(),
-                #[cfg(all(feature = "activities", not(feature = "activity-queries")))]
-                Provider::Activities => true,
-                #[cfg(not(feature = "activity-queries"))]
-                _ => false,
-            };
+        let alone = match self.provider(plan) {
+            Provider::Regions | Provider::World(_) => false,
+            _ if self.updated_ranges => true,
+            #[cfg(feature = "signed-live")]
+            Provider::Live => true,
+            #[cfg(feature = "activity-queries")]
+            provider => provider.has_activities(),
+            #[cfg(all(feature = "activities", not(feature = "activity-queries")))]
+            Provider::Activities => true,
+            #[cfg(not(feature = "activity-queries"))]
+            _ => false,
+        };
         alone && exact_core_plan::field_decorations(plan)
     }
 

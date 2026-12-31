@@ -298,8 +298,16 @@ fn seeded_linux_apps_with_signed_updates_take_decorations() {
     };
     let boot = linux_bootstrap(&mut Fixture::new()).to_string();
     let slots = json!({"south":"direction.v1","express":"service.v1","draft":"draft.v1"});
+    // Only live mode has the delivery commands.
+    let facts = std::str::from_utf8(LIVE).unwrap();
+    let facts = facts.replace("deliveryActivate()", "south = true");
     for (plain, place, mut setting) in [
         (PLAIN, "    text \"Hello\"", json!({"mode":"nextLaunch"})),
+        (
+            facts.as_bytes(),
+            "    button \"Update\"",
+            json!({"mode":"nextLaunch"}),
+        ),
         (
             LIVE,
             "    button \"Update\"",
