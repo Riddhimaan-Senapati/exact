@@ -419,7 +419,7 @@ Write a duration, such as `1s`, even though the scroll position sets the pace. W
 
 ### Start with a sound
 
-`-exact-animation-start-time` starts the animations of an element at a time of `performanceNow()`, in milliseconds. In this take, each note reaches the line in the middle at its own time:
+`-exact-animation-start-time` starts the animations of an element at a time of `performanceNow()`, in milliseconds. Each note in this example reaches the line at its own time.
 
 ```contract
 type Note = { atMs: number, name: string }
@@ -453,10 +453,10 @@ A note is halfway through its two seconds when it reaches the line, so its anima
 - A new start plays the animations again from there. With `none`, they start when the element appears. Clearing a start lets a running animation continue. An `animation-delay` counts from the start. Before a start in the future, a negative delay already moves the note on the native hosts, and on the web the note waits for its start.
 - With `animation-play-state="paused"`, a note holds the position it had when it paused or first appeared. It catches up with the clock when it resumes.
 - Loops with the same start stay in step, whenever they appear.
-- The clock of `playSound(at=)` is the same one. For a backing track from the audio module, [convert its start](../../@main/modules/AUTHORING.md#schedule-short-sounds) first. In the keyboard drill, save `takeAt = some(start + shift)` in the `some(start)` arm of `match p.startClockMs` and use `match takeAt` in the view above. On Android, iOS and macOS, measure the shift again on resume because the session clock includes sleep and the audio clock does not.
+- On the web, iOS, macOS and Android, `playSound(at=)` uses the same clock. Linux and Windows support the animation start but do not play declared sounds. For a backing track from the audio module, [convert its start](../../@main/modules/AUTHORING.md#schedule-short-sounds) first. In the keyboard drill, save `takeAt = some(start + shift)` in the `some(start)` arm of `match p.startClockMs` and use `match takeAt` in the view above. On Android, iOS and macOS, measure the shift again on resume because the session clock includes sleep and the audio clock does not.
 - The browser, Core Animation or the app's window moves the note. The app needs no frame task. A frame that comes late shows the note where it is by then.
 - With Reduce Motion on iOS or macOS, Remove animations on Android, or animations turned off on Linux or Windows, a finite animation finishes at once. On the web, turn it off as [`Progress`](#follow-one-scroller-or-one-element) does.
-- On Linux, an app whose window plays no `animation`, such as one with a game, refuses the animation.
+- On Linux, a window without a motion player, such as a game window, refuses both `animation` and `-exact-animation-start-time`.
 
 ### Follow one scroller or one element
 

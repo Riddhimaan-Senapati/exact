@@ -110,3 +110,59 @@ fn seeded_the_frame_clock_puts_a_note_at_its_time_of_the_session() {
         assert!((f64::from(*x) - place).abs() < 0.1, "{x} for {place}");
     }
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn a_note_mounts_at_its_live_pose_before_the_first_tick() {
+    let running = Stage::open(&take(false, "-1000"), "card", 0, true);
+    let x = running.moved();
+    assert!((100. ..200.).contains(&x), "{x}");
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn a_note_that_ended_before_mount_needs_no_tick() {
+    let past = Stage::open(&take(false, "-3000"), "card", 0, true);
+    assert_eq!((past.moved(), past.player.resting()), (200., true));
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn a_note_shows_the_live_pose_on_resume_before_the_next_tick() {
+    let mut stage = Stage::open(&take(true, "60000"), "card", 1, true);
+    stage.at_session(60.5, 0.);
+    stage.player.hold_clock(61.25);
+    stage.next();
+    stage.wait();
+    assert_eq!(stage.moved(), 125.);
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn a_note_paused_during_play_keeps_its_place_when_animations_return() {
+    let mut stage = Stage::open(&take(false, "60000"), "card", 1, true);
+    stage.at_session(60.5, 50.);
+    stage.next();
+    let settings = stage.state.window.settings();
+    settings.set_gtk_enable_animations(false);
+    stage.wait();
+    let end = stage.moved();
+    stage.player.hold_clock(61.25);
+    settings.set_gtk_enable_animations(true);
+    stage.wait();
+    assert_eq!((end, stage.moved()), (200., 50.));
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn a_note_paused_before_its_start_finishes_only_while_animations_are_off() {
+    let stage = Stage::open(&take(true, "60000"), "card", 0, true);
+    let settings = stage.state.window.settings();
+    settings.set_gtk_enable_animations(false);
+    stage.wait();
+    let end = stage.moved();
+    stage.player.hold_clock(61.25);
+    settings.set_gtk_enable_animations(true);
+    stage.wait();
+    assert_eq!((end, stage.moved()), (200., 0.));
+}

@@ -50,7 +50,7 @@ pub(super) fn owned(app: &App, p: &Plan, presenter: Provider, drags: bool) -> Re
     if drags {
         return Err(no_drags(part));
     }
-    Err(format!("The Linux window of an app with {part} plays no transition, animation, exit animation or transform, and hides nothing by its visibility. Remove transition, animation, -exact-exit-animation, visibility, scale, translate, rotate, transform, transform-origin and the styles of a drag timeline from its Linux entry"))
+    Err(format!("The Linux window of an app with {part} plays no transition, animation, exit animation or transform, and hides nothing by its visibility. Remove transition, animation, -exact-animation-start-time, -exact-exit-animation, visibility, scale, translate, rotate, transform, transform-origin and the styles of a drag timeline from its Linux entry"))
 }
 
 pub(super) fn no_drags(part: &str) -> String {
@@ -139,6 +139,7 @@ pub(super) fn moves(style: StyleId) -> bool {
             | TransformOrigin
             | Transition
             | Animation
+            | AnimationStartTime
             | ExitAnimation
             | Visibility
     ) || names_drag(style)
@@ -330,7 +331,9 @@ pub(super) fn check(p: &Plan) -> Result<(), String> {
             Ok(())
         };
         let played = played(p, &n);
-        let timed = b.is_style(StyleId::Transition) || b.is_style(StyleId::Animation);
+        let timed = b.is_style(StyleId::Transition)
+            || b.is_style(StyleId::Animation)
+            || b.is_style(StyleId::AnimationStartTime);
         match sole(played) {
             Some("a popover") if b.is_style(StyleId::Visibility) => continue,
             Some("a popover") if !timed => return Err("A popover only shows and hides on Linux, by its visibility and a transition or keyframes of it. Put an exit animation or a transform on a box inside it".into()),

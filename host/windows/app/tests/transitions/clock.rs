@@ -53,7 +53,12 @@ component App:
     assert_eq!(at(&window), [Some(100), None, None, Some(100)]);
     // It sleeps until the start.
     assert_eq!(window.due(), Some(2000. - FRAME));
-    window.wait(2500. - FRAME);
+    // Turning animations off finishes a note even before its start.
+    window.display.reduce_motion(true, false).unwrap();
+    window.wait(FRAME);
+    assert_eq!(at(&window)[0], Some(300));
+    window.display.reduce_motion(false, false).unwrap();
+    window.wait(2500. - 2. * FRAME);
     assert_eq!(at(&window), [Some(150), None, None, Some(150)]);
     // Nothing draws a frame until the press, which comes 250 ms later.
     window.now.set(window.now.get() + 250.);

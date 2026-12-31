@@ -25,7 +25,7 @@ pub struct MotionStyle {
     pub origin: [f32; 4],
     /// `None` when the node declares none.
     pub transition: Option<String>,
-    pub animation: Option<String>,
+    pub animation: Option<Box<str>>,
     /// When the animation starts, as [`exact_core_plan::paint::session_ms`].
     pub start: Option<u32>,
     pub exit: Option<String>,
@@ -62,9 +62,9 @@ impl MotionStyle {
             || self.degrees != 0.
             || self.visible.is_some()
             || self.list.is_some()
-            || [&self.transition, &self.animation, &self.exit]
-                .iter()
-                .any(|text| text.is_some())
+            || self.transition.is_some()
+            || self.animation.is_some()
+            || self.exit.is_some()
     }
 }
 
@@ -182,7 +182,7 @@ pub(super) fn read<const DATA: bool, const SELECT: u32>(
         list,
         origin: [ox, oy, ow, oh],
         transition: text(transition),
-        animation: text(animation),
+        animation: text(animation).map(String::into_boxed_str),
         start: paint.and_then(|p| p.animation_start),
         exit: text(exit),
         timeline,

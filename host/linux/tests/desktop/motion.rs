@@ -203,7 +203,7 @@ fn a_calculated_translate_adds_nothing_to_the_records_of_a_box() {
     let style = size_of::<exact_core_engine::MotionStyle>();
     assert_eq!(
         [style, size_of::<Motion>(), size_of::<Moved>()],
-        [160, 288, 984]
+        [152, 280, 976]
     );
 }
 
