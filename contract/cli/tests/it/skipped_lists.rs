@@ -47,6 +47,9 @@ fn the_mark_goes_on_a_field_or_on_an_answer() {
     );
     let strict = contract::compile(&SOURCE.replace(" skip invalid", "")).unwrap();
     assert!(!strict.has_skipped_lists());
+    // Only the same line takes the mark, so a field can have its name.
+    let field = SOURCE.replace(", feed:", ", old: Post[]\n  skip: number, feed:");
+    assert_eq!(marked(&contract::compile(&field).unwrap()).len(), 3);
     let disabled = SOURCE.replace(", feed:", ", /- old: Post[] skip invalid, feed:");
     assert_eq!(marked(&contract::compile(&disabled).unwrap()).len(), 3);
 }
