@@ -841,9 +841,9 @@ impl Pieces<'_, '_> {
 }
 
 impl Cutter<'_, '_> {
-    /// An overlapping sibling can resume at the column top while the
-    /// first piece still includes its end decoration (CSS Break 3 §5.2).
-    /// One break position cannot represent both distances.
+    /// A negative margin can lift a sibling across the first cut. The
+    /// space used by the decorated piece and the next child's starting
+    /// position can then differ (CSS Fragmentation 3 §5.2).
     pub(super) fn check_lifted_sibling(
         &self,
         parent: &Fragment,
@@ -856,39 +856,51 @@ impl Cutter<'_, '_> {
         };
         let ctx = self.ctx;
         let edge = parent.padding.bottom + parent.border.bottom;
-        if next.top >= previous.fit
-            || edge == Z
-            || parent.node == ctx.node
-            || !ctx.tree.style(parent.node).max_size[1].is_auto()
-        {
+        if next.top >= previous.fit || edge == Z || parent.node == ctx.node {
             return Ok(());
         }
         let preceding = ctx.arena.borrow(previous.id);
-        let following = ctx.arena.borrow(next.fragment);
+        let end = bottom(&preceding, previous.top);
         let style = ctx.tree.style(preceding.node);
-        if style.float != FloatSide::None {
+        if next.top >= end || style.float != FloatSide::None {
             return Ok(());
         }
-        let negative_end = margins::end_margin(ctx, parent, preceding.node)? < Z;
+
+        let following = ctx.arena.borrow(next.fragment);
+        let whole = monolithic(ctx.tree, following.node);
+        // Capped blocks account for forced runs and whole children
+        // against the remaining maximum.
+        if (forced || whole) && !ctx.tree.style(parent.node).max_size[1].is_auto() {
+            return Ok(());
+        }
+
+        // The gap includes margins that collapsed through descendants.
+        // Only the following start margin survives a forced break.
         let start = following_margin(ctx, parent, next.fragment)?.full;
+        let lifted_by_end = next.top < end + start.min(Z);
         let unresolved = if forced {
-            // A forced break discards the preceding end margin. A positive
-            // start margin gives the second piece its own offset.
-            negative_end
+            let hidden = start < Z && start + following.size.height <= edge;
+            lifted_by_end
                 && previous.fit > self.run_start
                 && preceding.size.height > Z
                 && edge > preceding.size.height
-                && (start == Z || start < Z && start + following.size.height <= edge)
+                && (start == Z || hidden)
         } else {
-            // At the first trial the edge can fill a column while the
-            // preceding box still has content on the far side of the cut.
             let trial = share.max(crate::PIXEL);
+            let cut = self.start + trial;
+            let above_run = next.top < self.run_start;
+            let can_share = if above_run {
+                ctx.tree.style(following.node).column_style().avoid_inside
+            } else {
+                // The positive margin can leave space for part of the
+                // following box in the first column.
+                start > Z && next.top < cut && !whole
+            };
             edge >= trial
-                && previous.fit > self.start + trial
+                && previous.fit > cut
                 && !style.column_style().avoid_inside
-                && !ctx.tree.style(following.node).column_style().avoid_inside
-                && (start <= Z || next.top < self.run_start)
-                && (negative_end || start < Z && !monolithic(ctx.tree, preceding.node))
+                && !can_share
+                && (lifted_by_end || start < Z && !monolithic(ctx.tree, preceding.node))
         };
         if unresolved {
             return Err(refuse("a box that starts beside the rest of a cut one"));

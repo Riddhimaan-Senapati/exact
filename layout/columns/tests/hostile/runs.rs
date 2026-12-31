@@ -980,20 +980,23 @@ fn a_lifted_sibling_needs_a_separate_resume_position_in_a_padded_block() {
     let refusal =
         LayoutRefusal::UnsupportedFragmentation("a box that starts beside the rest of a cut one");
     for (after, before) in [(false, false), (true, false), (false, true)] {
-        for whole in [false, true] {
+        for (wrapped, whole) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!(
+                "break after {after}, before {before}, wrapped {wrapped}, contained {whole}"
+            );
             let check = |end: f32, start: f32| {
-                let mut tree = SimpleTree::default();
-                let root = tree.insert(None, container(3, None, ColumnFill::Balance));
-                let mut parent = block(None);
-                parent.padding[0] = LengthValue::Px(2.);
-                parent.padding[2] = LengthValue::Px(10.);
-                let parent = tree.insert(Some(root), parent);
+                let (mut tree, root, parent) = padded_row(3, [2., 10.]);
+                let holder = if wrapped {
+                    tree.insert(Some(parent), block(None))
+                } else {
+                    parent
+                };
                 let mut first = block(Some(5.));
                 first.margin[2] = LengthValue::Px(end);
                 if after {
                     first.column_style_mut().breaks[1] = ColumnBreak::Force;
                 }
-                let first = tree.insert(Some(parent), first);
+                let first = tree.insert(Some(holder), first);
                 let mut last = if whole {
                     contained(4.)
                 } else {
@@ -1023,15 +1026,128 @@ fn a_lifted_sibling_needs_a_separate_resume_position_in_a_padded_block() {
                     ],
                 ))
             };
-            assert_eq!(check(0., 0.), fits(14, 14, 0));
+            assert_eq!(check(0., 0.), fits(14, 14, 0), "{case}");
             if after || before {
-                assert_eq!(check(-12., 2.), fits(16, 12, 2));
-                assert_eq!(check(-12., 0.), Err(refusal));
-                assert_eq!(check(-12., -2.), Err(refusal));
+                assert_eq!(check(-12., 2.), fits(16, 12, 2), "{case}");
+                assert_eq!(check(-12., 0.), Err(refusal), "{case}");
+                assert_eq!(check(-12., -2.), Err(refusal), "{case}");
             } else {
-                assert_eq!(check(-2., 0.), Err(refusal));
-                assert_eq!(check(0., -2.), Err(refusal));
+                assert_eq!(check(-2., 0.), Err(refusal), "{case}");
+                assert_eq!(check(0., -2.), Err(refusal), "{case}");
             }
         }
     }
+}
+
+fn padded_row(count: u16, padding: [f32; 2]) -> (SimpleTree, NodeKey, NodeKey) {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+    let mut parent = block(None);
+    parent.padding[0] = LengthValue::Px(padding[0]);
+    parent.padding[2] = LengthValue::Px(padding[1]);
+    let parent = tree.insert(Some(root), parent);
+    (tree, root, parent)
+}
+
+#[test]
+fn an_inactive_maximum_does_not_resolve_an_overlap_between_divisible_boxes() {
+    let (mut tree, root, parent) = padded_row(3, [2., 10.]);
+    let mut style = tree.style(parent).clone();
+    style.max_size[1] = LengthValue::Px(100.);
+    tree.set_style(parent, style);
+    let mut first = block(Some(5.));
+    first.margin[2] = LengthValue::Px(-2.);
+    tree.insert(Some(parent), first);
+    tree.insert(Some(parent), block(Some(4.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "a box that starts beside the rest of a cut one"
+        ))
+    );
+}
+
+#[test]
+fn a_positive_margin_can_leave_a_soft_break_inside_the_overlap() {
+    for (padding, height, end, mut next, start) in [
+        ([9., 15.], 19., -14., block(Some(12.)), 4.),
+        ([4., 9.], 14., -24., contained(16.), 8.),
+    ] {
+        let (mut tree, root, parent) = padded_row(4, padding);
+        let mut first = block(Some(height));
+        first.margin[2] = LengthValue::Px(end);
+        tree.insert(Some(parent), first);
+        next.margin[0] = LengthValue::Px(start);
+        tree.insert(Some(parent), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        assert_eq!(
+            run(&mut job, root).0,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "a box that starts beside the rest of a cut one"
+            )),
+            "adjoining margins {end} and {start}"
+        );
+    }
+}
+
+#[test]
+fn avoiding_a_cut_inside_the_next_box_leaves_the_overlap_before_it() {
+    let (mut tree, root, parent) = padded_row(6, [5., 16.]);
+    let mut first = block(Some(8.));
+    first.margin[2] = LengthValue::Px(-4.);
+    tree.insert(Some(parent), first);
+    let mut next = contained(12.);
+    next.column_style_mut().avoid_inside = true;
+    tree.insert(Some(parent), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "a box that starts beside the rest of a cut one"
+        ))
+    );
+}
+
+#[test]
+fn the_following_start_margin_can_account_for_the_entire_overlap() {
+    let (mut tree, root, parent) = padded_row(5, [8., 18.]);
+    let mut first = block(Some(12.));
+    first.column_style_mut().avoid_inside = true;
+    first.margin[2] = LengthValue::Px(-3.);
+    tree.insert(Some(parent), first);
+    let mut next = contained(8.);
+    next.column_style_mut().avoid_inside = true;
+    next.column_style_mut().breaks[0] = ColumnBreak::Force;
+    next.margin[0] = LengthValue::Px(-8.);
+    let last = tree.insert(Some(parent), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 120 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 20 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 20 * 64), (1, w, 0, w, 18 * 64)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, w, -8 * 64, w, 8 * 64)]);
+}
+
+#[test]
+fn a_divisible_sibling_can_start_before_the_first_cut_and_continue_after_it() {
+    let (mut tree, root, parent) = padded_row(3, [2., 13.]);
+    let mut first = block(Some(15.));
+    first.margin[2] = LengthValue::Px(-10.);
+    tree.insert(Some(parent), first);
+    let mut next = block(Some(10.));
+    next.margin[0] = LengthValue::Px(4.);
+    let last = tree.insert(Some(parent), next);
+    tree.insert(Some(root), block(Some(4.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 17 * 64);
+    assert_eq!(
+        geometry(&job, id, last),
+        [(0, 0, 11 * 64, w, 6 * 64), (1, w, 0, w, 4 * 64)]
+    );
 }
