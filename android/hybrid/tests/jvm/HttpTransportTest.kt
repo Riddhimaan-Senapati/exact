@@ -1139,7 +1139,12 @@ object HttpTransportTest {
         server.createContext("/") {
             asked.incrementAndGet()
             val path = it.requestURI.path
-            it.responseHeaders.add("Location", if (path == "/bad") "https://[bad" else "/photo.png?size=2")
+            val location = when (path) {
+                "/bad" -> "https://[bad"
+                "/hostless" -> "https:///path"
+                else -> "/photo.png?size=2"
+            }
+            it.responseHeaders.add("Location", location)
             it.sendResponseHeaders(if (path == "/proxy") 305 else 302, -1)
             it.close()
         }
@@ -1159,7 +1164,8 @@ object HttpTransportTest {
             check(destination("cover") == "$base/photo.png?size=2")
             check(destination("proxy") == null)
             check(destination("bad") == null)
-            check(asked.get() == 3) { "the backend followed a redirect" }
+            check(destination("hostless") == null)
+            check(asked.get() == 4) { "the backend followed a redirect" }
         } finally {
             backend.shutdown()
             server.stop(0)

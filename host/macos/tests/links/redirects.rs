@@ -8,6 +8,8 @@ fn macos_and_ios_follow_five_picture_redirects_to_https() {
     };
     let app_kit = include_str!("../../swift/Images.swift");
     let ui_kit = include_str!("../../../../apple/image-pipeline/ImageDecodeScheduler.swift");
+    let remote = part(app_kit, "func loadRemote(", "private func fail(");
+    assert!(remote.contains("if !redirected,\n            let meta = Self.parseDiskMeta("));
     super::run_appkit(&[
         include_str!("../../../../apple/image-pipeline/ImagePixels.swift"),
         &part(

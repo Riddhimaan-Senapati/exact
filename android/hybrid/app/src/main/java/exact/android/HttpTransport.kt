@@ -329,6 +329,19 @@ interface HttpBackend {
     fun shutdown() {}
 }
 
+// Resolve the header on both backends. HttpEngine can turn a hostless https:///path into https://path/.
+internal fun redirectDestination(code: Int, base: String, location: String?): String? {
+    if (location == null) return null
+    return when (code) {
+        301, 302, 303, 307, 308 -> try {
+            URL(URL(base), location).takeUnless { it.host.isNullOrEmpty() }?.toString()
+        } catch (_: java.net.MalformedURLException) {
+            null
+        }
+        else -> null
+    }
+}
+
 /**
  * Dynamically scaling pooled `HttpURLConnection` backend for API 29-30 (or devices without
  * `HttpEngine` S-extension >= 7). Scales 0 -> 32 concurrent threads, idles back to 0 threads
@@ -481,14 +494,7 @@ class PooledUrlConnectionBackend internal constructor(parallelism: Int) : HttpBa
                     HTTP_FAIL_REFUSED,
                     "redirect-admission: the engine must admit the next hop before a redirect; request the destination explicitly",
                     HTTP_FAIL_CATEGORY_REFUSED,
-                    when (code) {
-                        301, 302, 303, 307, 308 -> try {
-                            conn.getHeaderField("Location")?.let { URL(parsed, it).toString() }
-                        } catch (_: java.net.MalformedURLException) {
-                            null
-                        }
-                        else -> null
-                    },
+                    redirectDestination(code, url, conn.getHeaderField("Location")),
                 )
             }
             val respHeaders = ArrayList<Pair<String, String>>()

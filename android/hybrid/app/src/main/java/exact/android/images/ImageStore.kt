@@ -584,10 +584,15 @@ class ImageStore(
      * (LLP 1240.003 D1). Such a picture is not stored, as [Flight.url] can lead to another next time.
      */
     private fun follow(flight: Flight, priority: Int, next: String?, hop: Int): Boolean {
-        if (next?.startsWith("https://", ignoreCase = true) != true || hop > 5) return false
-        startNetworkFetch(flight, priority, null, next, hop)
+        if (hop > 5 || next == null || !isPictureDestination(next)) return false
+        val target = address(next)
+        if (target != next && !isPictureDestination(target)) return false
+        startNetworkFetch(flight, priority, null, target, hop)
         return true
     }
+
+    private fun isPictureDestination(url: String) =
+        url.startsWith("https://", ignoreCase = true) && isValidHttpRequestUrl(url)
 
     private fun startNetworkFetch(
         flight: Flight,
@@ -629,7 +634,7 @@ class ImageStore(
                     if (!enqueueDecode(priority) {
                             try {
                                 if (!flight.cancelled && !shutdown.get()) {
-                                    decodeAndDeliverAll(flight, Encoded(bytes), reply.headers, null)
+                                    decodeAndDeliverAll(flight, Encoded(bytes), reply.headers, Fetch.REVALIDATED)
                                 }
                             } finally {
                                 flight.cancel()
@@ -651,7 +656,8 @@ class ImageStore(
                 if (!enqueueDecode(priority) {
                         try {
                             if (!flight.cancelled && !shutdown.get()) {
-                                decodeAndDeliverAll(flight, Encoded(bytes), reply.headers, flight.url.takeIf { next == null })
+                                val fetch = if (next == null) Fetch.DIRECT else Fetch.REDIRECTED
+                                decodeAndDeliverAll(flight, Encoded(bytes), reply.headers, fetch)
                             }
                         } finally {
                             flight.cancel()
@@ -756,11 +762,13 @@ class ImageStore(
         deliverResults(flight, loaded)
     }
 
+    private enum class Fetch { DIRECT, REVALIDATED, REDIRECTED }
+
     private fun decodeAndDeliverAll(
         flight: Flight,
         encoded: Encoded,
         headers: List<Pair<String, String>>?,
-        storeUrl: String?,
+        fetch: Fetch?,
     ) {
         val processed = HashSet<ImageCacheKey>(4)
         val dataHeader = if (IMAGE_DATA && encoded.isEmpty) imageDataHeader(flight.url) else null
@@ -798,14 +806,15 @@ class ImageStore(
         // Some can have joined since.
         if (readHeaders(flight, body, dataHeader) || anyDecoded) isPicture = true
         if (isPicture && dataHeader == null) {
-            if (!noStore && deliveredInSession.size < 1024) {
+            if (fetch == Fetch.REDIRECTED) {
+                deliveredInSession.remove(flight.url)
+            } else if (!noStore && deliveredInSession.size < 1024) {
                 deliveredInSession.add(flight.url)
             }
-            // Without a `storeUrl` the server was asked, and said that the stored file is still right.
-            val changes = if (headers == null) encoded.changes else storeUrl == null || ImageDiskCache.asksAgain(headers)
+            val changes = if (headers == null) encoded.changes else fetch != Fetch.DIRECT || ImageDiskCache.asksAgain(headers)
             if (changes) changing.add(flight.url) else changing.remove(flight.url)
-            if (!noStore && encoded.bytes != null && headers != null && storeUrl != null) {
-                diskCache.storeAsync(storeUrl, headers, encoded.bytes)
+            if (fetch == Fetch.DIRECT && !noStore && encoded.bytes != null && headers != null) {
+                diskCache.storeAsync(flight.url, headers, encoded.bytes)
             }
         }
         deliverResults(flight, anyDecoded)

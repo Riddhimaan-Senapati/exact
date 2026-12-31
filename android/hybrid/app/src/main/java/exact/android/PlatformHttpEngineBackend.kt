@@ -251,7 +251,8 @@ internal class PlatformHttpEngineBackend(appContext: Context) : HttpBackend {
                 info: UrlResponseInfo,
                 newLocationUrl: String,
             ) {
-                redirect.set(newLocationUrl)
+                val location = info.headers.asList.firstOrNull { it.key.equals("Location", ignoreCase = true) }
+                redirect.set(redirectDestination(info.httpStatusCode, info.url, location?.value))
                 refusal.compareAndSet(
                     null,
                     "redirect-admission: the engine must admit the next hop before a redirect; request the destination explicitly",

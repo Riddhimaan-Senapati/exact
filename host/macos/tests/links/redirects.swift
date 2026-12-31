@@ -82,6 +82,9 @@ func check<Delegate: URLSessionDataDelegate>(
   precondition(loop.asked.count == 6 && loop.data == nil && loop.error != nil, "\(loop.asked)")
 }
 
+let hostless = URLRequest(url: URL(string: "https:///path")!)
+precondition(ImagePixels.redirect(hostless, hop: 1) == nil)
+
 let appKit = MacImageSessionDelegate()
 check(appKit) { appKit.register($0, done: $1) }
 let uiKit = ImageSessionDelegate()
