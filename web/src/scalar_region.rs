@@ -314,7 +314,7 @@ pub(super) fn script(
     )))
 }
 
-fn native_navigation(plan: &Plan, runner: &DevStyleSnapshot) -> Result<bool, String> {
+pub(crate) fn native_navigation(plan: &Plan, runner: &DevStyleSnapshot) -> Result<bool, String> {
     for handler in plan
         .handlers
         .iter()

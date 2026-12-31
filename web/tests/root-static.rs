@@ -145,7 +145,7 @@ fn static_route_proof_preserves_navigation_effects_and_live_inputs() {
     for (name, effect, binding, task, expected) in [
         ("plain", "", "", "", true),
         ("effect", "    value = value + 1\n", "", "", false),
-        ("reset", "    value = 0\n", "", "", false),
+        ("reset", "    value = 0\n", "", "", true),
         (
             "query",
             "",

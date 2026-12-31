@@ -159,6 +159,8 @@ fn a_page_is_static_only_where_its_action_passes_the_link_on() {
         ("nav = reset(nav, url)", false),
         ("nav = replace(nav, url)", false),
         ("nav = push(nav, url)\n    member = true", false),
+        ("nav = push(nav, url)\n    member = false", true),
+        ("nav = push(nav, url)\n    stored = false", false),
         ("", false),
     ] {
         let source = format!(
@@ -169,6 +171,7 @@ fn a_page_is_static_only_where_its_action_passes_the_link_on() {
   notfound render=build
 component App:
   state member = false
+  state stored = false persist
   state other = "/login"
   action follow(url: string):
     {body}

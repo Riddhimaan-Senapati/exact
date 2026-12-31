@@ -2,7 +2,7 @@
 use crate::plan::Plan;
 use exact_core_engine::DevStyleSnapshot;
 use exact_kernel_style::PropId;
-use exact_plan::{EventKind, Opcode, RenderPolicy, Stdlib, Value};
+use exact_plan::{EventKind, Opcode, RenderPolicy, Value};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -74,7 +74,7 @@ pub(crate) enum Reason {
         location: NodeLocation,
         action: String,
     },
-    /// The `navigate` action does something else than open the address of the link.
+    /// The `navigate` action does more than open the address of the link.
     LinkAction {
         target: String,
     },
@@ -497,24 +497,20 @@ fn active_timer_task(plan: &Plan, snap: &DevStyleSnapshot) -> Option<Option<Stri
     best.map(|(_, name)| Some(name))
 }
 
-/// Whether the action of `handler` is `nav = push(nav, url)` or `nav = go(nav, url)` and nothing
-/// else, so that the browser can follow the link in its place.
-fn passes_link(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
-    let body = plan.action(handler.action).body;
-    let (Some(router), Some(ops)) = (plan.router, crate::plan::guard_ops(plan, body)) else {
-        return false;
-    };
-    let router = u64::from(router.0);
-    [Stdlib::Go, Stdlib::Push].into_iter().any(|open| {
-        ops == [
-            (Opcode::LoadSlot, router),
-            // The link's address follows the arguments of the handler.
-            (Opcode::LoadParam, u64::from(handler.args.len)),
-            (Opcode::Call, open as u64),
-            (Opcode::StoreSlot, router),
-            (Opcode::Return, 0),
-        ]
-    })
+/// Whether every `navigate` action opens the address of the link and at most sets states to their
+/// starting values, which the document that opens has anyway.
+fn passes_links(plan: &Plan, runner: &DevStyleSnapshot, persisted: &BTreeSet<u32>) -> bool {
+    use Opcode::*;
+    let bodies = (plan.handlers.iter())
+        .filter(|handler| handler.event == EventKind::Navigate)
+        .map(|handler| plan.action(handler.action).body)
+        .collect();
+    crate::regions::native_navigation(plan, runner) == Ok(true)
+        && !plan.any_instruction(bodies, |op| match op.op {
+            StoreSlot => persisted.contains(&(op.args[0] as u32)),
+            Refresh | MoreResource | RetryResource | Send | SendKey | Command => true,
+            _ => false,
+        })
 }
 
 pub(crate) fn prove(
@@ -586,7 +582,7 @@ pub(crate) fn prove(
             });
         }
     }
-    let (mut passes, mut followed) = (true, None);
+    let mut followed = None;
     let (mut visible_sites, mut active_arms) = (BTreeSet::new(), BTreeSet::new());
     let visible_nodes = crate::routes::split::visible_views(plan, runner);
     if let Some(reason) = crate::routes::split::scripted_width(plan, runner) {
@@ -636,13 +632,9 @@ pub(crate) fn prove(
             }
         }
         for handler in row.handlers.iter().map(|h| plan.handler(h)) {
-            if handler.event == EventKind::Navigate {
-                passes &= passes_link(plan, &handler);
-            } else if !crate::snapshot::navigation(
-                plan,
-                site,
-                node.props.str(PropId::Href).is_some(),
-            ) {
+            if handler.event != EventKind::Navigate
+                && !crate::snapshot::navigation(plan, site, node.props.str(PropId::Href).is_some())
+            {
                 return Proof::Refused(Reason::Handler {
                     location: node_location(site, map, app),
                     action: authored_name(plan.str(plan.action(handler.action).name)),
@@ -689,7 +681,7 @@ pub(crate) fn prove(
             }
         }
     }
-    if let Some(target) = followed.filter(|_| !passes) {
+    if let Some(target) = followed.filter(|_| !passes_links(plan, runner, persisted)) {
         return Proof::Refused(Reason::LinkAction { target });
     }
     let bindings = visible_sites

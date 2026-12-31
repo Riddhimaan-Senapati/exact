@@ -17,6 +17,7 @@ mod press;
 #[path = "scalar_region.rs"]
 mod scalar;
 use press::PressRows;
+pub(crate) use scalar::native_navigation;
 mod below;
 pub(crate) use below::{draws_stack, every_tab, opened_stack};
 mod data_arms;
