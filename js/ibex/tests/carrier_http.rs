@@ -303,6 +303,45 @@ fn a_refused_local_address_names_the_missing_grant() {
     );
     assert!(save("https://lamp.example.test:1400")
         .contains("Add `net.fetch https://lamp.example.test:1400` to `grants`"));
+    for local in [
+        "http://192.168.1.7:1400",
+        "http://lamp.local",
+        "https://lamp.local",
+    ] {
+        assert!(
+            save(local).ends_with("Add `net.fetch local-network` to `grants`"),
+            "{local}"
+        );
+    }
+    assert!(transport.requests.lock().unwrap().is_empty());
+}
+
+/// A refusal suggests no line that would leave the request refused.
+#[test]
+fn a_refusal_suggests_only_lines_that_admit_the_request() {
+    let (mut carrier, transport) = carrier(&["net.fetch https://api.example.test"]);
+    for (url, answer) in [
+        (
+            "http://other.example.test",
+            ": capability denied. Use HTTPS for other.example.test. Plain HTTP needs a local name and a local address",
+        ),
+        (
+            "http://127.0.0.1:8080",
+            ": capability denied. Add `net.fetch http://127.0.0.1:8080` to `grants`",
+        ),
+        (
+            "https://[::1]",
+            ": capability denied. Add `net.fetch https://[::1]` to `grants`",
+        ),
+        ("http://169.254.169.254", ""),
+        ("https://169.254.169.254", ""),
+    ] {
+        assert_eq!(
+            call(&mut carrier, "saved", "save", vec![Value::str(url)]),
+            format!("refused:outside_grant{answer}"),
+            "{url}"
+        );
+    }
     assert!(transport.requests.lock().unwrap().is_empty());
 }
 

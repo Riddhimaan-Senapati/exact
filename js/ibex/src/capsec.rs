@@ -2,6 +2,7 @@
 use crate::download;
 use crate::host::borrow_vm_str;
 use crate::upload;
+use exact_grants::{is_cloud_metadata, is_local_network};
 use exact_service_authority::{CapSecSession, DenialReason, DenialRecord};
 use exact_service_http::download::{Download, Written, NO_REPLY_FILES};
 use exact_service_http::upload::{RequestBody, NO_APP_FILES};
@@ -21,6 +22,7 @@ use ibex_vm::object::{
 use ibex_vm::Vm;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -337,32 +339,43 @@ impl CapabilityResolver for CapSecResolver {
     }
 }
 
+const LOCAL_ADDRESS: &str =
+    "the address is on the local network. Add `net.fetch local-network` to `grants`";
+
 pub(crate) fn cap_denied_js(vm: &mut Vm, denial: &DenialRecord) -> JsValue {
     let message = match denial.suggested_minimal_grant.as_deref() {
-        Some(LOCAL_NETWORK_GRANT) => {
-            "the address is on the local network. Add `net.fetch local-network` to `grants`".into()
-        }
-        Some(hint) if denial.reason == DenialReason::OutsideGrant => {
-            missing_origin(hint).unwrap_or("capability denied".into())
-        }
-        _ => Cow::Borrowed("capability denied"),
+        Some(LOCAL_NETWORK_GRANT) => Some(LOCAL_ADDRESS.into()),
+        Some(hint) if denial.reason == DenialReason::OutsideGrant => missing_origin(hint),
+        _ => None,
     };
+    let message = message.unwrap_or(Cow::Borrowed("capability denied"));
     vm.make_cap_denied_error(denial.reason.as_str(), &denial.cap, &message)
 }
 
-/// Names the line that admits the server of `hint`, and the one that admits every server.
+/// What admits the server of `hint`: its own line, and for a public name the line for every
+/// server. A line that would leave the request refused is not suggested.
 fn missing_origin(hint: &str) -> Option<Cow<'static, str>> {
-    let (capability, rest) = hint.split_once(" origin=")?;
-    let origin = rest.split(' ').next()?;
-    let (scheme, _) = origin.split_once("://")?;
+    let origin = hint.strip_prefix("net.fetch origin=")?.split(' ').next()?;
+    let (scheme, authority) = origin.split_once("://")?;
+    let (host, _) = authority.rsplit_once(':')?;
+    if is_cloud_metadata(host) {
+        return None;
+    }
+    if is_local_network(host, false) {
+        return Some(LOCAL_ADDRESS.into());
+    }
+    let loopback = is_local_network(host, true);
+    if scheme == "http" && !loopback {
+        return Some(format!("capability denied. Use HTTPS for {host}. Plain HTTP needs a local name and a local address").into());
+    }
     let usual = if scheme == "https" { ":443" } else { ":80" };
     let origin = origin.strip_suffix(usual).unwrap_or(origin);
-    Some(
-        format!(
-            "capability denied. Add `{capability} {origin}` to `grants`, or `{capability} {scheme}:` for every server"
-        )
-        .into(),
-    )
+    let mut message = format!("capability denied. Add `net.fetch {origin}` to `grants`");
+    let address = host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok();
+    if !loopback && !address {
+        message.push_str(", or `net.fetch https:` for every server");
+    }
+    Some(message.into())
 }
 
 pub(crate) fn js_str(vm: &Vm, val: JsValue) -> Option<Cow<'_, str>> {

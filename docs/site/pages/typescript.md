@@ -1307,11 +1307,11 @@ You decide which servers `app.ts` can reach. Each line of `grants` admits one or
 
 | Line | What it admits |
 |---|---|
-| `net.fetch https://api.example.com` | That origin. Include the port if it is not the usual one. |
+| `net.fetch https://api.example.com` | That origin. |
 | `net.fetch https://*.example.com` | Every host under `example.com`, but not `example.com` itself. |
-| `net.fetch https:` | Every `https` server. |
+| `net.fetch https:` | Every public `https` server, on any port. |
 
-A request to any other server throws, and its message names the line to add. The app worker checks the original URL and every redirect before connecting. For a name such as `localhost`, the worker also checks every resolved address. Each non-public address needs its own matching IP grant or a matching `net.fetch local-network` grant. The latter covers private and link-local addresses and includes loopback only with `development`. Cloud metadata addresses are always denied.
+In the first two forms, include the port if it is not the usual one. A request to any other server throws. For a public `https` server, the message names the line to add. The app worker checks the original URL and every redirect before connecting. For a name such as `localhost`, the worker also checks every resolved address. Each non-public address needs its own matching IP grant or a matching `net.fetch local-network` grant. The latter covers private and link-local addresses and includes loopback only with `development`. Cloud metadata addresses are always denied.
 
 A 301 or 302 redirect changes POST to GET. A 303 changes every method to GET, including HEAD. When the method changes to GET, the worker drops the body and its `content-type`, `content-encoding`, `content-language` and `content-location` headers. A 307 or 308 keeps the method and body. The grant for the destination must allow the resulting method.
 
