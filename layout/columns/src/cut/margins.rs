@@ -809,7 +809,7 @@ impl Cutter<'_, '_> {
     pub(super) fn after_forced_break(
         &mut self,
         parent: &Fragment,
-        next: Sibling,
+        next: &Sibling,
         avoid: bool,
     ) -> Result<(), LayoutRefusal> {
         if next.top >= self.end || next.preceding_float.is_some() {
@@ -822,7 +822,7 @@ impl Cutter<'_, '_> {
                 self.cleared_block = Some(parent.node);
             }
             if next.top >= self.end {
-                self.required_growth = self.leading_growth(&next, following);
+                self.required_growth = self.leading_growth(next, following);
             }
         }
         // The preceding box can end above the resumed scan. The
@@ -1197,20 +1197,25 @@ fn can_break_in_flow(ctx: &StepContext<'_>, child: &Fragment) -> bool {
     !monolithic(ctx.tree, child.node) && edges::last_in_flow(ctx, child).is_some()
 }
 
+pub(super) fn collapsed_to_edges(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+) -> Result<bool, LayoutRefusal> {
+    let edges = frag.border.top + frag.padding.top + frag.border.bottom + frag.padding.bottom;
+    Ok(frag.size.height == edges
+        && ctx.tree.style(frag.node).size[1].is_auto()
+        && automatic_max(ctx, frag)? != Some(frag.size.height))
+}
+
 pub(super) fn collapsed_end_margin(
     ctx: &StepContext<'_>,
     frag: &Fragment,
     child: FragmentId,
 ) -> Result<Option<U>, LayoutRefusal> {
-    let style = ctx.tree.style(frag.node);
-    let decoration = frag.border.bottom + frag.padding.bottom;
-    if frag.size.height != frag.border.top + frag.padding.top + decoration
-        || !style.size[1].is_auto()
-        || automatic_max(ctx, frag)? == Some(frag.size.height)
-    {
+    if !collapsed_to_edges(ctx, frag)? {
         return Ok(None);
     }
-    Ok(Some(if decoration > Z {
+    Ok(Some(if frag.border.bottom + frag.padding.bottom > Z {
         end_margin(ctx, frag, ctx.arena.borrow(child).node)?
     } else {
         Z

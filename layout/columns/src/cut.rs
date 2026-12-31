@@ -298,12 +298,44 @@ struct Previous {
     holds_content: bool,
 }
 
+/// End edges of enclosing blocks up to the first gap, excluding the
+/// block being scanned. A negative margin can overlap those edges.
+#[derive(Clone, Copy, Default)]
+struct EnclosingEnd {
+    decoration: U,
+    height: U,
+    capped: bool,
+    clamped: bool,
+}
+
+impl EnclosingEnd {
+    fn include(
+        self,
+        ctx: &StepContext<'_>,
+        parent: &Fragment,
+        end: edges::AttachedEnd,
+    ) -> Result<Self, LayoutRefusal> {
+        let own = parent.padding.bottom + parent.border.bottom;
+        if end.space > own {
+            return Ok(Self::default());
+        }
+        // A collapsed margin can leave only the border and padding
+        // even though the last child has a positive height.
+        let clamped = end.space < own && margins::collapsed_to_edges(ctx, parent)?;
+        Ok(Self {
+            decoration: self.decoration + own,
+            height: self.height.max(parent.size.height),
+            capped: self.capped || !ctx.tree.style(parent.node).max_size[1].is_auto(),
+            clamped: self.clamped || clamped,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Attached {
     start: U,
     end: U,
-    /// Contiguous padding and border at the end, up to the first gap or maximum.
-    decoration: U,
+    ancestors: EnclosingEnd,
 }
 
 struct Sibling {
@@ -313,7 +345,7 @@ struct Sibling {
     top: U,
     limit: U,
     preceding_float: Option<FloatEdge>,
-    outer_decoration: U,
+    outer: EnclosingEnd,
 }
 
 enum PreviousPiece {
@@ -667,7 +699,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         frag: &Fragment,
         top: U,
         avoid: bool,
-        attached: Option<Attached>,
+        attached: Option<&Attached>,
         tail: TailPath,
         limit: U,
     ) -> Result<(), LayoutRefusal> {
@@ -799,7 +831,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         frag: &Fragment,
         top: U,
         avoid: bool,
-        attached: Option<Attached>,
+        attached: Option<&Attached>,
         tail: TailPath,
         mut limit: U,
     ) -> Result<(), LayoutRefusal> {
@@ -897,7 +929,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 top: child_top,
                 limit,
                 preceding_float,
-                outer_decoration: enclosing.map_or(Z, |e| e.decoration),
+                outer: enclosing.map_or_else(EnclosingEnd::default, |e| e.ancestors),
             };
             preceding_float = float.then_some(FloatEdge {
                 ordinal: index as u32,
@@ -908,33 +940,26 @@ impl<'a, 'b> Cutter<'a, 'b> {
             let mut overlap = None;
             self.resume_tail |= resumes && self.after.is_some_and(|b| b.forced);
             if !float && std::mem::take(&mut self.resume_tail) {
-                self.after_forced_break(frag, next, avoid)?;
+                self.after_forced_break(frag, &next, avoid)?;
             } else if let Some(previous) = previous {
                 (leading, overlap) =
-                    self.between_siblings(frag, previous, next, avoid, attached.is_some())?;
+                    self.between_siblings(frag, previous, &next, avoid, attached.is_some())?;
             }
             if self.done {
                 return Ok(());
-            }
-            if !float && style.size_containment().is_some() && index == 0 {
-                self.first_whole_after_break(frag, top, child_top..child_bottom, avoid);
-            }
-            if !float && style.size_containment().is_some() && ends_block(ctx, frag, index) {
-                self.check_overlapping_end(frag, top, previous, child_top..child_bottom)?;
-                self.before_whole_child(frag, top, previous, index, child_top..child_bottom, limit);
             }
             content_end = content_end.max(child_bottom);
-            let parallel = style.display != Display::Block && !scope::stacked(&ctx.arena, &child);
-            self.check_fragmentation(frag, &child, child_top, parallel, avoid)?;
+            let parallel = self.check_child(frag, &child, previous, &next, avoid)?;
             if self.done {
                 return Ok(());
-            }
-            if style.establishes_columns() {
-                self.check_nested_column(frag, &child, child_top, previous)?;
             }
             // Slicing keeps the enclosing block's edges with its first and last
             // pieces (CSS Fragmentation 3 §5.4).
             let final_edge = last.filter(|edge| edge.index == index);
+            let ancestors = match (enclosing, final_edge) {
+                (Some(outer), Some(edge)) => outer.ancestors.include(ctx, frag, edge)?,
+                _ => EnclosingEnd::default(),
+            };
             let kept = enclosing.map(|outer| {
                 let lead = if previous.is_none() {
                     outer.start + c.offset.y
@@ -948,19 +973,10 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 // separate column. Pass the deduction down to cancel
                 // that edge when its last child sets the height floor.
                 let detached = self.lifted_decoration(frag.node, previous, c, child_top);
-                let own = frag.padding.bottom + frag.border.bottom;
-                let decoration = if detached == Z
-                    && final_edge.is_some_and(|end| end.space == own)
-                    && ctx.tree.style(frag.node).max_size[1].is_auto()
-                {
-                    own + outer.decoration
-                } else {
-                    Z
-                };
                 Attached {
                     start: lead,
                     end: trail - detached,
-                    decoration,
+                    ancestors,
                 }
             });
             if parallel || monolithic(ctx.tree, child.node) {
@@ -1016,7 +1032,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 // A float's parallel flow cannot consume a sibling break.
                 let pending_tail = self.pending_tail.take_if(|_| float);
                 let resume_tail = float && std::mem::take(&mut self.resume_tail);
-                self.scan(&child, child_top, avoid, kept, path, limit)?;
+                self.scan(&child, child_top, avoid, kept.as_ref(), path, limit)?;
                 if float {
                     self.pending_tail = pending_tail;
                     self.resume_tail = resume_tail;
@@ -1097,10 +1113,10 @@ pub fn balance_floor(
         content,
         Z,
         false,
-        Some(Attached {
+        Some(&Attached {
             start: Z - row_start,
             end: Z,
-            decoration: Z,
+            ancestors: EnclosingEnd::default(),
         }),
         TailPath::Enclosed,
         U::MAX,

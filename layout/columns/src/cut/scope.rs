@@ -3,7 +3,7 @@ use super::*;
 
 /// A flex or grid container can break like a block when each item
 /// starts at or below the preceding item’s end.
-pub(super) fn stacked(arena: &FragmentArena, frag: &Fragment) -> bool {
+fn stacked(arena: &FragmentArena, frag: &Fragment) -> bool {
     let mut previous: Option<(U, U)> = None;
     frag.children.iter().all(|c| {
         let child = arena.borrow(c.fragment);
@@ -855,7 +855,7 @@ impl Cutter<'_, '_> {
             return Ok(());
         };
         let ctx = self.ctx;
-        let edge = parent.padding.bottom + parent.border.bottom + next.outer_decoration;
+        let edge = parent.padding.bottom + parent.border.bottom + next.outer.decoration;
         if next.top >= previous.fit || edge == Z || parent.node == ctx.node {
             return Ok(());
         }
@@ -868,7 +868,7 @@ impl Cutter<'_, '_> {
 
         let following = ctx.arena.borrow(next.fragment);
         let whole = monolithic(ctx.tree, following.node);
-        let capped = !ctx.tree.style(parent.node).max_size[1].is_auto();
+        let capped = next.outer.capped || !ctx.tree.style(parent.node).max_size[1].is_auto();
 
         // The gap includes margins that collapsed through descendants.
         // Only the following start margin survives a forced break.
@@ -878,10 +878,14 @@ impl Cutter<'_, '_> {
             // Only the last block can measure its resumed end from the
             // moved child. An earlier sibling can spend the first column
             // before a positive margin reaches the break.
-            let clamped = margins::collapsed_end_margin(ctx, parent, next.fragment)? == Some(Z);
+            let clamped = next.outer.clamped
+                || margins::collapsed_end_margin(ctx, parent, next.fragment)? == Some(Z);
             let can_resume = self.row.last == Some(parent.node)
                 && following.size.height > Z
                 && (capped || start > Z && self.segment.len() == 1);
+            // Only a nonempty piece reaching into this run spends space
+            // before the break. A taller end edge can hide that cost if
+            // the next box starts flush or ends inside the edge.
             let hidden = start < Z && start + following.size.height <= edge;
             let behind_edge = !capped
                 && previous.fit > self.run_start
@@ -905,7 +909,7 @@ impl Cutter<'_, '_> {
                 // An earlier run can already guarantee enough height for
                 // this entire block. A whole child lifted clear of the run
                 // can leave just the end decoration to place.
-                let fits = bottom(parent, next.parent_top) + next.outer_decoration <= raised;
+                let fits = bottom(parent, next.parent_top) + next.outer.decoration <= raised;
                 let just_edge = whole && after <= self.run_start && parent.size.height == edge;
                 if previous.fit.max(after) <= raised && (fits || just_edge) {
                     return Ok(());
@@ -928,7 +932,7 @@ impl Cutter<'_, '_> {
                 // A later sibling separates the overlap from the end
                 // decoration, so the two pieces can fit independently.
                 let spans_start = next.top <= self.run_start && after > self.run_start;
-                after > self.run_start && height >= parent.size.height
+                after > self.run_start && height >= parent.size.height.max(next.outer.height)
                     || spans_start
                         && height >= edge.max(previous.fit - self.run_start)
                         && parent
@@ -959,7 +963,7 @@ impl Cutter<'_, '_> {
     /// continue beside the whole child that overlaps it. If both fit
     /// under a maximum no taller than the decoration, neither needs
     /// to divide at that height.
-    pub(super) fn check_overlapping_end(
+    fn check_overlapping_end(
         &self,
         parent: &Fragment,
         top: U,
@@ -993,7 +997,43 @@ impl Cutter<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn check_fragmentation(
+    /// Returns whether the child lays out parallel flows.
+    pub(super) fn check_child(
+        &mut self,
+        parent: &Fragment,
+        child: &Fragment,
+        previous: Option<Previous>,
+        next: &Sibling,
+        avoid: bool,
+    ) -> Result<bool, LayoutRefusal> {
+        let ctx = self.ctx;
+        let style = ctx.tree.style(child.node);
+        if style.float == FloatSide::None && style.size_containment().is_some() {
+            let range = next.top..bottom(child, next.top);
+            if next.index == 0 {
+                self.first_whole_after_break(parent, next.parent_top, range.clone(), avoid);
+            }
+            if ends_block(ctx, parent, next.index) {
+                self.check_overlapping_end(parent, next.parent_top, previous, range.clone())?;
+                self.before_whole_child(
+                    parent,
+                    next.parent_top,
+                    previous,
+                    next.index,
+                    range,
+                    next.limit,
+                );
+            }
+        }
+        let parallel = style.display != Display::Block && !stacked(&ctx.arena, child);
+        self.check_fragmentation(parent, child, next.top, parallel, avoid)?;
+        if !self.done && style.establishes_columns() {
+            self.check_nested_column(parent, child, next.top, previous)?;
+        }
+        Ok(parallel)
+    }
+
+    fn check_fragmentation(
         &mut self,
         frag: &Fragment,
         child: &Fragment,
@@ -1059,7 +1099,7 @@ impl Cutter<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn check_nested_column(
+    fn check_nested_column(
         &mut self,
         frag: &Fragment,
         child: &Fragment,

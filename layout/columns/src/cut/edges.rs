@@ -1317,7 +1317,7 @@ impl Cutter<'_, '_> {
         &mut self,
         parent: &Fragment,
         previous: Previous,
-        next: Sibling,
+        next: &Sibling,
         avoid: bool,
         measuring: bool,
     ) -> Result<(U, Option<U>), LayoutRefusal> {
@@ -1368,7 +1368,7 @@ impl Cutter<'_, '_> {
         let forced =
             shared.is_some() || before == ColumnBreak::Force || after == ColumnBreak::Force;
         if !float {
-            self.check_lifted_sibling(parent, previous, &next, forced)?;
+            self.check_lifted_sibling(parent, previous, next, forced)?;
         }
         let mut leading = (next.top - self.run_start).min(Z);
         // A forced break before trailing floats also consumes the
@@ -1448,7 +1448,7 @@ impl Cutter<'_, '_> {
             return Ok(boundary);
         }
         if !float && (!forced || leading > Z) {
-            let (pos, fit) = match self.sibling_cut(parent, previous, &next, Break { forced, ..at })
+            let (pos, fit) = match self.sibling_cut(parent, previous, next, Break { forced, ..at })
             {
                 SiblingCut::KeepTogether => return Ok(boundary),
                 SiblingCut::ShareStart => {

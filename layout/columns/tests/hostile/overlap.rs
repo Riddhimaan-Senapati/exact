@@ -526,3 +526,99 @@ fn a_whole_child_above_a_fresh_run_can_leave_just_the_end_padding() {
     assert_eq!(geometry(&job, id, next), [(0, w, -4 * 64, w, 64)]);
     assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 5 * 64)]);
 }
+
+#[test]
+fn a_zero_height_child_can_collapse_an_overlap_through_a_plain_block() {
+    let (mut tree, root, outer) = padded_row(3, [1., 6.]);
+    let parent = tree.insert(Some(outer), block(None));
+    let mut first = block(Some(2.));
+    first.margin[2] = LengthValue::Px(-7.);
+    tree.insert(Some(parent), first);
+    let mut next = contained(0.);
+    next.column_style_mut().avoid_inside = true;
+    tree.insert(Some(parent), next);
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn a_forced_break_can_leave_an_enclosing_block_with_only_its_edges() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(6, None, ColumnFill::Balance));
+    tree.insert(Some(root), block(Some(28.)));
+    let mut padded = block(None);
+    padded.padding[0] = LengthValue::Px(1.);
+    padded.padding[2] = LengthValue::Px(1.);
+    let outer = tree.insert(Some(root), padded);
+    let parent = tree.insert(Some(outer), block(None));
+    tree.insert(Some(parent), force_after(block(Some(6.)), -19.));
+    tree.insert(Some(parent), contained(0.));
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn an_unused_maximum_does_not_separate_an_outer_edge_from_a_plain_block() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), block(Some(4.)));
+    let mut padded = block(None);
+    padded.padding[0] = LengthValue::Px(7.);
+    padded.padding[2] = LengthValue::Px(13.);
+    padded.max_size[1] = LengthValue::Px(32.);
+    let outer = tree.insert(Some(root), padded);
+    let parent = tree.insert(Some(outer), block(None));
+    let mut first = block(Some(16.));
+    first.margin[2] = LengthValue::Px(-4.);
+    tree.insert(Some(parent), first);
+    tree.insert(Some(parent), block(Some(15.)));
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn an_avoided_child_must_cover_the_enclosing_block_too() {
+    let (mut tree, root, outer) = padded_row(3, [3., 6.]);
+    let parent = tree.insert(Some(outer), block(None));
+    let mut first = contained(4.);
+    first.margin[2] = LengthValue::Px(-7.);
+    tree.insert(Some(parent), first);
+    let mut next = contained(5.);
+    next.column_style_mut().avoid_inside = true;
+    next.margin[0] = LengthValue::Px(2.);
+    tree.insert(Some(parent), next);
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn a_child_ending_at_the_run_start_takes_no_space_before_a_forced_break() {
+    let (mut tree, root, parent) = padded_row(2, [1., 15.]);
+    let mut first = force_after(block(Some(12.)), -2.);
+    first.margin[0] = LengthValue::Px(-13.);
+    let first = tree.insert(Some(parent), first);
+    let mut next = block(Some(6.));
+    next.column_style_mut().avoid_inside = true;
+    let next = tree.insert(Some(parent), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 21 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 19 * 64), (1, w, 0, w, 21 * 64)]
+    );
+    assert_eq!(geometry(&job, id, first), [(0, 0, -12 * 64, w, 12 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, w, 0, w, 6 * 64)]);
+}
+
+#[test]
+fn a_retained_negative_margin_can_hide_the_child_behind_the_end_padding() {
+    let (mut tree, root, parent) = padded_row(4, [3., 20.]);
+    let mut first = block(Some(11.));
+    first.margin[0] = LengthValue::Px(-1.);
+    first.margin[2] = LengthValue::Px(-11.);
+    tree.insert(Some(parent), first);
+    let mut next = block(Some(2.));
+    next.margin[0] = LengthValue::Px(-8.);
+    next.column_style_mut().breaks[0] = ColumnBreak::Force;
+    tree.insert(Some(parent), next);
+    tree.insert(Some(root), block(Some(0.)));
+    refuse_overlap(tree, root);
+}
