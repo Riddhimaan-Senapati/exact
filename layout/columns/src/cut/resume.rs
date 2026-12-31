@@ -54,6 +54,95 @@ pub(super) fn adjoining_leaf(
 }
 
 impl Pieces<'_, '_> {
+    // After the outer edge is placed, neither the inner padding nor
+    // an overflowing child separates the next sibling.
+    fn resume_after_static_tail(&mut self, open: OpenBox, end: U, at_cut: bool) {
+        match (open.end, open.remaining_max) {
+            (BlockEnd::Placed, Some(Z)) => self.next_start = end,
+            (BlockEnd::Placed, limit) if at_cut && (limit.is_some() || self.next_start > end) => {
+                self.next_start = end;
+            }
+            (BlockEnd::Deferred, Some(remaining)) => {
+                self.next_start = self.next_start.max(end - remaining);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn resume_after_break(&mut self, parent: &Fragment, i: usize, end: U) {
+        let (Some(at), Some(&open)) = (self.stop_at, self.next.last()) else {
+            return;
+        };
+        let ctx = self.ctx;
+        // A different resume offset already accounts for margins.
+        let at_cut = self.stop == Some(self.next_start);
+        if at.leaves_tail() {
+            if parent.node == ctx.node
+                && self.row.last != Some(open.node)
+                && open.node != at.owner
+                && edges::absolute_tail(ctx, at.owner)
+            {
+                self.resume_after_static_tail(open, end, at_cut);
+            }
+            return;
+        }
+        let (Some(remaining), Some(sibling)) = (open.remaining_max, parent.children.get(i + 1))
+        else {
+            return;
+        };
+        let block = parent.children.get(i).unwrap();
+        let child = ctx.arena.borrow(block.fragment);
+        let Some(moved) = at.moved_child(ctx, &child) else {
+            return;
+        };
+        // The gap before a moved child can spend part of the maximum.
+        // From the third piece on, earlier cuts have already consumed
+        // some of the block's unbroken height.
+        let origin = end - remaining;
+        let at_edge = origin == self.end && at_cut;
+        let balancing = self.row.kind.balances();
+        let continues = remaining > Z && (self.after.is_none() || open.index > 1);
+        let share = if parent.node == ctx.node {
+            if !balancing || !at_cut || origin <= self.next_start || origin > self.end {
+                return;
+            }
+            if child.padding.bottom + child.border.bottom > Z {
+                self.resume_padded(&child, sibling, i, moved, open.index, origin..end);
+                return;
+            }
+            continues
+        } else {
+            let next = ctx.arena.borrow(sibling.fragment);
+            let divisible = leading::divisible(ctx, &next);
+            let beside_leaf = ctx.tree.style(next.node).float != FloatSide::None
+                && parent.children.get(i + 2).is_some_and(|leaf| {
+                    sibling.offset.y == leaf.offset.y
+                        && leading::divisible(ctx, &ctx.arena.borrow(leaf.fragment))
+                });
+            let rest = parent.size.height - bottom(&child, block.offset.y);
+            let fits = continues
+                && edges::in_flow(ctx, sibling.fragment)
+                && remaining + rest <= self.end - self.start;
+            // A maximum above the natural height can start limiting the
+            // second piece. A whole sibling lifted into the first piece
+            // by a negative margin still needs its own break.
+            let shortened = balancing
+                && !positioned(ctx.tree.style(next.node))
+                && open.index == 1
+                && remaining > Z
+                && (origin < self.end || at_edge)
+                && (divisible || sibling.offset.y >= bottom(&child, block.offset.y));
+            divisible && ends_block(ctx, parent, i + 1)
+                || shortened
+                || at_edge
+                    && parent.padding.bottom + parent.border.bottom == Z
+                    && (divisible || beside_leaf || fits)
+        };
+        if share {
+            self.next_start = self.next_start.max(origin);
+        }
+    }
+
     // In a two-track row the gap before a whole child can spend part
     // of the maximum if the earlier boxes and padding fit within the
     // child's height. The trial already accounts for the row limit.
@@ -75,7 +164,7 @@ impl Pieces<'_, '_> {
 
     /// The final whole child moves to the column top. Its sibling
     /// follows the part of the enclosing border box still unspent.
-    pub(super) fn resume_padded(
+    fn resume_padded(
         &mut self,
         block: &Fragment,
         sibling: &PlacedChild,
@@ -209,7 +298,7 @@ impl Resume {
             && self.forced_end(node) == Some(BlockEnd::Following)
     }
 
-    pub(crate) fn spent_maximum(&self, node: NodeKey) -> bool {
+    pub(crate) fn maximum_exhausted(&self, node: NodeKey) -> bool {
         self.open
             .iter()
             .any(|b| b.node == node && b.remaining_max == Some(Z))

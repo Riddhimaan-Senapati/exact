@@ -506,7 +506,7 @@ impl Columns {
             Some(cut::BlockEnd::Placed) => return true,
             // An overflowing child can continue past the last bottom edge.
             Some(cut::BlockEnd::InFlow)
-                if frag.size.height == ZERO && self.resume.spent_maximum(frag.node) =>
+                if frag.size.height == ZERO && self.resume.maximum_exhausted(frag.node) =>
             {
                 return true;
             }
