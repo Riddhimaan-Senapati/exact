@@ -91,6 +91,39 @@ impl FlowContainer {
         }
     }
 
+    /// Measure in-flow overflow in full. Only the bottom inset origin
+    /// loses the height spent in earlier runs.
+    fn measured_end(
+        &self,
+        ctx: &StepContext<'_>,
+        start: U,
+        top: U,
+        piece: &Fragment,
+    ) -> Result<U, LayoutRefusal> {
+        let end = top + piece.size.height;
+        if !self.insets.track_end || piece.index == 0 {
+            return Ok(end);
+        }
+        let source = ctx.arena.borrow(self.source.fragment);
+        let Some(limit) = cut::automatic_max(ctx, &source)? else {
+            return Ok(end);
+        };
+        let remaining = self.source.offset.y + limit - start;
+        if remaining < ZERO {
+            return Ok(ZERO);
+        }
+        // A preserved margin can shift a run that starts at the limit.
+        if piece
+            .children
+            .get(0)
+            .is_some_and(|first| first.offset.y == ZERO)
+        {
+            Ok(end.min(remaining))
+        } else {
+            Ok(end)
+        }
+    }
+
     // Specified insets share the first positioned child's static origin.
     // The top needs the gaps before that origin. The bottom already
     // includes all the gaps, so subtract the ones after the origin.
@@ -287,19 +320,20 @@ impl PositionedRuns {
         containers: &FlowContainers,
         from: &cut::Resume,
         children: &[PlacedChild],
-    ) {
+    ) -> Result<(), LayoutRefusal> {
         let index = self.origins.len() as u32;
         self.origins.push(from.start());
         for &c in children {
             let f = ctx.arena.borrow(c.fragment);
             if let Some(container) = containers.get(&f.node) {
                 if container.insets.track_end || from.continues_after_tail(f.node) {
-                    self.ends
-                        .insert((f.node, index), c.offset.y + f.size.height);
+                    let end = container.measured_end(ctx, from.start(), c.offset.y, &f)?;
+                    self.ends.insert((f.node, index), end);
                 }
                 self.anchors.visit(ctx, index, c);
             }
         }
+        Ok(())
     }
 
     pub(super) fn include(

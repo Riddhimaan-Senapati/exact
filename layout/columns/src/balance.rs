@@ -345,13 +345,16 @@ impl Balancer {
                     } else {
                         column.run_height(ctx, content, &from, self.overflow)
                     };
-                    if !containers.is_empty() {
+                    let recorded = if containers.is_empty() {
+                        Ok(())
+                    } else {
                         let positions = positions.get_or_insert_with(|| {
                             Box::new(positioned_flow::PositionedRuns::new(ctx, containers))
                         });
-                        positions.record(ctx, containers, &from, &column.children);
-                    }
+                        positions.record(ctx, containers, &from, &column.children)
+                    };
                     column.release(&ctx.arena);
+                    recorded?;
                     runs.push(height?);
                     *at = next;
                     return Ok(None);

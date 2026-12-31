@@ -14,27 +14,187 @@ fn forced_runs_with_bottom_inset(
     NodeKey,
     NodeKey,
 ) {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, container(count, None, ColumnFill::Balance));
     let mut capped = relative_block(None, padding[1]);
     capped.margin[0] = LengthValue::Px(outer);
     capped.padding[0] = LengthValue::Px(padding[0]);
     capped.max_size[1] = LengthValue::Px(maximum);
-    let parent = tree.insert(Some(root), capped);
     let [first, second, last] = heights;
-    for (height, margin) in [(first, inner), (second, 0.)] {
-        let mut child = contained(height);
-        child.margin[0] = LengthValue::Px(margin);
+    let mut child = contained(first);
+    child.margin[0] = LengthValue::Px(inner);
+    let mut absolute = at_static_position(4., 0.);
+    absolute.inset[2] = LengthValue::Px(bottom);
+    forced_runs(
+        count,
+        capped,
+        [child, contained(second)],
+        block(Some(last)),
+        absolute,
+    )
+}
+
+fn forced_runs(
+    count: u16,
+    capped: BoxStyle,
+    blocks: [BoxStyle; 2],
+    last: BoxStyle,
+    absolute: BoxStyle,
+) -> (
+    LiveJob<SimpleTree, LayoutReleases>,
+    FragmentId,
+    NodeKey,
+    NodeKey,
+    NodeKey,
+) {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+    let parent = tree.insert(Some(root), capped);
+    for mut child in blocks {
         child.column_style_mut().breaks[1] = ColumnBreak::Force;
         tree.insert(Some(parent), child);
     }
-    let leaf = tree.insert(Some(parent), block(Some(last)));
-    let mut absolute = at_static_position(4., 0.);
-    absolute.inset[2] = LengthValue::Px(bottom);
+    let leaf = tree.insert(Some(parent), last);
     let child = tree.insert(Some(parent), absolute);
     let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let id = run(&mut job, root).0.unwrap();
     (job, id, root, leaf, child)
+}
+
+#[test]
+fn a_bottom_inset_uses_only_the_height_left_after_forced_breaks() {
+    for (first, maximum, edge, heights, size, row, y) in [
+        (contained(15.), 14., 2., [3., 4.], 1, 16, 15),
+        (block(Some(13.)), 14., 3., [3., 12.], 6, 17, 10),
+    ] {
+        let mut capped = relative_block(None, edge);
+        capped.max_size[1] = LengthValue::Px(maximum);
+        let mut absolute = at_static_position(size as f32, 0.);
+        absolute.inset[2] = LengthValue::Px(-16.);
+        let (job, id, root, _, child) = forced_runs(
+            3,
+            capped,
+            [first, contained(heights[0])],
+            block(Some(heights[1])),
+            absolute,
+        );
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, row * 64)]);
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, 200 * 64, y * 64, 20 * 64, size * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_divided_first_run_spends_the_maximum_before_the_bottom_inset() {
+    for ([first, second, last], inset, size, row, y) in [
+        ([16., 4., 5.], -10., 2, 10, 8),
+        ([17., 14., 12.], -15., 4, 15, 1),
+    ] {
+        let mut capped = relative_block(None, 3.);
+        capped.max_size[1] = LengthValue::Px(17.);
+        let mut absolute = at_static_position(size as f32, 0.);
+        absolute.inset[2] = LengthValue::Px(inset);
+        let (job, id, root, leaf, child) = forced_runs(
+            4,
+            capped,
+            [block(Some(first)), block(Some(second))],
+            block(Some(last)),
+            absolute,
+        );
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, row * 64)]);
+        assert_eq!(
+            geometry(&job, id, leaf),
+            [(0, 450 * 64, 0, 150 * 64, last as i32 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, 300 * 64, y * 64, 20 * 64, size * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_forced_first_child_can_overflow_both_padding_edges() {
+    for y in [0, 1] {
+        let mut capped = relative_block(None, 2.);
+        capped.max_size[1] = LengthValue::Px(y as f32);
+        capped.padding[0] = LengthValue::Px(5.);
+        let mut absolute = at_static_position(6., 0.);
+        absolute.inset[2] = LengthValue::Px(-15.);
+        let (job, id, root, _, child) = forced_runs(
+            4,
+            capped,
+            [contained(11.), contained(10.)],
+            block(Some(14.)),
+            absolute,
+        );
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, 15 * 64)]);
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, 150 * 64, y * 64, 20 * 64, 6 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_forced_margin_can_start_at_the_limit_or_after_it() {
+    let mut capped = relative_block(None, 5.);
+    capped.max_size[1] = LengthValue::Px(25.);
+    capped.padding[0] = LengthValue::Px(4.);
+    let mut first = block(Some(11.));
+    first.margin[2] = LengthValue::Px(4.);
+    let mut last = block(Some(17.));
+    last.margin[0] = LengthValue::Px(2.);
+    let mut absolute = at_static_position(4., 0.);
+    absolute.inset[2] = LengthValue::Px(-16.);
+    let (job, id, root, leaf, child) =
+        forced_runs(4, capped, [first, contained(15.)], last, absolute);
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, 19 * 64)]);
+    assert_eq!(
+        geometry(&job, id, leaf),
+        [(0, 300 * 64, 2 * 64, 150 * 64, 17 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 300 * 64, 8 * 64, 20 * 64, 4 * 64)]
+    );
+
+    let mut capped = relative_block(None, 2.);
+    capped.max_size[1] = LengthValue::Px(8.);
+    let mut last = block(Some(4.));
+    last.margin[0] = LengthValue::Px(2.);
+    let mut absolute = at_static_position(4., 0.);
+    absolute.inset[2] = LengthValue::Px(-9.);
+    let (job, id, root, leaf, child) =
+        forced_runs(3, capped, [contained(7.), contained(6.)], last, absolute);
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, 9 * 64)]);
+    assert_eq!(
+        geometry(&job, id, leaf),
+        [(0, 400 * 64, 2 * 64, 200 * 64, 4 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 200 * 64, 4 * 64, 20 * 64, 4 * 64)]
+    );
+}
+
+#[test]
+fn a_lifted_block_can_have_one_pixel_left_for_the_bottom_inset() {
+    let mut capped = relative_block(None, 2.);
+    capped.padding[0] = LengthValue::Px(1.);
+    capped.margin[0] = LengthValue::Px(-3.);
+    capped.max_size[1] = LengthValue::Px(10.);
+    let mut first = block(Some(6.));
+    first.margin[2] = LengthValue::Px(2.);
+    let mut absolute = at_static_position(1., 0.);
+    absolute.inset[2] = LengthValue::Px(-2.);
+    let (job, id, root, _, child) =
+        forced_runs(4, capped, [first, contained(3.)], block(Some(3.)), absolute);
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, 3 * 64)]);
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 450 * 64, 2 * 64, 20 * 64, 64)]
+    );
 }
 
 #[test]

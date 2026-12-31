@@ -121,7 +121,10 @@ fn last_matching_child(
     None
 }
 
-fn automatic_max(ctx: &StepContext<'_>, frag: &Fragment) -> Result<Option<U>, LayoutRefusal> {
+pub(super) fn automatic_max(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+) -> Result<Option<U>, LayoutRefusal> {
     let style = ctx.tree.style(frag.node);
     if !style.size[1].is_auto() || style.max_size[1].is_auto() {
         return Ok(None);
