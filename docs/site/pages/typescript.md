@@ -466,7 +466,7 @@ In the browser, `app.ts` cannot import npm packages or send HTTP requests unless
 
 Those instances also run the top level of `app.ts`, but they have no timers and no `WebSocket`: `new WebSocket` or `setTimeout` at the top level makes their functions fail with a `ReferenceError`. If `app.ts` has such functions, open the connection in the first call of a source that `dataActor` names.
 
-On the web, on Linux, in standalone iOS and macOS development apps and in `exact test`, a resource can keep receiving answers from a source in `dataActor.sources`. Return an async iterator directly. Each value must match the resource shape. Exact waits for one value at a time and keeps the last one when the iterator finishes. An empty iterator or a rejected read sets `failure`. Each mutation or page of results takes one answer.
+On the web, on Linux, and in an iOS or macOS development build of a standalone app or an [account app](sign-in.md#keep-records-per-account), a resource can keep receiving answers from a source in `dataActor.sources`. This also works in `exact test`, except in an account app. Try it in the built app there. Return an async iterator directly. Each value must match the resource shape. Exact waits for one value at a time and keeps the last one when the iterator finishes. An empty iterator or a rejected read sets `failure`. Each mutation or page of results takes one answer.
 
 A resource in a [route's screen](#follow-a-list-in-each-screen) has an iterator for each open screen. A resource with `for` has one for each item. When a screen or an item goes away, Exact calls `return()` on its iterator alone.
 
@@ -990,7 +990,7 @@ Any script on the page can read the refresh token in `localStorage`. An app that
 
 ### Read a reply as it arrives
 
-On Linux and in a standalone iOS or macOS development app, a source that `dataActor` names can import `fetch` from `exact:fetch`. Its promise settles when the headers of the final response arrive, and the source then reads the body in parts. Use it for a chat reply that a server sends word by word.
+On Linux, and in an iOS or macOS development build of a standalone app or an [account app](sign-in.md#keep-records-per-account), a source that `dataActor` names can import `fetch` from `exact:fetch`. Its promise settles when the headers of the final response arrive, and the source then reads the body in parts. Use it for a chat reply that a server sends word by word.
 
 Name `answer` in `dataActor.sources`. This source sends the question once and returns the text so far after each read. Each conversation has its own reader.
 
@@ -1064,7 +1064,7 @@ Have the server flush each part and send `X-Content-Type-Options: nosniff`. A cl
 
 ## Keep a client for one iOS session
 
-In a standalone development app, return an [async iterator](#keep-a-client-on-the-web) from a session actor to keep a resource live. For a release app, keep the client in an instance property of an [app-owned Swift module](../../@main/modules/AUTHORING.md). Exact creates one instance per session on first use. A second session starts fresh, even in the same process.
+In a development build of a standalone app or an [account app](sign-in.md#keep-records-per-account), return an [async iterator](#keep-a-client-on-the-web) from a session actor to keep a resource live. For a release app, keep the client in an instance property of an [app-owned Swift module](../../@main/modules/AUTHORING.md). Exact creates one instance per session on first use. A second session starts fresh, even in the same process.
 
 On macOS, two windows can [share a Swift store](platforms/macos.md#share-a-swift-store-across-mac-windows). Open one SQLiteData database per login and keep each window’s subscription on its own module.
 
@@ -1177,7 +1177,7 @@ For a web-only cache, queue or image, enable `"modules": ["app-sources"]` in `ap
 - Without `app-sources`, the web refuses packages from `node_modules`, default exports, re-exports and `import()`. Native builds can bundle pure packages from `node_modules` and accept default exports and re-exports inside imported files.
 - If a package's default entry point cannot be bundled for iOS, macOS, Android, `exact open`, `exact test` or `exact verify`, for example because it imports `node:path`, the build tries again with the `browser` condition in the `exports` of every package. If that fails too, the error describes the default entry point. A package that bundles but uses a refused global, such as `window`, gets no second try.
 - With [`app-sources`](#keep-a-client-on-the-web), the web build bundles packages for the browser, with or without `dataActor`. It uses the `browser` condition and accepts a package that writes a key it computes, as `table[key] = value` does. `exact test web` runs this build.
-- A package in a Linux app or a standalone iOS or macOS development app with `dataActor` can read and write computed keys, such as `table[key] = value`. This also works in `exact test`. The rules for the app's own files stay the same.
+- With `dataActor`, a package can read and write computed keys, such as `table[key] = value`, in a Linux app and in an iOS or macOS development build of a standalone app or an [account app](sign-in.md#keep-records-per-account). This also works in `exact test`. The rules for the app's own files stay the same.
 - Linux and Windows builds never try the `browser` condition. Windows builds, and Linux builds without `dataActor`, refuse a package that writes a key it computes, as Zod 4 does. Such a package can run in `exact test` and still fail there.
 - A file that `app.ts` imports only for its types, with `import type`, is checked but not published.
 - Without `app-sources`, each file can be at most 256 KiB on the web.
@@ -1274,7 +1274,7 @@ On Windows, an `app.ts` that imports `exact:http` cannot also call a native modu
 | Show an empty state | [`use EmptyState from "exact:content"`](controls.md#content-helpers) in a Contract file |
 | Animate a loading indicator | [Contract keyframes](motion.md#play-a-sequence-with-keyframes). No host plays the shared clock from `exact:motion` yet. |
 
-The `fetch` URL must match a `net.fetch` grant in `app.ts`. Module initialization cannot send requests. On Linux and in standalone iOS and macOS development builds, the sources that `dataActor` names can send one on any one-shot call. In an app without a collection, any other function can send one only for a non-durable mutation that a Contract action issued with `send`. A resource read cannot, even when it calls the same function as the mutation.
+The `fetch` URL must match a `net.fetch` grant in `app.ts`. Module initialization cannot send requests. On Linux, and in an iOS or macOS development build of a standalone app or an [account app](sign-in.md#keep-records-per-account), the sources that `dataActor` names can send one on any one-shot call. In an app without a collection, any other function can send one only for a non-durable mutation that a Contract action issued with `send`. A resource read cannot, even when it calls the same function as the mutation.
 
 With `exact:http`, use `fetch(url, method?, body?)` to send text and read the response as text. To set headers, send bytes or read the status, pass an options object. An app with `dataActor` has only the options form of `exact:http`, and every function in its `app.ts` must `await` the result.
 
@@ -1418,7 +1418,7 @@ The native build admits one use of a forbidden global: a single property read di
 
 A package from `node_modules` gets one more allowance. Inside its functions the native build replaces each read it would refuse with a throw, so the package builds. It does the same for `typeof navigator.userAgent` anywhere in a package, including outside a function, where a package may keep it behind a test the build does not recognize, such as an `if` block. Code that reaches such a throw fails with a `ReferenceError` whose message names the global. If a line in `grants` would admit the call, as `clock` does for `Date.now()`, the message names that grant too. The build still refuses a read that is certain to run while the package loads, such as `(() => window.name)()` outside other functions, and gives its place in the package.
 
-A package can call `Math.random()` directly when `app.ts` declares `crypto.random`. With `dataActor`, this works on Linux, in standalone iOS and macOS development apps and in `exact test`. Without `dataActor`, it works in iOS, macOS and Android builds and in `exact open`, `exact test` and `exact verify`. Some packages, such as `bignumber.js`, make this call while they load, so they need the grant even if your code uses no random numbers. Windows builds, and Linux builds without `dataActor`, do not allow the call, and they refuse `bignumber.js`. With [`app-sources`](#keep-a-client-on-the-web), the web build lets a package make the call with or without the grant.
+A package can call `Math.random()` directly when `app.ts` declares `crypto.random`. With `dataActor`, this works on Linux, in iOS and macOS development builds of a standalone app or an [account app](sign-in.md#keep-records-per-account), and in `exact test`. Without `dataActor`, it works in iOS, macOS and Android builds and in `exact open`, `exact test` and `exact verify`. Some packages, such as `bignumber.js`, make this call while they load, so they need the grant even if your code uses no random numbers. Windows builds, and Linux builds without `dataActor`, do not allow the call, and they refuse `bignumber.js`. With [`app-sources`](#keep-a-client-on-the-web), the web build lets a package make the call with or without the grant.
 
 `app.ts` declares grants in one export, one grant on each line:
 

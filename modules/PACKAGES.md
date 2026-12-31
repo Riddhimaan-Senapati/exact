@@ -3407,9 +3407,9 @@ Every Linux app with reminders omits `app.ibc`, `dataActor`,
 `startActivity`. Linux reminder windows also exclude `openWindow`, network
 requests, remote images, native views and, with a collection, `exactPage`. The
 only other native modules they can use are the [clipboard](#exactclipboard)
-and, without a collection, [`@exact/login-item`](#exactlogin-item). They can
-also use [`decorations`](../docs/site/pages/contract-grammar.md#decorations),
-pointer events and controls such as `select` and checkboxes.
+and [`@exact/login-item`](#exactlogin-item). They can also use
+[`decorations`](../docs/site/pages/contract-grammar.md#decorations), pointer
+events and controls such as `select` and checkboxes.
 
 Standalone iOS apps without collections or Canvas drawers in `data/` support
 `scheduleLocal`, `cancelLocal`, `notificationSettings` and registration with
