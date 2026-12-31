@@ -429,6 +429,45 @@ pub(super) struct Bindings<'a> {
     pub(super) component_params: &'a [Option<&'a [Ty]>],
 }
 
+impl<'a> Bindings<'a> {
+    /// What a use wrote for the hidden parameter that `arg` hands on.
+    fn value(&self, arg: &Expr) -> Option<(&'a Expr, &'a Scope)> {
+        match arg {
+            Expr::Ident(n, _) => self.curried.get(n.as_str()).copied(),
+            _ => None,
+        }
+    }
+
+    /// The first use that passes a `ty` as argument `i` of `callee`.
+    fn passing(
+        &self,
+        c: &Component,
+        callee: &str,
+        i: usize,
+        ty: &Ty,
+        shapes: &Shapes,
+    ) -> Option<Span> {
+        let mut found: Option<Span> = None;
+        for a in &c.actions {
+            any_call(&a.body, &mut |stmt| {
+                if let Stmt::Call { action, args, .. } = stmt {
+                    let value = args.get(i).filter(|_| action == callee);
+                    if let Some((bound, scope)) = value.and_then(|arg| self.value(arg)) {
+                        if infer(bound, scope, shapes).is_ok_and(|t| t == *ty) {
+                            found = Some(bound.span());
+                        }
+                    }
+                }
+                found.is_some()
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        found
+    }
+}
+
 /// How many of a lifted action's parameters are its hidden captures: they lead.
 pub(super) fn capture_count(action: &Action) -> usize {
     action
@@ -784,11 +823,23 @@ pub(super) fn check(
         return err("type-call-arity", message, *span);
     }
     arg_types(name, given, &own[*curried..], scope, shapes)?;
-    for (arg, pt) in args.iter().skip(captures).take(*curried).zip(own) {
-        if let Expr::Ident(n, _) = arg {
-            if let Some((bound, binder)) = bindings.curried.get(n.as_str()) {
-                argument_type(action, bound, pt, binder, shapes, true)?;
-            }
+    for (i, arg) in (captures..).zip(args.iter().skip(captures).take(*curried)) {
+        let Some(pt) = types.get(i) else { break };
+        if let Some((bound, binder)) = bindings.value(arg) {
+            argument_type(action, bound, pt, binder, shapes, true).map_err(|mut e| {
+                let param = &names.c.actions[ci].params[i];
+                if let (None, Some(at)) =
+                    (&param.ty, bindings.passing(names.c, action, i, pt, shapes))
+                {
+                    if e.id == "type-argument" && at.source_id == e.span.source_id {
+                        e.message += &format!(
+                            ". `{}` is declared without a type, and line {} passes `{pt}`",
+                            param.name, at.line
+                        );
+                    }
+                }
+                e
+            })?;
         }
     }
     Ok(())
@@ -863,9 +914,11 @@ impl<'a> Handlers<'a> {
         supply(ai);
         // An action prop can reach a sibling through several forwarding
         // components. Its expanded body already contains all those calls.
-        any_call(body, &mut |name| {
-            if let Some(&ci) = self.actions.get(name) {
-                supply(ci);
+        any_call(body, &mut |stmt| {
+            if let Stmt::Call { action, .. } = stmt {
+                if let Some(&ci) = self.actions.get(action.as_str()) {
+                    supply(ci);
+                }
             }
             false
         });
@@ -873,9 +926,9 @@ impl<'a> Handlers<'a> {
 }
 
 /// Visit calls in the expanded body until one matches.
-fn any_call(body: &[Stmt], visit: &mut impl FnMut(&str) -> bool) -> bool {
+fn any_call(body: &[Stmt], visit: &mut impl FnMut(&Stmt) -> bool) -> bool {
     body.iter().any(|stmt| match stmt {
-        Stmt::Call { action, body, .. } => visit(action) || any_call(body, visit),
+        Stmt::Call { body, .. } => visit(stmt) || any_call(body, visit),
         Stmt::If {
             then, otherwise, ..
         } => any_call(then, visit) || any_call(otherwise, visit),

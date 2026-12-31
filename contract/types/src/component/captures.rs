@@ -23,6 +23,71 @@ pub(super) fn share_captures(c: &Component, ct: &mut ComponentTypes) {
     }
 }
 
+/// The arguments that a handler or a task gives action `ai` type its parameters, and `scope`,
+/// where it stands, types what its siblings carry.
+pub(super) fn refine_call(
+    ai: usize,
+    args: &[Expr],
+    scope: &Scope,
+    c: &Component,
+    names: &Handlers<'_>,
+    ct: &mut ComponentTypes,
+    shapes: &Shapes,
+) -> Result<(), TypeError> {
+    let action = &c.actions[ai];
+    names.refine_siblings(ai, &action.body, scope, shapes, ct);
+    for (i, (arg, p)) in args.iter().zip(&action.params).enumerate() {
+        let t = infer(arg, scope, shapes)?;
+        let ty = &mut ct.actions[ai][i];
+        if ty.contains_enum() || (p.ty.is_some() && ty.contains_list_maximum()) {
+            if !checks::accepts_expr(ty, arg, &t, scope, shapes) {
+                return err(
+                    "type-argument",
+                    format!(
+                        "`{}` expects `{ty}`, given `{t}`{}",
+                        shown(&action.name),
+                        super::super::enums::rejection(ty, arg)
+                    ),
+                    arg.span(),
+                );
+            }
+        } else if let Some(u) = ty.unify(&t) {
+            *ty = u;
+        }
+    }
+    Ok(())
+}
+
+/// No handler names the call of a task that runs in a component's frame. Its captured arguments
+/// have types where the component is used, as a handler's have where the handler stands.
+pub(super) fn refine_task_calls(
+    c: &Component,
+    expanded: &Expanded,
+    names: &Handlers<'_>,
+    ct: &mut ComponentTypes,
+    types: &Types,
+) -> Result<(), TypeError> {
+    if expanded.task_calls.is_empty() {
+        return Ok(());
+    }
+    let owners: Vec<_> = expanded.task_calls.iter().map(|(o, _)| *o).collect();
+    let root = types.component_scope(c, ct);
+    let arms = checks::owned_scopes(c, ct, types, &owners);
+    for (owner, call) in &expanded.task_calls {
+        let Expr::Call(name, args, _) = call else {
+            continue;
+        };
+        let scope = match owner {
+            Owner::Root | Owner::Instance => Some(&root),
+            Owner::Arm { tag, arm } => arms.get(&(*tag, *arm)),
+        };
+        if let (Some(&ai), Some(scope)) = (names.actions.get(name.as_str()), scope) {
+            refine_call(ai, args, scope, c, names, ct, &types.shapes)?;
+        }
+    }
+    Ok(())
+}
+
 /// The refusal of a hidden capture nothing typed: no action of its use is
 /// bound or called. It names the prop's binding (`tell=note`) and the
 /// action that calls the prop, never the capture, which no author wrote.

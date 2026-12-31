@@ -1088,8 +1088,14 @@ fn prepare_use<'a>(
         callbacks.extend(wrappers);
     } else {
         let start = ctx.framed_tasks.len();
+        let task_owner = task_owner.unwrap_or(owner);
         for t in &c.tasks {
             let mut task = t.clone();
+            if let Some(call @ Expr::Call(action, ..)) = child.map().get(&t.timer.1) {
+                task.timer.1.clone_from(action);
+                let call = with_lets(call.clone(), &ctx.lets);
+                ctx.task_calls.push((task_owner, call));
+            }
             (task.gate, task.key, task.timer.0) = owned::task_inputs(t, &mut child, &ctx.lets);
             if visit_task {
                 task.timer.1 = owned::callback(
@@ -1101,17 +1107,12 @@ fn prepare_use<'a>(
                     &[],
                     &mut callbacks,
                 );
-            } else if let Some(Expr::Call(action, ..)) = child.map().get(&t.timer.1) {
-                task.timer.1.clone_from(action);
             }
             ctx.framed_tasks.push(task);
         }
         if visit_task {
-            ctx.visit_tasks.push((
-                task_owner.unwrap_or(owner),
-                instance,
-                start..ctx.framed_tasks.len(),
-            ));
+            ctx.visit_tasks
+                .push((task_owner, instance, start..ctx.framed_tasks.len()));
         }
     }
     ctx.extra_actions

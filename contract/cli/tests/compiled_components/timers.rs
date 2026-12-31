@@ -806,3 +806,91 @@ fn identical_timer_gates_already_share_one_body() {
         .iter()
         .any(|d| plan.str(d.name).starts_with("@gate:")));
 }
+
+const KEYED_CALLBACK: &str = include_str!("keyed_callback.contract");
+
+/// No handler names the timer's action, so only the use gives its captured arguments a type.
+/// The key changes before the first deadline, which ends with the instance that armed it.
+#[test]
+fn a_keyed_childs_timer_calls_back_with_what_its_own_use_captured() {
+    let forwarded = KEYED_CALLBACK.replace("      Child(onDone", "      Middle(done")
+        + "component Middle(done: action()):\n  view:\n    Child(onDone=done)\n";
+    for source in [KEYED_CALLBACK, &forwarded] {
+        let mut r = boot(contract::compile(source).unwrap()).unwrap();
+        r.advance(60.).unwrap();
+        let button = find_by_test_id(&r, "switch").unwrap();
+        r.dispatch(button, Event::Press).unwrap();
+        for (at, log) in [(159., ""), (160., "b3 "), (400., "b3 ")] {
+            r.advance(at).unwrap();
+            assert_eq!(texts(&r, ["log"]), [Some(log.into())], "{at} ms\n{source}");
+        }
+    }
+}
+
+/// What the timer of a component calls back with at 100 ms, for each kind of captured value,
+/// task and place.
+#[test]
+fn a_kept_task_types_what_its_callback_captures() {
+    let source = r#"type Item = { id: string }
+component App:
+  state item = Item(id="record")
+  state maybe = some("option")
+  state list = ["list"]
+  state log = ""
+  action record(value: string):
+    log = `${log}${value} `
+  view:
+    column:
+      text log testId="log"
+      Child(onDone=record("text"), ms=100) key=1
+
+component Child(onDone: action(), ms: number):
+  state frame = 0
+  task arm when ms > 0:
+    after(ms, act)
+  action act:
+    onDone()
+  view:
+    view display="none"
+"#;
+    let row = "for x in [\"p\", \"q\"] key=x:\n        Child(onDone=record(x), ms=100)";
+    let call = "Child(onDone=record(\"text\"), ms=100) key=1";
+    let captured = |ty: &str, read: &str, value: &str| {
+        source
+            .replace("record(value: string)", &format!("record(value{ty})"))
+            .replace("${value}", &format!("${{{read}}}"))
+            .replace("record(\"text\")", &format!("record({value})"))
+    };
+    for (source, log) in [
+        (captured(": string", "value", "\"text\""), "text "),
+        (captured("", "value", "\"text\""), "text "),
+        (captured(": enum<\"x\", \"y\">", "value", "\"y\""), "y "),
+        (captured(": Item", "value.id", "item"), "record "),
+        (captured(": option<string>", "value ?? \"\"", "maybe"), "option "),
+        (captured(": string[]", "value.at(0) ?? \"\"", "list"), "list "),
+        (source.replace("after(ms", "every(ms"), "text "),
+        (
+            source.replace("after(ms, act)", "change(act)").replace("when ms > 0", "key=ms"),
+            "text ",
+        ),
+        (source.replace(call, row), "p q "),
+        // Two uses capture values of two types for two actions.
+        (
+            source.replace(
+                "  view:\n    column:\n",
+                "  action count(n: number):\n    log = `${log}${n} `\n  view:\n    column:\n      Child(onDone=count(2), ms=100) key=2\n",
+            ),
+            "2 text ",
+        ),
+        // A sibling of the task's action calls the prop, and nothing calls the sibling.
+        (
+            source.replace("    onDone()\n", "    frame = 1\n  action spare:\n    onDone()\n"),
+            "",
+        ),
+    ] {
+        let plan = contract::compile(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        let mut r = boot(plan).unwrap();
+        r.advance(100.).unwrap();
+        assert_eq!(texts(&r, ["log"]), [Some(log.into())], "{source}");
+    }
+}

@@ -1,0 +1,21 @@
+component App:
+  state k = "a"
+  state log = ""
+  action switch:
+    k = "b"
+  action record(s: string, n: number):
+    log = `${log}${s}${n} `
+  view:
+    column:
+      button "Switch" press=switch testId="switch"
+      text log testId="log"
+      Child(onDone=record(k, 3)) key=k
+
+component Child(onDone: action()):
+  state frame = 0
+  task arm when true:
+    after(100, act)
+  action act:
+    onDone()
+  view:
+    view display="none"

@@ -632,3 +632,56 @@ component Note:
     find_node(&mut engine, "note");
     assert!(engine.armed_deadline().is_none());
 }
+
+/// The screen's callback captures the parameter of the visit below it, which has a type only in
+/// the scope of a visit.
+#[test]
+fn a_screens_timer_calls_back_with_what_the_visit_below_captured() {
+    let source = r#"routes nav:
+  home "/" Home
+    item "/item/:id" Item
+      more "/item/:id/more" More
+component App:
+  state log = ""
+  action record(value: string):
+    log = `${log}${value} `
+  action open:
+    nav = push(nav, "/item/8/more")
+  provide:
+    save = record
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      button "Open" press=open testId="open"
+      text log testId="log"
+      outlet
+component Home:
+  view:
+    text "Home"
+component Item(id: string):
+  inject:
+    save: action(value: string)
+  provide:
+    done = save(id)
+  view:
+    text id
+component More(id: string):
+  inject:
+    done: action()
+  state frame = 0
+  task arm when true:
+    after(100, act)
+  action act:
+    done()
+  view:
+    text id
+"#;
+    let mut engine = open(source, "/item/7", 500.);
+    press(&mut engine, "open");
+    assert_eq!(engine.url(), "/item/8/more");
+    send(&mut engine, Event::Clock { by_ms: Some(100.) });
+    let node = find_node(&mut engine, "log");
+    let Ok(Answered::Texts(log)) = engine.sync(Question::Text { node }) else {
+        panic!("no log")
+    };
+    assert_eq!(log.concat(), "7 ");
+}

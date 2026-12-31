@@ -1085,6 +1085,47 @@ component Trigger(run: action):
     assert_eq!(all.len(), 1, "{all:#?}");
 }
 
+/// A handler and a task type the argument alike, so both give the same refusals.
+#[test]
+fn uses_that_capture_another_type_are_refused_at_the_argument() {
+    let task = r#"component App
+  state last = ""
+  action record(s)
+    last = `${s}`
+  view
+    column
+      Leaf(done=record("a")) key=1
+      Leaf(done=record(3)) key=2
+      text last
+
+component Leaf
+  props
+    done: action()
+  state n = 0
+  action act
+    done()
+  task arm when true
+    after(10, act)
+  view
+    button "Go"
+"#;
+    let handler = task
+        .replace("  task arm when true\n    after(10, act)\n", "")
+        .replace("\"Go\"", "\"Go\" press=act");
+    for src in [task, &handler] {
+        let e = refused(src);
+        assert_eq!(e.id, "type-argument", "{e}");
+        assert_eq!(
+            e.message,
+            "`record` expects `string`, given `number`. `s` is declared without a type, and line 7 passes `string`"
+        );
+        assert_eq!((e.span.line, e.span.col), (8, 24), "{e}");
+        let e = refused(&src.replace("record(s)", "record(s: string)"));
+        assert_eq!(e.message, "`record` expects `string`, given `number`");
+        contract::compile(&src.replace("record(3)", "record(\"b\")")).unwrap();
+    }
+}
+
 #[test]
 fn shared_dispatch_counts_bindings_separately() {
     let body = "    record(1, 2)\n".repeat(512);

@@ -181,6 +181,15 @@ test('the fire limit names the component task and its mounts in Chrome',()=>with
   expect(JSON.parse(trace)[0]).toMatch(/4096.*Bell\.bell.*5001 mounted instances/);
 }),120000);
 
+test('a keyed child calls back only for its last key, with its own argument, in Chrome',()=>withClock(async(build,run)=>{
+  const source=readFileSync(resolve(root,'contract/cli/tests/compiled_components/keyed_callback.contract'),'utf8');
+  const trace=await run(build('callback',source),[
+    "const log=()=>out.push(document.querySelector('[data-testid=log]').textContent.trim())",
+    'advance(60)','press("switch")','advance(159)','log()','advance(160)','log()','advance(400)','log()',
+  ],'switch');
+  expect(JSON.parse(trace)).toEqual(['','b3','b3']);
+}),120000);
+
 test('a keyed card owns its hint deadline in Chrome',()=>withClock(async(build,run)=>{
   const source=readFileSync(resolve(root,'contract/cli/tests/compiled_components/keyed_card.contract'),'utf8');
   const html=build('card',source);

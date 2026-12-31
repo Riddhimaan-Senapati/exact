@@ -8,7 +8,10 @@ use super::{
 };
 mod captures;
 mod derives;
-use captures::{reads_state, revisit_initializers, share_captures, state_scope, untyped_capture};
+use captures::{
+    reads_state, refine_call, refine_task_calls, revisit_initializers, share_captures, state_scope,
+    untyped_capture,
+};
 
 use crate::calls::{Handlers, CAPTURE};
 pub(super) use contract_syntax::first_free;
@@ -418,6 +421,12 @@ pub(crate) fn check_component_expanded(
         shapes,
         &mut miscounted,
     ));
+    let refine_tasks = |ct: &mut ComponentTypes, sink: &mut Sink| {
+        if let Some(expanded) = expansion.expanded {
+            sink.keep_unit(refine_task_calls(c, expanded, &handlers, ct, types));
+        }
+    };
+    refine_tasks(&mut ct, sink);
     if !c.actions.is_empty() || has_owned_states {
         // A mutation runs its completion in the root scope, even when the
         // action takes no captures and needs no wrapper (LLP 1191).
@@ -460,6 +469,7 @@ pub(crate) fn check_component_expanded(
                 shapes,
                 &mut miscounted,
             ));
+            refine_tasks(&mut ct, sink);
             refuse(&miscounted[seen..], &ct, sink);
             settle(&mut ct, sink);
             if ct.slots == slots {
@@ -965,35 +975,7 @@ fn refine_element_handlers(
                 _ => continue,
             };
             if let Some(ai) = names.actions.get(name).copied() {
-                names.refine_siblings(ai, &c.actions[ai].body, scope, shapes, ct);
-                for (i, arg) in args.iter().enumerate() {
-                    if i < ct.actions[ai].len() {
-                        let t = infer(arg, scope, shapes)?;
-                        let constrained = ct.actions[ai][i].contains_enum()
-                            || (c.actions[ai].params[i].ty.is_some()
-                                && ct.actions[ai][i].contains_list_maximum());
-                        if constrained
-                            && !checks::accepts_expr(&ct.actions[ai][i], arg, &t, scope, shapes)
-                        {
-                            return err(
-                                "type-argument",
-                                format!(
-                                    "`{}` expects `{}`, given `{t}`{}",
-                                    shown(name),
-                                    ct.actions[ai][i],
-                                    super::enums::rejection(&ct.actions[ai][i], arg)
-                                ),
-                                arg.span(),
-                            );
-                        }
-                        if constrained {
-                            continue;
-                        }
-                        if let Some(u) = ct.actions[ai][i].unify(&t) {
-                            ct.actions[ai][i] = u;
-                        }
-                    }
-                }
+                refine_call(ai, args, scope, c, names, ct, shapes)?;
                 if bound_type
                     && matches!(a.name.as_str(), "change" | "input")
                     && args.len() < ct.actions[ai].len()
