@@ -871,7 +871,10 @@ pub(super) fn lower_ops(
                     let Some((Some(name), _, failure, _)) = frame else {
                         return Err(unlowered());
                     };
-                    let js = if (scope.flat || scope.shift > 0 || id > 0)
+                    let js = if (scope.flat
+                        || scope.shift > 0
+                        || id > 0
+                        || scope.derive_callees.is_some())
                         && scope.uses_route_frames(plan)
                     {
                         format!("items[{}]", scope.frame_offset(plan, i.args[0]))
@@ -1330,14 +1333,9 @@ pub(super) fn lower_ops(
                     effects::command(plan, (ops, at), scope, &mut stack, &mut statements)?;
                     None
                 }
-                Opcode::NativeProps if scope.authored_data.group(ops, at) => {
-                    Some(scope.authored_data.lower_group(
-                        plan,
-                        stack.arguments(2 * id as usize),
-                        id,
-                        &ops[..at],
-                    )?)
-                }
+                Opcode::NativeProps if scope.authored_data.group(ops, at) => Some(
+                    scope.lower_group(plan, stack.arguments(2 * id as usize), id, &ops[..at])?,
+                ),
                 Opcode::NativeProps if errors.is_some() => {
                     stack.truncate(
                         stack
