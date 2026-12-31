@@ -22,7 +22,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 // Load libraries, decode the plan and run layout and network work off the UI thread (LLP 1207 Q2).
-open class ExactActivity : SourcePictureActivity() {
+open class ExactActivity : IconActivity() {
     // One FIFO for every owner result. A pending traversal can still draw a ready scene.
     private val presentations = presentationHandler(Looper.getMainLooper())
 
@@ -99,7 +99,6 @@ open class ExactActivity : SourcePictureActivity() {
     private var backCallbackRegistered: Boolean = false
     private var backCallbackGen: Int = 0
     private var activityPaused: Boolean = false
-    private lateinit var iconBack: IconBack
     private var bootStartMs: Long = 0L
     private var reportedFullyDrawn: Boolean = false
     internal lateinit var windowInsets: ExactWindowInsets
@@ -155,7 +154,6 @@ open class ExactActivity : SourcePictureActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        iconBack = IconBack(this)
         if (UNIFORM) scene.uniform.prepare(codeCacheDir)
         val appHost = application as? ExactAppHost
         if (OWNS_APP && appHost == null) {
@@ -914,7 +912,7 @@ open class ExactActivity : SourcePictureActivity() {
     private fun syncBackCallback() {
         if (Build.VERSION.SDK_INT < 33) return
         val shouldIntercept = !activityPaused && scene.predictiveBackEnabled()
-        iconBack.sync(first = !activityPaused && !shouldIntercept)
+        if (ICON_BACK) syncIconBack(first = !activityPaused && !shouldIntercept)
         if (shouldIntercept && !backCallbackRegistered) {
             val gen = ++backCallbackGen
             val cb = createBackCallback(gen)
@@ -1000,7 +998,7 @@ open class ExactActivity : SourcePictureActivity() {
         if (::dialogHost.isInitialized && dialogHost.hasOpenDialog()) return
         if (TEXT_SELECTION && scene.endSelection(canvasView)) return
         if (!shouldInterceptBack(scene.predictiveBackEnabled())) {
-            if (!iconBack.press()) super.onBackPressed()
+            super.onBackPressed()
             return
         }
         dispatchInvokedBack()

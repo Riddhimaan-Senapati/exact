@@ -41,6 +41,32 @@ private fun choose(activity: Activity, icon: String?) =
 
 private fun same(actual: Any?, expected: Any?) = check(actual == expected) { "expected $expected, got $actual" }
 
+@Suppress("DEPRECATION")
+private fun checkBack(launch: Intent) {
+    for (sdk in listOf(30, 31, 33, 35, 36)) {
+        android.os.Build.VERSION.SDK_INT = sdk
+        for (start in listOf(launch, Intent("link"))) for (root in listOf(true, false)) {
+            val app = IconActivity()
+            app.intent = start
+            app.isTaskRoot = root
+            app.onCreate(null)
+            app.intent = Intent("later")
+            val keep = root && start === launch && sdk >= 31
+            val back = app.onBackInvokedDispatcher
+            app.syncIconBack(true)
+            app.syncIconBack(true)
+            val callback = back.active
+            same(callback != null, keep && sdk >= 33)
+            app.syncIconBack(false)
+            same(back.active, null)
+            app.syncIconBack(true)
+            check(back.active === callback)
+            if (callback == null) app.onBackPressed() else callback.onBackInvoked()
+            same(app.behind to app.finished, keep to !keep)
+        }
+    }
+}
+
 fun main() {
     same(calls.presentation(ID, "setAppIcon"), emptySet<String>())
     val names = listOf("paper", "Night")
@@ -65,6 +91,7 @@ fun main() {
         onCreate(null)
         check(finished) { "an activity without a window stays open" }
         val app = started.single()
+        checkBack(app)
         same(app.target, "exact.android.ExactActivity")
         same(app.action to app.extras.toMap(), "main" to mapOf("navigate" to "/orders/7", "exact.android.fromIcon" to true))
         same(app.flags to app.only, 0x10200000 to null)

@@ -31,5 +31,6 @@ class Intent(val action: String? = null) {
     fun setPackage(name: String?) = apply { only = name }
     fun setClassName(context: Context, name: String) = apply { target = name }
     fun addFlags(more: Int) = apply { flags = flags or more }
+    fun getBooleanExtra(name: String, fallback: Boolean) = extras[name] as? Boolean ?: fallback
     fun putExtra(name: String, value: Boolean) = apply { extras[name] = value }
 }

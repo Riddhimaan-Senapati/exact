@@ -1,6 +1,6 @@
 //! The launcher aliases in the staged manifest and in a packaged one.
 
-use super::run_generated_calls;
+use super::run_with_doubles;
 use crate::native_views::{app_icon, channels, stage_android_native_views};
 use contract::LauncherIcons;
 use std::collections::{HashMap, HashSet};
@@ -39,7 +39,16 @@ fn launcher_aliases_keep_the_firebase_notification_icon() {
 #[test]
 #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
 fn through_generated_calls() {
-    run_generated_calls("app-icon", "settings", "exact.android.AppIconTestKt");
+    let back = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../hybrid/app/src/main/java/exact/android/icons/IconBack.kt"
+    );
+    run_with_doubles(
+        "app-icon",
+        "settings",
+        "exact.android.AppIconTestKt",
+        &["android", back],
+    );
 }
 
 #[test]
