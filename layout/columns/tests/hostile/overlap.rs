@@ -939,3 +939,35 @@ fn an_uncut_block_can_hide_a_break_before_a_lifted_sibling() {
         refuse_overlap(tree, root);
     }
 }
+
+#[test]
+fn a_retained_margin_can_leave_a_divided_leaf_across_the_next_cut() {
+    for (edge, height, end, start, next) in [(16., 8., -32., 9., 19.), (9., 21., -16., 9., 5.)] {
+        let (mut tree, root, parent) = padded_row(6, [0., edge]);
+        let mut first = block(Some(height));
+        first.margin[2] = LengthValue::Px(end);
+        tree.insert(Some(parent), first);
+        let mut child = block(Some(next));
+        child.margin[0] = LengthValue::Px(start);
+        child.column_style_mut().breaks[0] = ColumnBreak::Force;
+        tree.insert(Some(parent), child);
+        refuse_overlap(tree, root);
+    }
+}
+
+#[test]
+fn both_sides_of_a_forced_overlap_can_fit_the_first_trial() {
+    let (mut tree, root, parent) = padded_row(2, [0., 2.]);
+    let first = tree.insert(Some(parent), force_after(block(Some(5.)), -16.));
+    let second = tree.insert(Some(parent), block(Some(4.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 6 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, 2 * 64), (1, w, 0, w, 6 * 64)]
+    );
+    assert_eq!(geometry(&job, id, first), [(0, 0, 0, w, 5 * 64)]);
+    assert_eq!(geometry(&job, id, second), [(0, w, 0, w, 4 * 64)]);
+}

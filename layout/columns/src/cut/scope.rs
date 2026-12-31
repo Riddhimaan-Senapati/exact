@@ -941,10 +941,16 @@ impl Cutter<'_, '_> {
             let retained = start > Z
                 && self.segment.len() == 1
                 && (whole || bottom(&following, next.top) > self.run_start);
+            // A flush start needs no offset correction when each
+            // piece already fits its share, including the end edge.
+            let fits = start == Z
+                && previous.top >= self.run_start
+                && previous.fit <= self.run_start + share
+                && following.size.height + edge <= share;
             let can_resume = next.last_in_flow
                 && self.row.last == Some(parent.node)
                 && following.size.height > Z
-                && (capped || retained);
+                && (capped || retained || fits);
             // Only a nonempty piece reaching into this run spends space
             // before the break. A taller end edge can hide that cost if
             // the next box starts flush or ends inside the edge.
@@ -954,7 +960,15 @@ impl Cutter<'_, '_> {
                 && preceding.size.height > Z
                 && edge > preceding.size.height
                 && (start == Z || hidden);
-            lifted_by_end && (clamped && !can_resume || behind_edge)
+            // A retained margin can consume the trial column. An
+            // earlier negative margin can also lift the leaf above
+            // this run. Either split needs a separate resume position.
+            let divided = !capped
+                && start > Z
+                && (next.top < self.run_start || start >= share)
+                && start + following.size.height > share.max(edge)
+                && leading::divisible(ctx, &following);
+            lifted_by_end && (clamped && !can_resume || behind_edge || divided)
         } else {
             // Only a final size-contained child has a break that can
             // carry the remaining maximum. Before a later block the
