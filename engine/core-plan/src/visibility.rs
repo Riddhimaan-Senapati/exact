@@ -123,7 +123,7 @@ pub fn fade(_: &Plan, _: &BindingsRow) -> Option<f64> {
 pub fn fades(p: &Plan) -> bool {
     cfg!(exact_visibility_keyframes)
         && !p.keyframes.is_empty()
-        && p.bindings.iter().any(|b| fade(p, &b).is_some())
+        && p.bindings.unique_iter().any(|b| fade(p, &b).is_some())
 }
 
 pub(crate) fn owns_fade(p: &Plan, node: &NodesRow) -> bool {
@@ -143,6 +143,16 @@ pub(crate) fn owns_fade(p: &Plan, node: &NodesRow) -> bool {
 
 pub fn timed(p: &Plan) -> bool {
     fades(p) || p.nodes.iter().any(|n| timed_list(p, &n).is_some())
+}
+
+pub(crate) fn changing_panel(p: &Plan, node: &NodesRow) -> Option<BindingsRow> {
+    node_bindings(p, node)
+        .any(|b| declaration(&b) && crate::literal_value(p, &b).is_none())
+        .then(|| timed_list(p, node))?
+}
+
+pub fn has_changing_panel(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| changing_panel(p, &n).is_some())
 }
 
 /// A hidden layer keeps the transform from which its next transition starts.
@@ -217,7 +227,7 @@ pub fn apple_transition(
 
 /// Whether any binding of the plan sets it.
 pub fn declared(p: &Plan) -> bool {
-    p.bindings.iter().any(|b| declaration(&b))
+    p.bindings.unique_iter().any(|b| declaration(&b))
 }
 
 /// Scene projection of an admitted declaration. Admission checked the value and its owner.

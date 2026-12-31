@@ -227,9 +227,20 @@ pub fn check_ios_bundles(
         check(classify::unlinked_atom_faces(plan));
         check(classify::unlinked_orientationlock(plan));
         check(classify::unlinked_pane_choice(plan));
+        check(classify::unlinked_visible_visits(plan));
         check(classify::unlinked_inspector_width(plan));
         check(classify::unlinked_sidebar(plan));
         check(classify::unlinked_reader(plan));
+    }
+    if account
+        && links_incoming_calls(plan)
+        && exact_apple_stamp::plist::supports_multiple_scenes(plan)
+    {
+        refusals.push(app_error(
+            Some("modules.send".into()),
+            "Account callEvents requires one iOS window.".into(),
+            Some("Remove openWindow or remove callEvents.".into()),
+        ));
     }
     if is_origin {
         refusals.extend(
@@ -346,10 +357,14 @@ pub fn check_ios_bundles(
         });
     }
     let mut advice = PurposeAdvice {
-        unused: manifest.json["apple"]["permissions"]
-            .as_object()
-            .map(|entries| entries.keys().cloned().collect())
-            .unwrap_or_default(),
+        unused: if exact_library_build::file(app_dir).is_some() {
+            Vec::new()
+        } else {
+            manifest.json["apple"]["permissions"]
+                .as_object()
+                .map(|entries| entries.keys().cloned().collect())
+                .unwrap_or_default()
+        },
         short: Vec::new(),
     };
     let mut requests = local::legacy_requests(plan, exact_module_schema::Target::Ios);
@@ -375,6 +390,7 @@ pub fn check_ios_bundles(
         refusals.extend(
             classify::unlinked_video_poster(plan)
                 .into_iter()
+                .chain(classify::unlinked_video_cuts(plan))
                 .chain(classify::unlinked_automatic_picture(plan))
                 .map(|(key, m)| app_error(Some(key.into()), m.into(), Some(m.into()))),
         );
@@ -419,7 +435,7 @@ pub fn check_ios_bundles(
         || !requests.uses.is_empty()
         || manifest.json.get("protocol_handlers").is_some()
         || manifest.json["share_target"]["claim"] == "acknowledged"
-        || (is_origin && !account && links_incoming_calls(plan))
+        || (is_origin && links_incoming_calls(plan))
         || (!is_origin
             && (link::plan_uses_native_views(plan)
                 || local::has_calls(plan)

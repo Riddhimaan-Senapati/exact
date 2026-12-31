@@ -292,6 +292,36 @@ fn android_visibility_allows_fields_when_the_parent_cannot_hide() {
     }
 }
 
+/// On iOS, macOS and Android, `display="none"` hides an input that `showPicker` opens. A `visibility`
+/// is refused by name.
+#[test]
+fn a_file_input_is_hidden_by_display_and_not_by_visibility() {
+    for (style, admitted) in [
+        (r#"display="none""#, true),
+        (r#"visibility="hidden""#, false),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  action choose:
+    showPicker("docs")
+  view:
+    column:
+      button "Import" press=choose
+      input type="file" id="docs" {style} aria-label="Documents"
+"#
+        ))
+        .unwrap();
+        let android = crate::android_presenter_refusals(&plan)
+            .any(|r| r.key == "host.android.visibility" && r.repair.contains("input"));
+        assert_eq!(android, !admitted, "{style}");
+        for emit in [crate::emit_uikit, crate::emit_appkit] {
+            let refusal = emit(&plan, false, false, true, false).err();
+            assert_eq!(refusal.is_none(), admitted, "{style}: {refusal:?}");
+            assert!(refusal.is_none_or(|e| e.contains("value.style.visibility")));
+        }
+    }
+}
+
 #[test]
 fn android_visibility_checks_the_values_written_to_state() {
     let plan = contract::compile(
@@ -374,22 +404,18 @@ fn android_visibility_uses_the_last_matching_time() {
   view:
     column visibility=(open ? "visible" : "hidden") translate=(open ? "0 0" : "100px 0") transition="translate 600ms, {tail}"
 "#)).unwrap();
-        if immediate {
-            crate::emit_android(&plan).unwrap();
-        } else {
-            let refusal = crate::android_presenter_refusals(&plan)
-                .find(|r| r.key == "host.android.transition.visibility")
-                .unwrap();
-            assert!(
-                !refusal.repair.starts_with("Replace `all`"),
-                "{}",
-                refusal.repair
-            );
-            assert!(refusal.repair.contains("after"), "{}", refusal.repair);
-            if tail == "all 600ms" {
-                assert!(refusal.repair.contains("`all`"), "{}", refusal.repair);
-            }
-        }
+        let links = crate::emit_android(&plan).unwrap();
+        assert_eq!(super::answer(&plan, "--has-clock"), Some(true));
+        assert_eq!(
+            links.contains(exact_plan::code_links::LIVE_TIME),
+            !immediate,
+            "{tail}"
+        );
+        assert_eq!(
+            links.contains(exact_plan::code_links::VISIBILITY_MOTION),
+            !immediate,
+            "{tail}"
+        );
     }
 }
 
@@ -511,6 +537,88 @@ fn apple_visibility_cannot_complete_as_a_layer_animation() {
             );
         }
     }
+}
+
+#[test]
+fn android_visibility_drawer_reads_motion_preferences() {
+    let plan = contract::compile(r#"component Drawer:
+  state open = true
+  view:
+    column visibility=(open ? "visible" : "hidden") translate=(open ? "0 0" : "100px 0") transition=(open ? "translate 600ms" : "translate 600ms, visibility 0s 600ms")
+"#).unwrap();
+    crate::emit_android(&plan).unwrap();
+    assert_eq!(super::answer(&plan, "--has-reduced-motion"), Some(true));
+}
+
+#[test]
+fn android_visibility_constant_needs_no_live_time() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column visibility="visible" transition="all 600ms"
+"#,
+    )
+    .unwrap();
+    let links = crate::emit_android(&plan).unwrap();
+    assert!(!links.contains(exact_plan::code_links::VISIBILITY_MOTION));
+    assert!(!links.contains(exact_plan::code_links::LIVE_TIME));
+    assert_eq!(super::answer(&plan, "--has-reduced-motion"), Some(false));
+}
+
+#[test]
+fn android_visibility_all_keeps_rotation_when_transform_is_immediate() {
+    use exact_core_plan::{presentation::resolve_for, AdmissionHost};
+    let plan = contract::compile(r#"component App:
+  state open = true
+  view:
+    column visibility=(open ? "visible" : "hidden") rotate=(open ? "90deg" : "0deg") transition="all 600ms, transform 0s"
+"#).unwrap();
+    crate::emit_android(&plan).unwrap();
+    let policies = resolve_for(
+        &plan,
+        Some(crate::open_colours::android),
+        AdmissionHost::AndroidCanvas,
+    );
+    assert_eq!(policies[0].1.rotate.duration, 0.6);
+}
+
+#[test]
+fn android_visibility_all_reserves_the_rotation_clock() {
+    let plan = contract::compile(r#"component App:
+  state open = true
+  view:
+    box transform="skewX(10deg)" visibility=(open ? "visible" : "hidden") transition="all 600ms, transform 300ms"
+"#).unwrap();
+    assert!(crate::android_presenter_refusals(&plan)
+        .any(|gap| gap.key == "host.android.transition.transform"));
+}
+
+#[test]
+fn android_visibility_requires_a_target_on_each_box_sharing_a_transition() {
+    use exact_core_plan::{vocab::StyleId, BindingKey};
+    let mut plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      box visibility="visible" transition="visibility 600ms"
+      box
+"#,
+    )
+    .unwrap();
+    // The wire can share the transition without sharing its visibility target.
+    let index = plan
+        .bindings
+        .iter()
+        .position(|b| b.is_style(StyleId::Transition))
+        .unwrap();
+    plan.nodes.to_mut().last_mut().unwrap().bindings = exact_plan::BindingsRange {
+        start: index as u32,
+        len: 1,
+    };
+    plan.validate_semantics().unwrap();
+    assert!(crate::emit_android(&plan)
+        .unwrap_err()
+        .contains("visibility"));
 }
 
 #[test]
