@@ -557,7 +557,7 @@ fn a_column_edit_can_add_a_track_without_changing_track_width() {
 
 #[test]
 fn adding_a_third_track_reconsiders_the_cut_before_a_whole_child() {
-    fn make(width: f32) -> (SimpleTree, NodeKey, NodeKey) {
+    fn make(width: f32, following: bool) -> (SimpleTree, NodeKey, NodeKey) {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, common::sized(width, 100.));
         let mut style = block();
@@ -573,19 +573,53 @@ fn adding_a_third_track_reconsiders_the_cut_before_a_whole_child() {
         let parent = tree.insert(Some(container), capped);
         tree.insert(Some(parent), common::sized(100., 6.));
         tree.insert(Some(parent), contained(25.));
-        (tree, root, root)
+        if following {
+            tree.insert(Some(container), contained(1.));
+        }
+        (tree, root, container)
     }
-    let third = edited_equals_fresh(
-        || make(200.),
-        |tree, root| restyle(tree, root, |s| s.size[0] = LengthValue::Px(300.)),
-    );
-    let fourth = edited_equals_fresh(
-        || make(300.),
-        |tree, root| restyle(tree, root, |s| s.size[0] = LengthValue::Px(400.)),
-    );
-    if cfg!(debug_assertions) {
-        assert_eq!(third[1], 0);
-        assert!(fourth[1] > 0);
+
+    fn columns(tree: &CanonicalTree, node: NodeKey) -> &Fragment {
+        tree.fragments.iter().find(|f| f.node == node).unwrap()
+    }
+    for (width, following) in [(200., true), (200., false), (300., false)] {
+        let (tree, root, container) = make(width, following);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let (before, _) = read(&mut job, root);
+        let before = before.unwrap();
+        let row = columns(&before, container);
+        assert_eq!(row.size.height, px(25));
+        if following {
+            // The first piece, including the gap, spends 19 px of the 33 px limit.
+            let sibling = row.children.get(row.children.len() - 1).unwrap();
+            assert_eq!((sibling.offset.x, sibling.offset.y), (px(100), px(14)));
+        }
+        let wider = width + 100.;
+        assert_eq!(
+            job.write(move |tree| restyle(tree, root, |s| s.size[0] = LengthValue::Px(wider))),
+            WriteDisposition::Applied
+        );
+        let (edited, work) = read(&mut job, root);
+        let (expected, _, _) = make(wider, following);
+        let (fresh, _) = fresh(expected, root);
+        if following {
+            assert_eq!(
+                fresh,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "overflow across a following column sibling"
+                ))
+            );
+        } else {
+            assert_eq!(
+                columns(fresh.as_ref().unwrap(), container).size.height,
+                px(25)
+            );
+        }
+        assert_eq!(edited, fresh);
+        if cfg!(debug_assertions) {
+            assert_eq!(work[1] > 0, width == 300.);
+        }
     }
 }
 
