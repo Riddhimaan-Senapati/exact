@@ -4,9 +4,9 @@
 use crate::{plan::Plan, resource::quote};
 use contract_lower::formats::FIELDS;
 use exact_core_eval::format::{date_names, CURRENCIES};
-use exact_plan::{bytecode, Opcode, Stdlib, StrId};
+use exact_plan::{bytecode, LocalesRow, Opcode, Stdlib, StrId};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// A formatter, its literal style, and the currency or digit count of a number or the units of a
 /// length.
@@ -201,56 +201,65 @@ fn templates<'a>(mut parts: impl Iterator<Item = &'a str>) -> impl Iterator<Item
     other.into_iter().chain(words)
 }
 
-/// `$names`: for each language, what the formats of this app take from its record.
-pub(crate) fn table(plan: &Plan) -> String {
-    let mut locales = BTreeMap::new();
-    for row in &plan.locales {
-        let name = plan.str(row.name);
-        let (data, cycle) = plan.format_data(name).unwrap_or_default();
-        let mut record = Record {
-            data,
-            cycle: cycle.map_or("", |cycle| &cycle[1..]),
-            page: Map::new(),
-        };
-        for (f, style, detail) in used(plan) {
-            match f {
-                Stdlib::FormatTime if style == "short" => {
-                    record.put("times", style, record.clock("time"));
-                }
-                Stdlib::FormatTime => record.put("times", style, record.clock("time2Digit")),
-                Stdlib::FormatDay => record.day(style),
-                Stdlib::FormatNumber if style == "file" => {
-                    record.number("decimal", "");
-                    let units = record.units("fileSizes");
-                    record.page.insert("file".into(), units);
-                }
-                Stdlib::FormatNumber => record.number(style, detail),
-                Stdlib::FormatDuration => {
-                    record.number("decimal", "");
-                    let mut units = record.units("durations");
-                    let units = units.as_array_mut().unwrap();
-                    // The letters, then six fields for the short forms and six for the long.
-                    units.drain(if style == "long" { 1..7 } else { 7..13 });
-                    record.put("durations", style, units.clone().into());
-                }
-                Stdlib::RelativeTime => {
-                    record.number("decimal", "");
-                    let words = record.units("relativeTimes");
-                    record.page.insert("relative".into(), words);
-                }
-                _ => record.date(*f, style),
+/// What the formats of this app take from the record of a language.
+pub(crate) fn record(plan: &Plan, row: &LocalesRow) -> Map<String, Value> {
+    let name = plan.str(row.name);
+    let (data, cycle) = plan.format_data(name).unwrap_or_default();
+    let mut record = Record {
+        data,
+        cycle: cycle.map_or("", |cycle| &cycle[1..]),
+        page: Map::new(),
+    };
+    for (f, style, detail) in used(plan) {
+        match f {
+            Stdlib::FormatTime if style == "short" => {
+                record.put("times", style, record.clock("time"));
             }
+            Stdlib::FormatTime => record.put("times", style, record.clock("time2Digit")),
+            Stdlib::FormatDay => record.day(style),
+            Stdlib::FormatNumber if style == "file" => {
+                record.number("decimal", "");
+                let units = record.units("fileSizes");
+                record.page.insert("file".into(), units);
+            }
+            Stdlib::FormatNumber => record.number(style, detail),
+            Stdlib::FormatDuration => {
+                record.number("decimal", "");
+                let mut units = record.units("durations");
+                let units = units.as_array_mut().unwrap();
+                // The letters, then six fields for the short forms and six for the long.
+                units.drain(if style == "long" { 1..7 } else { 7..13 });
+                record.put("durations", style, units.clone().into());
+            }
+            Stdlib::RelativeTime => {
+                record.number("decimal", "");
+                let words = record.units("relativeTimes");
+                record.page.insert("relative".into(), words);
+            }
+            _ => record.date(*f, style),
         }
-        let digits = record.field("digits");
-        let written = |(f, style, _): &Form| *f != Stdlib::FormatDate || !standalone(style);
-        if !digits.is_empty() && used(plan).iter().any(written) {
-            let digits = digits.chars().map(String::from);
-            record.page.insert("digits".into(), digits.collect());
-        }
-        locales.insert(name, record.page);
     }
+    let digits = record.field("digits");
+    let written = |(f, style, _): &Form| *f != Stdlib::FormatDate || !standalone(style);
+    if !digits.is_empty() && used(plan).iter().any(written) {
+        let digits = digits.chars().map(String::from);
+        record.page.insert("digits".into(), digits.collect());
+    }
+    record.page
+}
+
+/// `$names(l)` gives the record of the language `l`. The page has only that of its base, and
+/// reads another from the file of that language (`texts::assets`).
+pub(crate) fn names(plan: &Plan) -> String {
+    let base = plan.locales.first();
+    let base = base.map(|row| record(plan, row)).unwrap_or_default();
+    let read = if crate::texts::loads(plan) {
+        format!("l=>$texts[l][{}]??$baseNames", quote(crate::texts::FORMATS))
+    } else {
+        "()=>$baseNames".into()
+    };
     format!(
-        "const $names=JSON.parse({});",
-        quote(&serde_json::to_string(&locales).unwrap())
+        "const $baseNames=JSON.parse({}),$names={read};",
+        quote(&serde_json::to_string(&base).unwrap())
     )
 }

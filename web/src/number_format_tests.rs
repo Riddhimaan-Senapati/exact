@@ -60,7 +60,7 @@ fn number_helpers_print_the_runners_en_us_formats() {
     let (_temp, request) = fixture(DECIMAL_COUNTER);
     add_format_locales(&request);
     let plan = contract::compile_path(&request.app.join("app.contract")).unwrap();
-    let names = crate::formats::table(&crate::plan::Plan::new(&plan));
+    let names = crate::formats::names(&crate::plan::Plan::new(&plan));
     let helpers = [
         Helper::LocalNumber,
         Helper::Decimal,
@@ -85,6 +85,7 @@ const Intl = {{
         return globalThis.Intl.NumberFormat(...args);
     }}
 }};
+const $texts = {{en: {{}}}};
 {names}
 {helpers}
 const {{rows}} = JSON.parse(await Bun.file({oracle:?}).text());
@@ -147,7 +148,10 @@ fn only_an_app_that_calls_relative_time_carries_its_words_and_helpers() {
         let result = crate::build(&request);
         assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
         let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
-        for part in ["$relative(", "$localRelativeTime", "分後"] {
+        let words = std::fs::read_to_string(request.out.join("exact-texts/ja.json")).unwrap();
+        assert_eq!(words.contains("分後"), carried, "{call}");
+        assert!(!html.contains("分後"), "{call}");
+        for part in ["$relative(", "$localRelativeTime"] {
             assert_eq!(html.contains(part), carried, "{call}: {part}");
         }
     }
