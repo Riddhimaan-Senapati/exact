@@ -303,14 +303,10 @@ fn a_refused_local_address_names_the_missing_grant() {
     );
     assert!(save("https://lamp.example.test:1400")
         .contains("Add `net.fetch https://lamp.example.test:1400` to `grants`"));
-    for local in [
-        "http://192.168.1.7:1400",
-        "http://lamp.local",
-        "https://lamp.local",
-    ] {
+    for url in ["http://[fd00::7]:1400", "https://[fd00::7]"] {
         assert!(
-            save(local).ends_with("Add `net.fetch local-network` to `grants`"),
-            "{local}"
+            save(url).ends_with("Add `net.fetch local-network` to `grants`"),
+            "{url}"
         );
     }
     assert!(transport.requests.lock().unwrap().is_empty());
