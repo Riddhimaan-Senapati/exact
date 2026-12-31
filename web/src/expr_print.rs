@@ -398,6 +398,42 @@ pub(super) fn load_slot(
     })
 }
 
+// A field read cannot refuse or spend list steps. Only fuse a direct
+// projection and a single key read in the same arm and callback.
+pub(super) fn column_index(
+    ops: &[Instruction],
+    item: usize,
+    boundary: usize,
+) -> Option<(usize, u64)> {
+    use Opcode::*;
+    let [map, read, field, key, tail @ ..] = ops else {
+        return Option::None;
+    };
+    if map.op != Map
+        || read.op != LoadLocal
+        || read.args[0] != item as u64
+        || field.op != Field
+        || key.pc != map.args[0] as usize
+        || !matches!(
+            key.op,
+            LoadSlot | LoadDerive | LoadLocal | LoadItem | LoadParam | LoadBound
+        )
+    {
+        return Option::None;
+    }
+    let call = tail.iter().find(|i| i.op != Field)?;
+    (call.pc < boundary && call.op == Call && call.args[0] == Stdlib::IndexOf as u64)
+        .then_some((call.pc, field.args[0]))
+}
+
+pub(super) fn search_field(rows: &str, field: u64, key: &str) -> Entry {
+    let js = format!("((a,b)=>a.findIndex(r=>r[{field}]===b))({rows},{key})");
+    Entry {
+        style_type: Some(StyleType::Number),
+        ..entry(js, true)
+    }
+}
+
 // Only skip later rows for comparisons that cannot refuse or run another callback.
 pub(super) fn find_first(plan: &Plan, ops: &[Instruction], end: usize) -> Option<usize> {
     let mut ops = ops.iter();

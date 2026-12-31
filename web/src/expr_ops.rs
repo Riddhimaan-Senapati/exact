@@ -42,6 +42,7 @@ pub(super) fn lower_ops(
     let check = std::cell::Cell::new(0..0);
     let mut joins: Vec<Join> = vec![];
     let mut found_at = None;
+    let mut indexed = None;
     // Open callbacks remember the caller's stack and the start of their statements.
     let mut callbacks: Vec<(usize, Slots, String, usize, bool)> = vec![];
     // Deciding whether a page needs transactions can itself lower a derive
@@ -504,6 +505,20 @@ pub(super) fn lower_ops(
                 }
                 Opcode::Map | Opcode::Filter => {
                     let source = pop(&mut stack)?;
+                    // Neither search can consume a lookup outside its own arm or callback.
+                    let boundary = joins
+                        .last()
+                        .map_or(usize::MAX, |j| j.end)
+                        .min(callbacks.last().map_or(usize::MAX, |c| c.0));
+                    if !counted && !plan.facts.development && scope.budget.is_none() {
+                        if let Some(index) =
+                            printer::column_index(&ops[at..], locals.len(), boundary)
+                        {
+                            indexed = Some(index);
+                            remaining.nth(1);
+                            return Ok(Some(source));
+                        }
+                    }
                     if let Some(slot) = printer::selection_slot(
                         plan,
                         code,
@@ -556,14 +571,9 @@ pub(super) fn lower_ops(
                         Helper::ListSteps.require(plan);
                         format!("$each({list},{},", i.op == Opcode::Filter)
                     } else if i.op == Opcode::Filter {
-                        // A join or outer callback can supply a different list to the lookup.
-                        let first =
-                            printer::find_first(plan, &ops[at + 1..], id as usize).filter(|&pc| {
-                                joins.last().is_none_or(|j| j.end > pc)
-                                    && callbacks.last().is_none_or(|c| c.0 > pc)
-                            });
-                        if let Some(pc) = first {
-                            found_at = Some(pc);
+                        found_at = printer::find_first(plan, &ops[at + 1..], id as usize)
+                            .filter(|&pc| pc < boundary);
+                        if found_at.is_some() {
                             format!("{list}.find(")
                         } else {
                             format!("{list}.filter(")
@@ -1022,6 +1032,16 @@ pub(super) fn lower_ops(
                         checked(&mut value, &mut statements);
                     }
                     Some(value)
+                }
+                Opcode::Call if indexed.is_some_and(|(pc, _)| pc == i.pc) => {
+                    let (_, field) = indexed.take().unwrap();
+                    let key = pop(&mut stack)?.js;
+                    let rows = pop(&mut stack)?.js;
+                    let mut index = printer::search_field(&rows, field, &key);
+                    if ordered {
+                        checked(&mut index, &mut statements);
+                    }
+                    Some(index)
                 }
                 Opcode::Call if found_at == Some(i.pc) => {
                     if id == Stdlib::At as u32 {
