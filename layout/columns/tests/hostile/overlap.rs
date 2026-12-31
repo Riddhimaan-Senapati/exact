@@ -706,3 +706,54 @@ fn a_maximum_cannot_make_an_avoided_middle_child_cover_the_first_piece() {
     tree.insert(Some(parent), block(Some(0.)));
     refuse_overlap(tree, root);
 }
+
+#[test]
+fn avoiding_a_break_in_the_first_box_does_not_keep_a_lifted_sibling_with_it() {
+    for (next, maximum) in [
+        (block(Some(4.)), LengthValue::Auto),
+        (contained(4.), LengthValue::Auto),
+        (contained(4.), LengthValue::Percent(1.)),
+        (contained(4.), LengthValue::Px(30.)),
+    ] {
+        let (mut tree, root, parent) = padded_row(3, [2., 10.]);
+        let mut padded = tree.style(parent).clone();
+        padded.max_size[1] = maximum;
+        tree.set_style(parent, padded);
+        let mut first = block(Some(5.));
+        first.column_style_mut().avoid_inside = true;
+        first.margin[2] = LengthValue::Px(-2.);
+        tree.insert(Some(parent), first);
+        tree.insert(Some(parent), next);
+        refuse_overlap(tree, root);
+    }
+}
+
+#[test]
+fn a_scroll_container_does_not_use_the_break_before_a_size_contained_child() {
+    let (mut tree, root, parent) = padded_row(3, [2., 10.]);
+    let mut style = tree.style(parent).clone();
+    style.max_size[1] = LengthValue::Px(10.);
+    tree.set_style(parent, style);
+    let mut first = block(Some(5.));
+    first.margin[2] = LengthValue::Px(-2.);
+    tree.insert(Some(parent), first);
+    let mut next = block(Some(4.));
+    next.overflow = [Overflow::Hidden; 2];
+    tree.insert(Some(parent), next);
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn a_previous_run_can_fit_both_children_but_leave_the_end_edge_across_a_cut() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    tree.insert(Some(root), force_after(contained(23.), 0.));
+    let mut padded = block(None);
+    padded.padding[2] = LengthValue::Px(9.);
+    let parent = tree.insert(Some(root), padded);
+    let mut first = contained(6.);
+    first.margin[2] = LengthValue::Px(-11.);
+    tree.insert(Some(parent), first);
+    tree.insert(Some(parent), block(Some(21.)));
+    refuse_overlap(tree, root);
+}

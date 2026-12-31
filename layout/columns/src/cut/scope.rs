@@ -89,6 +89,32 @@ impl Pieces<'_, '_> {
                 && margins::end_margin(self.ctx, parent, child.node)? < Z)
     }
 
+    /// A soft break truncates the adjoining margins (CSS Break 3 §5.2).
+    /// Only a moved child whose remaining block fits in this column
+    /// has a separate origin for the first piece and the resumed child.
+    pub(super) fn check_lifted_start(
+        &self,
+        parent: NodeKey,
+        moved: bool,
+    ) -> Result<(), LayoutRefusal> {
+        if parent == self.ctx.node
+            || !self.row.kind.balances()
+            || self.after.is_some_and(|b| b.forced)
+        {
+            return Ok(());
+        }
+        if moved
+            && self.open.iter().any(|b| {
+                b.node == parent
+                    && b.remaining_max
+                        .is_some_and(|limit| limit <= self.end - self.start)
+            })
+        {
+            return Ok(());
+        }
+        Err(refuse("a box that starts beside the rest of a cut one"))
+    }
+
     pub(super) fn check_boundary(
         &self,
         frag: &Fragment,
