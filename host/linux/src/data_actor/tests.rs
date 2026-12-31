@@ -447,8 +447,13 @@ fn each_connection_checks_its_address_again_and_none_follows_a_redirect() {
     let granted = format!("wss://127.0.0.1:{port}");
     let answers = [&["127.0.0.1"][..], &["10.0.0.1"]];
     let mut page = dialing(&url, &[&granted], &answers, true);
-    // It dials what the lookup answered.
-    drop(connection(&server));
+    // It dials what the lookup answered. A server that leaves bytes unread would reset the connection.
+    let mut stream = connection(&server);
+    let mut head = [0; 5];
+    stream.read_exact(&mut head).unwrap();
+    let length = u16::from_be_bytes([head[3], head[4]]);
+    stream.read_exact(&mut vec![0; length.into()]).unwrap();
+    drop(stream);
     let ended = "error WebSocket closed: 1006|close 1006 |";
     page.until("line", ended);
     page.press("ask");
