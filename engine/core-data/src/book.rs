@@ -480,7 +480,7 @@ book! {
     ) -> Option<host_facts::HostFacts> {
         let host = self.host_facts.as_mut()?;
         // The last accepted scene owns pane widths across unrelated host updates.
-        #[cfg(all(exact_native, not(exact_core_product)))]
+        #[cfg(exact_visible_visits)]
         let facts = host_facts::HostFacts { navigation: host.sample.navigation.clone(), ..facts };
         // Attaching the window counter leaves the other host resources unchanged.
         #[cfg(any(not(exact_core_product), exact_frame_counts))]

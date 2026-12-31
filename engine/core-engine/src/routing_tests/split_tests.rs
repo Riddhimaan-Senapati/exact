@@ -880,7 +880,7 @@ component Item:
     }
 }
 
-#[cfg(all(exact_native, not(exact_core_product)))]
+#[cfg(exact_visible_visits)]
 #[test]
 fn visible_visits_track_split_changes_without_replacing_other_records() {
     use exact_core_plan::host_facts::NAVIGATION_SURFACE;
@@ -931,20 +931,26 @@ component App:
             .set_surface_record(NAVIGATION_SURFACE, Some(supplied)),
         Verdict::Accepted
     );
+    widths(&h, &[280, 744]);
     slide(&mut h, 400.);
     h.apply(&Op::Present);
-    widths(&h, &[17]);
+    widths(&h, &[400, 624]);
     assert_eq!(
         h.engine.set_surface_record(NAVIGATION_SURFACE, None),
         Verdict::Accepted
     );
     widths(&h, &[400, 624]);
+    for visible in [&[1024][..], &[400, 624]] {
+        h.apply(&Op::Press("turn"));
+        h.apply(&Op::Present);
+        widths(&h, visible);
+    }
     h.apply(&Op::Present);
     assert!(h.engine.take_revision().unwrap().is_none());
 }
 
 /// A visible visit keeps its width and ID when its own root or its outlet stops accepting input.
-#[cfg(all(exact_native, not(exact_core_product)))]
+#[cfg(exact_visible_visits)]
 #[test]
 fn visible_visits_follow_inertness_without_a_resize() {
     for gate in ["navigationSplit=pane", "main"] {
@@ -992,4 +998,113 @@ component App:
             check(&h, blocked);
         }
     }
+}
+
+#[cfg(exact_visible_visits)]
+#[test]
+fn visible_visits_skip_the_empty_detail() {
+    let source = r#"type Pane = { id: string }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/" split Home width=240 minWidth=600 empty=Home:
+    detail "/detail" Home
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+  view:
+    main:
+      outlet
+component Home:
+  view:
+    text "Page"
+"#;
+    let mut h = Host::new(&contract::compile(source).unwrap());
+    h.engine.open("/").unwrap();
+    h.engine.resize(Viewport {
+        width: 1000.,
+        height: 200.,
+        font: 16.,
+    });
+    h.apply(&Op::Present);
+    assert_eq!(h.scene.entries().len(), 2);
+    let home = Value::record(vec![Value::str("0")]);
+    assert_eq!(
+        h.engine.session.as_ref().unwrap().resource_value(0),
+        Some(&Value::record(vec![Value::list(vec![home])]))
+    );
+}
+
+#[cfg(exact_visible_visits)]
+#[test]
+fn visible_visits_require_area_inside_the_window_and_ancestor_clip() {
+    let source = r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/"
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" CLIP:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" width=240 left=0 STYLE:
+          text "Page"
+"#;
+    for (clip, style, visible) in [
+        ("", "top=639", true),
+        ("", "top=640", false),
+        ("", "top=800", false),
+        ("", "height=0", false),
+        ("", r#"display="none""#, false),
+        (r#"height=60 overflow="hidden""#, "top=60", false),
+        (r#"height=60 overflow="hidden""#, "top=59", true),
+    ] {
+        let plan =
+            contract::compile(&source.replace("CLIP", clip).replace("STYLE", style)).unwrap();
+        let (h, _) = host(&plan);
+        let rows = if visible {
+            vec![Value::record(vec![Value::Number(240.)])]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            h.engine.session.as_ref().unwrap().resource_value(0),
+            Some(&Value::record(vec![Value::list(rows)])),
+            "{clip} {style}"
+        );
+    }
+}
+
+#[cfg(exact_visible_visits)]
+#[test]
+fn visible_visits_follow_scrolling_inside_the_outlet() {
+    let plan = contract::compile(
+        r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/"
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+  view:
+    scroll navigationKey=`${top(nav).id}` width="100%" height=100 overflow-y="auto" testId="pages":
+      view height=160 flex-shrink=0
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` width=240 height=60 flex-shrink=0:
+          text "Page"
+"#,
+    )
+    .unwrap();
+    let (mut h, _) = host(&plan);
+    let visible = |h: &Host| {
+        let Some(Value::Record(record)) = h.engine.session.as_ref().unwrap().resource_value(0)
+        else {
+            panic!()
+        };
+        let Value::List(list) = &record[0] else {
+            panic!()
+        };
+        list.len()
+    };
+    assert_eq!(visible(&h), 0);
+    assert_eq!(h.apply(&Op::Scroll("pages")), "(Queued, Accepted)");
+    h.apply(&Op::Present);
+    assert_eq!(visible(&h), 1);
 }

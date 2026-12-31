@@ -118,7 +118,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let work = session.core().table_work();
             work.count(|c| c.acknowledgement_visits += released);
         }
-        #[cfg(all(exact_native, not(exact_core_product)))]
+        #[cfg(exact_visible_visits)]
         if present && DATA && ROUTES {
             self.publish_route_allocations();
         }
@@ -654,10 +654,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if ROUTES || cfg!(exact_native) {
             self.view.covered.forget();
         }
-        #[cfg(all(exact_native, not(exact_core_product)))]
-        if let (Some(sample), Some(revision)) = (&mut self.view.presented, next) {
-            sample.observe(revision);
-        }
         #[cfg(exact_positions)]
         if next.is_some_and(|r| !r.nodes.is_empty()) {
             session.mount_positions(self.view.scene.snapshot());
@@ -666,6 +662,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // the size of this revision.
         if EDITS && next.is_some() {
             session.release_records();
+        }
+        #[cfg(exact_visible_visits)]
+        if DATA && ROUTES && next.is_some() {
+            self.measure_route_allocations(next);
         }
         #[cfg(not(exact_core_no_std))]
         if let Some(revision) = next {

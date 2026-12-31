@@ -940,6 +940,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // A drag along the other axis alone leaves the last report unset.
         let crossed = cfg!(not(exact_core_product)) && last_reported.is_nan();
         let moved = previous != offset || crossed;
+        #[cfg(exact_visible_visits)]
+        if DATA && ROUTES && moved && self.view.scene.based() {
+            self.measure_route_allocations(None);
+            self.publish_route_allocations();
+        }
         Ok(Some(outcome(position, moved, prior_action)))
     }
 

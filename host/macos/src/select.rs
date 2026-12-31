@@ -357,6 +357,7 @@ selection_flags! {
         background_layers: true from exact_core_link::plan_uses_background_layers(plan),
         mac_split_resize: false,
         pane_choice: true from plan.pane_slots().next().is_some(),
+        visible_visits: true from exact_core_plan::host_facts::reads_visible_visits(plan),
         confirm_leave: true from exact_core_plan::confirms_leave(plan),
         mac_replacements: false,
         mac_focus: true derived(base.focus_events),
@@ -1478,18 +1479,11 @@ pub(crate) fn select_with_modules(
     s.opening_keys = s.worker_engine && (keyboard || can_focus);
     s.navigation_scroll =
         s.nav_chrome && s.scroll && (s.viewport || has_prop(PropId::NavigationScroll));
-    let command_arrow = |keys: &str| {
-        let keys = keys.to_ascii_lowercase();
-        let modifiers = ["meta+", "cmd+", "command+"];
-        let arrow = keys.contains("arrow")
-            || keys.contains(['\u{f700}', '\u{f701}', '\u{f702}', '\u{f703}']);
-        arrow && modifiers.iter().any(|m| keys.contains(m))
-    };
     s.menu_shortcuts = s.shortcuts
         && ((s.nav_chrome && (selection::header_shortcuts(plan) || s.archive_plan.bar_placement))
             || plan.bindings.iter().any(|b| {
                 b.is_prop(PropId::AccessibilityKeyShortcuts)
-                    && b.direct_text(plan).is_none_or(command_arrow)
+                    && b.direct_text(plan).is_none_or(menus::command_arrow)
             }));
     s.styled_measure = !s.no_std;
     s

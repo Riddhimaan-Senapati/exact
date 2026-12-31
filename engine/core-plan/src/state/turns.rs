@@ -568,7 +568,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// A pane change refreshes just the subscribed surfaces. Roll back on refusal.
-    #[cfg(all(exact_native, not(exact_core_product)))]
+    #[cfg(exact_visible_visits)]
     pub fn set_presented_visits(
         &mut self,
         next: impl Iterator<Item = crate::host_facts::RouteAllocation> + Clone,
@@ -584,13 +584,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         {
             return Ok(false);
         }
-        // A host override masks the current scene until the host clears it.
-        let supplied = facts.surfaces.contains_key(NAVIGATION_SURFACE);
         self.update_host_value(
             ActionIntents::default(),
-            true,
+            false,
             Some(next.collect()),
-            |plan, row| !supplied && is_surface(plan, row, NAVIGATION_SURFACE),
+            |plan, row| is_surface(plan, row, NAVIGATION_SURFACE),
             |facts, next| core::mem::replace(&mut facts.navigation, next),
         )
     }

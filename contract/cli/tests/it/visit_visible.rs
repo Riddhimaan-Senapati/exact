@@ -258,3 +258,53 @@ fn screen_task_remedies_name_the_missing_state_or_option() {
         }
     }
 }
+
+#[test]
+fn visible_visits_name_the_reader_on_hosts_without_pane_measurements() {
+    let source = r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/" Home
+component App:
+  resource shown = exactSurface("exact.navigation") as shape Visible
+  view:
+    main:
+      outlet
+component Home:
+  view:
+    text "Hello"
+"#;
+    for target in ["ios", "macos", "web"] {
+        assert_eq!(refusals(source, target), [vec![], vec![]], "{target}");
+    }
+    let bare = source.replace("      outlet", "      text top(nav).name");
+    for target in ["ios", "macos"] {
+        for errors in refusals(&bare, target) {
+            assert!(errors
+                .iter()
+                .any(|e| e.2.contains("exact.navigation") && e.2.contains("outlet")));
+        }
+    }
+    let path = Folder::app(&[("app.contract", source)]);
+    for target in ["android", "linux", "windows"] {
+        let errors = contract::compile_path_ported_for_target(&path, target)
+            .err()
+            .unwrap();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("exact.navigation") && e.span.line == 6),
+            "{target}: {errors:?}"
+        );
+        let [mapped, saved] = refusals(source, target);
+        for errors in [&mapped, &saved] {
+            assert_eq!(errors.len(), 1, "{target}: {errors:?}");
+            let message = &errors[0].2;
+            assert!(
+                message.contains("exact.navigation") && message.contains(target),
+                "{message}"
+            );
+        }
+        assert_eq!(mapped[0].1, 6);
+    }
+}

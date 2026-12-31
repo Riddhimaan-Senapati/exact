@@ -1207,6 +1207,7 @@ fn classify_plan(
             "split_reader_unlinked",
             unlinked_split_reader(plan).filter(|_| !template.split_presenter),
         ),
+        ("visible_visits_unlinked", unlinked_visible_visits(plan)),
         ("pane_choice_unlinked", unlinked_pane_choice(plan)),
         ("inspector_width_unlinked", unlinked_inspector_width(plan)),
         ("sidebar_unlinked", unlinked_sidebar(plan)),

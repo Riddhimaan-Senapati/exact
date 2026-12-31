@@ -823,6 +823,21 @@ The columns move at once, and the URL stays the same. Each visit to the list has
 
 `navigationSplit="split"` on the first pane of a hand-written stack means the same as the route line. Without a split route, `navigationSplit=320`, with a number, splits only the published web page, from 900 pixels. iOS, macOS and Android ignore it, and Linux and Windows refuse it. Linux takes `"none"` there.
 
+To choose a layout from a pane’s actual width, read `exactSurface("exact.navigation")` in the component that owns the router. Use an `outlet` or give both the root and the visit panes a `navigationKey`.
+
+```text
+type Pane = { id: string, interactive: bool, width: number }
+type Visible = { entries: Pane[] }
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+```
+
+A standalone iOS or macOS app supplies this record after it shows the first scene. On iOS, build from source without a custom Canvas drawer. Android, Linux and Windows refuse this reader.
+
+On a live standalone web page with the `app-sources` module, [turn on browser measurements](../../@main/web/INTERACTIONS.md#find-the-width-of-a-visible-pane) by setting `web_routes.report_visible_visits` to `true` in `app.json`. Leave it off if the host supplies its own record. While the browser or an Apple app measures panes, a host write cannot replace or clear the measurements.
+
+`panes.entries` lists visits in stack order. A pane must have some area on screen. A partially clipped pane reports its full width in points on Apple platforms or CSS pixels on the web. An empty detail has no visit. A sheet leaves the visit behind it in the list with `interactive` set to `false`. A full screen removes the visits behind it until it closes.
+
 ### Show the list as a sidebar
 
 On an iPad or a Mac, use `listStyle="sidebar"` for the destinations of a split. The selected row identifies the first detail route in the next column.

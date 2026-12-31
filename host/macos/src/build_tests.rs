@@ -1298,3 +1298,29 @@ fn mac_updates_use_the_shipped_style_cases_and_length_reader() {
         .unwrap_err()
         .contains("same shipped Mac app"));
 }
+
+#[test]
+fn visible_visits_link_only_for_a_routed_reader() {
+    let config = super::MacosAppConfig::defaults_for("Home");
+    let source = include_str!("../tests/package/routed/app.contract");
+    for (name, linked) in [("exact.navigation", true), ("meter", false)] {
+        let source = source.replace(
+            "component App:",
+            &format!(
+                r#"type Pane = {{ width: number }}
+type Visible = {{ entries: Pane[] }}
+component App:
+  resource shown = exactSurface("{name}") as shape Visible"#
+            ),
+        );
+        let plan = contract::compile(&source).unwrap();
+        let selected = super::select_for_plan(&plan, &config, true);
+        assert_eq!(
+            selected
+                .archive_plan
+                .product_rustflags()
+                .contains(&"exact_visible_visits"),
+            linked
+        );
+    }
+}

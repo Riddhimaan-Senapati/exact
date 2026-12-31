@@ -160,16 +160,20 @@ fn quiet_turns_use_the_published_snapshot_even_in_flight() {
 }
 
 // The host can read an earlier scene while a new one is in flight.
+#[cfg(exact_visible_visits)]
 #[test]
 fn visible_visits_follow_the_acknowledged_panes() {
-    let source = TABBED.replace("item/:id\"", "item/:id\" modal").replace(
-        "component App\n",
-        r#"type Pane = { id: string, interactive: bool, width: number }
+    let source = TABBED
+        .replace("item/:id\"", "item/:id\" modal")
+        .replace("column navigationKey=", "column height=40 navigationKey=")
+        .replace(
+            "component App\n",
+            r#"type Pane = { id: string, interactive: bool, width: number }
 type Shown = { entries: Pane[] }
 component App
   resource displayed = exactSurface("exact.navigation") as shape Shown
 "#,
-    );
+        );
     let plan = contract::compile(&source).unwrap();
     let (mut h, _) = host(&plan);
     let entries = |h: &Host| {

@@ -222,6 +222,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Whether an action can ask at any time what a scroller shows, so that the host reports
     /// each movement.
     pub(crate) fn reads_offsets(&self) -> bool {
+        #[cfg(exact_visible_visits)]
+        if self
+            .view
+            .measured
+            .as_ref()
+            .is_some_and(|m| m.presented.is_some())
+        {
+            return true;
+        }
         self.reads_scroll_metrics() || self.reads_places()
     }
 
