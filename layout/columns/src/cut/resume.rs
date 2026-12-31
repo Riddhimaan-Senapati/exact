@@ -214,7 +214,7 @@ impl Pieces<'_, '_> {
         }
         let height = self.end - self.start;
         let top = rest.end - block.size.height;
-        let after_full_column = self.start - top >= height;
+        let after_full_column = margins::after_full_column(top, self.start..self.end);
         let gap = at_edge && rest.start < rest.end && self.next_start < rest.end - edge;
         // The trailing margin can absorb the break before the end edge.
         let style = self.ctx.tree.style(block.node);

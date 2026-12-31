@@ -646,12 +646,16 @@ impl<'a, 'b> Cutter<'a, 'b> {
     }
 
     fn push_division(&mut self, node: NodeKey, pos: U, avoid: bool) {
+        self.push_division_with_fit(node, pos, pos, avoid);
+    }
+
+    fn push_division_with_fit(&mut self, node: NodeKey, pos: U, fit: U, avoid: bool) {
         let avoid = avoid || self.ctx.tree.style(node).column_style().avoid_inside;
         self.push(
             Candidate {
                 whole_end: None,
                 pos,
-                fit: pos,
+                fit,
                 appeal: if avoid { VIOLATES_AVOID } else { PERFECT },
                 forced: false,
                 at: Break {

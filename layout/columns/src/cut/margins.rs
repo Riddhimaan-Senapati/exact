@@ -12,6 +12,12 @@ pub(super) enum SiblingCut {
     },
 }
 
+/// A partial first piece can be followed by one or more full columns.
+/// Balancing and placement must charge the same gap to the maximum.
+pub(super) fn after_full_column(top: U, column: std::ops::Range<U>) -> bool {
+    column.start - top >= column.end - column.start
+}
+
 /// If the end decoration starts in this column, the final child,
 /// its margin and that decoration can fill the next column together.
 /// Keep the same break when measuring and resuming.
@@ -151,25 +157,38 @@ impl Cutter<'_, '_> {
         let height = self.ctx.arena.borrow(last.fragment).size.height;
         let adjoining = resume::adjoining_leaf(self.ctx, block, edge.index).is_some();
         let start = block.padding.top + block.border.top;
+        let below_limit = block.size.height < limit;
+        let offset = top - self.run_start;
         if edge.space > decoration {
-            // A fresh column can divide the leaf above the final child.
-            // Try the cut before charging the margin if the child and edge
-            // fit together or the second cut can shift the end padding.
+            // A fresh column can divide the preceding leaf. If the
+            // second cut falls inside the whole child, both the child
+            // and the remaining limit must fit in the next column.
             let moves = self.balance_limits.is_some_and(|(share, _)| {
                 let cut = share + share;
                 let shifts = block.size.height - decoration < cut && cut < limit - decoration;
-                top + start - self.run_start > share
+                let moves_whole = !below_limit
+                    && height <= share
+                    && limit - cut <= share
+                    && last.offset.y < cut
+                    && cut < last.offset.y + height;
+                offset + start > share
                     && last.offset.y > share
-                    && (height + decoration <= share || shifts)
+                    && (height + decoration <= share || shifts || moves_whole)
             });
             return if adjoining && moves { after } else { full };
         }
-        let below_limit = block.size.height < limit;
         let leaf_end = if !adjoining {
             Z
         } else if !below_limit {
-            top + last.offset.y - self.run_start
-        } else if top > self.run_start && start > Z {
+            offset + last.offset.y
+        } else if offset > Z && start > Z {
+            // A leaf starting beside the preceding sibling can extend
+            // beyond two cuts. Let the last slice determine the shortage.
+            if self.balance_limits.is_some_and(|(share, _)| {
+                offset + start < share && offset + last.offset.y > share + share
+            }) {
+                return after;
+            }
             last.offset.y
         } else {
             Z
@@ -387,8 +406,8 @@ impl Cutter<'_, '_> {
     }
 
     /// A resumed automatic block can leave its decoration for another
-    /// piece. With a maximum, the first piece must fill a column and
-    /// the end edge must fit in the next one.
+    /// piece. With a maximum, a full column must have been spent
+    /// and the end edge must fit in the next one.
     fn can_defer_decoration(
         &self,
         frag: &Fragment,
@@ -409,8 +428,7 @@ impl Cutter<'_, '_> {
         }
         let height = self.end - self.start;
         adjoining
-            && top > Z
-            && self.start - top == height
+            && after_full_column(top, self.start..self.end)
             && edge > Z
             && edge <= height
             && self.after.is_some_and(|at| {

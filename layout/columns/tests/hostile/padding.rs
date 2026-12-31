@@ -322,6 +322,132 @@ fn a_stretched_row_starts_the_leaf_beside_the_preceding_block() {
 }
 
 #[test]
+fn a_cut_inside_the_whole_child_can_leave_its_end_margin_in_the_last_column() {
+    let w = 150 * 64;
+    for (lead, padding, limit, height, size, margin, row, tail) in [
+        (17, [7, 9], 38., 19, 17, 0, 22, 10),
+        (11, [4, 1], 25., 11, 12, 2, 14, 2),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(lead as f32));
+        let (parent, leaf, whole) = capped_block_with_a_divisible_leaf(
+            &mut tree,
+            root,
+            limit,
+            padding.map(|v| v as f32),
+            height as f32,
+            size as f32,
+        );
+        let mut child = contained(size as f32);
+        child.margin[2] = LengthValue::Px(2.);
+        tree.set_style(whole, child);
+        let mut sibling = if margin == 0 {
+            block(Some(7.))
+        } else {
+            contained(7.)
+        };
+        sibling.margin[0] = LengthValue::Px(margin as f32);
+        let next = tree.insert(Some(root), sibling);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let first = row - padding[0];
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, row * 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, w, 0, w, row * 64),
+                (1, 2 * w, 0, w, row * 64),
+                (2, 3 * w, 0, w, tail * 64)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, leaf),
+            [
+                (0, w, padding[0] * 64, w, first * 64),
+                (1, 2 * w, 0, w, (height - first) * 64)
+            ]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, 3 * w, 0, w, size * 64)]);
+        assert_eq!(
+            geometry(&job, id, next),
+            [(0, 3 * w, (tail + margin) * 64, w, 7 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_leaf_spanning_more_than_one_column_can_defer_the_end_decoration() {
+    let w = 150 * 64;
+    for limit in [53., 55.] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(18.));
+        let (parent, leaf, whole) =
+            capped_block_with_a_divisible_leaf(&mut tree, root, limit, [5., 4.], 31., 20.);
+        let mut child = contained(20.);
+        child.margin[2] = LengthValue::Px(-2.);
+        tree.set_style(whole, child);
+        let next = tree.insert(Some(root), block(Some(18.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, 27 * 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 18 * 64, w, 9 * 64),
+                (1, w, 0, w, 27 * 64),
+                (2, 2 * w, 0, w, 22 * 64)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, leaf),
+            [(0, 0, 23 * 64, w, 4 * 64), (1, w, 0, w, 27 * 64)]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 20 * 64)]);
+        assert_eq!(
+            geometry(&job, id, next),
+            [(0, 2 * w, 22 * 64, w, 5 * 64), (1, 3 * w, 0, w, 13 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_full_intermediate_column_can_leave_a_final_leaf_slice() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(11.));
+    let (parent, leaf, whole) =
+        capped_block_with_a_divisible_leaf(&mut tree, root, 38., [5., 6.], 20., 14.);
+    let next = tree.insert(Some(root), contained(9.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    let row = 17 * 64 + 32;
+    let tail = 7 * 64 + 32;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, row)]);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [
+            (0, 0, 11 * 64, w, row - 11 * 64),
+            (1, w, 0, w, row),
+            (2, 2 * w, 0, w, row),
+            (3, 3 * w, 0, w, tail)
+        ]
+    );
+    assert_eq!(
+        geometry(&job, id, leaf),
+        [
+            (0, 0, 16 * 64, w, row - 16 * 64),
+            (1, w, 0, w, row),
+            (2, 2 * w, 0, w, 64)
+        ]
+    );
+    assert_eq!(geometry(&job, id, whole), [(0, 3 * w, 0, w, 14 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, 3 * w, tail, w, 9 * 64)]);
+}
+
+#[test]
 fn a_tight_maximum_keeps_the_last_childs_margin_in_the_floor() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(4, None, ColumnFill::Balance));
