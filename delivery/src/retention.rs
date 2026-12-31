@@ -27,28 +27,22 @@ fn save_history(path: &Path, recent: &mut Vec<Stream>) -> Result<()> {
 }
 
 impl Delivery {
-    pub(crate) fn refresh_bundle(&self, previous: BlobDigest) -> Result<()> {
-        if self.bundle.is_some() && previous != self.binary {
-            let _lock = self.transaction()?;
-            if self.boot_record()?.binary == self.binary {
-                self.update_history(false)?;
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn maintain_bundle(&mut self) -> Result<()> {
         if self.bundle.is_none() {
             return Ok(());
         }
-        self.prune_unreferenced()?;
-        self.update_history(true)
+        let collection = self.prune_unreferenced();
+        collection.and(self.update_history(true))
     }
 
-    fn update_history(&self, healthy: bool) -> Result<()> {
+    pub(crate) fn update_history(&self, healthy: bool) -> Result<()> {
         let Some(base) = &self.bundle else {
             return Ok(());
         };
+        let _lock = self.transaction()?;
+        if self.boot_record()?.binary != self.binary {
+            return Ok(());
+        }
         let history = base.join("recent.json");
         let _guard = record::try_lock(record::lock_file(&base.join("recent.lock"))?, false)?
             .ok_or(Error::StaleRelease)?;
@@ -63,7 +57,10 @@ impl Delivery {
         // An upgrade changes the embedded fallback even when the app exits
         // before first pixel. Only a healthy launch can change recency.
         if !healthy {
-            if let Some(entry) = recent.iter_mut().find(|s| s.owner == self.owner) {
+            if let Some(entry) = recent
+                .iter_mut()
+                .find(|s| s.owner == self.owner && **s != current)
+            {
                 *entry = current;
                 save_history(&history, &mut recent)?;
             }
@@ -128,6 +125,10 @@ impl Stream {
             return Err(Error::StaleRelease);
         }
         let mut pins = Vec::new();
+        // Launch takes the lease before opening and pinning its generation.
+        if let Some(lease) = root.open_file(format!("launch-{}.lock", boot.activation), true)? {
+            pins.push(record::try_lock(lease, false)?.ok_or(Error::StaleRelease)?);
+        }
         let releases = root.child("releases")?;
         if let Some(dir) = &releases {
             for name in dir.names()? {

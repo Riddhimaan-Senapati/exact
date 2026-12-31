@@ -116,6 +116,81 @@ mod host_session {
         session
     }
 
+    #[test]
+    fn retirement_waits_for_the_launch_lease_before_the_generation_is_pinned() {
+        let mut app = Fixture::new();
+        drop(installed(&app, 1, b"one"));
+        let first = app.root.domain.clone();
+        let before = app.record();
+        let lease = common::hold_exclusive(&app.dir.path().join("launch-1.lock"));
+        switch(&mut app, "second.app");
+        switch(&mut app, "third.app");
+        assert!(app.dir.path().join("blobs").exists());
+        assert_eq!(app.record(), before);
+        app.root.domain = first;
+        assert_eq!(asset(&launch(&app)), b"one");
+        drop(lease);
+    }
+
+    #[test]
+    fn launch_retries_a_missed_history_refresh() {
+        let mut app = Fixture::new();
+        healthy(&mut launch(&app));
+        let root = app.dir.path();
+        let lock = common::hold_exclusive(&root.join("recent.lock"));
+        app.envelope.embedded_bundle_id = "replacement".into();
+        drop(launch(&app));
+        drop(lock);
+        drop(launch(&app));
+        let boot: serde_json::Value = serde_json::from_slice(&app.record()).unwrap();
+        let recent: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("recent.json")).unwrap()).unwrap();
+        assert_eq!(recent[0]["binary"], boot["b"]);
+    }
+
+    #[test]
+    fn only_the_boot_owner_can_promote_a_staged_stream() {
+        let mut app = Fixture::new();
+        drop(installed(&app, 1, b"one"));
+        let first = app.root.domain.clone();
+        switch(&mut app, "second.app");
+        app.root.domain = first;
+        let mut owner = launch(&app);
+        let history = app.dir.path().join("recent.json");
+        let before = std::fs::read(&history).unwrap();
+        healthy(&mut launch(&app));
+        assert_eq!(std::fs::read(&history).unwrap(), before);
+        healthy(&mut owner);
+        assert_ne!(std::fs::read(history).unwrap(), before);
+    }
+
+    #[test]
+    fn healthy_history_survives_a_collection_error() {
+        let app = Fixture::new();
+        let mut session = launch(&app);
+        std::fs::write(app.dir.path().join("blobs"), b"blocked").unwrap();
+        healthy(&mut session);
+        assert!(app.dir.path().join("recent.json").exists());
+    }
+
+    #[test]
+    fn stream_records_survive_loss_of_the_marker_and_original_trust() {
+        let mut app = Fixture::new();
+        drop(launch(&app));
+        app.root.domain = "second.app".into();
+        drop(installed(&app, 1, b"two"));
+        let root = app.dir.path();
+        let stream = std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().as_encoded_bytes().starts_with(b"stream-"))
+            .unwrap()
+            .path();
+        std::fs::remove_file(stream.join("initialized")).unwrap();
+        std::fs::remove_file(root.join("trust.json")).unwrap();
+        assert_eq!(asset(&launch(&app)), b"two");
+    }
+
     fn switch(app: &mut Fixture, domain: &str) {
         app.root.domain = domain.into();
         healthy(&mut launch(app));

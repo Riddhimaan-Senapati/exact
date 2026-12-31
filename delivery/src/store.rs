@@ -199,7 +199,7 @@ impl Delivery {
         if self.bundle.is_some() {
             let name = format!("stream-{}", hex(self.owner));
             let root = Directory::open(&self.root)?;
-            if !initialized_stream(&root, &name)? {
+            if !has_stream_files(&root, &name)? {
                 let lock = self.transaction()?;
                 match record::read_boot(&self.root, self.owner) {
                     Err(Error::StoreOwner) => {}
@@ -1254,11 +1254,13 @@ impl Delivery {
 }
 
 // An empty directory must not shadow the original store and reset its trust floors.
-fn initialized_stream(root: &Directory, name: &str) -> Result<bool> {
+fn has_stream_files(root: &Directory, name: &str) -> Result<bool> {
     let Some(stream) = root.child(name)? else {
         return Ok(false);
     };
-    Ok(stream.open_file("initialized", false)?.is_some())
+    Ok(stream.open_file("initialized", false)?.is_some()
+        || stream.open_file("record.json", false)?.is_some()
+        || stream.open_file("trust.json", false)?.is_some())
 }
 
 fn compact_receipt(manifest: &mut BundleManifest) -> Result<Vec<u8>> {

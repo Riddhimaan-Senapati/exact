@@ -198,7 +198,6 @@ impl HostSession {
             config.bootstrap.into_trust_state(),
             scope,
         )?;
-        let previous_binary = before.binary;
         let version = config.schema_version;
         let mut pinned = None;
         let launch = match accepts {
@@ -222,7 +221,7 @@ impl HostSession {
                 launch
             }
         };
-        let _ = store.refresh_bundle(previous_binary);
+        let _ = store.update_history(false);
         let generation = pinned.unwrap_or_else(|| store.open_generation(launch.active))?;
         let marker = CrashMarkerSlot::default();
         if let Some(id) = launch.boot_id {
@@ -363,9 +362,10 @@ impl HostSession {
         self.healthy = true;
         self.marker.set(None);
         // Maintenance must not turn a healthy launch into a failed one.
-        if self
-            .first_pixel_ms
-            .is_some_and(|first| now_ms.saturating_sub(first) >= STABILITY_MS)
+        if (self.launch.boot_id.is_some() || self.launch.active == ActiveRelease::Embedded)
+            && self
+                .first_pixel_ms
+                .is_some_and(|first| now_ms.saturating_sub(first) >= STABILITY_MS)
         {
             let _ = self.store.maintain_bundle();
         }
