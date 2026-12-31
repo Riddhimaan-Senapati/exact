@@ -2,13 +2,13 @@
 use crate::download;
 use crate::host::borrow_vm_str;
 use crate::upload;
-use exact_grants::{is_cloud_metadata, is_local_network};
+use exact_grants::is_local_network;
 use exact_service_authority::{CapSecSession, DenialReason, DenialRecord};
 use exact_service_http::download::{Download, Written, NO_REPLY_FILES};
 use exact_service_http::upload::{RequestBody, NO_APP_FILES};
 use exact_service_http::{
-    request_too_large, CarrierError, ExactHttpCarrier, HttpResponse, HttpTransport,
-    LOCAL_NETWORK_GRANT,
+    is_disallowed_metadata_ip, request_too_large, CarrierError, ExactHttpCarrier, HttpResponse,
+    HttpTransport, LOCAL_NETWORK_GRANT,
 };
 use ibex_bc::CapManifest;
 use ibex_heap::ElementsKind;
@@ -358,7 +358,8 @@ fn missing_origin(hint: &str) -> Option<Cow<'static, str>> {
     let origin = hint.strip_prefix("net.fetch origin=")?.split(' ').next()?;
     let (scheme, authority) = origin.split_once("://")?;
     let (host, _) = authority.rsplit_once(':')?;
-    if is_cloud_metadata(host) {
+    let address = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+    if address.is_some_and(is_disallowed_metadata_ip) {
         return None;
     }
     if is_local_network(host, false) {
@@ -371,8 +372,7 @@ fn missing_origin(hint: &str) -> Option<Cow<'static, str>> {
     let usual = if scheme == "https" { ":443" } else { ":80" };
     let origin = origin.strip_suffix(usual).unwrap_or(origin);
     let mut message = format!("capability denied. Add `net.fetch {origin}` to `grants`");
-    let address = host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok();
-    if !loopback && !address {
+    if !loopback && address.is_none() {
         message.push_str(", or `net.fetch https:` for every server");
     }
     Some(message.into())

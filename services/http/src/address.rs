@@ -195,7 +195,8 @@ fn host_of(ip: IpAddr) -> String {
     }
 }
 
-fn is_disallowed_metadata_ip(ip: IpAddr) -> bool {
+/// Whether `ip` is a cloud metadata address, which no grant admits.
+pub fn is_disallowed_metadata_ip(ip: IpAddr) -> bool {
     const CGNAT_METADATA: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
     let ip_host = match ip {
         IpAddr::V4(v4) => {

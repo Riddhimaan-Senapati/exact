@@ -329,8 +329,15 @@ fn a_refusal_suggests_only_lines_that_admit_the_request() {
             "https://[::1]",
             ": capability denied. Add `net.fetch https://[::1]` to `grants`",
         ),
+        (
+            "https://100.64.0.1",
+            ": capability denied. Add `net.fetch https://100.64.0.1` to `grants`",
+        ),
         ("http://169.254.169.254", ""),
         ("https://169.254.169.254", ""),
+        ("https://100.100.100.200", ""),
+        ("https://[::ffff:100.100.100.200]", ""),
+        ("https://[::169.254.169.254]", ""),
     ] {
         assert_eq!(
             call(&mut carrier, "saved", "save", vec![Value::str(url)]),
