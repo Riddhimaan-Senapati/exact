@@ -18,6 +18,8 @@ component App:
     share(text="Walk")
   action link:
     share(url="mailto:me@example.com", title="Write")
+  action both:
+    share(text="Write to", url="mailto:me@example.com")
   action rich:
     share(html="<b>Walk</b>", text="Walk")
   action saved:
@@ -39,6 +41,7 @@ component App:
       button "All" press=all testId="all"
       button "Words" press=words testId="words"
       button "Link" press=link testId="link"
+      button "Both" press=both testId="both"
       button "Rich" press=rich testId="rich"
       button "Saved" press=saved testId="saved"
       button "Missing" press=missing testId="missing"
@@ -127,18 +130,21 @@ impl Window {
     fn show(&mut self, active: bool) -> bool {
         let (desk, seen) = (self.desk.clone(), self.seen.clone());
         let opened = self.desk.present(active, |token| {
-            let read = |share: &Share, files: &[PathBuf]| Seen {
-                title: share.title.clone(),
-                text: share.text.clone(),
-                url: share.url.clone(),
-                html: share.html.clone(),
-                files: files
-                    .iter()
-                    .map(|file| {
-                        let name = file.file_name().unwrap().to_str().unwrap();
-                        (name.into(), std::fs::read_to_string(file).unwrap())
-                    })
-                    .collect(),
+            let read = |share: &Share, files: &[PathBuf]| {
+                let (text, link) = words(share);
+                Seen {
+                    title: share.title.clone(),
+                    text,
+                    url: link.map(str::to_owned),
+                    html: share.html.clone(),
+                    files: files
+                        .iter()
+                        .map(|file| {
+                            let name = file.file_name().unwrap().to_str().unwrap();
+                            (name.into(), std::fs::read_to_string(file).unwrap())
+                        })
+                        .collect(),
+                }
             };
             let offer = desk
                 .offered(|of, share, files| (of, read(share, files)))
@@ -194,7 +200,14 @@ fn the_panel_reads_each_form_of_share() {
             "link",
             Seen {
                 title: some("Write"),
-                url: some("mailto:me@example.com"),
+                text: some("mailto:me@example.com"),
+                ..Seen::default()
+            },
+        ),
+        (
+            "both",
+            Seen {
+                text: some("Write to mailto:me@example.com"),
                 ..Seen::default()
             },
         ),

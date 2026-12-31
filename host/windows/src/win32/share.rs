@@ -1,7 +1,7 @@
 //! Open the system's share panel for a window. A desktop program asks for it by window handle:
 //! <https://learn.microsoft.com/windows/apps/develop/data/share-data>
 use super::*;
-use crate::share::stage;
+use crate::share::{stage, words};
 use display::host::Share;
 use std::{
     path::PathBuf,
@@ -133,7 +133,7 @@ unsafe fn show(hwnd: HWND, panel: &Arc<Panel>) -> Result<()> {
         return Err(Error::new(E_FAIL, "this Windows has no share panel"));
     }
     // An address that Windows cannot read fails here, before the panel opens.
-    let link = |share: &Share| share.url.as_deref().map(address).transpose();
+    let link = |share: &Share| words(share).1.map(address).transpose();
     panel.desk.offered(|_, share, _| link(share)).transpose()?;
     let interop = factory::<DataTransferManager, IDataTransferManagerInterop>()?;
     if panel.manager.get().is_none() {
@@ -209,19 +209,16 @@ fn fill(
     // Windows refuses a package without a title.
     let title = share.title.as_deref().unwrap_or(caption);
     data.Properties()?.SetTitle(&HSTRING::from(title))?;
-    if let Some(text) = &share.text {
+    let (text, link) = words(share);
+    if let Some(text) = text {
         data.SetText(&HSTRING::from(text))?;
     }
     if let Some(html) = &share.html {
         let html = HtmlFormatHelper::CreateHtmlFormat(&HSTRING::from(html))?;
         data.SetHtmlFormat(&html)?;
     }
-    if let Some(url) = &share.url {
-        let link = address(url)?;
-        match link.SchemeName()?.to_string_lossy().as_str() {
-            "http" | "https" => data.SetWebLink(&link)?,
-            _ => data.SetApplicationLink(&link)?,
-        }
+    if let Some(url) = link {
+        data.SetWebLink(&address(url)?)?;
     }
     if !files.is_empty() {
         let items = files

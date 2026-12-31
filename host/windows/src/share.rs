@@ -205,6 +205,24 @@ fn check(share: &Share) -> Result<(), String> {
     Ok(())
 }
 
+/// The text and the web link that the panel gets. Windows takes a link of another scheme only from
+/// the app that opens it, so such an address, like `mailto:`, goes with the text.
+pub(crate) fn words(share: &Share) -> (Option<String>, Option<&str>) {
+    let text = share.text.as_deref();
+    let Some(url) = share.url.as_deref() else {
+        return (text.map(str::to_owned), None);
+    };
+    let scheme = url.split(':').next().unwrap_or_default();
+    if ["http", "https"]
+        .iter()
+        .any(|web| scheme.eq_ignore_ascii_case(web))
+    {
+        return (text.map(str::to_owned), Some(url));
+    }
+    let text = text.map_or_else(|| url.to_owned(), |text| format!("{text} {url}"));
+    (Some(text), None)
+}
+
 /// Copy the files of one share into a folder of its own under `root`, and open each copy.
 /// It removes the shares there that are older than a day.
 pub(crate) fn stage<F>(

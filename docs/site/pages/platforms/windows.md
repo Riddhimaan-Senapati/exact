@@ -457,7 +457,7 @@ component App:
 - `"handoff"`: the person chose an app, came back to the window, and Windows did not say how it ended.
 - `failed(outcome)`: nothing was shared. The panel is already open, the window is behind another one, a file is missing, or this Windows has no panel. The app's log says which.
 
-Windows shows a title above what you share. Without `title=` it is the title of the window.
+Windows shows a title above what you share. Without `title=` it is the title of the window. An address that is no web page, such as `mailto:`, reaches the other app as text.
 
 To share a file, save it under `app:/data/`, set an `app.id` and add `"grants": ["fs.read app:/data"]` to `app.json`. Then pass its path, as in `share(files=["app:/data/trip.csv"])`. [Open a link and share](../../../@main/modules/BUILTINS.md#open-a-link-and-share) has the limits and the `canShareFiles` field. Windows shares no picture of an element (`files=["#card"]`) and takes no `preview=`.
 

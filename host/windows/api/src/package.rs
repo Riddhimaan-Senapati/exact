@@ -256,6 +256,10 @@ impl App {
 /// The id of an app without an `app.json`. Many apps can have it.
 pub(crate) const UNNAMED: &str = "local.exact.app";
 
+/// Starts [`App::providers`] when `share` is the only reason for a program of the app's own.
+#[cfg(feature = "modules")]
+pub const SHARES: &str = "share:";
+
 /// Read the app's identity and window from `app.json`.
 pub fn describe(root: &Path, dev: bool) -> Result<App, String> {
     let json = exact_linux_api::manifest(root)?;
@@ -369,7 +373,10 @@ pub fn keeps(app: &App, plan: &Plan) -> bool {
     }
     // A native module can write files of its own there.
     #[cfg(feature = "modules")]
-    let modules = app.providers.is_some();
+    let modules = app
+        .providers
+        .as_deref()
+        .is_some_and(|id| !id.starts_with(SHARES));
     #[cfg(not(feature = "modules"))]
     let modules = false;
     app.window.keep_running

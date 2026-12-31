@@ -937,6 +937,10 @@ fn plain_windows_tests_name_the_build_prerequisites() {
         tools.contains("Windows tests") && source.contains("Windows tests"),
         "{tools} {source}"
     );
+    assert!(
+        tools.contains("`share`") && source.contains("`share`"),
+        "{tools} {source}"
+    );
 }
 
 fn reader() -> tempfile::TempDir {
@@ -1194,6 +1198,16 @@ fn only_an_app_that_shares_has_a_windows_program_with_the_panel() {
             assert!(manifest.contains(r#", "share""#), "{manifest}");
         }
     }
+}
+
+#[test]
+fn an_app_without_an_id_shares_text() {
+    let app = tempfile::tempdir().unwrap();
+    let source =
+        "component App:\n  action go:\n    share(text=\"Walk\")\n  view:\n    button \"Go\" press=go\n";
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    let package = super::super::compile(app.path(), false).unwrap();
+    assert!(package.modules.is_some(), "it still links the panel");
 }
 
 #[test]
