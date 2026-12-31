@@ -863,7 +863,7 @@ component App:
   resource panes = exactSurface("exact.navigation") as shape Visible
 ```
 
-A standalone iOS or macOS app supplies this record after it shows the first scene. On iOS, build from source without a collection, a custom Canvas drawer or a GPU world. On macOS, build without a collection. Android, Linux and Windows refuse this reader.
+On iOS and macOS, the record appears after the first scene in both `exact dev` and standalone builds. Use an app without a collection. On iOS, a custom Canvas drawer or a GPU world also rules out this reader. Android, Linux and Windows refuse this reader.
 
 On a live standalone web page with the `app-sources` module, [turn on browser measurements](../../@main/web/INTERACTIONS.md#find-the-width-of-a-visible-pane) by setting `web_routes.report_visible_visits` to `true` in `app.json`. Leave it off if the host supplies its own record. While the browser or an Apple app measures panes, a host write cannot replace or clear the measurements.
 
