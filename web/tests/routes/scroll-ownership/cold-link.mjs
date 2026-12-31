@@ -520,15 +520,15 @@ export function coldEntryTests({test, label, observe, prepare}) {
     const {root, publication} = prepare();
     full ??= publishUnsplit(root, fixture);
     const html = readFileSync(join(root, 'sites', full, 'release', 'index.html'), 'utf8');
-    const restore = source => source.match(/node\.focus\(\{preventScroll:true\}\);(routeScrollRestore\([^;]+\);)/)?.[1];
+    const call = /(function routeRestore\([^}]+?)(routeScrollRestore\([^;]+\);)/;
+    const restore = source => source.match(call)?.[2];
     const expected = 'routeScrollRestore(true);';
     const selected = restore(readFileSync(join(publication.dir, publication.regions.continuation), 'utf8'));
     const reason = 'cold-link-placement-full emits the ordinary scroll restore call';
     const check = source => assert.equal(restore(source), expected, reason);
     check(html);
     assert.equal(selected, "routeScrollRestore(sameVisit?'same':true);");
-    const seed = once(html, 'node.focus({preventScroll:true});' + expected,
-      'node.focus({preventScroll:true});' + selected);
+    const seed = once(html, call, '$1' + selected);
     assert.throws(() => check(seed), error => {
       assert.equal(error.code, 'ERR_ASSERTION');
       assert.equal(error.message.split('\n', 1)[0], reason);
@@ -558,23 +558,26 @@ export async function coldWindow(page, link) {
 }
 
 export async function roundedBack(page) {
-  return page.evaluate(async () => {
+  await page.setContent(`<iframe style="zoom:1.25" src="${page.url()}"></iframe>`);
+  const frame = page.frames()[1];
+  await frame.addStyleTag({content:'body {min-width:1200px} [data-testid="shared-scroll"] > * {min-width:2400px}'});
+  return frame.evaluate(async () => {
     const {node, click, settle} = scrollProbe;
-    const style = document.createElement('style');
-    style.textContent = '[data-testid="shared-scroll"] > * {min-width:2400px}';
-    document.head.append(style);
-    document.documentElement.style.zoom = '1.25';
     node('shared-scroll').scrollTo(221, 323);
+    scrollTo(221, 323);
+    const [x, y] = [scrollX, scrollY].map(Math.round);
     click('push');
     await settle();
-    document.documentElement.style.zoom = '';
+    frameElement.style.zoom = '';
     await navigation.back().finished;
     await settle();
-    const pane = node('shared-scroll'), placed = [pane.scrollLeft, pane.scrollTop];
+    const pane = node('shared-scroll');
+    const placed = [pane.scrollLeft, pane.scrollTop, x > 0 && y > 0 && scrollX === x && scrollY === y];
     pane.scrollTo(72, 96);
+    scrollTo(72, 96);
     pane.dispatchEvent(new Event('load'));
     await settle();
-    return [...placed, pane.scrollLeft, pane.scrollTop];
+    return [...placed, pane.scrollLeft, pane.scrollTop, scrollX, scrollY];
   });
 }
 

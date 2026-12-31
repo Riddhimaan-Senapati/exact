@@ -141,6 +141,9 @@ struct State {
     theme: Option<crate::theme::SessionTheme>,
     /// The carried columns' link, in a product whose plan sets a carried property.
     columns: Option<&'static crate::ColumnLink>,
+    /// Whether the product leaves out the grid solver. A store or a reply can still hold `grid`
+    /// for a choice of other `display` words.
+    no_grid: bool,
     now_ms: f64,
     settled_ms: f64,
     change_key: Option<f64>,
@@ -214,6 +217,8 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     layout_reads: LayoutReads,
     #[cfg(not(exact_core_no_std))]
+    layout_actions: Box<[core::cell::OnceCell<bool>]>,
+    #[cfg(not(exact_core_no_std))]
     running_action: core::cell::Cell<Option<u32>>,
     #[cfg(not(exact_core_no_std))]
     last_write_pcs: core::cell::RefCell<Vec<(SlotsId, u64)>>,
@@ -241,7 +246,7 @@ impl State {
     // A scalar such as `auto` can name a theme token. Let the publisher look it up.
     fn row_literals<const SELECT: u32>(&self) -> Option<exact_core::keyed::tree::StyleOf<Value>> {
         let plan = self.plan.as_ref()?;
-        crate::baked::row_literals::<SELECT>().filter(|_| plan.theme.is_empty())
+        crate::baked::row_literals::<SELECT>(self.no_grid).filter(|_| plan.theme.is_empty())
     }
 
     fn columns<const SELECT: u32>(&self) -> Option<&'static crate::ColumnLink> {
@@ -354,17 +359,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     pub fn handler_row(&self, target: SlotId, kind: EventKind) -> Option<exact_plan::HandlersRow> {
-        let site = self
-            .occurrence(target)
-            .map(|(id, _)| exact_plan::NodesId(*id))
-            .or_else(|| self.core.declaration(target).map(exact_plan::NodesId));
+        // The row carries its declaration. Only invocation needs the enclosing context.
+        let site = self.core.declaration(target).map(exact_plan::NodesId);
         self.mounted.handler(&self.plan, target, site, kind).ok()
     }
     /// Return the authored plan node ID mounted at `slot`, whether static or inside a region.
     pub fn node_site(&self, slot: SlotId) -> Option<exact_plan::NodesId> {
-        self.occurrence(slot)
-            .map(|(id, _)| exact_plan::NodesId(*id))
-            .or_else(|| self.mounted.node(slot))
+        self.mounted
+            .node(slot)
             .or_else(|| self.core.declaration(slot).map(exact_plan::NodesId))
     }
 

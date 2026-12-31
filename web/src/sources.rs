@@ -134,7 +134,7 @@ pub(crate) fn decode_app(
 /// `$fields` reads the records of app.ts as a native app does, in the order of their type. Only a
 /// field with a default must be the record's own. JSON has no other fields: a name that every
 /// object inherits, such as `constructor`, is missing from it.
-pub(crate) const APP_FIELDS: &str = "function $fields(value,fields,app){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));return fields.map(([n,decode,kind])=>{const v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');try{return decode(v)}catch(error){throw Error('field `'+n+'`: '+error.message)}})}";
+pub(crate) const APP_FIELDS: &str = "function $fields(value,names,app,reads,kinds,scalar){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));return names.map((n,i)=>{const decode=reads[i],kind=kinds[i],v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');try{return typeof decode==='string'?scalar(v,decode):decode(v)}catch(error){throw Error('field `'+n+'`: '+error.message)}})}";
 
 /// The test for a resource that app.ts answers. A package operation answers with JSON.
 pub(crate) fn app_reply(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<&'static str> {
@@ -144,15 +144,26 @@ pub(crate) fn app_reply(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<&
 
 /// Whether a mutation sends to a function of app.ts.
 pub(crate) fn sends_app(plan: &Plan, mutation: usize) -> bool {
-    let bytes = plan.code_bytes();
-    let answers =
-        |name: &str| plan.facts.app_module.has_source(name) && plan.module_named(name).is_none();
-    let mut ops = exact_plan::bytecode::instructions(&bytes).flatten();
-    ops.any(|op| {
-        op.op == exact_plan::Opcode::Send
-            && op.args[0] as usize == mutation
-            && answers(plan.str(exact_plan::StrId(op.args[1] as u32)))
-    })
+    let module = &plan.facts.app_module;
+    if module.exports.is_empty() {
+        return false;
+    }
+    let mutations = plan.facts.app_mutations.get_or_init(|| {
+        let mut found = std::collections::BTreeSet::new();
+        for op in exact_plan::bytecode::instructions(&plan.code_bytes()).flatten() {
+            if op.op == exact_plan::Opcode::Send && (op.args[0] as usize) < plan.mutations.len() {
+                let name = plan.str(exact_plan::StrId(op.args[1] as u32));
+                if module.has_source(name) && plan.module_named(name).is_none() {
+                    found.insert(op.args[0] as usize);
+                    if found.len() == plan.mutations.len() {
+                        break;
+                    }
+                }
+            }
+        }
+        found
+    });
+    mutations.contains(&mutation)
 }
 
 /// Whether app.ts can answer a resource or a mutation with a record.
@@ -171,20 +182,29 @@ fn decode_reply(
     page: bool,
     app: Option<&str>,
 ) -> Checked<String> {
+    struct Reply<'a> {
+        strict: bool,
+        page: bool,
+        app: Option<&'a str>,
+        tables: std::collections::BTreeMap<String, usize>,
+    }
     fn at(
         plan: &Plan,
         ty: TypesId,
         value: &str,
         path: Option<&str>,
         depth: usize,
-        strict: bool,
-        page: bool,
-        app: Option<&str>,
+        repeated: bool,
+        reply: &mut Reply<'_>,
     ) -> Checked<String> {
         reject_if(depth > 64, "a shape nests deeper than 64")?;
+        let Reply {
+            strict, page, app, ..
+        } = *reply;
         let row = plan.type_(ty);
-        let child =
-            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, page, app);
+        let many = repeated || row.kind == TypeKind::List;
+        let mut child =
+            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, many, reply);
         let decoded = match form(row.kind) {
             Form::Scalar("string") if !row.fields.is_empty() => {
                 let words = crate::resource::comma(
@@ -247,6 +267,11 @@ fn decode_reply(
                     app.is_none() && row.fields.iter().any(|id| plan.default_for(id).is_some());
                 let value = if has_defaults { "v" } else { input };
                 let mut defaults = String::new();
+                // Keep app record metadata in columns. A scalar needs just its type name,
+                // so a list can read each row without making a closure per scalar field.
+                let mut names = Vec::new();
+                let mut kinds = Vec::new();
+                let mut scalar = "";
                 let fields = row
                     .fields
                     .iter()
@@ -264,12 +289,22 @@ fn decode_reply(
                             "v".into()
                         };
                         Ok(if app.is_some() {
-                            let optional = plan.type_(f.ty).kind == TypeKind::Option;
+                            let ty = plan.type_(f.ty);
+                            let optional = ty.kind == TypeKind::Option;
                             let kind = if default.is_some() { 2 } else { optional as u8 };
-                            format!("[{name},{param}=>{decode},{kind}]")
+                            names.push(name);
+                            kinds.push(kind.to_string());
+                            let plain = !page && ty.fields.is_empty() && default.is_none();
+                            match form(ty.kind) {
+                                Form::Scalar(t) if plain => {
+                                    scalar = if strict { ",$scalar" } else { ",scalar" };
+                                    quote(t)
+                                }
+                                _ => format!("{param}=>{decode}"),
+                            }
                         } else if strict {
                             let optional = plan.type_(f.ty).kind == TypeKind::Option;
-                            format!("[{name},{param}=>{decode},{optional}]")
+                            format!("[{name},{param}=>{decode},{}]", optional as u8)
                         } else if structured {
                             format!("field({value},{name},{param}=>{decode})")
                         } else {
@@ -278,21 +313,34 @@ fn decode_reply(
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
-                let record = if let Some(app) = app {
-                    let record = format!("$fields({value},[{fields}],{app})");
-                    if page {
-                        format!("(charge({}),{record})", row.fields.len)
+                // Share field decoders within an answer to keep the page budget and mutation
+                // source in scope. A list limit can put its field path in the decoder, so
+                // use the emitted fields as the key.
+                let mut table = |fields: String| {
+                    if repeated && (app.is_some() || strict) {
+                        let next = reply.tables.len();
+                        let index = reply.tables.entry(fields).or_insert(next);
+                        format!("$f{index}")
                     } else {
-                        record
+                        format!("[{fields}]")
                     }
-                } else if page {
-                    format!("(charge({}),$record({value},[{fields}]))", row.fields.len)
+                };
+                let fields = table(fields);
+                let record = if let Some(app) = app {
+                    let names = table(names.join(","));
+                    let kinds = table(kinds.join(","));
+                    format!("$fields({value},{names},{app},{fields},{kinds}{scalar})")
                 } else if strict {
-                    format!("$record({value},[{fields}])")
+                    format!("$record({value},{fields})")
                 } else if structured {
-                    format!("[{fields}]")
+                    fields
                 } else {
-                    format!("record({value},[{fields}])")
+                    format!("record({value},{fields})")
+                };
+                let record = if page {
+                    format!("(charge({}),{record})", row.fields.len)
+                } else {
+                    record
                 };
                 if !has_defaults {
                     record
@@ -315,16 +363,23 @@ fn decode_reply(
             decoded
         })
     }
-    at(
-        plan,
-        ty,
-        value,
-        (!plan.list_maxima.is_empty()).then_some(path).flatten(),
-        0,
-        extended(plan),
+    let mut reply = Reply {
+        strict: extended(plan),
         page,
         app,
-    )
+        tables: Default::default(),
+    };
+    let path = (!plan.list_maxima.is_empty()).then_some(path).flatten();
+    let decoded = at(plan, ty, value, path, 0, false, &mut reply)?;
+    Ok(if reply.tables.is_empty() {
+        decoded
+    } else {
+        let mut tables = vec![String::new(); reply.tables.len()];
+        for (fields, index) in reply.tables {
+            tables[index] = format!("$f{index}=[{fields}]");
+        }
+        format!("{{const {};return {decoded}}}", tables.join(","))
+    })
 }
 pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> String {
     let pointer = plan.str(pointer);
@@ -948,6 +1003,7 @@ fn share_answers(plan: &Plan, mut runtime: String, current: bool) -> Checked<Str
     let source = select_template(&source, "fixed", !fixed.is_empty());
     let source = select_template(&source, "keyed", keyed(plan));
     let source = select_template(&source, "stream", crate::live_replies::reads_current(plan));
+    let source = select_template(&source, "client", plan.facts.app_module.client.is_some());
     let source = select_template(&source, "drops", drops_answers(plan));
     let source = source
         .replace("/*peers*/", &peers)

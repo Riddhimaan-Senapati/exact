@@ -463,7 +463,7 @@ pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
 
 pub(crate) use exact_num::css_f64 as parse_css_number_open;
 
-fn strip_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
+pub(crate) fn strip_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
     let (number, unit) = token.split_at_checked(token.len().checked_sub(expected.len())?)?;
     unit.eq_ignore_ascii_case(expected).then_some(number)
 }
@@ -877,7 +877,7 @@ fn parse_scalar(
                         .find(|s| raw.eq_ignore_ascii_case(s.name()))?;
                     return paint(PaintOp::color_scheme(scheme as u32));
                 }
-                #[cfg(any(not(exact_core_product), exact_host_appkit))]
+                #[cfg(any(not(exact_core_product), exact_host_appkit, feature = "windows-cursor"))]
                 F::Cursor => {
                     let raw = text()?;
                     if css_wide(raw, &["initial"]) {
@@ -1069,18 +1069,6 @@ impl<F: Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>> BoundStyle for D
                             .map(Declaration::Set)
                     })
                 })
-                .or_else(|| {
-                    #[cfg(exact_android_canvas)]
-                    if self.binding.is_style(crate::vocab::StyleId::TextColor)
-                        && value.as_str().is_some()
-                        && write.turn.read(write.site).is_none()
-                    {
-                        return Some(Declaration::Invalid(
-                            "invalid color value, using inherited ink".into(),
-                        ));
-                    }
-                    None
-                })
                 .ok_or(CoreFault::MalformedStyle)?
         };
         // A host links the room between lines for a plan that names it. A word that the plan
@@ -1139,7 +1127,7 @@ impl Alternatives {
             Value::Number(n) => self.numbers.get(&n.to_bits()),
             v => v.as_str().and_then(|s| self.strings.get(s)),
         }
-        .ok_or(CoreFault::InvalidPlan)
+        .ok_or(CoreFault::MalformedStyle)
     }
 }
 

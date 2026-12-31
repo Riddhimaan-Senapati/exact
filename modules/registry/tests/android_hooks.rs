@@ -122,6 +122,11 @@ const SLICES: &[(&str, &str, Android)] = &[
     ),
     (
         "@exact/notifications",
+        "wake",
+        Refused("build a standalone iOS app with one window"),
+    ),
+    (
+        "@exact/notifications",
         "badge",
         Refused("Android has no call that sets the number on an icon"),
     ),
@@ -129,6 +134,20 @@ const SLICES: &[(&str, &str, Android)] = &[
         "@exact/notifications",
         "show",
         Refused("iOS, macOS and the web report when a reminder appears"),
+    ),
+    (
+        "@exact/notifications",
+        "status",
+        Called("ReminderProvider.kt", &[], &[]),
+    ),
+    (
+        "@exact/notifications",
+        "permission",
+        Called(
+            "ReminderProvider.kt",
+            &["android.permission.POST_NOTIFICATIONS"],
+            &["requestNotificationPermission"],
+        ),
     ),
     (
         "@exact/notifications",
@@ -202,11 +221,11 @@ const SLICES: &[(&str, &str, Android)] = &[
         Called("Library.kt", &["android.permission.READ_MEDIA_IMAGES"], &[]),
     ),
     ("@exact/clipboard", "core", Served("ExactClipboard.kt", &[])),
-    ("@exact/clipboard", "link", Refused("Linux and the web")),
+    ("@exact/clipboard", "link", Called("WriteUrl.kt", &[], &[])),
     (
         "@exact/clipboard",
         "kinds",
-        Refused("clipboardKinds on iOS, macOS and Linux"),
+        Called("ClipboardKinds.kt", &[], &[]),
     ),
     (
         "@exact/clipboard",
@@ -216,7 +235,7 @@ const SLICES: &[(&str, &str, Android)] = &[
     (
         "@exact/clipboard",
         "detect",
-        Refused("hasProbableWebURL on iOS and macOS"),
+        Refused("hasProbableWebURL works on iOS and macOS"),
     ),
     (
         "@exact/clipboard",
@@ -226,7 +245,7 @@ const SLICES: &[(&str, &str, Android)] = &[
     (
         "@exact/clipboard",
         "paste",
-        Refused("Use `readImage` on iOS and macOS"),
+        Called("ReadImage.kt", &[], &["readImage"]),
     ),
     ("@exact/keyboard", "core", Served("ExactKeyboard.kt", &[])),
     (

@@ -116,7 +116,15 @@ pub(super) fn hooks(
     crate::media::push_row_hooks(plan, &mut row_hooks);
     row_hooks.after_patch = crate::head::patch_end(authored.unwrap_or(plan), census);
     if routed && crate::route_scroll::enabled(plan) {
-        crate::route_scroll::wire_mount(&mut row_hooks);
+        // Mount precedes attribute writes. An adopted static row can have only its key.
+        row_hooks.mount = if plan.facts.route_options.mark_scrollers {
+            "routeScrollAdd(node,row.attrs?.['data-exact-scroll']!==undefined);"
+        } else {
+            "routeScrollAdd(node);"
+        };
+        row_hooks.record.push_str(
+            "if(row.scrollFrame!==undefined)routeScrollFrames.set(node,row.scrollFrame);",
+        );
     }
     let split = routed && crate::routes::split::active(plan, census);
     let media = plan.facts.media.enabled();
@@ -137,7 +145,17 @@ pub(super) fn hooks(
     if routed {
         routes.push_str(&crate::route_window::runtime(plan, census, true));
         if sheets {
-            routes.push_str(&crate::routes::split::sheet_runtime(plan));
+            let runtime = crate::routes::split::sheet_runtime(plan);
+            let media = "routeCompactMedia.addEventListener(";
+            if census.split_regions && runtime.contains(media) {
+                page.region_edits.push(Edit::template(
+                    routes.len(),
+                    &runtime,
+                    media,
+                    "regionListen(routeCompactMedia,",
+                )?);
+            }
+            routes.push_str(&runtime);
             inert.push_str("if(row.sheet)routeSheetMount(node,row);");
         }
     }
@@ -150,7 +168,7 @@ pub(super) fn hooks(
         // the authored style and that result are unchanged.
         // The development and SDUI writers manage their own styles.
         if !development && !census.sdui_document && crate::routes::split::has_resizable(plan) {
-            row_hooks.attrs.push_str("if(name==='style'&&node._split?.[0]===value&&node._split[1]===node.getAttribute('style'))continue;");
+            row_hooks.attrs.push_str("if(name==='style'){const kept=routeSplitKept.get(node);if(kept&&kept.source===value&&kept.result===node.getAttribute(name))continue;}");
         }
         row_hooks.record.push_str("routeSplitRemember(node,row);");
         let runtime = crate::routes::split::runtime_for(
@@ -159,6 +177,7 @@ pub(super) fn hooks(
             controls.change,
             census.embed.is_some(),
             census.app_id.as_deref(),
+            census.list_windows,
         );
         if census.split_regions {
             page.region_edits.push(Edit::template(

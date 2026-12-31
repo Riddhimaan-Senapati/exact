@@ -283,6 +283,7 @@ pub(super) struct DevState {
     transport: Option<Box<transport::Recorder>>,
     pub(super) authored: bool,
     views: Option<Rc<BTreeMap<String, views::View>>>,
+    captures: Vec<(Mount, String, CanvasCapture)>,
     focused: Option<Mount>,
     /// The finger of a test's drag, from its touch to its lift.
     contact: Option<touch::Contact>,
@@ -304,6 +305,8 @@ pub(super) struct DevState {
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
+    /// Which axis each authored drag used before the latest layout.
+    pub(super) drag_axes: BTreeMap<SlotId, bool>,
     list_error: Option<String>,
     offline_images: Option<Box<offline_images::Images>>,
     sizes: Option<Box<viewport::Sizes>>,
@@ -320,6 +323,7 @@ impl DevState {
             transport: None,
             authored: false,
             views: None,
+            captures: Vec::new(),
             focused: None,
             contact: None,
             timed_out: Vec::new(),
@@ -336,6 +340,7 @@ impl DevState {
             writers: BTreeMap::new(),
             viewport,
             scroll_requests: None,
+            drag_axes: BTreeMap::new(),
             list_error: None,
             offline_images: None,
             sizes: None,
@@ -363,6 +368,7 @@ impl DevState {
         if let Some(sizes) = self.sizes.as_mut() {
             **sizes = Default::default();
         }
+        self.drag_axes.clear();
         if let Some(requests) = self.scroll_requests.as_mut() {
             requests.clear();
         }
@@ -614,10 +620,11 @@ impl CoreEngine {
         }
         let mut dev = app.dev.clone();
         dev.authored = test;
-        if silent {
+        if silent || test && !plan.sounds.is_empty() {
             let manifest = app.map.compiled_app_root().join("app.json");
             let manifest = exact_core_link::app_manifest(&manifest)?;
-            dev.transport = Some(Box::new(transport::Recorder::new(&manifest)));
+            let midi = silent && test && app.map.declares_device("midi");
+            dev.transport = Some(Box::new(transport::Recorder::new(&manifest, midi)));
         }
         dev.unlaid = unlaid;
         if test {
@@ -772,6 +779,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .is_some();
         if pasted {
             let mut fields = vec![Value::str(data), Value::list(vec![])];
+            if exact_core_plan::paste_items_required(&self.plan) {
+                fields.push(Value::list(vec![]));
+            }
             if exact_core_plan::paste_html_required(&self.plan) {
                 fields.push(Value::NONE);
             }

@@ -4,7 +4,7 @@ use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
-use contract_syntax::{Span, Step, TapForm, TestDecl};
+use contract_syntax::{MidiStep, Span, Step, TapForm, TestDecl};
 use exact_core_engine::{Compiled, CoreEngine};
 use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, DEFAULT_VIEWPORT};
 use exact_origin_state::time::WallTime;
@@ -44,6 +44,7 @@ pub(crate) mod launch;
 pub(crate) mod layout;
 pub use launch::{stored, Settings};
 mod lines;
+mod midi;
 mod request;
 pub(crate) mod secrets;
 pub(crate) mod unarranged;
@@ -85,6 +86,11 @@ impl CompileMode {
             | Self::VerificationFor(platform) => Some(platform),
             _ => None,
         }
+    }
+
+    /// The platform whose steps a test runs: the web without a target, as `exactPage()` says.
+    pub fn runs_as(self) -> &'static str {
+        self.platform().unwrap_or("web")
     }
 
     pub(crate) fn is_verification(self) -> bool {
@@ -296,7 +302,8 @@ pub fn start_replay(
 }
 
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
-    let tests = contract::app_tests(source, &entry(app)).map_err(|error| error.to_string())?;
+    let tests = contract::app_tests(source, &entry(app), mode.runs_as())
+        .map_err(|error| error.to_string())?;
     check_calls(&tests, app, mode, None)?;
     Ok(tests)
 }
@@ -500,7 +507,9 @@ pub(crate) fn host_requirement_at(test: &TestDecl) -> Option<(Span, String)> {
             | Step::TapRefusal {
                 form, modifiers, ..
             } => tap_requirement(form, modifiers)?,
-            Step::ScreenshotRegion { .. } => "a screenshot comparison. Run `exact test web`",
+            Step::ScreenshotRegion { .. } => {
+                "a screenshot comparison. Run `exact test web` or `exact test windows`"
+            }
             Step::Key {
                 phase, duration, ..
             } if phase.is_some() || duration.is_some() => "a key phase or held key",
@@ -907,6 +916,24 @@ fn drive(
             let node = require(target, "view")?;
             Event::View(emit::mounted(client, node, target, event, payload)??)
         }
+        Step::Capture {
+            id,
+            path,
+            clip,
+            width,
+            height,
+            error,
+            message,
+            ..
+        } => Event::Capture(Box::new(exact_engine_api::CaptureReply {
+            id: id.clone(),
+            path: path.clone(),
+            clip: *clip,
+            width: *width,
+            height: *height,
+            error: error.clone(),
+            message: message.clone(),
+        })),
         Step::Back { .. } => Event::Back,
         Step::Clock { arg, .. } if arg == "data" => return settle(client),
         Step::Clock { arg, span } if arg == "settle" => {

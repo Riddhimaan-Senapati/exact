@@ -83,12 +83,13 @@ pub mod previews;
 pub use previews::{previews_path_json, verify_previews_path_json};
 mod fact_enums;
 mod frames;
+mod game_sends;
 pub use frames::frame_counts_note;
 mod image_sources;
 mod map;
 mod scrolling;
 mod search_controls;
-pub use scrolling::target_links;
+pub use scrolling::{target_links, written_name};
 mod app_icons;
 mod midi;
 mod module_events;
@@ -185,7 +186,8 @@ pub use map::{
 pub use module_rust::module_rust;
 pub use resolve::Origin;
 pub use rust::{
-    compile_path_for_rust, rust, rust_json, rust_with_options, RustOptions, ValueCrate,
+    app_code_plans, compile_path_for_rust, rust, rust_json, rust_with_options, RustOptions,
+    ValueCrate,
 };
 pub use sources::{
     code_beside, design_path, environment_settings, GraphBase, Package, Source, SourceGraph,
@@ -206,7 +208,11 @@ pub fn strings_tables(app_root: &Path) -> Result<Option<std::sync::Arc<Strings>>
     })
 }
 mod bake;
+#[cfg(feature = "app-code-bake")]
+mod bake_app_code;
 pub use bake::BakeRunError;
+#[cfg(feature = "app-code-bake")]
+pub use bake_app_code::bake_app_code;
 use contract_syntax::{File, Span};
 use exact_plan::builder::PlanBuilder;
 use exact_plan::{Plan, ResourcesId};
@@ -291,6 +297,11 @@ impl CompileError {
             pass: "warning",
             ..CompileError::from(e)
         }
+    }
+    /// Whether `other` says the same of another place.
+    pub fn same(&self, other: &CompileError) -> bool {
+        (self.pass, &self.id, &self.message, &self.related)
+            == (other.pass, &other.id, &other.message, &other.related)
     }
     /// Whether this is a warning, not a refusal.
     pub fn is_warning(&self) -> bool {
@@ -453,6 +464,7 @@ fn prepared(
     let mut file = contract_syntax::parse(src)?;
     contract_syntax::resolve_clock_timelines(&mut file)?;
     share::name_sends(&mut file, |_| "app.contract".into()).map_err(first)?;
+    game_sends::name_sends(&mut file);
     placed::name_kinds(&mut file).map_err(first)?;
     params(&mut file)?;
     warned.extend(vars(&mut file)?);
@@ -1175,7 +1187,7 @@ fn compile_file_output(
 }
 
 mod bake_plan;
-pub use bake_plan::{bake, bake_with_warnings, check};
+pub use bake_plan::{bake, bake_selected, bake_with_warnings, check};
 
 mod bake_lint;
 pub(crate) use bake_lint::lint_at;

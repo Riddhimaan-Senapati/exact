@@ -64,6 +64,8 @@ mod mutation_guide_tests;
 mod off_screen_tests;
 #[path = "test_driver_tests/opened_http_tests.rs"]
 mod opened_http_tests;
+#[path = "test_driver_tests/script_actor_screen_tests.rs"]
+mod script_actor_screen_tests;
 #[path = "test_driver_tests/script_actor_tests.rs"]
 mod script_actor_tests;
 #[path = "test_driver_tests/script_http_tests.rs"]
@@ -72,6 +74,8 @@ mod script_http_tests;
 mod script_secrets_tests;
 #[path = "test_driver_tests/shared_stream_tests.rs"]
 mod shared_stream_tests;
+#[path = "test_driver_tests/sound_tests.rs"]
+mod sound_tests;
 #[path = "test_driver_tests/source_error_code_tests.rs"]
 mod source_error_code_tests;
 #[path = "test_driver_tests/state_literal_tests.rs"]
@@ -87,6 +91,8 @@ mod unusable_reply_tests;
 
 #[path = "test_driver_tests/back_guard_tests.rs"]
 mod back_guard_tests;
+#[path = "test_driver_tests/own_file_tests.rs"]
+mod own_file_tests;
 #[path = "test_driver_tests/reload_tests.rs"]
 mod reload_tests;
 #[path = "test_driver_tests/remember_layout_tests.rs"]
@@ -1268,7 +1274,6 @@ test "second"
     }
     let build = crate::cli::AppBuilder {
         typescript: |input| build(input.app, input.declarations, input.sources),
-        rust: |_, _| Ok(None),
         web: |_, _, _| false,
     };
     let mode = CompileMode::Authored;

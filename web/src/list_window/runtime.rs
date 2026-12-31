@@ -11,7 +11,8 @@ pub(crate) struct Adoption<'a> {
 }
 
 const SCROLL_TO: &str = "/*either-port{*/{if(port===node)node.scrollTo({top:offset/*padded{*/+(state.inset??0)/*}else{*//*}padded*/,behavior:'instant'});else window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});}/*}else{*//*document-port{*/window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});/*}else{*/node.scrollTo({top:offset/*padded{*/+(state.inset??0)/*}else{*//*}padded*/,behavior:'instant'});/*}document-port*//*}either-port*/";
-const PREVIEW: &str = "/*lazy{*//*scoped{*/if(row._w){const probe={};row=row._r||windowResolve(probe,{...row});if(probe._windowScope)scopeRetire(probe._windowScope,null);}/*}else{*/if(row._w)row=row._r||windowResolve(null,{...row});/*}scoped*//*}else{*//*}lazy*/";
+/// Reads an unbuilt row from a copy, and drops the values that only the copy holds.
+pub(crate) const PREVIEW: &str = "/*lazy{*//*scoped{*/if(row._w){const probe={};row=row._r||windowResolve(probe,{...row});if(probe._windowScope)scopeRetire(probe._windowScope,null);}/*}else{*/if(row._w)row=row._r||windowResolve(null,{...row});/*}scoped*//*}else{*//*}lazy*/";
 
 /// Keeps the first and last rows mounted while the reader is within the margin of their edge.
 fn edge_pins(selection: Selection) -> Result<String, String> {
@@ -94,8 +95,7 @@ pub(crate) fn runtime(
     if selection.lazy {
         source.push_str(include_str!("../list-window-lazy.js"));
         source.push_if(selection.recycle, include_str!("../list-window-reuse.js"));
-        let pages = selection.page_items_indexed.is_some();
-        source.push_if(pages, include_str!("../list-window-pages.js"));
+        source.push_if(selection.pages, include_str!("../list-window-pages.js"));
         source.push_if(selection.images, include_str!("../list-window-images.js"));
     }
     source.push_if(record_scroll, include_str!("../list-window-anchor.js"));
@@ -156,7 +156,7 @@ pub(crate) fn runtime(
             ("suffix", suffix),
             ("scoped-ids", scoped_ids),
             ("qualified", qualified_keys),
-            ("indexed", selection.page_items_indexed == Some(true)),
+            ("indexed", selection.indexed),
             ("lazy-scopes", selection.lazy && scoped),
             ("lazy", selection.lazy),
             ("fresh", kept && selection.measured_reach),
@@ -165,7 +165,7 @@ pub(crate) fn runtime(
                 selection.patch_items && selection.literal_items,
             ),
             ("row-content", selection.row_content),
-            ("pages", selection.page_items_indexed.is_some()),
+            ("pages", selection.pages),
             ("discovers", !development && selection.lazy),
             ("covered", selection.covered),
             ("document-port", selection.document),
@@ -211,7 +211,6 @@ pub(crate) fn runtime(
                 selection.edge_margin && selection.no_edge_margin,
             ),
             ("margin", selection.edge_margin),
-            ("pinned", pinned),
             (
                 "enters",
                 selection.edge_margin || selection.keep || selection.goals,
@@ -220,6 +219,7 @@ pub(crate) fn runtime(
                 "leads",
                 selection.keep || selection.goals || selection.start && selection.edge_margin,
             ),
+            ("pinned", pinned),
             ("goals", selection.goals),
             ("start", selection.start),
             // A retained key must move inside the last index unless the list grows.

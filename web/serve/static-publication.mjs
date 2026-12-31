@@ -16,7 +16,7 @@ const policyShape = (head, views) => new RegExp(
   + (head ? '(?:' + origin + ')*' : '')
   + (views ? "; style-src 'self'" + hashes + "*; frame-src 'none'" : '')
   + "; worker-src (?:'none'|'self'(?: blob:)?|blob:); object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
-  + (head ? "(?:; connect-src 'self'(?:" + origin + '|' + sockets + ")+)?(?:; img-src 'self' data:(?:" + origin + ")+(?: blob:)?)?" : '')
+  + (head ? "(?:; connect-src 'self'(?:" + origin + '|' + sockets + ")+(?: blob:)?)?(?:; img-src 'self' data:(?:" + origin + ")+(?: blob:)?)?" : '')
   + "(?![\\s\\S])");
 
 /** Whether scripts can have `blob:` addresses. Workers and pictures have lists of their own. */
@@ -207,6 +207,10 @@ export function staticPublication(dist) {
       throw Error('Invalid recorded status for ' + file);
     }
   }
+  const permissions = result.permissions_policy;
+  if (permissions !== undefined && !/^accelerometer=\((self)?\), gyroscope=\(\1\)(?![\s\S])/.test(permissions)) {
+    throw Error('Invalid recorded permissions policy');
+  }
   const reader = result.reader_policies;
   // A split client shell with a reader records the same policy under both names.
   const split = result.regions, splitReader = !!reader && split?.client_shell === true;
@@ -221,6 +225,9 @@ export function staticPublication(dist) {
         && files.has(file.replace('index.mjs', worker))))) {
     throw Error('Invalid recorded app worker');
   }
+  // An inline Markdown parser has no Wasm file in the inventory. Older
+  // readers always included it, even when they also declared a worker.
+  const readerWasm = !!reader && !(worker && result.reader_wasm === false);
   const localWorkers = result.local_workers ?? false;
   const holds = directory => [...files.keys()].some(file => file.startsWith(directory));
   // A world whose build is not finished has only its marker.
@@ -249,7 +256,7 @@ export function staticPublication(dist) {
         || /; worker-src 'self'[ ;]/.test(policy) !== (!!worker && !plain.has(file) || localWorkers || ['exact-offline.js', 'exact-oauth-worker.js', 'exact-pkg/notifications/push-worker.js'].some(file => files.has(file)))
         || (worker && loadsBlobs(policy))
         || /; worker-src [^;]*blob:;/.test(policy) !== rust
-        || !(unfinished && !wasm) && policy.includes(" 'wasm-unsafe-eval'") !== (rust || wasm || !!reader && !plain.has(file))) {
+        || !(unfinished && !wasm) && policy.includes(" 'wasm-unsafe-eval'") !== (rust || wasm || readerWasm && !plain.has(file))) {
       throw Error('Invalid recorded policy for ' + file);
     }
   }
@@ -516,6 +523,6 @@ export function staticPublication(dist) {
     if (await realpath(localPath) !== localPath) throw Error('Invalid publication file ' + file);
     const body = await readFile(localPath);
     if (sha256(body) !== files.get(file)) throw Error('Publication file has changed: ' + file);
-    return {status, found: {route: '/' + file, body, hash: Buffer.from(files.get(file), 'hex'), policy: policies.get(file)}};
+    return {status, found: {route: '/' + file, body, hash: Buffer.from(files.get(file), 'hex'), policy: policies.get(file), permissions: HTML.test(file) ? permissions : undefined}};
   };
 }
