@@ -345,6 +345,7 @@ struct Sibling {
     top: U,
     limit: U,
     preceding_float: Option<FloatEdge>,
+    last_in_flow: bool,
     outer: EnclosingEnd,
 }
 
@@ -896,7 +897,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     .max(outer.start + frag.size.height + outer.end);
             }
         }
-        let last_flow = if frag.node == ctx.node || tail == TailPath::BeforeSibling {
+        let last_flow = if frag.node == ctx.node
+            || tail == TailPath::BeforeSibling && self.balance_limits.is_none()
+        {
             None
         } else {
             edges::last_in_flow_index(ctx, frag)
@@ -932,6 +935,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 top: child_top,
                 limit,
                 preceding_float,
+                last_in_flow: last_flow == Some(index),
                 outer: enclosing.map_or_else(EnclosingEnd::default, |e| e.ancestors),
             };
             preceding_float = float.then_some(FloatEdge {

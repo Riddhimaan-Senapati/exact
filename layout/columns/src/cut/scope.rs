@@ -880,9 +880,13 @@ impl Cutter<'_, '_> {
             // before a positive margin reaches the break.
             let clamped = next.outer.clamped
                 || margins::collapsed_end_margin(ctx, parent, next.fragment)? == Some(Z);
-            let can_resume = self.row.last == Some(parent.node)
+            let retained = start > Z
+                && self.segment.len() == 1
+                && (whole || bottom(&following, next.top) > self.run_start);
+            let can_resume = next.last_in_flow
+                && self.row.last == Some(parent.node)
                 && following.size.height > Z
-                && (capped || start > Z && self.segment.len() == 1);
+                && (capped || retained);
             // Only a nonempty piece reaching into this run spends space
             // before the break. A taller end edge can hide that cost if
             // the next box starts flush or ends inside the edge.
@@ -896,7 +900,7 @@ impl Cutter<'_, '_> {
         } else {
             // A maximum bounds the remaining space after a whole child
             // moves. A leaf that splits can still need both origins.
-            if capped && whole || style.column_style().avoid_inside {
+            if capped && whole && next.last_in_flow || style.column_style().avoid_inside {
                 return Ok(());
             }
 
@@ -934,11 +938,7 @@ impl Cutter<'_, '_> {
                 after > self.run_start && height >= parent.size.height.max(next.outer.height)
                     || spans_start
                         && height >= edge.max(previous.fit - self.run_start)
-                        && parent
-                            .children
-                            .iter()
-                            .skip(next.index + 1)
-                            .any(|c| edges::in_flow(ctx, c.fragment))
+                        && !next.last_in_flow
             } else {
                 // In the first run a positive start margin can leave
                 // room to split the leaf. A later run can use height
