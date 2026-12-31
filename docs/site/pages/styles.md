@@ -851,8 +851,9 @@ component App:
   view:
     column:
       button "Open" press=show
-      dialog id="editor" class=Editor aria-label="Edit draft" background-color="#ffffff":
-        input aria-label="Draft"
+      dialog id="editor" class=Editor aria-label="Edit draft" background-color="light-dark(#eeeeee, #111111)" width="14rem" min-height="10rem" padding=16:
+        input aria-label="Draft" placeholder="Draft"
+        button "Done" command="close" commandfor="editor"
 ```
 
 The backdrop follows the dialog’s colour scheme. Switching to dark changes the tint from 40% to 60% black while the field keeps focus and its draft. Set `color-scheme="dark"` on the dialog to keep the darker tint in both schemes.
