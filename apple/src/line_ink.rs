@@ -1,6 +1,6 @@
 use super::*;
 use core::mem::{offset_of, size_of};
-use exact_scene::TextLineInk;
+use exact_scene::{TextLineInk, TextStroke};
 
 /// # Safety
 /// The snapshot must remain live while the caller reads the returned row.
@@ -30,16 +30,18 @@ pub unsafe extern "C" fn exact_revision_text_line_inks(
     rows.as_ptr()
 }
 
+const _: () = assert!(size_of::<TextStroke>() == 16 && offset_of!(TextStroke, width) == 4);
+
 /// # Safety
 /// The snapshot must remain live while the caller reads the returned row.
 #[no_mangle]
 pub unsafe extern "C" fn exact_snapshot_text_stroke(
     raw: *const c_void,
     node: u32,
-) -> *const exact_scene::TextStroke {
+) -> *const TextStroke {
     (*raw.cast::<snapshot::Held>())
         .scene
-        .row::<exact_scene::TextStroke>(node)
+        .row::<TextStroke>(node)
         .map_or(core::ptr::null(), |(row, _)| row)
 }
 
@@ -49,7 +51,7 @@ pub unsafe extern "C" fn exact_snapshot_text_stroke(
 pub unsafe extern "C" fn exact_revision_text_strokes(
     revision: *const c_void,
     count: *mut usize,
-) -> *const exact_scene::TextStroke {
+) -> *const TextStroke {
     let rows = &(*revision.cast::<Revision>()).text_strokes;
     *count = rows.len();
     rows.as_ptr()

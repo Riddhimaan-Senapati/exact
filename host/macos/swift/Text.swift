@@ -1000,8 +1000,9 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
     autoreleasepool {
       let rect = label.contentRect(bounds)
       guard !rect.isEmpty else { return nil }
+      let radius = strokeRadius(label.lineInk)
       func bitmap(_ right: CGFloat) -> CGContext? {
-        let ctx = textBitmap(right, scale, colorSpace)
+        let ctx = textBitmap(right + radius, scale, colorSpace)
         label.smoothing.apply(to: ctx)
         if label.insetSize != .zero {
           // Core Text gives us the entire unwrapped line. The bitmap counts up from the bottom.
@@ -1025,11 +1026,9 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
       if trimInk == nil, let (line, origin) = singleLineFit(label, ink, ascii: ascii) {
         let right = ascii && origin.x == 0 ? CTLineGetImageBounds(line, nil).maxX : bounds.width
         guard let ctx = bitmap(right) else { return nil }
-        (ctx.textMatrix, ctx.textPosition) = (
-          .identity, CGPoint(x: origin.x, y: bounds.height - origin.y)
-        )
-        let position = ctx.textPosition
-        strokeLine(label.lineInk, line, position, isDark, ctx)
+        let position = CGPoint(x: origin.x, y: bounds.height - origin.y)
+        ctx.textMatrix = .identity
+        if radius > 0 { strokeLine(label.lineInk, line, position, isDark, ctx) }
         ctx.textPosition = position
         CTLineDraw(line, ctx)
         return ctx.makeImage()
@@ -1054,9 +1053,11 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
         if MacParagraph.reader(self) != nil { return ctx.makeImage() }
       }
       ctx.textMatrix = .identity
-      for i in 0..<limit {
-        let origin = CGPoint(x: origins[i].x, y: bitmapHeight - origins[i].y)
-        strokeLine(label.lineInk, lines[i], origin, isDark, ctx)
+      if radius > 0 {
+        for i in 0..<limit {
+          let origin = CGPoint(x: origins[i].x, y: bitmapHeight - origins[i].y)
+          strokeLine(label.lineInk, lines[i], origin, isDark, ctx)
+        }
       }
       for i in 0..<limit {
         let (line, baseline) = (lines[i], bitmapHeight - origins[i].y)
@@ -1248,8 +1249,9 @@ class SceneDrawingView: SceneIdentifiedView {
   }
 }
 
+@inline(__always) private func strokeRadius<T>(_: T) -> CGFloat { 0 }
 @inline(__always) private func strokeLine<T>(
-  _: T, _: CTLine, _: CGPoint, _: @autoclosure () -> Bool, _: CGContext
+  _: T, _: CTLine, _: CGPoint, _: Bool, _: CGContext
 ) {}
 @inline(__always) private func macShadowInk<T>(_: T) -> CALayer? { nil }
 @inline(__always) func removeMacTextShadow<T>(_: T) {}

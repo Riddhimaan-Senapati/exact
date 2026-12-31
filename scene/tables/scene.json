@@ -1,5 +1,5 @@
 {
-  "version": 355,
+  "version": 354,
   "paint_styles": [
     "BackgroundColor",
     "BorderWidthTop",
@@ -6464,7 +6464,7 @@
       ]
     }
   ],
-  "core_version": 310,
+  "core_version": 309,
   "typography_version": 355,
   "uikit_decoration": {
     "none": [],

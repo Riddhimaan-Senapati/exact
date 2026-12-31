@@ -127,13 +127,16 @@ func withLineInks(_ nodes: [UInt32], _ revision: Revision) -> [UInt32] {
 
   // A change to a line alone leaves the font, string and decoration bits unchanged.
   @MainActor func keepsLineInk(_ host: SessionView, _ id: UInt32, _ label: UILabel) -> Bool {
-    guard let scene = host.snapshot, let text = label.attributedText, text.length > 0 else {
-      return true
+    guard let scene = host.snapshot else { return true }
+    guard let text = label.attributedText, text.length > 0 else {
+      return !hasTextStroke(host, id)
     }
     let shown = text.attribute(lineInkKey, at: 0, effectiveRange: nil) as? TextLineInk
     return (shown ?? TextLineInk()) == TextLineInk(scene, id)
   }
 #else
+  func strokeRadius(_ ink: TextLineInk) -> CGFloat { CGFloat(ink.width) / 2 }
+
   // CTLineDraw takes the colour of each run. Stroke its positioned glyphs with
   // the outline colour first, then let Core Text draw the original line.
   func strokeLine(
@@ -148,13 +151,16 @@ func withLineInks(_ nodes: [UInt32], _ revision: Revision) -> [UInt32] {
     ctx.setLineJoin(.round)
     ctx.setStrokeColor(packedNSColor(dark ? pair.dark : pair.light).cgColor)
     for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-      let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
       let count = CTRunGetGlyphCount(run)
+      guard count > 0, let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName]
+      else {
+        continue
+      }
       var glyphs = [CGGlyph](repeating: 0, count: count)
       var positions = [CGPoint](repeating: .zero, count: count)
       CTRunGetGlyphs(run, CFRange(), &glyphs)
       CTRunGetPositions(run, CFRange(), &positions)
-      CTFontDrawGlyphs(font, glyphs, positions, count, ctx)
+      CTFontDrawGlyphs(font as! CTFont, glyphs, positions, count, ctx)
     }
   }
 #endif
