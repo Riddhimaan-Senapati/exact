@@ -1,8 +1,8 @@
 //! Build-time input sets bound the walk before it enters a retained subtree.
 use crate::control_emission::{choose, optional, pick, select, CLAIM};
 use crate::events::Template;
-use crate::{expr::Scope, plan::Plan};
-use exact_plan::{ArmsId, BindingsId, Code, NodesId, Opcode};
+use crate::{expr::Scope, plan::Plan, projection::props};
+use exact_plan::{ArmsId, BindingsId, Code, NodesId, Opcode, RegionsId};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "binding-comparisons.rs"]
 mod comparisons;
@@ -18,6 +18,9 @@ mod lengths;
 pub(crate) use lengths::{
     dead_length_arms, dead_length_site, length, live_length, reachable_length,
 };
+#[path = "binding-lists.rs"]
+mod lists;
+pub(crate) use lists::compares_lists;
 #[path = "binding-members.rs"]
 mod members;
 #[path = "binding-missing.rs"]
@@ -39,7 +42,7 @@ pub(crate) fn direct_prop(
     node: &exact_plan::NodesRow,
     id: exact_kernel_style::PropId,
 ) -> bool {
-    use crate::projection::{nodes, props};
+    use crate::projection::nodes;
     use exact_kernel_style::{NodeType, PropId::*};
     let kind = NodeType::from_wire(node.node_type);
     match id {
@@ -159,35 +162,6 @@ pub(crate) fn retained_each(plan: &Plan) -> bool {
     })
 }
 
-/// Only retained rows can repeat the comparison of a fresh surface list.
-pub(crate) fn compares_surface_lists(plan: &Plan) -> bool {
-    plan.regions.iter().any(|row| {
-        if row.kind != exact_plan::RegionKind::Each
-            || !crate::regions::included(plan, row.parent, row.arm)
-        {
-            return false;
-        }
-        let arms = row.arms.iter();
-        let reads = arms
-            .flat_map(|arm| codes(plan, None, Some(arm)).0)
-            .collect();
-        let mut found = false;
-        crate::active::visit(plan, reads, |ops, _| {
-            found |= ops.windows(2).any(|pair| {
-                if pair[0].op != Opcode::LoadResource || pair[1].op != Opcode::Field {
-                    return false;
-                }
-                let resource = &plan.resources[pair[0].args[0] as usize];
-                plan.str(resource.source) == exact_plan_analysis::surface_record::SOURCE
-                    && plan
-                        .field_type(resource.ty, pair[1].args[0] as usize)
-                        .is_some_and(|ty| plan.type_(ty).kind == exact_plan::TypeKind::List)
-            });
-        });
-        found
-    })
-}
-
 pub(crate) fn scoped(plan: &Plan) -> bool {
     plan.facts.cold_region.is_none()
         && !crate::binding_elide::passive_lists(plan)
@@ -253,17 +227,22 @@ pub(crate) fn data_resource_patch<'a>(
 ) -> Result<std::borrow::Cow<'a, str>, String> {
     let step = data_attr_step(plan);
     let css = custom_step(plan);
-    // A URL shell without custom properties keeps its plain attribute loop.
-    if css.is_empty() && (plan.router.is_some() || step.is_empty()) {
+    let offsets = props::offsets(plan);
+    if !offsets && css.is_empty() && (plan.router.is_some() || step.is_empty()) {
         return Ok(template.into());
     }
+    let skip = pick(offsets, props::SKIP_OFFSETS);
     let anchor = "for(const [name,value] of Object.entries(row.attrs))";
-    crate::active::events::replace_once(
+    let mut patch = crate::active::events::replace_once(
         template,
         &format!("{anchor}if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);"),
-        &format!("{anchor}{{{css}{step}if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);}}"),
-    )
-    .map(Into::into)
+        &format!("{anchor}{{{skip}{css}{step}if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);}}"),
+    )?;
+    if offsets {
+        patch.after("else patch(node,row.children);", props::PLACE_OFFSETS)?;
+        patch.push_str(&props::scroll_offsets(plan));
+    }
+    Ok(patch.into())
 }
 
 #[test]
@@ -1251,24 +1230,39 @@ pub(crate) fn field_runtime(plan: &Plan, scopes: bool) -> String {
     )
 }
 
-// Only nested lists need to keep sibling groups. Each ordinary local
-// belongs to a prefix of its reader's key. Framed components, visit inputs
-// and account resets have separate owners.
-fn row_edits(plan: &Plan) -> bool {
-    plan.facts.release_single_session
-        && plan.facts.flat_view.get()
-        && plan.component_def_frames.is_empty()
+/// The lists whose rows can keep their place while another row's state changes. Each
+/// ordinary local belongs to a prefix of its reader's key. Framed components, visit
+/// inputs and account resets have separate owners.
+pub(crate) fn stateful_lists<'a>(plan: &'a Plan) -> impl Iterator<Item = RegionsId> + 'a {
+    let ordinary = plan.component_def_frames.is_empty()
         && plan.visit_inputs.is_empty()
-        && !crate::admission::auth::declared(plan)
-        && plan.slots.iter().any(|slot| {
-            plan.repeat_regions(slot.owner)
-                .filter(|&id| {
-                    !crate::route_scroll::router_tabs(plan, id)
-                        && crate::route_scroll::visits(plan, id).is_none()
-                })
-                .nth(1)
-                .is_some()
+        && !crate::admission::auth::declared(plan);
+    plan.slots
+        .iter()
+        .filter(move |_| ordinary)
+        .flat_map(|slot| plan.repeat_regions(slot.owner))
+        .filter(|&id| {
+            !crate::route_scroll::router_tabs(plan, id)
+                && crate::route_scroll::visits(plan, id).is_none()
         })
+}
+
+fn row_edits(plan: &Plan) -> bool {
+    let facts = &plan.facts;
+    // Emitting the view finds the covered panes. A small page with them has no room for the check.
+    facts.flat_view.get()
+        && (facts.open_row_edits.get() && !facts.covered_regions.get()
+            || facts.release_single_session && stateful_lists(plan).next().is_some())
+}
+
+/// Retained replies often differ late in the same list. A hint only
+/// changes the comparison order. Clear it during recursion so a stale
+/// index cannot double the walk at each level of an equal nested list.
+fn hints_differences(plan: &Plan) -> bool {
+    crate::viewport_list::enabled(plan)
+        && plan.facts.flat_view.get()
+        && plan.facts.keeps_records.get()
+        && records::indexed_reply(plan)
 }
 
 /// The cache of the view. A deferred view can supply the caller of a region, which `shared` says.
@@ -1298,21 +1292,12 @@ pub(crate) fn cache_runtime(
     // The only region returned a kept group. No other cache owns it.
     let single =
         root_only && shaped && plan.regions.len() == 1 && facts.fixed_text_range.get() && !viewport;
-    // Retained replies often differ late in the same list. A hint only
-    // changes the comparison order. Clear it during recursion so a stale
-    // index cannot double the walk at each level of an equal nested list.
-    let edits = row_edits(plan);
-    let cuts = viewport
-        && facts.flat_view.get()
-        && facts.keeps_records.get()
-        && !edits
-        && records::indexed_reply(plan);
     let cache = select(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
-            ("row-edits", edits),
-            ("cuts", cuts),
+            ("row-edits", row_edits(plan)),
+            ("cuts", hints_differences(plan)),
             ("kept-site", facts.kept_site.get()),
             ("shaped", shaped),
             (
@@ -1457,11 +1442,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     );
     match slots {
         Some(slots) => {
-            let write = choose(
-                row_edits(plan),
-                "$bv[slot]=new RowEdit($bv[slot],slot,key);",
-                "$bv[slot]++;",
-            );
+            let write = choose(row_edits(plan), "editRow(slot,key);", "$bv[slot]++;");
             let instances = instances.replace("/*local.write*/", write);
             format!("{scopes}let $bv=Array({slots}).fill(0);{instances}")
         }

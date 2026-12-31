@@ -284,6 +284,7 @@ extension SessionView {
     let unpaired = macTokenFields(snapshot, removed)
     accessibilityRoots += try snapshot.apply(revision)
     pruneMacURLQueries(self, snapshot, removed, whole)
+    textMounts.alone.removeAll(keepingCapacity: true)
     applyMacUniform(self, revision, snapshot)
     defer { showMacUniform(self) }
     // A view that changed under another page took its inert state.
@@ -409,6 +410,7 @@ extension SessionView {
       }
       set.formUnion(unpaired)
       set.formUnion(macTokenFields(snapshot, set))
+      addMacParagraphs(self, snapshot, &set)
       // Even unchanged frames depend on the absolute pixel grid. A fractional
       // move can change a local edge at any depth below a mounted view.
       if newScale {
@@ -483,7 +485,7 @@ extension SessionView {
         ? .nothing
         : routeRoots.contains(id) || boxEdges(snapshot, id) != 0 || zoomChild(snapshot, id)
           || macTemplateScale(snapshot, id) != nil
-          ? .view : snapshot.tier(node)
+          ? .view : macDrawsBoxAlone(self, snapshot, node) ? .nothing : snapshot.tier(node)
       // A layout-only box needs a view while hidden to contain its mounted descendants.
       if tier == .nothing,
         !(node.kind == SceneKind.box.rawValue && snapshot.firstChild(id) != nil
@@ -1128,6 +1130,7 @@ extension SessionView {
     let pointerNone = effect?.interactive == 0
     if (!fresh || opacity != 1) && view.alphaValue != opacity { view.alphaValue = opacity }
 
+    defer { applyMacTextShadow(view, node, snapshot) }
     applyMacAccessSet(view, snapshot, id)
     let identifier = testIds[id]
     if !(view is SceneTextView || type(of: view) == SceneBoxView.self
@@ -1398,6 +1401,12 @@ private let axRoles: [SceneRole: MacAXRole] = [
 /// The texts that have a view although the renderer draws them.
 struct MacTextMounts {
   var all = false, nodes = Set<UInt32>()
+  /// What was found of each paragraph of the scene that is shown.
+  var alone: [UInt32: Bool] = [:]
+  /// The texts without views that had a link when they were last looked at.
+  var linked: Set<UInt32> = []
+  /// Whether Tab was used, which goes through the links.
+  var stops = false
 }
 
 @inline(__always) private func previewFont(_: some NSView) -> Float? { nil }
@@ -1441,6 +1450,7 @@ struct MacUpdateFonts {
 
 @inline(__always) private func refreshMacSelectionGroup<T>(_: T) {}
 @inline(__always) private func refreshSliderLists<T>(_: T, _: Snapshot, _: Set<UInt32>, _: Bool) {}
+@inline(__always) private func applyMacTextShadow<T>(_: T, _: ExactSceneNode, _: Snapshot) {}
 @inline(__always) private func applyMacAccessSet<T>(_: T, _: Snapshot, _: UInt32) {}
 
 private func boxEdges<T>(_: T, _: UInt32) -> UInt32 { 0 }

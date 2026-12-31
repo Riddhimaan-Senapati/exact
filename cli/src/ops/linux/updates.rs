@@ -23,10 +23,12 @@ pub(super) fn setting(root: &Path, plan: &exact_plan::Plan) -> Result<Option<Set
         .json
         .pointer("/host/linux/updates")
         .filter(|_| stream);
+    if setting.is_some() && !manifest.data_actor().is_empty() {
+        return Err(actor::refusal("`host.linux.updates`"));
+    }
     if setting.is_some() && api::providers::reminders(plan) {
         return Err(
-            "To use scheduleLocal, cancelLocal or setAppBadge on Linux, omit host.linux.updates from app.json."
-                .into(),
+            "To use @exact/notifications on Linux, omit host.linux.updates from app.json.".into(),
         );
     }
     setting
@@ -199,7 +201,7 @@ impl Setting {
             );
         }
         let app = match &self {
-            Self::NextLaunch {} => api::delivery::product(root, plan, false, release)?,
+            Self::NextLaunch {} => api::delivery::updated_product(root, plan, release)?,
             Self::Live { slots } => api::delivery::live_product(
                 root,
                 plan,

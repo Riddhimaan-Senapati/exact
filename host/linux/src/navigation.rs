@@ -28,7 +28,7 @@ type Hidden = BTreeSet<u32>;
 /// A sampled hide lasts one frame. A route or pane can keep the same node
 /// hidden after the sample changes.
 #[cfg(feature = "motion")]
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Hidden(std::collections::BTreeMap<u32, bool>);
 
 #[cfg(feature = "motion")]
@@ -72,7 +72,7 @@ impl Hidden {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Navigation {
     pub hidden: Hidden,
     transparent: BTreeSet<u32>,
@@ -258,6 +258,11 @@ impl Navigation {
             })
     }
 
+    #[cfg(feature = "uniform")]
+    pub fn has_transparent(&self) -> bool {
+        !self.transparent.is_empty()
+    }
+
     pub fn transparent(&self, node: u32) -> bool {
         self.transparent.contains(&node)
     }
@@ -266,5 +271,16 @@ impl Navigation {
         !self.hidden.is_empty()
             && std::iter::successors(Some(node), |&id| scene.parent(id))
                 .any(|id| self.hidden.contains(&id))
+    }
+
+    /// As `covered`, but not by a `visibility`.
+    #[cfg(any(feature = "commands", feature = "toggles"))]
+    pub fn buried(&self, scene: &Snapshot, node: u32) -> bool {
+        #[cfg(feature = "motion")]
+        return !self.hidden.is_empty()
+            && std::iter::successors(Some(node), |&id| scene.parent(id))
+                .any(|id| self.hidden.0.get(&id) == Some(&false));
+        #[cfg(not(feature = "motion"))]
+        self.covered(scene, node)
     }
 }

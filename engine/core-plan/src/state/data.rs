@@ -864,6 +864,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn keeps(&self, cap: Capability) -> bool {
         (self.state.as_ref()).is_some_and(|state| cap.ticket() >= state.kept_from)
     }
+    /// Whether `cap` was issued by the turn of the last `reset` or after it.
+    #[cfg(any(exact_data_actor, not(exact_core_product)))]
+    pub fn follows_reset(&self, cap: Capability) -> bool {
+        (self.state.as_ref()).is_some_and(|state| cap.ticket() >= state.reset_at)
+    }
     pub fn work_state(&self, cap: Capability) -> TicketState {
         self.data().map_or(TicketState::Unknown, |d| d.state(cap))
     }
@@ -1014,35 +1019,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             #[cfg(feature = "app-modules")]
             &mut core::iter::empty(),
         )
-    }
-
-    #[cfg(feature = "app-modules")]
-    pub fn retry_actor_read(&mut self, index: usize) -> bool {
-        self.settle_intents(super::turns::refresh_rows(&[index]))
-            .is_ok()
-    }
-
-    #[cfg(feature = "app-modules")]
-    pub fn open_actor_read(&mut self, cap: Capability) -> bool {
-        self.data_mut().is_some_and(|d| d.open_actor_read(cap))
-    }
-
-    /// A nonempty iterator already committed its last value and its settled flags.
-    #[cfg(feature = "app-modules")]
-    pub fn finish_actor_read(&mut self, cap: Capability) -> Result<(), ActionError> {
-        use exact_core::door::{CapabilityClass, Completion};
-        if self.next_sample(cap).is_none_or(|n| n <= 1) {
-            return Err(ActionError::MissingRouter);
-        }
-        let completion = Completion {
-            class: CapabilityClass::Resource,
-            seq: None,
-        };
-        self.core
-            .deliver(cap.record(), completion, |_| Ok(()))
-            .map_err(ActionError::Core)?;
-        self.data_mut().unwrap().spent(cap, None, Ok(()));
-        Ok(())
     }
 
     /// The number of the next value for the resource or the member that `cap` belongs to.

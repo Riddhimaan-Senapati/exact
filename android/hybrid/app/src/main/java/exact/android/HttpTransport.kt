@@ -150,6 +150,7 @@ internal class OwnerHttpCoordinator(
         maxBytes: Int = API_BODY_CEILING_BYTES,
         priority: Int = HTTP_PRIORITY_NORMAL,
         limitMs: Int = 0,
+        writes: Boolean = false,
         scheduleOwner: (() -> Unit) -> Unit,
         onAfterReply: () -> Unit,
         preload: CompletableFuture<HttpReply>? = null,
@@ -165,7 +166,7 @@ internal class OwnerHttpCoordinator(
 
         if (preload == null) {
             try {
-                transport.execute(id, method, url, headers, body, maxBytes, priority, limitMs, ::deliver)
+                transport.execute(id, method, url, headers, body, maxBytes, priority, limitMs, writes, ::deliver)
             } catch (_: RuntimeException) {
                 deliver(refusedHttpRequest())
             }
@@ -177,7 +178,7 @@ internal class OwnerHttpCoordinator(
                 // An abort already retired the ID. A failed send still owes the session a request.
                 scheduleOwner {
                     if (tracker.complete(id)) {
-                        dispatch(id, method, url, headers, body, maxBytes, priority, limitMs, scheduleOwner, onAfterReply)
+                        dispatch(id, method, url, headers, body, maxBytes, priority, limitMs, writes, scheduleOwner, onAfterReply)
                     }
                 }
             } else if (err != null || answer == null) {
@@ -244,6 +245,8 @@ internal class DecodedHttpRequest(
     val limitMs: Int,
     /** A resource shows the reply as a picture (LLP 1162.003). */
     val picture: Boolean = false,
+    /** A mutation sent it, so it goes out at most once. */
+    val writes: Boolean = false,
 )
 
 /** The body of a reply as it arrives. When [expected] is its length, it takes no array but one. */
@@ -306,8 +309,9 @@ interface HttpBackend {
 
     /**
      * As [execute], for a source whose `timeout` allows the request [limitMs], or 0. A backend
-     * with a shorter limit of its own waits that long. It asks [withdrawn] before it sends,
-     * because a cancel can come before the caller has the handle.
+     * with a shorter limit of its own waits that long. It sends a request that [writes] at most
+     * once, because a server may have taken a write whose connection closed before the reply. It
+     * asks [withdrawn] before it sends, because a cancel can come before the caller has the handle.
      */
     fun executeWithin(
         limitMs: Int,
@@ -315,6 +319,7 @@ interface HttpBackend {
         url: String,
         headers: List<Pair<String, String>>,
         body: ByteArray,
+        writes: Boolean,
         maxBytes: Int,
         priority: Int,
         withdrawn: () -> Boolean,
@@ -365,7 +370,7 @@ class PooledUrlConnectionBackend internal constructor(parallelism: Int) : HttpBa
         maxBytes: Int,
         priority: Int,
         onDone: (HttpReply) -> Unit,
-    ): HttpCallHandle = executeWithin(0, method, url, headers, body, maxBytes, priority, { false }, onDone)
+    ): HttpCallHandle = executeWithin(0, method, url, headers, body, false, maxBytes, priority, { false }, onDone)
 
     override fun executeWithin(
         limitMs: Int,
@@ -373,6 +378,7 @@ class PooledUrlConnectionBackend internal constructor(parallelism: Int) : HttpBa
         url: String,
         headers: List<Pair<String, String>>,
         body: ByteArray,
+        writes: Boolean,
         maxBytes: Int,
         priority: Int,
         withdrawn: () -> Boolean,
@@ -383,7 +389,7 @@ class PooledUrlConnectionBackend internal constructor(parallelism: Int) : HttpBa
         val futureRef = AtomicReference<Future<*>?>(null)
         val task = try {
             pool.submit {
-                val reply = runRequest(limitMs, method, url, headers, body, maxBytes, { cancelled.get() || withdrawn() }, connRef)
+                val reply = runRequest(limitMs, method, url, headers, body, writes, maxBytes, { cancelled.get() || withdrawn() }, connRef)
                 if (!cancelled.get()) {
                     onDone(reply)
                 }
@@ -427,6 +433,7 @@ class PooledUrlConnectionBackend internal constructor(parallelism: Int) : HttpBa
         url: String,
         headers: List<Pair<String, String>>,
         body: ByteArray,
+        writes: Boolean,
         maxBytes: Int,
         cancelled: () -> Boolean,
         connRef: AtomicReference<HttpURLConnection?>,
@@ -455,8 +462,9 @@ class PooledUrlConnectionBackend internal constructor(parallelism: Int) : HttpBa
             for ((name, value) in headers) {
                 conn.addRequestProperty(name, value)
             }
-            if (body.isNotEmpty()) {
+            if (body.isNotEmpty() || writes) {
                 conn.doOutput = true
+                // The connection repeats a request unless it streams the body, even an empty one.
                 conn.setFixedLengthStreamingMode(body.size)
                 // disconnect() can have no effect until outputStream opens the connection.
                 if (cancelled()) return cancelledReply()
@@ -642,6 +650,7 @@ class HttpTransport(
         maxBytes: Int = API_BODY_CEILING_BYTES,
         priority: Int = HTTP_PRIORITY_NORMAL,
         limitMs: Int = 0,
+        writes: Boolean = false,
         onDone: (HttpReply) -> Unit,
     ): HttpCallHandle {
         val entry = if (id != 0L) {
@@ -653,7 +662,7 @@ class HttpTransport(
         }
         val withdrawn = { closed || entry?.cancelled == true }
         val handle = try {
-            backend().executeWithin(limitMs, method, url, headers, body, maxBytes, priority, withdrawn) { reply ->
+            backend().executeWithin(limitMs, method, url, headers, body, writes, maxBytes, priority, withdrawn) { reply ->
                 if (entry != null) {
                     val deliver = entry.complete()
                     active.remove(id, entry)
@@ -708,6 +717,8 @@ class HttpTransport(
             return PooledUrlConnectionBackend()
         }
 
+        private const val WRITE = 1 shl 30
+
         /** Decode the wire frame `encode_http_requests` writes whole before dispatching (P13). */
         internal fun decodeRequestsFrame(frame: ByteArray): List<DecodedHttpRequest> {
             val buf = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
@@ -732,7 +743,8 @@ class HttpTransport(
                 val url = text()
                 val headers = ArrayList<Pair<String, String>>()
                 repeat(length()) { headers.add(text() to text()) }
-                out.add(DecodedHttpRequest(id, method, url, headers, bytes(), limit and Int.MAX_VALUE, limit < 0))
+                val writes = limit and WRITE != 0
+                out.add(DecodedHttpRequest(id, method, url, headers, bytes(), limit and (WRITE - 1), limit < 0, writes))
             }
             check(buf.remaining() == 0) { "http frame has ${buf.remaining()} bytes past its last request" }
             return out
@@ -744,7 +756,6 @@ class HttpTransport(
             val encoded = ArrayList<Pair<ByteArray, ByteArray>>(headers.size)
             var total = 4
             for ((k, v) in headers) {
-                if (encoded.size >= 256) break
                 val kb = k.toByteArray(Charsets.UTF_8)
                 val vb = v.toByteArray(Charsets.UTF_8)
                 encoded.add(kb to vb)

@@ -628,6 +628,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "loop" => Prop(Loop),
         "muted" => Prop(Muted),
         "preload" => Prop(Preload),
+        "-exact-video-cuts" => Prop(VideoCuts),
         "-exact-video-start" => Prop(VideoStart),
         "playsinline" => Prop(Playsinline),
         "crossorigin" => Prop(Crossorigin),
@@ -735,6 +736,8 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "-exact-accessibility-action" => Prop(AccessibilityAction),
         "-exact-rotor" => Prop(ListRotor),
         "-exact-input-labels" => Prop(AccessibilityInputLabels),
+        "-exact-accessibility-drag-points" => Prop(AccessibilityDragPoints),
+        "-exact-accessibility-drop-points" => Prop(AccessibilityDropPoints),
         "-exact-accessibility-activation-point" => Prop(AccessibilityActivationPoint),
         "-exact-accessibility-value" => Prop(AccessibilityValue),
         "action" => Prop(Action),
@@ -848,6 +851,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // @ref LLP 1020.002 D1, §9 — a top-level guest's own storage, and
         // `WKWebView`'s words under the platform's key (`frames.rs`).
         "partition" => Prop(Partition),
+        "-exact-navigation" => Prop(FrameNavigation),
         "messageOrigins" => Prop(MessageOrigins),
         "apple.allowsBackForwardNavigationGestures" =>
             Prop(AppleAllowsBackForwardNavigationGestures),
@@ -1080,6 +1084,12 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         "accessibilityDefaultFocus" => "-exact-accessibility-default-focus",
         "accessibilityInputLabels" | "accessibilityUserInputLabels" => "-exact-input-labels",
         "accessibilityActivationPoint" => "-exact-accessibility-activation-point",
+        "accessibilityDragPoints" | "accessibilityDragSourceDescriptors" => {
+            "-exact-accessibility-drag-points"
+        }
+        "accessibilityDropPoints" | "accessibilityDropPointDescriptors" => {
+            "-exact-accessibility-drop-points"
+        }
         "accessibilityValue" => "-exact-accessibility-value",
         "listOnly" => "-exact-list-only",
         "neutralValue" => "-exact-neutral-value",
