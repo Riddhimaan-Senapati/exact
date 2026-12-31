@@ -7,6 +7,8 @@
 //! light-DOM `instPrefix` ID/IDREF isolation, `composedPath()` click interception +
 //! cancelable `exact-navigate` events, and deterministic `AbortController` teardown.
 
+use std::sync::Arc;
+
 use exact_op::Envelope;
 
 use crate::{
@@ -29,6 +31,39 @@ pub(crate) fn root(plan: &Plan) -> &'static str {
     } else {
         "/"
     }
+}
+
+/// The fonts of an embedded app. Their rules stand in the document, because a browser ignores
+/// `@font-face` in a shadow root.
+#[derive(Clone, Default)]
+pub(crate) struct Faces {
+    /// Follows the name of each family, and is another one for other files.
+    pub(crate) mark: String,
+    rules: String,
+}
+
+/// Name the families after `fonts`, the rules with the names that the app wrote.
+pub(crate) fn own_faces(
+    plan: &mut Plan,
+    assets: &crate::assets::Cache,
+    fonts: &str,
+) -> Result<(), String> {
+    let mark = digest(&[fonts])[..8].to_owned();
+    let mut faces = Faces {
+        mark,
+        ..Default::default()
+    };
+    plan.facts.embedded_faces = Some(Arc::new(faces.clone()));
+    faces.rules = crate::projection::styles::font_faces(plan, assets)?;
+    plan.facts.embedded_faces = Some(Arc::new(faces));
+    Ok(())
+}
+
+fn digest(parts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    parts.iter().for_each(|part| hasher.update(part));
+    format!("{:x}", hasher.finalize())
 }
 
 /// Validates an HTML custom-element tag name per the HTML Living Standard.
@@ -366,7 +401,9 @@ pub(crate) fn bundle_module(
     embed: &EmbedBuild,
     app_id: Option<&str>,
 ) -> Result<String, String> {
-    let app_hash = crate::route_window::app_id_hash(plan, app_id);
+    // Two versions of an app on one page each find their own sheet by it.
+    let app_hash = digest(&[&crate::route_window::app_id_hash(plan, app_id), root_css]);
+    let app_hash = app_hash[..16].to_owned();
     let shadow_sheet = shadow_css(root_css);
     let light_sheet = light_scope_css(&app_hash, root_css);
     let markup_len = page.html.len().saturating_sub(page.shape_data.len());
@@ -415,6 +452,16 @@ r.exactDestroy=()=>{routeEmbedAc.abort();};"
         }
         mode => embed_adapter(mode, "/"),
     };
+
+    let faces = plan.facts.embedded_faces.as_ref().map(|faces| {
+        adapter.push_str(
+            "if(!__faceMounts++){__faceSheet=document.createElement('style');__faceSheet.textContent=__FACES;document.head.append(__faceSheet);}\
+routeEmbedAc.signal.addEventListener('abort',()=>{if(!--__faceMounts)__faceSheet.remove();},{once:true});",
+        );
+        let rules = crate::resource::quote(&faces.rules);
+        format!("const __FACES={rules};\nlet __faceMounts=0,__faceSheet;\n")
+    });
+    let faces = faces.unwrap_or_default();
 
     if page.command_key {
         adapter.push_str(&crate::shortcuts::init("r"));
@@ -521,6 +568,7 @@ const __SHADOW_CSS={shadow_css_json};\n\
 const __LIGHT_CSS={light_css_json};\n\
 const __INITIAL_HTML={initial_html_json};\n\
 const __APP_HASH={app_hash_json};\n\
+{faces}\
 const __IDREF_ATTRS=new Set(['aria-actions','aria-details','aria-controls','aria-labelledby','aria-describedby','aria-activedescendant','popovertarget','commandfor','for','data-transformdragfor'{form_ref}]);\n\
 export function mount(host,opts={{}}){{\n\
   const {{initialUrl='/',shadow=true,storageKey,signal}}=opts;\n\

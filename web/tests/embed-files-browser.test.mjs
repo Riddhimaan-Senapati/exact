@@ -69,6 +69,28 @@ const files = hero => ({
   'assets/film.webm': Buffer.from(clips.webm, 'base64'),
   'assets/tick.wav': readFileSync(join(import.meta.dir, '../../semantics/corpus/actions/assets/tick.wav')),
 });
+// Each "i" is as wide as its size in the first font, and 0.6 of it in the second.
+const brand = (colour, font) => ({
+  'app.json': JSON.stringify({app: {name: 'Brand', id: 'org.example.brand'}}),
+  'app.contract': `font "Brand" = "assets/Brand.ttf"
+
+style Body:
+  font-family="Brand, sans-serif"  font-size=20
+  :hover:
+    color="${colour}"
+
+component App:
+  state own = false
+  action swap:
+    own = true
+  view:
+    column:
+      text "iiii" class=Body testId="fixed"
+      text "iiii" font-size=20 font-family=(own ? "Brand, sans-serif" : "serif") testId="chosen"
+      button "Swap" press=swap
+`,
+  'assets/Brand.ttf': readFileSync(join(import.meta.dir, '../..', font)),
+});
 // The second folder has every character that HTML or CSS could read as its own.
 const FIRST = '/apps/files/v1/', SECOND = "/apps/it's (v2)&copy/";
 const engine = process.env.EXACT_WINDOW_BROWSER ?? 'chromium';
@@ -76,17 +98,19 @@ let root, browser, sites;
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'exact-embed-files-'));
   browser = await suiteBrowser(engine);
-  sites = Object.fromEntries([[FIRST, 'red'], [SECOND, 'blue']].map(([folder, hero]) => {
-    const app = join(root, hero), site = join(root, hero + '-site');
-    for (const [file, bytes] of Object.entries(files(hero))) {
-      mkdirSync(dirname(join(app, file)), {recursive: true});
-      writeFileSync(join(app, file), bytes);
-    }
-    const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site, '--embed']);
-    if (build.exitCode !== 0) throw new Error(build.stdout.toString() + build.stderr.toString());
-    return [folder, site];
-  }));
+  sites = {[FIRST]: publish('red', files('red')), [SECOND]: publish('blue', files('blue'))};
 }, 120_000);
+/** Builds the embedded app `name` from its files, and returns the folder of its output. */
+function publish(name, sources) {
+  const app = join(root, name), site = join(root, name + '-site');
+  for (const [file, bytes] of Object.entries(sources)) {
+    mkdirSync(dirname(join(app, file)), {recursive: true});
+    writeFileSync(join(app, file), bytes);
+  }
+  const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site, '--embed']);
+  if (build.exitCode !== 0) throw new Error(build.stdout.toString() + build.stderr.toString());
+  return site;
+}
 afterAll(async () => {
   await browser?.close();
   if (root) rmSync(root, {recursive: true, force: true});
@@ -166,6 +190,72 @@ test.each(['its own origin', 'another origin'])('two apps from folders of %s sho
       await shows(at('hero'), hero);
     }
     expect([...asked, ...stray].filter(path => ![FIRST, SECOND].some(folder => path.startsWith(folder)) && path !== '/favicon.ico')).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    await page.context().close();
+    store.stop(true);
+    host.stop(true);
+  }
+}, 60_000);
+
+test('two versions of an app draw with their own font and sheet', async () => {
+  const versions = {
+    [FIRST]: publish('square', brand('red', 'layout/corpus/data/flow-square.ttf')),
+    [SECOND]: publish('mono', brand('blue', 'fonts/exchequer-mono/ExchequerMono-Regular.ttf')),
+  };
+  const asked = [], stray = [], store = serve(versions, asked), host = serve({}, stray);
+  const {page, errors} = await open(host);
+  try {
+    const width = item => item.evaluate(node => {
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      return Math.round(text.getBoundingClientRect().width);
+    });
+    const draws = async (item, wanted) => {
+      let seen;
+      await until(async () => (seen = await width(item)) === wanted, 'width').catch(() => {});
+      expect(seen).toBe(wanted);
+    };
+    // The page has a family of that name too, which it draws with a system font.
+    await page.evaluate(() => {
+      const own = Object.assign(document.createElement('p'), {id: 'page', textContent: 'iiii'});
+      own.style.font = '20px Brand,sans-serif';
+      document.body.append(own);
+    });
+    const before = await width(page.locator('#page'));
+    for (const shadow of [true, false]) {
+      await page.evaluate(async ([addresses, shadow]) => {
+        window.apps = [];
+        // The first version stands on the page twice.
+        for (const address of [addresses[0], ...addresses]) {
+          const place = document.body.appendChild(document.createElement('section'));
+          apps.push((await import(address)).mount(place, {shadow}));
+        }
+      }, [[FIRST, SECOND].map(folder => new URL(encodeURI(folder) + 'index.js', store.url).href), shadow]);
+      const places = page.locator('section'), sizes = [80, 80, 48], colours = ['255, 0, 0', '255, 0, 0', '0, 0, 255'];
+      for (const [i, size] of sizes.entries()) {
+        const place = places.nth(i);
+        await draws(place.getByTestId('fixed'), size);
+        await place.getByTestId('fixed').hover();
+        expect(await place.getByTestId('fixed').evaluate(node => getComputedStyle(node).color)).toBe(`rgb(${colours[i]})`);
+        await place.getByRole('button', {name: 'Swap'}).click();
+        await draws(place.getByTestId('chosen'), size);
+      }
+      expect(await width(page.locator('#page'))).toBe(before);
+
+      const faces = i => page.evaluate(i => { apps[i].destroy(); return document.fonts.size; }, i);
+      const all = await page.evaluate(() => document.fonts.size);
+      expect(await faces(0)).toBe(all);
+      await draws(places.nth(1).getByTestId('fixed'), 80);
+      const second = await faces(1);
+      expect(second).toBeGreaterThan(0);
+      expect(second).toBeLessThan(all);
+      await draws(places.nth(2).getByTestId('fixed'), 48);
+      expect(await faces(2)).toBe(0);
+      await page.evaluate(() => document.querySelectorAll('section').forEach(place => place.remove()));
+    }
+    for (const folder of [FIRST, SECOND]) expect(asked.some(path => path.startsWith(`${folder}assets/Brand.`))).toBe(true);
+    expect([...asked, ...stray].filter(path => path.includes('Brand') && ![FIRST, SECOND].some(folder => path.startsWith(folder)))).toEqual([]);
     expect(errors).toEqual([]);
   } finally {
     await page.context().close();
