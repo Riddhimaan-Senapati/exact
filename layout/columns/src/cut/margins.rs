@@ -388,10 +388,27 @@ impl Cutter<'_, '_> {
         overlap: Option<U>,
     ) -> U {
         let full = edge.space + after;
+        let decoration = block.padding.bottom + block.border.bottom;
         let Some(limit) = edge.limit else {
+            // A forced overlap below the row start can spend the enclosing
+            // block's maximum before the whole child moves. Only the inner
+            // margin is inseparable from that child.
+            if decoration == Z
+                && after > Z
+                && top == self.start
+                && self.run_start > top
+                && overlap.is_some_and(|amount| amount > Z)
+                && self.ctx.tree.parent(block.node).is_some_and(|parent| {
+                    let style = self.ctx.tree.style(parent);
+                    self.row.last == Some(parent)
+                        && style.size[1].is_auto()
+                        && !style.max_size[1].is_auto()
+                })
+            {
+                return edge.space;
+            }
             return full;
         };
-        let decoration = block.padding.bottom + block.border.bottom;
         let child = self.ctx.arena.borrow(last.fragment);
         if self.ctx.tree.style(child.node).size_containment().is_none() {
             // After a forced break the outer block can exhaust its
