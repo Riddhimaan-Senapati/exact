@@ -118,6 +118,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let work = session.core().table_work();
             work.count(|c| c.acknowledgement_visits += released);
         }
+        #[cfg(all(exact_native, not(exact_core_product)))]
+        if present && DATA && ROUTES {
+            self.publish_route_allocations();
+        }
         Verdict::Accepted
     }
 
@@ -649,6 +653,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         if ROUTES || cfg!(exact_native) {
             self.view.covered.forget();
+        }
+        #[cfg(all(exact_native, not(exact_core_product)))]
+        if let (Some(sample), Some(revision)) = (&mut self.view.presented, next) {
+            sample.observe(revision);
         }
         #[cfg(exact_positions)]
         if next.is_some_and(|r| !r.nodes.is_empty()) {

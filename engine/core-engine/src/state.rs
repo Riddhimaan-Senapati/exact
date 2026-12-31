@@ -640,6 +640,8 @@ pub(super) struct PublicationState<const SELECT: u32> {
         all(exact_range_frames, not(exact_core_no_std))
     ))]
     pub(super) measured: Option<Box<Measured>>,
+    #[cfg(all(exact_native, not(exact_core_product)))]
+    pub(super) presented: Option<Box<presented::Presented>>,
     pub(super) entries: routing::Entries,
     pub(super) covered: covered::Covered,
     #[cfg(exact_native)]
@@ -710,6 +712,8 @@ impl<const SELECT: u32> PublicationState<SELECT> {
                 all(exact_range_frames, not(exact_core_no_std))
             ))]
             measured: None,
+            #[cfg(all(exact_native, not(exact_core_product)))]
+            presented: presented::Presented::for_plan(_plan),
             entries: Default::default(),
             covered: Default::default(),
             #[cfg(exact_native)]
