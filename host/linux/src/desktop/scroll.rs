@@ -492,7 +492,7 @@ impl Scroll {
                                     rows.sync(&axis, target, &tx);
                                     return glib::ControlFlow::Break;
                                 }
-                                // An offset that `scrollBy` chose has no stop to go to.
+                                // `scrollBy` has already chosen where the port rests.
                                 if snap.stepped[i].take() == Some(axis.value()) {
                                     return glib::ControlFlow::Break;
                                 }
