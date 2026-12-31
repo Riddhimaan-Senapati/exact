@@ -1281,3 +1281,81 @@ fn a_child_avoiding_a_break_can_cover_the_entire_block() {
     assert_eq!(geometry(&job, id, parent), [(0, w, 4 * 64, w, 19 * 64)]);
     assert_eq!(geometry(&job, id, last), [(0, w, -4 * 64, w, 24 * 64)]);
 }
+
+#[test]
+fn an_avoided_sibling_at_the_column_start_leaves_the_cut_to_the_next_child() {
+    for (count, top, end, height, next_height, tail) in [(4, 6, 12, 3, 19, 1), (2, 5, 11, 8, 14, 0)]
+    {
+        let (mut tree, root, parent) = padded_row(count, [top as f32, end as f32]);
+        let mut first = contained(height as f32);
+        first.margin[2] = LengthValue::Px(-((top + height) as f32));
+        let first = tree.insert(Some(parent), first);
+        let mut next = block(Some(next_height as f32));
+        next.column_style_mut().avoid_inside = true;
+        let next = tree.insert(Some(parent), next);
+        let last = tree.insert(Some(parent), block(Some(tail as f32)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        let h = next_height * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), h);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, h), (1, w, 0, w, (tail + end) * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, first),
+            [(0, 0, top * 64, w, height * 64)]
+        );
+        assert_eq!(geometry(&job, id, next), [(0, 0, 0, w, h)]);
+        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, tail * 64)]);
+    }
+}
+
+#[test]
+fn an_avoided_sibling_can_cross_the_start_when_the_first_box_sets_the_height() {
+    let (mut tree, root, parent) = padded_row(2, [4., 14.]);
+    let mut first = contained(16.);
+    first.margin[2] = LengthValue::Px(-30.);
+    let first = tree.insert(Some(parent), first);
+    let mut next = block(Some(20.));
+    next.column_style_mut().avoid_inside = true;
+    next.margin[0] = LengthValue::Px(-2.);
+    let next = tree.insert(Some(parent), next);
+    let last = tree.insert(Some(parent), block(Some(12.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    let h = 20 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), h);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [(0, 0, 0, w, h), (1, w, 0, w, 16 * 64)]
+    );
+    assert_eq!(geometry(&job, id, first), [(0, 0, 4 * 64, w, 16 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, 0, -10 * 64, w, h)]);
+    assert_eq!(
+        geometry(&job, id, last),
+        [(0, 0, 10 * 64, w, 10 * 64), (1, w, 0, w, 2 * 64)]
+    );
+}
+
+#[test]
+fn a_later_leaf_cannot_resolve_an_overlap_that_outgrows_the_avoided_box() {
+    let (mut tree, root, parent) = padded_row(3, [1., 11.]);
+    let mut first = contained(13.);
+    first.margin[2] = LengthValue::Px(-18.);
+    tree.insert(Some(parent), first);
+    let mut next = block(Some(11.));
+    next.margin[0] = LengthValue::Px(4.);
+    next.column_style_mut().avoid_inside = true;
+    tree.insert(Some(parent), next);
+    tree.insert(Some(parent), block(Some(1.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "a box that starts beside the rest of a cut one"
+        ))
+    );
+}

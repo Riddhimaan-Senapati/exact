@@ -901,7 +901,20 @@ impl Cutter<'_, '_> {
             // A child held together can cover the entire block. A divisible
             // child may place its first piece before the cut.
             let can_share = if avoid {
-                following.size.height >= parent.size.height
+                // An avoided child spanning the run start can set a floor
+                // that fits both boxes. A later sibling then separates
+                // this overlap from the end decoration.
+                let height = following.size.height;
+                let spans_start =
+                    (next.top..bottom(&following, next.top)).contains(&self.run_start);
+                height >= parent.size.height
+                    || spans_start
+                        && height >= edge.max(previous.fit - self.run_start)
+                        && parent
+                            .children
+                            .iter()
+                            .skip(next.index + 1)
+                            .any(|c| edges::in_flow(ctx, c.fragment))
             } else {
                 !whole && start > Z && (self.run_start..cut).contains(&next.top)
             };
