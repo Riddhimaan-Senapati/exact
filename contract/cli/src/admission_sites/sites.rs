@@ -72,6 +72,7 @@ impl SourceMap {
                 target,
                 Some(self),
             ));
+            check_tilts(plan, target, Some(self), &mut errors);
             check_window_placement(plan, target, Some(self), &mut errors);
             check_sidebar(plan, target, Some(self), &mut errors);
             check_templates(plan, target, Some(self), &mut errors);
