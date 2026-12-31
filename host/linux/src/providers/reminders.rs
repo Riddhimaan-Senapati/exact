@@ -1,7 +1,6 @@
 //! What each host checks of a local reminder before it goes to the system.
 use super::*;
-use exact_engine_api::Verdict;
-use exact_module_schema::local::{self, NOTIFICATION_CLICK};
+use exact_module_schema::local;
 
 pub(super) struct Delivery {
     destinations: Option<Box<Plan>>,
@@ -78,20 +77,21 @@ impl Context {
 }
 
 /// Run the root's `notificationclick` as an action of the person.
+#[cfg(any(feature = "notifications", feature = "reminder-clicks"))]
 pub(crate) fn run(
     event: &serde_json::Value,
     activate: impl FnOnce(
         &str,
         &str,
         &dyn Fn(&exact_plan::Plan, exact_plan::TypesId) -> Option<Value>,
-    ) -> Verdict,
+    ) -> exact_engine_api::Verdict,
 ) {
     let decode = |plan: &exact_plan::Plan, ty| {
         let shape = exact_js_value::Shape::from_plan(plan, ty).ok()?;
         exact_js_value::from_json(event, &shape).ok()
     };
-    let verdict = activate(NOTIFICATIONS, NOTIFICATION_CLICK, &decode);
-    if verdict != Verdict::Accepted {
+    let verdict = activate(NOTIFICATIONS, local::NOTIFICATION_CLICK, &decode);
+    if verdict != exact_engine_api::Verdict::Accepted {
         eprintln!("Could not run notificationclick: {verdict:?}");
     }
 }
