@@ -143,8 +143,8 @@ impl Cutter<'_, '_> {
         (end > self.end && end > bottom(frag, top)).then_some(end)
     }
 
-    /// Overflow of a whole box at the column start leaves room for
-    /// siblings that a negative margin lifts into the same column.
+    /// A resumed block can fit at the end recorded by `block_end` even
+    /// when a forced break moved its final child past the original end.
     pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
         // The discarded margin can lift the empty leaf above the
         // unbroken block end. Only the leaf has to fit in this piece.
@@ -241,12 +241,15 @@ impl Cutter<'_, '_> {
         };
         let limit = continuing.and_then(|b| b.remaining_max);
         let end = limit.map_or(end, |rest| end.min(self.start + rest));
-        let (content_end, end) = if continuing.is_some() {
+        let resumed = if continuing.is_some() {
             self.resumed_child_end(frag, top, limit, end)?
-                .unwrap_or((content_end, end))
         } else {
-            (content_end, end)
+            None
         };
+        if self.row.last == Some(frag.node) {
+            self.resumed_end = resumed.as_ref().and_then(|r| r.fit);
+        }
+        let (content_end, end) = resumed.map_or((content_end, end), |r| (r.content, r.block));
         let ceiling = end - frag.border.bottom - frag.padding.bottom;
         // A gap after the last child offers a cut even in the first
         // piece. A pending forced break already owns the decoration.

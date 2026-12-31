@@ -1439,3 +1439,32 @@ fn a_shared_break_after_a_divided_leaf_keeps_the_spent_end_edge() {
     check_shared_break(3, [0., 7., 9.], [10., -5., 0.], [-2, 8], 9, &[9, 7, 0]);
     check_shared_break(3, [0., 2., 3.], [3., -5., 0.], [-2, 8], 6, &[3, 0]);
 }
+
+#[test]
+fn the_final_child_fits_beside_a_finished_static_continuation() {
+    check_shared_break(3, [0., 2., 3.], [3., -5., 0.], [3, 2], 5, &[2, 0]);
+    check_shared_break(3, [0., 2., 9.], [3., -5., 3.], [3, 2], 6, &[6, 5]);
+}
+
+#[test]
+fn an_unfinished_inner_edge_still_needs_its_own_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut capped = relative_block(None, 2.);
+    capped.max_size[1] = LengthValue::Px(0.);
+    let outer = tree.insert(Some(root), capped);
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(3.);
+    let inner = tree.insert(Some(outer), inner);
+    let mut first = block(Some(3.));
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), first);
+    tree.insert(Some(outer), contained(2.));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "uncut overflow inside a resumed column block"
+        ))
+    );
+}

@@ -257,17 +257,23 @@ pub(super) fn overflowing_child_offset(
         .then_some(first.offset.y)
 }
 
+/// A forced break can move the last child past its block's remaining
+/// height. All three edges use unbroken coordinates.
+pub(super) struct ResumedEnd {
+    pub content: U,
+    pub block: U,
+    pub fit: Option<U>,
+}
+
 impl Cutter<'_, '_> {
-    /// A forced break can discard the overlap with the preceding
-    /// sibling while keeping the final child's own start margin.
     pub(super) fn resumed_child_end(
-        &mut self,
+        &self,
         frag: &Fragment,
         top: U,
         limit: Option<U>,
         mut end: U,
-    ) -> Result<Option<(U, U)>, LayoutRefusal> {
-        let Some(at) = self.after.filter(|at| at.forced_sibling()) else {
+    ) -> Result<Option<ResumedEnd>, LayoutRefusal> {
+        let Some(at) = self.after.filter(|at| at.forced) else {
             return Ok(None);
         };
         let Some(index) = edges::last_in_flow_index(self.ctx, frag) else {
@@ -275,11 +281,21 @@ impl Cutter<'_, '_> {
         };
         let final_block = self.row.last == Some(frag.node);
         let direct = at.owner == frag.node && at.ordinal as usize == index;
-        let nested = at.owner != frag.node
-            && final_block
-            && limit.is_some()
+        let capped = final_block && limit.is_some();
+        let nested = capped
+            && at.forced_sibling()
+            && at.owner != frag.node
             && at.in_last_child(self.ctx, frag.node);
-        if !direct && !nested {
+        // An unfinished edge before the static position can need a
+        // column of its own. Only a finished block shares the origin.
+        let shared = capped
+            && at.leaves_tail()
+            && self
+                .open
+                .iter()
+                .any(|b| b.node == at.owner && b.end == BlockEnd::Placed)
+            && matches!(at.boundary(self.ctx, frag), Some(Boundary::Inside(i)) if i + 1 == index);
+        if !direct && !nested && !shared {
             return Ok(None);
         }
         let Some(last) = frag.children.get(index) else {
@@ -304,10 +320,11 @@ impl Cutter<'_, '_> {
                 return Ok(None);
             }
         }
-        if fit {
-            self.resumed_end = Some(content.max(end));
-        }
-        Ok(Some((content, end)))
+        Ok(Some(ResumedEnd {
+            content,
+            block: end,
+            fit: fit.then_some(content.max(end)),
+        }))
     }
 
     pub(super) fn attached_space(

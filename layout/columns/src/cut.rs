@@ -322,7 +322,8 @@ struct Cutter<'a, 'b> {
     /// The equal share and the available height while finding the balancing floor.
     balance_limits: Option<(U, U)>,
     capped_ends: Vec<CappedEnd>,
-    /// End of the last block after a forced break moves its final child.
+    /// The last block's fit in unbroken coordinates. The scan records
+    /// it once for the sibling and row checks in `fit_end`.
     resumed_end: Option<U>,
     required_growth: Option<U>,
     /// A break below a float can free space for this block's end edge.
