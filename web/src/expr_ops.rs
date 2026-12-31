@@ -556,13 +556,14 @@ pub(super) fn lower_ops(
                         Helper::ListSteps.require(plan);
                         format!("$each({list},{},", i.op == Opcode::Filter)
                     } else if i.op == Opcode::Filter {
-                        // A join can supply a different list to the same first().
-                        let end = id as usize;
-                        if !joins.last().is_some_and(|j| j.end == end)
-                            && !callbacks.last().is_some_and(|c| c.0 == end)
-                            && printer::find_first(plan, &ops[at + 1..], end)
-                        {
-                            found_at = Some(end);
+                        // A join or outer callback can supply a different list to the lookup.
+                        let first =
+                            printer::find_first(plan, &ops[at + 1..], id as usize).filter(|&pc| {
+                                joins.last().is_none_or(|j| j.end > pc)
+                                    && callbacks.last().is_none_or(|c| c.0 > pc)
+                            });
+                        if let Some(pc) = first {
+                            found_at = Some(pc);
                             format!("{list}.find(")
                         } else {
                             format!("{list}.filter(")
@@ -1023,6 +1024,9 @@ pub(super) fn lower_ops(
                     Some(value)
                 }
                 Opcode::Call if found_at == Some(i.pc) => {
+                    if id == Stdlib::At as u32 {
+                        pop(&mut stack)?;
+                    }
                     let value = pop(&mut stack)?;
                     Some(Entry {
                         option: true,

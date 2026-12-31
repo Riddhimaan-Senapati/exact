@@ -126,16 +126,25 @@ fn find_stops_at_the_first_match_only_for_an_unmetered_comparison() {
     assert!(lower("rows.find(x => x == 2)", false).contains(".find("));
     let find = "rows.find(x => x > 1 && (x == 2 || x == 3))";
     let js = lower(find, false);
+    let at_zero = "rows.filter(x => x > 1 && (x == 2 || x == 3)).at(0)";
+    let indexed = lower(at_zero, false);
     crate::tests::run_js(&format!(
         r#"function lookup(s0) {{ return {js}; }}
+        function indexed(s0) {{ return {indexed}; }}
         let visited = 0;
         const rows = [1, 2, 3];
         Object.defineProperty(rows, 2, {{ get() {{ visited++; return 3; }} }});
-        if (lookup(rows) !== 2 || visited || lookup([3]) !== 3 || lookup([1]) !== null || lookup([]) !== null)
-            throw Error("first match");"#
+        for (const f of [lookup, indexed]) {{
+            if (f(rows) !== 2 || visited || f([3]) !== 3 || f([1]) !== null || f([]) !== null)
+                throw Error("first match");
+        }}"#
     ));
     assert!(lower(find, true).contains("$each("));
+    assert!(lower(at_zero, true).contains("$each("));
     for other in [
+        "rows.filter(x => x == 2).at(1)",
+        "rows.filter(x => 10 / x > 1).at(0)",
+        "(rows.length == 2 ? rows : rows.filter(x => x == 2)).at(0)",
         "rows.find(x => x == 2 || 10 / x > 1)",
         "first(rows.length == 2 ? rows : rows.filter(x => x == 2))",
     ] {

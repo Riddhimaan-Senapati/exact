@@ -399,21 +399,27 @@ pub(super) fn load_slot(
 }
 
 // Only skip later rows for comparisons that cannot refuse or run another callback.
-pub(super) fn find_first(plan: &Plan, ops: &[Instruction], end: usize) -> bool {
-    use Opcode::*;
-    for op in ops {
-        if op.pc >= end {
-            return op.pc == end && op.op == Call && op.args[0] == Stdlib::First as u64;
+pub(super) fn find_first(plan: &Plan, ops: &[Instruction], end: usize) -> Option<usize> {
+    let mut ops = ops.iter();
+    while let Some(op) = ops.next() {
+        if op.pc == end {
+            let (call, lookup) = if op.op == Opcode::Number && op.number == 0.0 {
+                (ops.next()?, Stdlib::At)
+            } else {
+                (op, Stdlib::First)
+            };
+            return (call.op == Opcode::Call && call.args[0] == lookup as u64).then_some(call.pc);
         }
+        use Opcode::*;
         match op.op {
             LoadLocal | LoadParam | LoadSlot | LoadItem | LoadIndex | LoadBound | Field
             | Number | Bool | Str | Eq | Ne | Lt | Le | Gt | Ge | Not | BindLocal | DropLocal
             | JumpIfFalse | Jump => (),
             LoadDerive if !crate::derive::read_may_refuse(plan, op.args[0] as u32) => (),
-            _ => return false,
+            _ => return Option::None,
         }
     }
-    false
+    None
 }
 
 // A nested find or some starts with the same list on every outer row.
