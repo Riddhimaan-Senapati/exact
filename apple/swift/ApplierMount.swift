@@ -203,37 +203,38 @@ extension SessionView {
         if layers[id] != nil && views[id] == nil { removePresentation(id) }
       #endif
       let view: UIView
-      let held = views[id]
-      let returning = held == nil ? returningView(self, id, type) : nil
-      if let held {
+      if let held = views[id] {
         view = held
-      } else if returning == nil, let pooled = takePooledView(type) {
-        (view, views[id], pooled.tag) = (pooled, pooled, Int(id))
-        worked("created", id)
-        if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
       } else {
-        view = returning ?? makeControlView(self, type) ?? type.init()
-        if n.flags & SceneFlag.pressable != 0 && !isSystemPicker(self, view) {
-          (view as? UIControl)?.addTarget(self, action: #selector(press), for: .touchUpInside)
-        }
-        installEditor(self, view)
-        #if APPEARANCE
-          (view as? SceneScroll)?.host = self
-          (view as? SceneBox)?.host = self
-          view.isOpaque = false
-          if !(view is UILabel) && !(view is UIImageView) && !(view is SceneBox)
-            && !(view is SceneScroll)
-          {
-            view.contentMode = .redraw
+        let returning = returningView(self, id, type)
+        if returning == nil, let pooled = takePooledView(type) {
+          (view, views[id], pooled.tag) = (pooled, pooled, Int(id))
+          worked("created", id)
+          if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
+        } else {
+          view = returning ?? makeControlView(self, type) ?? type.init()
+          if n.flags & SceneFlag.pressable != 0 && !isSystemPicker(self, view) {
+            (view as? UIControl)?.addTarget(self, action: #selector(press), for: .touchUpInside)
           }
-        #endif
-        #if REPORTS || SNAP
-          if !(view is UITextView) { (view as? UIScrollView)?.delegate = self }
-        #endif
-        if let label = view as? UILabel { (label.numberOfLines, label.textColor) = (0, .label) }
-        worked("created", id)
-        if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
-        (views[id], view.tag) = (view, Int(id))
+          installEditor(self, view)
+          #if APPEARANCE
+            (view as? SceneScroll)?.host = self
+            (view as? SceneBox)?.host = self
+            view.isOpaque = false
+            if !(view is UILabel) && !(view is UIImageView) && !(view is SceneBox)
+              && !(view is SceneScroll)
+            {
+              view.contentMode = .redraw
+            }
+          #endif
+          #if REPORTS || SNAP
+            if !(view is UITextView) { (view as? UIScrollView)?.delegate = self }
+          #endif
+          if let label = view as? UILabel { (label.numberOfLines, label.textColor) = (0, .label) }
+          worked("created", id)
+          if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
+          (views[id], view.tag) = (view, Int(id))
+        }
       }
       registerStatusBarPort(self, view)
       applyBoxEdges(view, boxEdges(snapshot, id))
