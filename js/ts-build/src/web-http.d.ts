@@ -7,7 +7,7 @@ declare module "exact:http" {
   }): Promise<Response>;
   /**
    * The bytes of the pending `exactBodyFrom` that have gone out, or `undefined` while none is
-   * sent. A file for the page's own origin counts once it has arrived.
+   * sent. A file for the page's own origin adds to `total` alone.
    */
   export function uploadProgress(): { readonly loaded: number; readonly total: number } | undefined;
 }

@@ -37,8 +37,9 @@ async function counted(target, options) {
       for (const [name, value] of headers) request.setRequestHeader(name, value);
       request.responseType = 'arraybuffer';
       request.upload.onprogress = event => { part.loaded = event.loaded; };
-      request.onerror = () => reject(new TypeError('Failed to send to ' + target.origin));
-      request.onabort = () => reject(signal.reason);
+      // The browser's stop button aborts a request too.
+      request.onerror = request.onabort = () =>
+        reject(signal?.reason ?? new TypeError('Failed to send to ' + target.origin));
       request.onload = () => {
         const {status, statusText, response, responseURL} = request;
         const fields = request.getAllResponseHeaders().trim().split('\r\n').filter(Boolean)

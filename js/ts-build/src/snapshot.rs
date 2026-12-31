@@ -1299,7 +1299,7 @@ impl<'a> Visit<'a> for ModuleRefs {
         if runtime && id == crate::HTTP_CAPABILITY {
             self.upload_progress |= it.specifiers.iter().flatten().any(|row| match row {
                 ImportDeclarationSpecifier::ImportSpecifier(row) => {
-                    row.imported.name() == "uploadProgress"
+                    !row.import_kind.is_type() && row.imported.name() == "uploadProgress"
                 }
                 _ => true,
             });
@@ -1320,8 +1320,10 @@ impl<'a> Visit<'a> for ModuleRefs {
             }
         }
         if runtime && id == crate::HTTP_CAPABILITY {
-            let mut names = it.specifiers.iter().map(|row| row.local.name());
-            self.upload_progress |= names.any(|name| name == "uploadProgress");
+            self.upload_progress |= it
+                .specifiers
+                .iter()
+                .any(|row| !row.export_kind.is_type() && row.local.name() == "uploadProgress");
         }
         self.specifiers.push((id, runtime));
     }
@@ -1331,7 +1333,7 @@ impl<'a> Visit<'a> for ModuleRefs {
         if !it.export_kind.is_type() && id == crate::direct::APP_CAPABILITY {
             self.direct_wildcard = true;
         }
-        self.upload_progress |= id == crate::HTTP_CAPABILITY;
+        self.upload_progress |= !it.export_kind.is_type() && id == crate::HTTP_CAPABILITY;
         self.specifiers.push((id, !it.export_kind.is_type()));
     }
 

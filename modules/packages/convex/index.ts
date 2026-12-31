@@ -2,6 +2,7 @@
 import { ConvexClient, type ConvexClientOptions } from "convex/browser"
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server"
 import type { PaginationOptions, PaginationResult } from "convex/server"
+import { convexToJson, type Value } from "convex/values"
 
 type Query = FunctionReference<"query">
 type Mutation = FunctionReference<"mutation">
@@ -422,9 +423,8 @@ export function convexPages<Q extends Paginated>(
   client: Pick<ReturnType<typeof convex>, "live">, query: Q, numItems: number
 ): PagedQuery<Q> {
   const lists = new Set<{ key: string; more(numItems: number): boolean }>()
-  // JSON has no bigint.
-  const keyOf = (args: PageArgs<Q>) =>
-    JSON.stringify(args, (_, value) => typeof value === "bigint" ? `${value}n` : value)
+  // It sorts the fields and writes bytes and bigints as text.
+  const keyOf = (args: PageArgs<Q>) => JSON.stringify(convexToJson(args as Value))
 
   function live(
     args: PageArgs<Q>, show = (rows: unknown[]) => rows
@@ -432,7 +432,9 @@ export function convexPages<Q extends Paginated>(
     return newest<Pages<unknown>>((push, fail) => {
       let pages: Page[] = []
       let id = 0
-      let status: Pages<unknown>["status"] = "LoadingMore"
+      /** What the app has. Nothing while the first page has no answer. */
+      let shown: Pages<unknown> | undefined
+      let due = false
 
       function follow(cursor: string | null, numItems: number, endCursor?: string): Page {
         const range = endCursor === undefined ? { cursor, numItems } : { cursor, numItems, endCursor }
@@ -440,7 +442,14 @@ export function convexPages<Q extends Paginated>(
           query as Query, { ...args, paginationOpts: { ...range, id } },
           answer => {
             page.answer = answer
-            update()
+            // The client is still going through its queries, and can have answers to more pages.
+            if (due) return
+            due = true
+            queueMicrotask(() => {
+              due = false
+              try { update() }
+              catch (error) { broken(error) }
+            })
           })
         const page: Page = { cursor, stop: () => { void answers.return?.() } }
         const run = id
@@ -464,16 +473,19 @@ export function convexPages<Q extends Paginated>(
         }
         pages = []
         id = 0
+        shown = undefined
       }
 
-      function broken(error: Error & { data?: { paginationError?: string } }) {
+      function broken(error: unknown) {
         const started = pages[0]?.answer
         stop()
         // The query changed on the server, so its cursors are void. The first page has none.
-        const cursor = error.data?.paginationError === "InvalidCursor"
-          || error.message.includes("InvalidCursor")
+        // `show` can throw any value.
+        const { data, message } = Object(error)
+        const cursor = data?.paginationError === "InvalidCursor"
+          || String(message).includes("InvalidCursor")
         if (started && cursor) start()
-        else fail(error)
+        else fail(error as Error)
       }
 
       function update() {
@@ -492,9 +504,9 @@ export function convexPages<Q extends Paginated>(
             ]
           }
         }
-        if (!pages[0].answer) return
+        if (!pages[0]?.answer) return
         let rows: unknown[] = []
-        status = "CanLoadMore"
+        let status: Pages<unknown>["status"] = "CanLoadMore"
         for (const { answer, halves } of pages) {
           // A page that must split can lack rows, so the list ends before it for now.
           if (!answer || halves && answer.pageStatus === "SplitRequired") {
@@ -504,15 +516,15 @@ export function convexPages<Q extends Paginated>(
           rows = rows.concat(answer.page)
           if (answer.isDone) status = "Exhausted"
         }
-        push({ results: show(rows), status })
+        push(shown = { results: show(rows), status })
       }
 
       const list = {
         key: keyOf(args),
         more(numItems: number) {
-          if (status !== "CanLoadMore") return false
+          if (shown?.status !== "CanLoadMore") return false
           pages.push(follow(pages[pages.length - 1].answer!.continueCursor, numItems))
-          update()
+          push(shown = { ...shown, status: "LoadingMore" })
           return true
         },
       }

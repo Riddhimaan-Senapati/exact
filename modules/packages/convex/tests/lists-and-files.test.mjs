@@ -111,9 +111,11 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+const nothing = () => ({ rows: [], files: [], saved: [], sockets: [], refuses: false });
+
 /** Opens a published app on an origin of its own and gives it to `check`. */
 async function withPage(name, engine, check) {
-  play = { rows: [], files: [], saved: [], sockets: [], refuses: false };
+  play = nothing();
   const site = join(root, name + '-site');
   const pages = Bun.serve({
     hostname: '127.0.0.1', port: 0,
@@ -134,6 +136,66 @@ async function withPage(name, engine, check) {
     pages.stop(true);
   }
 }
+
+/** The package, from a folder that has the pinned `convex`. */
+function convexPackage() {
+  const copy = join(root, 'list/package.ts');
+  cpSync('modules/packages/convex/index.ts', copy);
+  return import(copy);
+}
+
+/** The paginated query of the double, with 50 rows, outside a browser. */
+async function pagedQuery() {
+  play = nothing();
+  play.rows = Array.from({ length: 50 }, (_, i) => i + 1);
+  const { convex, convexPages } = await convexPackage();
+  return convexPages(convex(deployment.url.origin), 'messages:page', 20);
+}
+
+test('loadMore finds a list by the values of its arguments', async () => {
+  const pages = await pagedQuery();
+  const bytes = n => Uint8Array.of(n).buffer;
+  const list = pages.live({ channel: 'general', thread: bytes(1) });
+  await list.next();
+  expect(pages.loadMore({ channel: 'general', thread: bytes(2) })).toBe(false);
+  expect(pages.loadMore({ thread: bytes(1), channel: 'general' })).toBe(true);
+  await list.return();
+});
+
+test('an error of show ends its own list and no other', async () => {
+  const pages = await pagedQuery();
+  let broken = false;
+  // An app can throw any value.
+  const bad = pages.live({}, rows => { if (broken) throw 'no name'; return rows; });
+  const good = pages.live({});
+  await Promise.all([bad.next(), good.next()]);
+  broken = true;
+  expect(pages.loadMore({})).toBe(true);
+  expect((await bad.next()).value.status).toBe('LoadingMore');
+  expect(await bad.next().catch(error => error)).toBe('no name');
+  expect((await good.next()).value.status).toBe('LoadingMore');
+  expect((await good.next()).value.results.length).toBe(40);
+  await good.return();
+});
+
+test('loadMore waits while a list starts again', async () => {
+  const { convexPages } = await convexPackage();
+  const asked = [];
+  const live = (query, args, show) => {
+    const { promise, reject } = Promise.withResolvers();
+    asked.push({ show, reject });
+    return { next: () => promise, return: async () => {} };
+  };
+  const pages = convexPages({ live }, 'messages:page', 1);
+  const list = pages.live({});
+  asked[0].show({ page: [2], isDone: false, continueCursor: '2' });
+  expect((await list.next()).value.status).toBe('CanLoadMore');
+  asked[0].reject(Error('InvalidCursor'));
+  await Bun.sleep(0);
+  expect(asked.length).toBe(2);
+  expect(pages.loadMore({})).toBe(false);
+  await list.return();
+});
 
 test('a scrolled list loads its pages, and a row between two pages appears once', async () => {
   await withPage('list', 'chromium', async (page, url) => {

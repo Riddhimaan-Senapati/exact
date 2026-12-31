@@ -256,6 +256,12 @@ fn a_long_convex_page_splits_without_a_gap() {
     assert_eq!(w.shown(), (down(75, 11), status("CanLoadMore")));
     assert_eq!(w.queries(id), 3);
 
+    // Halves that are too long split in turn, while the client goes through its queries.
+    w.list.rows.extend((76..=235).map(|n| n * 10));
+    w.transition(id, None, None);
+    assert_eq!(w.shown(), (down(235, 11), status("CanLoadMore")));
+    assert_eq!(w.queries(id), 10);
+
     // The server cannot read a whole page. The list ends before it until the halves arrive.
     let (mut w, id) = World::of_pages(50);
     w.shown();
