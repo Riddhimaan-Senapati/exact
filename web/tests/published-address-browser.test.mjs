@@ -112,6 +112,33 @@ ${actions}
   await shows('about', '/about');
 });
 
+for (const [what, slug, body] of [
+  ['does nothing', 'address-ignored', ''],
+  ['makes a move that the router refuses', 'address-refused', 'nav = replace(nav, url)'],
+]) published(`a built page stays when its navigate action ${what}`, slug, `routes nav:
+  home "/" render=build
+  about "/about" render=build
+  notfound render=build
+component App:
+  action follow(url: string):
+    ${body}
+  view:
+    main navigationKey=\`\${top(nav).id}\` navigate=follow:
+      h1 top(nav).name
+      link "About" href=path("about")
+`, '/', async page => {
+  const about = page.getByRole('link', {name: 'About'});
+  await about.click();
+  await page.waitForFunction(() => navigation.entries().length === 2 && !navigation.transition);
+  await heading(page, 'home');
+  expect(new URL(page.url()).pathname).toBe('/');
+  await page.reload();
+  await heading(page, 'home');
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), about.click({button: 'middle'})]);
+  await heading(tab, 'about');
+  await tab.close();
+});
+
 published('a reloaded page shows the arm that its earlier visits choose', 'address-depth', `routes nav:
   home "/" render=build
   item "/item" render=build

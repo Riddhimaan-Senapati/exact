@@ -342,6 +342,14 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                     }
                     stack.push(AbsTy::Known(derive.ty));
                 }
+                Opcode::CallActionProp if check_reads => {
+                    let Some(callee) = self.plan.direct_call(&ins) else {
+                        return Err("query or fragment");
+                    };
+                    self.pending.push((self.plan.action(callee).body, None));
+                    let (pop, _) = self.plan.stack_effect(&ins).ok_or("query or fragment")?;
+                    stack.truncate(stack.len().saturating_sub(pop));
+                }
                 Opcode::LoadResource => {
                     stack.push(AbsTy::Known(self.plan.resources[a0 as usize].ty));
                 }

@@ -320,7 +320,7 @@ fn native_navigation(plan: &Plan, runner: &DevStyleSnapshot) -> Result<bool, Str
         .iter()
         .filter(|h| h.event == EventKind::Navigate)
     {
-        if super::moves(plan, handler) && !super::forwards_link(plan, handler) {
+        if !super::forwards_link(plan, handler) {
             return Ok(false);
         }
         let mut ops = Vec::new();

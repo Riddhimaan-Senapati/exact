@@ -128,6 +128,22 @@ impl Reached {
     }
 }
 
+/// Whether `code` reads what another history entry or a later moment can change: the visits below
+/// the page, its tab, the clock or the document.
+pub(crate) fn reads_session(plan: &Plan, code: Code) -> bool {
+    let mut reads = Reached::default();
+    let mut host = false;
+    visit(plan, vec![code], |ops, _| {
+        host |= ops.iter().any(|op| {
+            op.op == Opcode::Call && Stdlib::from_wire(op.args[0] as u8).is_some_and(reads_host)
+        });
+        if let Some(router) = plan.router {
+            reads.router_reads(plan, router, ops);
+        }
+    });
+    host || reads.tab || reads.tabs || reads.stack || reads.depth || reads.visit_tab
+}
+
 /// `unread` holds the bodies of the derives that run without a reader.
 fn reach(plan: &Plan, unread: Vec<Code>) -> Reached {
     #[cfg(test)]

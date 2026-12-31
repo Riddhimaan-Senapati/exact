@@ -526,12 +526,10 @@ struct NavigateProbe<'a> {
     params: Vec<Value>,
     sent: bool,
     commanded: bool,
-    refused: bool,
 }
 
 impl NavigateProbe<'_> {
-    /// Whether the router now shows the address that a push of `target` gives. A move that the
-    /// router refused, such as a `replace` of the root page, leaves the link to the browser.
+    /// Whether the router now shows the address that a push of `target` gives.
     fn opened(&self, target: &str) -> bool {
         let shown = || {
             let slot = self.plan.router?.0 as usize;
@@ -541,7 +539,7 @@ impl NavigateProbe<'_> {
             let (pushed, refused) = exact_route::push(&routes.table, router, target);
             Some(refused.is_none() && exact_route::top(&pushed)?.url == url)
         };
-        self.refused || shown() == Some(true)
+        shown() == Some(true)
     }
 }
 
@@ -592,9 +590,6 @@ impl Scope for NavigateProbe<'_> {
     ) -> Result<(), Trap> {
         self.sent = true;
         Ok(())
-    }
-    fn refuse(&mut self, _intent: &str, _message: &str) {
-        self.refused = true;
     }
     fn command(&mut self, _name: StrId, _args: Vec<Value>, _pc: usize) -> Result<(), Trap> {
         self.commanded = true;
@@ -808,7 +803,8 @@ pub(crate) fn prove(
         let redirecting = !targets.is_empty() && redirecting.contains(&id.0);
         // One run answers for the action only while what it reads stays as it is.
         let changes = redirecting
-            && check_expr_reason(plan, action.body, None, persisted, written, None).is_some();
+            && (check_expr_reason(plan, action.body, None, persisted, written, None).is_some()
+                || crate::active::reads_session(plan, action.body));
         let Ok(steps) = lower_eval(plan.code(action.body)) else {
             return Proof::Refused(Reason::BootFailed);
         };
@@ -820,7 +816,6 @@ pub(crate) fn prove(
                 params: vec![Value::str(target)],
                 sent: false,
                 commanded: false,
-                refused: false,
             };
             if eval_run(&steps, plan, &mut probe).is_err() {
                 return Proof::Refused(Reason::LinkFailed {

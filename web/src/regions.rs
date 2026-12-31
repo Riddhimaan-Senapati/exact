@@ -478,12 +478,6 @@ fn navigate_handlers<'a>(
         .filter(|h| h.event == exact_plan::EventKind::Navigate)
 }
 
-/// Whether `handler`, or an action that it calls, writes the router.
-fn moves(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
-    let body = plan.action(handler.action).body;
-    plan.any_instruction(vec![body], |op| writes_router(plan, op))
-}
-
 pub(crate) fn forwards_link(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
     crate::expr::navigation_hints(
         &Plan::new(plan),
@@ -493,10 +487,10 @@ pub(crate) fn forwards_link(plan: &Plan, handler: &exact_plan::HandlersRow) -> b
     )
 }
 
-/// The `navigate` actions that can open another address than the one they receive.
+/// The `navigate` actions that can open another address than the one they receive, or none.
 pub(crate) fn redirecting(plan: &Plan) -> BTreeSet<u32> {
     navigate_handlers(plan)
-        .filter(|h| moves(plan, h) && !forwards_link(plan, h))
+        .filter(|h| !forwards_link(plan, h))
         .map(|h| h.action.0)
         .collect()
 }
@@ -505,10 +499,8 @@ fn navigation(plan: &Plan, hints: &mut BTreeSet<String>) -> bool {
     let scope = Plan::new(plan);
     let mut redirects = false;
     for handler in navigate_handlers(plan) {
-        if moves(plan, handler) {
-            let body = plan.action(handler.action).body;
-            redirects |= !crate::expr::navigation_hints(&scope, body, handler.args.len, hints);
-        }
+        let body = plan.action(handler.action).body;
+        redirects |= !crate::expr::navigation_hints(&scope, body, handler.args.len, hints);
     }
     redirects
 }
