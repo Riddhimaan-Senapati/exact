@@ -517,6 +517,81 @@ fn balancing_grows_past_a_broken_avoid_rule() {
     );
 }
 
+fn forced_runs_with_bottom_inset(
+    count: u16,
+    maximum: f32,
+    padding: [f32; 2],
+    heights: [f32; 3],
+    bottom: f32,
+) -> (
+    LiveJob<SimpleTree, LayoutReleases>,
+    FragmentId,
+    NodeKey,
+    NodeKey,
+    NodeKey,
+) {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+    let mut capped = relative_block(None, padding[1]);
+    capped.padding[0] = LengthValue::Px(padding[0]);
+    capped.max_size[1] = LengthValue::Px(maximum);
+    let parent = tree.insert(Some(root), capped);
+    let [first, second, last] = heights;
+    for height in [first, second] {
+        let mut child = contained(height);
+        child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), child);
+    }
+    let leaf = tree.insert(Some(parent), block(Some(last)));
+    let mut absolute = at_static_position(4., 0.);
+    absolute.inset[2] = LengthValue::Px(bottom);
+    let child = tree.insert(Some(parent), absolute);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    (job, id, root, leaf, child)
+}
+
+#[test]
+fn overflow_that_splits_after_a_forced_break_preserves_the_bottom_inset() {
+    for (count, last, inset, height, column, y) in [
+        (4, 16., 0., 10, 0, 6),
+        (4, 16., -4., 10, 1, 0),
+        (4, 16., -16., 10, 2, 2),
+        (3, 10., -16., 16, 1, 6),
+    ] {
+        let (job, id, root, _, child) =
+            forced_runs_with_bottom_inset(count, 10., [0., 0.], [10., 6., last], inset);
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, height * 64)]);
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, column * w, y * 64, 20 * 64, 4 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_divided_last_run_counts_overflow_past_the_spent_maximum() {
+    let (job, id, root, last, child) =
+        forced_runs_with_bottom_inset(4, 5., [0., 0.], [5., 6., 16.], -4.);
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, 8 * 64)]);
+    assert_eq!(
+        geometry(&job, id, last),
+        [(0, 2 * w, 0, w, 8 * 64), (1, 3 * w, 0, w, 8 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 0, 5 * 64, 20 * 64, 3 * 64), (1, w, 0, 20 * 64, 64)]
+    );
+}
+
+#[test]
+fn a_bottom_inset_starts_inside_the_padding_when_only_overflow_continues() {
+    let (job, id, _, _, child) = forced_runs_with_bottom_inset(4, 0., [0., 2.], [7., 9., 18.], -4.);
+    assert_eq!(geometry(&job, id, child), [(0, 0, 0, 20 * 64, 4 * 64)]);
+}
+
 #[path = "hostile/breaks.rs"]
 mod breaks;
 #[path = "hostile/containment.rs"]

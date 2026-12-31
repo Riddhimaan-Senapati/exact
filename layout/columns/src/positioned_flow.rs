@@ -74,7 +74,7 @@ pub(super) struct FlowContainer {
     last_end: (u32, U),
     /// Signed changes to the inset origin at forced column breaks.
     shifts: Vec<(u32, U)>,
-    /// A capped continuation can consist entirely of end decoration.
+    /// A maximum can leave only end decoration in the last piece with height.
     end_piece: Option<FragmentId>,
     pub insets: Insets,
 }
@@ -505,7 +505,7 @@ impl Columns {
             // A continuation just for the static position has no new bottom edge.
             Some(cut::BlockEnd::Placed) => return true,
             // An overflowing child can continue past the last bottom edge.
-            Some(cut::BlockEnd::InFlow)
+            None | Some(cut::BlockEnd::InFlow)
                 if frag.size.height == ZERO && self.resume.maximum_exhausted(frag.node) =>
             {
                 return true;
@@ -550,7 +550,7 @@ impl Columns {
             }
             _ => {}
         }
-        if frag.index > 0 && style.size[1].is_auto() && !style.max_size[1].is_auto() {
+        if style.size[1].is_auto() && !style.max_size[1].is_auto() {
             let source = ctx.arena.borrow(container.source.fragment);
             let edge = source.padding.bottom + source.border.bottom;
             container.end_piece = self

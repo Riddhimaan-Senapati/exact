@@ -397,7 +397,7 @@ pub(super) fn run_height(
 /// The last divisible child of a capped block can outlive both the
 /// block and its automatic parent. Include it in the run after the
 /// forced break and keep its later cuts available at the trial height.
-fn nested_overflow(ctx: &StepContext<'_>, parent: &Fragment, at: Break) -> Option<U> {
+pub(super) fn nested_overflow(ctx: &StepContext<'_>, parent: &Fragment, at: Break) -> Option<U> {
     if !ctx.tree.style(parent.node).size[1].is_auto() {
         return None;
     }
@@ -470,7 +470,7 @@ impl Column {
         ) {
             let parent = ctx.arena.borrow(last.fragment);
             if last_box_child(ctx.tree, ctx.node) == Some(parent.node) {
-                if let Some(end) = nested_overflow(ctx, &parent, at) {
+                if let Some(end) = at.run_overflow(ctx, &parent) {
                     height = height.max(last.offset.y + end);
                 }
             }

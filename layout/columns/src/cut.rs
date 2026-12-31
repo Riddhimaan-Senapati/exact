@@ -288,10 +288,11 @@ pub struct Column {
 }
 
 impl Column {
-    /// A continuation for the static position alone leaves the bottom
-    /// edge in the column that placed it.
+    /// A soft break inside overflow leaves the bottom edge in its
+    /// earlier column. A forced break still starts a separate run.
     pub(crate) fn holds_end(&self, from: &Resume, node: NodeKey) -> bool {
         from.forced_end(node) != Some(BlockEnd::Placed)
+            && (from.forced() || !from.maximum_exhausted(node))
             && self.next.as_ref().is_none_or(|next| {
                 next.open
                     .iter()
