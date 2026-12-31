@@ -133,6 +133,82 @@ pub(super) fn overflows_first_piece(
 }
 
 impl Cutter<'_, '_> {
+    pub(super) fn attached_space(
+        &mut self,
+        block: &Fragment,
+        top: U,
+        last: &PlacedChild,
+        edge: edges::AttachedEnd,
+        [lead, after]: [U; 2],
+    ) -> U {
+        let full = edge.space + after;
+        let Some(limit) = edge.limit else {
+            return full;
+        };
+        let decoration = block.padding.bottom + block.border.bottom;
+        let height = self.ctx.arena.borrow(last.fragment).size.height;
+        let adjoining = resume::adjoining_leaf(self.ctx, block, edge.index).is_some();
+        let start = block.padding.top + block.border.top;
+        if edge.space > decoration {
+            // A fresh column can divide the leaf above the final child.
+            // Try the cut before charging the margin if the child and edge
+            // fit together or the second cut can shift the end padding.
+            let moves = self.balance_limits.is_some_and(|(share, _)| {
+                let cut = share + share;
+                let shifts = block.size.height - decoration < cut && cut < limit - decoration;
+                top + start - self.run_start > share
+                    && last.offset.y > share
+                    && (height + decoration <= share || shifts)
+            });
+            return if adjoining && moves { after } else { full };
+        }
+        let below_limit = block.size.height < limit;
+        let leaf_end = if !adjoining {
+            Z
+        } else if !below_limit {
+            top + last.offset.y - self.run_start
+        } else if top > self.run_start && start > Z {
+            last.offset.y
+        } else {
+            Z
+        };
+        self.capped_ends.push(CappedEnd {
+            leaf_end,
+            below_limit,
+            decorated: lead + height + full.max(Z),
+            limit: limit + lead + after,
+        });
+        after
+    }
+
+    /// A break in the last child's margin truncates it at the column
+    /// boundary. The end decoration still needs room there. Keep the
+    /// earlier break before the child and measure the shortage to the edge.
+    pub(super) fn margin_break_fit(&self, block: &Fragment, edge: U) -> U {
+        let Some(at) = self.after.filter(|b| !b.forced && b.ordinal == u32::MAX) else {
+            return self.end;
+        };
+        let style = self.ctx.tree.style(block.node);
+        if edge == Z
+            || !self.row.kind.balances()
+            || !style.min_size[1].is_auto()
+            || style.aspect_ratio.is_some()
+        {
+            return self.end;
+        }
+        let moves = self.candidates.last().is_some_and(|candidate| {
+            candidate
+                .at
+                .moved_child(self.ctx, block)
+                .is_some_and(|i| resume::adjoining_leaf(self.ctx, block, i) == Some(at.owner))
+        });
+        if moves {
+            self.end + edge
+        } else {
+            self.end
+        }
+    }
+
     pub(super) fn forced_fit(&self, parent: &Fragment, previous: Previous, index: usize) -> U {
         if previous.fit > self.end
             && index == 1

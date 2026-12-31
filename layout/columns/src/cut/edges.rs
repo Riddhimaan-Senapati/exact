@@ -306,7 +306,8 @@ impl Cutter<'_, '_> {
             self.required_growth = Some(end - self.end);
         }
         if content_end <= self.end && self.end < ceiling {
-            self.push_division(frag.node, self.end, avoid);
+            let fit = self.margin_break_fit(frag, end - ceiling);
+            self.push_division(frag.node, fit, avoid);
         } else if (resumed_split || fresh_gap)
             && self.start < ceiling
             && content_end <= self.end
@@ -676,8 +677,7 @@ pub(super) fn attached_end(
     // Moving the last whole child spends a column before the decoration
     // can attach. A later sibling can still raise that column's height.
     let limit = if !alone
-        && end == decoration
-        && end > Z
+        && decoration > Z
         && ctx
             .tree
             .style(ctx.arena.borrow(last.fragment).node)

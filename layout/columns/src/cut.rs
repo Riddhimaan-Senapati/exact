@@ -974,28 +974,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     leading
                 };
                 let trail = final_edge.map_or(Z, |edge| {
-                    let full = edge.space + after;
-                    if let Some(limit) = edge.limit {
-                        let below_limit = frag.size.height < limit;
-                        let leaf_end = if resume::adjoining_leaf(ctx, frag, index).is_none() {
-                            Z
-                        } else if !below_limit {
-                            child_top - self.run_start
-                        } else if top > self.run_start && frag.padding.top + frag.border.top > Z {
-                            c.offset.y
-                        } else {
-                            Z
-                        };
-                        self.capped_ends.push(CappedEnd {
-                            leaf_end,
-                            below_limit,
-                            decorated: lead + child.size.height + full.max(Z),
-                            limit: limit + lead + after,
-                        });
-                        after
-                    } else {
-                        full
-                    }
+                    self.attached_space(frag, top, c, edge, [lead, after])
                 });
                 // A lifted block can leave its end decoration in a
                 // separate column. Pass the deduction down to cancel
