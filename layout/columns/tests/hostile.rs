@@ -641,6 +641,8 @@ mod limits;
 mod nested;
 #[path = "hostile/overflow.rs"]
 mod overflow;
+#[path = "hostile/padding.rs"]
+mod padding;
 
 fn trailing_float(tree: &mut SimpleTree, parent: NodeKey) -> NodeKey {
     let mut float = block(Some(4.));

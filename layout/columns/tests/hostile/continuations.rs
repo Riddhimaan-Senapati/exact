@@ -1305,35 +1305,6 @@ fn an_empty_sibling_consumes_the_adjacent_forced_break() {
 }
 
 #[test]
-fn a_gap_before_the_whole_child_can_reach_the_end_padding() {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
-    tree.insert(Some(root), contained(7.));
-    let (parent, _, whole) =
-        capped_block_with_a_divisible_leaf(&mut tree, root, 9., [2., 7.], 10., 7.);
-    let mut child = contained(7.);
-    child.margin[2] = LengthValue::Px(-3.);
-    tree.set_style(whole, child);
-    let mut sibling = block(Some(7.));
-    sibling.margin[0] = LengthValue::Px(1.);
-    let next = tree.insert(Some(root), sibling);
-    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-    let id = run(&mut job, root).0.unwrap();
-    let w = 150 * 64;
-    let h = 9 * 64 + 32;
-    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, h)]);
-    assert_eq!(geometry(&job, id, parent)[2], (2, 2 * w, 0, w, 6 * 64));
-    assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 7 * 64)]);
-    assert_eq!(
-        geometry(&job, id, next),
-        [
-            (0, 2 * w, 7 * 64, w, 2 * 64 + 32),
-            (1, 3 * w, 0, w, 4 * 64 + 32)
-        ]
-    );
-}
-
-#[test]
 fn an_empty_continuation_can_still_need_its_ancestors_padding() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(3, None, ColumnFill::Balance));
