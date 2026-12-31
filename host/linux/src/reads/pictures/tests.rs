@@ -110,6 +110,9 @@ fn counted() -> (String, Receiver<()>) {
                     "/cut" => ("200 OK", webp()[..40].to_vec()),
                     "/damaged" => ("200 OK", damaged()),
                     "/heic" => ("200 OK", HEIC.to_vec()),
+                    "/dot" => ("200 OK", b"DOT".to_vec()),
+                    "/torn-dot" => ("200 OK", b"DOTtorn".to_vec()),
+                    "/large-dot" => ("200 OK", [b"DOT".as_slice(), &[0; 8 << 20]].concat()),
                     "/large-heic" => ("200 OK", [HEIC, &vec![0; 8 << 20]].concat()),
                     "/moved" => ("302 Found\r\nLocation: /public", Vec::new()),
                     "/most" => ("200 OK", padded(super::MOST)),
@@ -373,4 +376,27 @@ fn a_second_copy_reads_without_the_store_and_still_empties_it() {
     assert_eq!(pictures(), 1);
     second.press("leave");
     assert_eq!(pictures(), 0);
+}
+
+#[test]
+fn pictures_answered_during_submission_join_the_first_revision() {
+    struct Immediate;
+    impl crate::Http for Immediate {
+        fn submit(
+            &mut self,
+            work: &exact_engine_api::Work<exact_core_engine::Capability>,
+            answer: crate::HttpAnswer,
+        ) {
+            answer.give(exact_engine_api::Reply::Response {
+                status: 200,
+                headers: Vec::new(),
+                body: format!(r#"{{"src":"{}","width":3,"height":2}}"#, work.url).into_bytes(),
+            });
+        }
+    }
+    let plan = contract::compile(&GRID.replace("ORIGIN", "https://images.example")).unwrap();
+    let mut host: Host<(), Immediate> = Host::boot(plan, "/", (), Immediate, (256, 144)).unwrap();
+    assert_eq!(host.text("there").as_deref(), Some("10 of page 0"));
+    host.frame().unwrap();
+    assert!(!host.stale());
 }

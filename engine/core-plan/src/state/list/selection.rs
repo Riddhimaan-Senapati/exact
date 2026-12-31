@@ -37,6 +37,12 @@ impl List {
         )
     }
 
+    // Every row reads the binding in project_selection, outside the bytecode
+    // that proves which slots the row compares with its key.
+    pub(super) fn bound_selection_changed(&self, p: &Plan, changed: &BTreeSet<usize>) -> bool {
+        Binding::at(p, self.site.region).is_some_and(|b| changed.contains(&(b.keys.0 as usize)))
+    }
+
     // The committed keys are sorted by position. A recycled row can find its
     // selection without scanning all the keys or evaluating the row key again.
     pub(super) fn project_selection(
@@ -302,6 +308,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 self.styles.as_deref(),
                 state.theme.as_ref(),
                 region.descriptions,
+                state.no_grid,
                 &refused_style,
             );
             let program = rows::Program::new::<SELECT>(
@@ -376,8 +383,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         ]))
     }
 
-    /// The arm of the rows, if the list is still mounted and takes every captured key.
-    pub(in crate::state) fn menu_arm(&self, snapshot: &Value) -> Option<Value> {
+    /// Keep opening order across moves. A disabled row still vetoes the whole command.
+    pub(in crate::state) fn menu_press(&self, snapshot: &Value) -> Option<(Value, Value)> {
         let Value::Record(fields) = snapshot else {
             return None;
         };
@@ -392,22 +399,32 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             slot: *slot as u32,
             generation: *generation as u32,
         })?;
-        if keys.is_empty() {
-            return None;
-        }
         let refuses = self.refusals(list);
-        for key in keys.iter() {
-            let at = list.index.borrow().position(&key_identity(key)?)?;
+        let mut remaining = None;
+        for (i, key) in keys.iter().enumerate() {
+            let Some(at) = list.index.borrow().position(&key_identity(key)?) else {
+                remaining.get_or_insert_with(|| keys[..i].to_vec());
+                continue;
+            };
             if refuses(at) {
                 return None;
             }
+            if let Some(kept) = &mut remaining {
+                kept.push(key.clone());
+            }
         }
-        Some(Value::Number(
+        let event = match remaining {
+            Some(kept) if !kept.is_empty() => Value::record(vec![Value::list(kept)]),
+            None if !keys.is_empty() => fields[0].clone(),
+            _ => return None,
+        };
+        let arm = Value::Number(
             self.plan.regions[list.site.region as usize]
                 .arms
                 .start
                 .into(),
-        ))
+        );
+        Some((event, arm))
     }
 
     /// The rows that move with the row `at`: all the selected ones, if it is one of them.
@@ -473,7 +490,7 @@ impl ListSelection<'_> {
         };
         let keys = selected.into_iter().map(|i| list.row(i).key.clone());
         let next = self.binding.selection(&self.value, keys);
-        let id = |i: usize| list.row(i).identity.clone();
+        let id = |i: usize| String::from(&*list.row(i).identity);
         let ends = match (anchor, lead) {
             (Some(anchor), Some(lead)) if anchor != lead => format!("{}\0{}", id(anchor), id(lead)),
             (_, lead) => lead.map(id).unwrap_or_default(),
@@ -622,6 +639,7 @@ impl data::Staging<'_> {
                     styles,
                     self.state.theme.as_ref(),
                     region.descriptions,
+                    self.state.no_grid,
                     refused_style,
                 );
                 let program = rows::Program::new::<SELECT>(
@@ -726,7 +744,7 @@ impl data::Staging<'_> {
                 .collect();
             let mut selected = BTreeMap::new();
             for (pos, row) in &found.keyed {
-                if wanted.remove(&row.identity).is_some() {
+                if wanted.remove(&*row.identity).is_some() {
                     selected.insert(*pos, row.key.clone());
                 }
             }

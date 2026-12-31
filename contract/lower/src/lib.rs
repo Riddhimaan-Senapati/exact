@@ -42,12 +42,16 @@ mod class;
 mod collection;
 mod components;
 mod components_admit;
+mod components_admit_sites;
 mod components_census;
 pub use components_admit::preview_types;
 pub use components_census::{ComponentCensus, FramingCensus, FramingStage};
 mod components_drawings;
+mod components_empty;
 mod components_frames;
+mod components_frames_exprs;
 mod components_inputs;
+mod components_slots;
 mod components_styles;
 mod components_svg_tint;
 pub use collection::{check_collection_port, strip_reorder_refusal};
@@ -103,6 +107,7 @@ mod media;
 mod media_rows;
 mod menu_rows;
 mod menus;
+pub use menus::opposite as opposite_shortcut;
 mod metrics;
 mod module_sources;
 pub mod motion;
@@ -286,6 +291,10 @@ pub(crate) struct Lowerer<'a> {
     field_defaults: Option<&'a contract_syntax::FieldDefaults>,
     pub theme: Vec<theme::ThemeEntry>,
     inherited_dials: Vec<(String, exact_forma::Kind)>,
+    /// What the action being lowered holds in the plan so far.
+    held: contract_syntax::inline::calls::Cost,
+    /// Whether a state can hold an event with fields that only some handlers fill.
+    saves_events: std::cell::OnceCell<bool>,
     /// Boxed, since unoptimised code copies a lowerer on the stack.
     sites: Option<Box<Sites>>,
     origin: Option<&'a mut origin::OriginState>,
@@ -391,10 +400,13 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) svg_depth: u32,
     /// The node's parent is a `div` (`view`, `column`, `row`) in a `dl`: one of its groups.
     pub(crate) in_dl_group: bool,
+    pub(crate) in_radio_row: bool,
     /// A `header` encloses the node being lowered.
     pub(crate) in_header: bool,
     /// A row that iOS shows as its bottom toolbar does.
     pub(crate) in_bottom_toolbar: bool,
+    /// The parent is a bottom toolbar row on iOS.
+    bottom_toolbar_parent: bool,
     /// The parent is a window toolbar on macOS.
     in_window_toolbar: bool,
     /// The element whose attributes are lowered has element children, which
@@ -415,6 +427,7 @@ pub(crate) struct Lowerer<'a> {
     /// while lowering a `component_use_frames.slot_arm` fill.
     site_slot_hosts: Vec<u32>,
     parents: scroll_bounds::Parents,
+    shortcut_direction: Option<std::rc::Rc<(Expr, Scope)>>,
     parent_horizontal_flex: Option<bool>,
     /// Where a native button may not be, from the nearest ancestor that says.
     pub(crate) button_context: Option<&'static str>,
@@ -455,12 +468,15 @@ struct Inside {
     menu_parent: Option<menu_rows::Parent>,
     parents: scroll_bounds::Parents,
     nav_place: routes::NavPlace,
+    shortcut_direction: Option<std::rc::Rc<(Expr, Scope)>>,
     horizontal_flex: Option<bool>,
     row_depth: u8,
     site_parent: Option<u32>,
     in_dl_group: bool,
+    in_radio_row: bool,
     in_header: bool,
     in_bottom_toolbar: bool,
+    bottom_toolbar_parent: bool,
     in_window_toolbar: bool,
     route_entry_var: Option<String>,
 }
@@ -549,6 +565,8 @@ fn lower_with_sites(
         text_styles,
         origin: origin.map(|origin| &mut origin.state),
         types,
+        held: Default::default(),
+        saves_events: Default::default(),
         sharing: sharing::Sharing::new(ex),
         root,
         reveal_view: &full_ex.root.view,
@@ -587,11 +605,19 @@ fn lower_with_sites(
             .zip(&shared)
             .map(|(f, body)| (f.name.as_str(), (f, body)))
             .collect(),
-        fn_budget: expr::FnBudget::new(file, root, selective, &types.shapes),
+        fn_budget: expr::FnBudget::new(
+            file,
+            root,
+            selective,
+            &types.shapes,
+            !matches!(cx.shortcut_platform, None | Some("web")),
+        ),
         svg_depth: 0,
         in_dl_group: false,
+        in_radio_row: false,
         in_header: false,
         in_bottom_toolbar: false,
+        bottom_toolbar_parent: false,
         in_window_toolbar: false,
         element_children: false,
         row_depth: 0,
@@ -604,6 +630,7 @@ fn lower_with_sites(
         parent_horizontal_flex: Some(false),
         button_context: None,
         labels: false,
+        shortcut_direction: None,
         sizing_titles: None,
         menu_parent: None,
         nav_place: Default::default(),
@@ -742,6 +769,11 @@ fn lower_body<'a>(
         l.slots.push(id);
     }
     l.declare_routes(file);
+    if l.cx.shortcut_platform == Some("macos") {
+        if let Some(split) = file.routes.iter().flat_map(|r| &r.rows).find(|r| r.split) {
+            l.declare_pane_slots(split.span)?;
+        }
+    }
     for (i, d) in root.derives.iter().enumerate() {
         let ty = l.ty_id(&root_types.derives[i])?;
         let id = l.b.derive(&d.name, ty, placeholder);
@@ -808,14 +840,19 @@ fn lower_body<'a>(
         }
     }
     for (i, a) in root.actions.iter().enumerate() {
-        let params: Vec<(String, TypesId)> = a
-            .params
-            .iter()
-            .enumerate()
-            .map(|(pi, p)| Ok((p.name.clone(), l.ty_id(&root_types.actions[i][pi])?)))
-            .collect::<Result<_, LowerError>>()?;
-        let mut params_ref: Vec<(&str, TypesId)> =
-            params.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+        // Tool callers use the plan's names. Only the body needs the
+        // inliner's suffix to distinguish bindings (LLP 1089).
+        let tool = root.tools.iter().any(|t| t.action.0 == a.name);
+        let mut params_ref = Vec::with_capacity(a.params.len());
+        for (pi, p) in a.params.iter().enumerate() {
+            let mut name = p.name.as_str();
+            if tool && !name.starts_with('@') {
+                if let Some((declared, _)) = name.split_once("@c") {
+                    name = declared;
+                }
+            }
+            params_ref.push((name, l.ty_id(&root_types.actions[i][pi])?));
+        }
         // @ref LLP 1035.005.000 D1 — the VM's allowlist is exactly what the
         // body assigns or sends through every branch, in slot order.
         let mut writes: Vec<_> = a.effects().iter().map(|e| l.slot_named(e.target)).collect();
@@ -850,7 +887,7 @@ fn lower_body<'a>(
         }
     }
     for (i, d) in root.derives.iter().enumerate() {
-        let code = l.expr_code(&d.expr, &scope, 0)?;
+        let code = l.sharing_general(|l| l.expr_code(&d.expr, &scope, 0))?;
         l.b.set_derive_body(l.derives[i], code);
     }
     let has_account_partition = file.collections().iter().any(|c| c.partition.is_some());
@@ -1060,6 +1097,7 @@ fn lower_body<'a>(
             &prep.site_contexts,
             &ex.body_instances,
             &ex.owners,
+            &prep.keyed,
         )?;
     }
     let view = l.scene_view(view);
@@ -1111,6 +1149,7 @@ fn lower_body<'a>(
             }
         }
     }
+    l.own_menu_captures()?;
     l.unsettle_late_properties();
     for (i, m) in root.mutations.iter().enumerate() {
         if let Some(&(Owner::Arm { tag, arm }, _)) = ex.requests.get(&m.name) {
@@ -1379,6 +1418,7 @@ impl<'a> Lowerer<'a> {
         locals: u16,
         parent_tag: Option<&str>,
     ) -> Result<(nodes::ElementStep<'n>, Inside), LowerError> {
+        let shortcut_direction = self.shortcut_direction.clone();
         let sizing_titles = self.sizing_titles.clone();
         let mut step = self
             .prepare_element(n, parent, arm, order, scope, locals, parent_tag)
@@ -1388,6 +1428,7 @@ impl<'a> Lowerer<'a> {
         {
             *known = buttons::known_face(attrs, &step.children);
         }
+        let bottom = button_spinner::toolbar(n, "bottom");
         let inside = Inside {
             svg_depth: self.svg_depth + step.enters as u32,
             positioned: step.positioned,
@@ -1399,6 +1440,7 @@ impl<'a> Lowerer<'a> {
             menu_parent: step.menu_parent,
             parents: step.parents,
             nav_place: std::mem::take(&mut step.nav_place),
+            shortcut_direction: std::mem::replace(&mut self.shortcut_direction, shortcut_direction),
             horizontal_flex: step.horizontal_flex,
             row_depth: match step.rows {
                 0 if self.row_depth == 2 && step.tag != "column" => 0,
@@ -1406,9 +1448,13 @@ impl<'a> Lowerer<'a> {
                 n => n,
             },
             site_parent: Some(step.id.0),
+            in_radio_row: step.radio_group && step.horizontal_flex == Some(true),
             in_dl_group: parent_tag == Some("dl") && tables::is_div(step.tag),
             in_header: self.in_header || step.tag == "header",
-            in_bottom_toolbar: self.in_bottom_toolbar || button_spinner::toolbar(n, "bottom"),
+            in_bottom_toolbar: self.in_bottom_toolbar || bottom,
+            bottom_toolbar_parent: bottom
+                && step.tag == "row"
+                && matches!(n, Node::Element { attrs, .. } if menu_rows::literal(attrs, "role") == Some("toolbar")),
             in_window_toolbar: step.tag == "row" && button_spinner::toolbar(n, "window"),
             route_entry_var: None,
         };
@@ -1422,6 +1468,7 @@ impl<'a> Lowerer<'a> {
         swap(&mut self.svg_depth, &mut inside.svg_depth);
         swap(&mut self.parent_positioned, &mut inside.positioned);
         swap(&mut self.button_context, &mut inside.button_context);
+        swap(&mut self.shortcut_direction, &mut inside.shortcut_direction);
         swap(&mut self.sizing_titles, &mut inside.sizing_titles);
         swap(&mut self.labels, &mut inside.labels);
         swap(&mut self.menu_parent, &mut inside.menu_parent);
@@ -1433,9 +1480,14 @@ impl<'a> Lowerer<'a> {
         );
         swap(&mut self.row_depth, &mut inside.row_depth);
         swap(&mut self.site_parent, &mut inside.site_parent);
+        swap(&mut self.in_radio_row, &mut inside.in_radio_row);
         swap(&mut self.in_dl_group, &mut inside.in_dl_group);
         swap(&mut self.in_header, &mut inside.in_header);
         swap(&mut self.in_bottom_toolbar, &mut inside.in_bottom_toolbar);
+        swap(
+            &mut self.bottom_toolbar_parent,
+            &mut inside.bottom_toolbar_parent,
+        );
         swap(&mut self.in_window_toolbar, &mut inside.in_window_toolbar);
         swap(&mut self.route_entry_var, &mut inside.route_entry_var);
     }

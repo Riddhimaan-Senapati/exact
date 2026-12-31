@@ -90,6 +90,7 @@ fn rich_clipboard_calls_answer_on_supported_hosts() {
         "exact check ios",
         "exact check macos",
         "exact check linux",
+        "exact check android",
         "exact test",
     ] {
         let (out, _) = run(op, &files);
@@ -106,7 +107,7 @@ component App:
 "#;
     let ungranted =
         r#"{"app":{"id":"dev.exact.copy","name":"Copy"},"packages":["@exact/clipboard"]}"#;
-    for host in ["ios", "macos", "linux", "web"] {
+    for host in ["ios", "macos", "android", "linux", "web"] {
         let check = |manifest: &str| {
             let files = [
                 ("app.json", manifest.as_bytes()),
@@ -127,7 +128,6 @@ component App:
         panic!()
     };
     for (host, refused, instead) in [
-        ("android", 2, "`readText`"),
         ("windows", 3, "`copyText`"),
         ("web", 1, "asking to read it"),
     ] {
@@ -202,7 +202,7 @@ export async function linked(): Promise<boolean> {
             assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
         }
         for (host, instead) in [
-            ("android", "call `readText`"),
+            ("android", "`clipboardKinds`"),
             ("linux", "`clipboardKinds`"),
             ("web", "asking to read it"),
             ("windows", "paste into"),
@@ -224,6 +224,33 @@ export async function linked(): Promise<boolean> {
         let (out, _) = run(&format!("exact check {host}"), &files);
         assert!(format!("{:?}", out.findings).contains("clipboard.read"));
     }
+}
+
+#[test]
+fn app_ts_copies_png_bytes_with_the_grant() {
+    let entry = include_bytes!("../../../modules/packages/clipboard/tests/picture/app.contract");
+    let manifest = include_str!("../../../modules/packages/clipboard/tests/picture/app.json");
+    let script = include_bytes!("../../../modules/packages/clipboard/tests/picture/app.ts");
+    let check = |host: &str, manifest: &str| {
+        let files = [
+            ("app.json", manifest.as_bytes()),
+            ("app.contract", &entry[..]),
+            ("app.ts", &script[..]),
+        ];
+        let (out, _) = run(&format!("exact check {host}"), &files);
+        (out.exit_code, format!("{:?}", out.findings))
+    };
+    let ungranted = manifest.replace(r#""clipboard.write""#, "");
+    for host in ["android", "ios", "linux", "macos", "web"] {
+        let (code, report) = check(host, manifest);
+        assert_eq!(code, 0, "{host}: {report}");
+        let (code, report) = check(host, &ungranted);
+        assert_ne!(code, 0, "{host}");
+        assert!(report.contains("clipboard.write"), "{host}: {report}");
+    }
+    let (code, report) = check("windows", manifest);
+    assert_ne!(code, 0);
+    assert!(report.contains("@exact/clipboard"), "{report}");
 }
 
 const COPY: &str = include_str!("../../../modules/packages/clipboard/tests/sensitive/app.contract");

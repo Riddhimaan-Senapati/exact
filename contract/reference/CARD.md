@@ -111,13 +111,13 @@ dialog: closedby; on cancel close
 
 parts: use X from "exact:content"; an option is none or some(…)
 SummaryCard(label="Streak", value="12", detail="days", progress=some(0.4), symbol=some("symbol:star"))
-StatBar(label="Protein", value="82 g", fraction=0.7, tint=none)
+StatBar(label="Fat", value="82 g", fraction=0.7, tint=none)
 RingProgress(label="Steps", value="6,200", fraction=0.62, tint=none)
 DoneMark(caption="Mon", done=true)
-EmptyState(symbol="symbol:sparkles", title="No habits yet", message="Add one to start a streak.")
+EmptyState(symbol="symbol:sparkles", title="No habits yet", message="Add one.")
 RowText(title="Oat milk", detail="2 in stock", value=some("$3.50"))
-Badge(label="Requested", tint=some("#fdf1d8"), ink=some("#8a5800"))
-Count(value=3)
+Badge(label="New", tint=some("#fdf1d8"), ink=some("#8a5800"))
+Count(value=3, prominence="increased")
 RoundButton(label="Start", tint=some("-exact-system-green"), press=toggle, disabled=false, testId="start")
 AnswerTile(label="Paris", status="idle", press=pick("Paris"), testId="paris")
 
@@ -225,11 +225,12 @@ a test, and verify: Tests start empty. `clock data`/`settle` land replies/transi
     clock data
     reload
     expect text "n" == "1"
-composing a screen: One main action: `buttonStyle="filled"`. Put `input(type="search")` in `header`, forms in `grouped-form`, an empty list's `button` in `EmptyState:`.
+composing a screen: Main action: `buttonStyle="filled"`. `input(type="search")` in `header`, forms in `grouped-form`, an empty list's `button` in `EmptyState:`.
   use DoneMark from "exact:content"
-  column(gap=8, padding=8):
-    DoneMark(caption="Mon", done=true)
-    button("Log", popovertarget="log", buttonStyle="filled")
+  column:
+    button("Log", popovertarget="d", buttonStyle="filled")
+    box(id="d", popover="auto"):
+      DoneMark(caption="Mon", done=true)
 
 rules
 - Payload comes last: text (field/select/date), string[] (multiple; option selected), bool (checkbox), number (range), none (press/submit). `change=set(id)` calls `set(id, payload)`.

@@ -1238,6 +1238,86 @@ fn press_menu(s: &mut Session) -> Option<String> {
 }
 
 #[test]
+fn list_menu_projects_keys_before_press_and_keeps_its_private_capture() {
+    let source = LIST_MENU
+        .replace(
+            "  state shown",
+            "  state targets: string[] = []\n  state shown",
+        )
+        .replace(
+            "column id=\"actions\"",
+            "column bind=targets id=\"actions\"",
+        )
+        .replace("    shown = false", "    targets = [\"D\"]");
+    let mut s = selection_session(&source);
+    for (key, flags) in [("A", 0), ("B", 1), ("C", 1)] {
+        select_row(&mut s, key, flags);
+    }
+    let group = Value::list(["A", "B", "C"].map(Value::str).to_vec());
+    open_menu(&mut s, "D");
+    assert_eq!(
+        s.slot(SlotsId(3)),
+        Some(&Value::list(vec![Value::str("D")]))
+    );
+    assert_eq!(s.slot(SlotsId(1)), Some(&group));
+    open_menu(&mut s, "B");
+    assert_eq!(s.slot(SlotsId(3)), Some(&group));
+    s.action(ActionsId(1), &[]).unwrap();
+    assert_eq!(press_menu(&mut s).as_deref(), Some(" A,B,C"));
+}
+
+#[test]
+fn list_menu_belongs_to_its_component() {
+    let mut s = selection_session(
+        r#"component App:
+  view:
+    column:
+      for name in ["x", "y"] key=name:
+        Deck(name=name)
+component Deck(name: string):
+  state selected: string[] = []
+  state targets: string[] = []
+  state saved = ""
+  action archive(e: ListActionEvent):
+    saved = e.keys.join(",")
+  view:
+    column:
+      text saved testId=`saved-${name}-${saved}`
+      column id="actions" role="menu" popover="auto" bind=targets:
+        button "Archive" press=archive testId=`archive-${name}-${targets.join(",")}`
+      list virtualized=true bind=selected contextPopover="actions" height=60:
+        for id in ["A", "B", "C"] key=id:
+          button id height=20 testId=`${name}-${id}`
+"#,
+    );
+    select_row(&mut s, "x-A", 0);
+    select_row(&mut s, "x-B", 1);
+    open_menu(&mut s, "x-B");
+    open_menu(&mut s, "y-C");
+    press(&mut s, "archive-x-A,B");
+    assert!(s.target("saved-x-A,B").is_some());
+    press(&mut s, "archive-y-C");
+    assert!(s.target("saved-y-C").is_some());
+}
+
+#[test]
+fn list_menu_drops_only_departed_keys_in_opening_order() {
+    for (change, expected) in [
+        (r#"cards = ["D", "C", "A"]"#, Some(" A,C")),
+        (r#"cards = ["D"]"#, None),
+        ("cards = [\"B\", \"D\", \"C\"]\n    locked = \"B\"", None),
+    ] {
+        let mut s = selection_session(&LIST_MENU.replace("shown = false", change));
+        select_row(&mut s, "A", 0);
+        select_row(&mut s, "B", 1);
+        select_row(&mut s, "C", 1);
+        open_menu(&mut s, "B");
+        s.action(ActionsId(1), &[]).unwrap();
+        assert_eq!(press_menu(&mut s).as_deref(), expected, "{change}");
+    }
+}
+
+#[test]
 fn a_list_menu_refuses_the_keys_of_a_replaced_list() {
     let mut s = selection_session(LIST_MENU);
     select_row(&mut s, "A", 0);
@@ -1312,4 +1392,34 @@ component App:
     assert_eq!(s.slot(SlotsId(0)), Some(&items(&["C", "A"])));
     send(&mut s, &["C", "B"]);
     assert_eq!(s.slot(SlotsId(0)), Some(&items(&["C"])));
+}
+
+#[test]
+fn a_bound_selection_changes_outside_the_active_keys() {
+    for (binding, next, expected) in [
+        ("number[] = []", "[2, 3]", [false, false, true, true]),
+        ("number? = some(0)", "some(2)", [false, false, true, false]),
+        ("number[]? = none", "some([])", [false; 4]),
+    ] {
+        let mut s = selection_session(&format!(
+            r#"component App:
+  state active = 0
+  state selected: {binding}
+  action pick:
+    active = 1
+    selected = {next}
+  view:
+    list virtualized=true bind=selected height=120:
+      for i in range(4) key=i:
+        button (active == i ? "active" : "rest") height=20 testId=`row-${{i}}`
+"#
+        ));
+        s.action(ActionsId(0), &[]).unwrap();
+        let selected = crate::vocab::PropId::AccessibilitySelected as u16;
+        for (i, value) in expected.into_iter().enumerate() {
+            let id = s.target(&format!("row-{i}")).unwrap();
+            let props = s.reader().get(id).unwrap().properties;
+            assert_eq!(props.flag(selected), Some(value), "{binding} row {i}");
+        }
+    }
 }

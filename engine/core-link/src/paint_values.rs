@@ -337,11 +337,25 @@ pub fn plan_uses_drag_timelines(p: &Plan) -> bool {
         && active_bindings(p, &[StyleId::AnimationTimeline]).any(|id| follows(&p.binding(id)))
 }
 
+pub(crate) fn has_scroll_container(p: &Plan) -> bool {
+    use exact_kernel_style::generated::NodeType;
+    p.nodes.iter().any(|node| {
+        matches!(
+            NodeType::from_wire(node.node_type),
+            Some(NodeType::ScrollView | NodeType::List)
+        )
+    })
+}
+
 // A subject need not animate itself. Keep its source if any animation
 // can read the name, including from a sibling through timeline-scope.
 #[cfg(exact_view_timelines)]
 fn reads_view_timeline(plan: &Plan, name: &str) -> bool {
     use exact_core_plan::{binding_closed_values, node_bindings};
+    // Without a scroll container the presenter omits the view source reader.
+    if !has_scroll_container(plan) {
+        return false;
+    }
     plan.nodes.iter().any(|node| {
         let can_match = |style, accepts: &dyn Fn(&str) -> bool| {
             node_bindings(plan, &node).any(|b| {
@@ -756,6 +770,12 @@ fn parse_row(
         (F::SymbolRendering, RowValue::Enum(_)) => {
             Some(PaintOp::symbol_rendering(patch.symbol_rendering as u32))
         }
+        (F::SymbolVariableValueMode, RowValue::Enum(_)) => Some(
+            PaintOp::symbol_variable_value_mode(patch.symbol_variable_value_mode as u32),
+        ),
+        (F::SymbolColorRenderingMode, RowValue::Enum(_)) => Some(
+            PaintOp::symbol_color_rendering_mode(patch.symbol_color_rendering_mode as u32),
+        ),
         (F::SymbolScale, RowValue::Enum(_)) => {
             Some(PaintOp::symbol_scale(patch.symbol_scale as u32))
         }

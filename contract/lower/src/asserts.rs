@@ -47,6 +47,8 @@ pub fn compile_assert_plan(
         .collect();
 
     let mut l = Lowerer {
+        held: Default::default(),
+        saves_events: Default::default(),
         file,
         authored_choices: None,
         b: PlanBuilder::new(exact_kernel_style::SCHEMA_DIGEST, compiler_identity()),
@@ -96,8 +98,10 @@ pub fn compile_assert_plan(
         fn_budget: crate::expr::FnBudget::default(),
         svg_depth: 0,
         in_dl_group: false,
+        in_radio_row: false,
         in_header: false,
         in_bottom_toolbar: false,
+        bottom_toolbar_parent: false,
         in_window_toolbar: false,
         element_children: false,
         row_depth: 0,
@@ -110,6 +114,7 @@ pub fn compile_assert_plan(
         parent_horizontal_flex: Some(false),
         button_context: None,
         labels: false,
+        shortcut_direction: None,
         sizing_titles: None,
         menu_parent: None,
         nav_place: Default::default(),
@@ -241,6 +246,8 @@ pub fn compile_route_pages_plan(
         .collect();
 
     let mut l = Lowerer {
+        held: Default::default(),
+        saves_events: Default::default(),
         file,
         authored_choices: None,
         b: PlanBuilder::new(exact_kernel_style::SCHEMA_DIGEST, compiler_identity()),
@@ -290,8 +297,10 @@ pub fn compile_route_pages_plan(
         fn_budget: crate::expr::FnBudget::default(),
         svg_depth: 0,
         in_dl_group: false,
+        in_radio_row: false,
         in_header: false,
         in_bottom_toolbar: false,
+        bottom_toolbar_parent: false,
         in_window_toolbar: false,
         element_children: false,
         row_depth: 0,
@@ -304,6 +313,7 @@ pub fn compile_route_pages_plan(
         parent_horizontal_flex: Some(false),
         button_context: None,
         labels: false,
+        shortcut_direction: None,
         sizing_titles: None,
         menu_parent: None,
         nav_place: Default::default(),

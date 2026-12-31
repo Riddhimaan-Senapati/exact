@@ -176,7 +176,7 @@ internal class ExactDialogHost(
         var lastAvailH: Int = -1,
         /** How far a sheet as tall as the window goes on behind the status bar. */
         var reach: Int = 0,
-        /** Whether the window goes on behind a camera cutout, as a full-size sheet needs. */
+        /** Whether the window extends behind a camera cutout. */
         var fillsCutout: Boolean = false,
         var backdropInsetsApplied: Boolean = false,
         var lastCardGravity: Int = 0,
@@ -404,7 +404,7 @@ internal class ExactDialogHost(
 
     internal fun dispatchDismissDialog(dialogNode: Int, gen: Int, outsideTarget: Int = 0, light: Boolean = true) {
         // The element that is held can leave with the dialog.
-        if (POINTER_EVENTS) presented[dialogNode]?.sheetCanvas?.pointers?.takeAway()
+        if (POINTER_EVENTS) presented[dialogNode]?.sheetCanvas?.takeAwayPointers()
         owner.execute {
             val h = handleProvider()
             if (h != 0L) {
@@ -424,6 +424,7 @@ internal class ExactDialogHost(
         light: Boolean = true,
         onSettled: () -> Unit,
     ) {
+        if (POINTER_EVENTS) presented[dialogNode]?.sheetCanvas?.pointers?.clearHover()
         owner.execute {
             val h = handleProvider()
             if (h != 0L) {
@@ -1008,7 +1009,7 @@ internal class ExactDialogHost(
         ).apply {
             isDarkMode = spec.panelDark ?: darkMode
             renderRootOverride = spec.node
-            if (PRESS_DETAIL || CONTEXT_MENUS || POINTER_EVENTS || PINCHES) pressViewport = hostCanvas()
+            if (PRESS_DETAIL || CONTEXT_MENUS || POINTER_EVENTS || PINCHES || FILE_DROPS) pressViewport = hostCanvas()
             if (recreatedSameSheet) {
                 importAccessibilityLiveState(preserved!!.ownLiveState)
             } else {
@@ -1034,7 +1035,7 @@ internal class ExactDialogHost(
         )
         recordRef = record
         record.sheetBackdrop?.setOnApplyWindowInsetsListener { v, insets ->
-            val sys = insets.sheetInsets(cutout = FULL_SIZE_SHEETS && record.fillsCutout)
+            val sys = insets.sheetInsets(cutout = CUTOUT_LAYOUT && record.fillsCutout)
             v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
             // On API 29 the decor consumes stable insets before dispatch to the backdrop.
             val bars = if (Build.VERSION.SDK_INT < 30) v.rootWindowInsets ?: insets else insets
@@ -1219,9 +1220,13 @@ internal class ExactDialogHost(
             record.lastAvailH = availH
             if (FULL_SIZE_SHEETS) {
                 record.reach = if (spec.fullSize) backdrop?.paddingTop ?: 0 else 0
-                if (record.fillsCutout != spec.fullSize) {
-                    record.fillsCutout = spec.fullSize
-                    record.dialog.window?.fillCutout(spec.fullSize)
+            }
+            if (CUTOUT_LAYOUT && backdrop != null) {
+                // Only a full-size sheet extends the card along with the window.
+                val fill = (FULL_SIZE_SHEETS && spec.fullSize) || (DIALOG_BACKDROPS && spec.backdrop != null)
+                if (record.fillsCutout != fill) {
+                    record.fillsCutout = fill
+                    record.dialog.window?.fillCutout(fill)
                 }
             }
             val detentState = record.detentState
@@ -1381,6 +1386,7 @@ internal class ExactDialogHost(
     }
 
     internal companion object {
+        private const val CUTOUT_LAYOUT = FULL_SIZE_SHEETS || DIALOG_BACKDROPS
         const val ENABLED: Boolean = true
         const val DIALOG_TAIL_MAGIC: Int = 0x45584447
         const val DESTRUCTIVE_ENABLED_COLOR: Int = 0xFFD32F2F.toInt()

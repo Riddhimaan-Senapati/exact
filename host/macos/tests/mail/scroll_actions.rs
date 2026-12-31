@@ -167,3 +167,27 @@ pub(super) fn exercise_scroll_actions(worker: bool) {
         false,
     );
 }
+
+#[test]
+#[ignore = "samples scroll and view timelines in a background AppKit window"]
+fn timelines_follow_the_clip_without_a_session_turn() {
+    let home = super::exercise_list_fixture(
+        false,
+        "Timelines",
+        include_str!("timelines.contract"),
+        include_str!("TimelineWindow.swift"),
+    );
+    let readings = fs::read_to_string(home.path().join("report.json")).unwrap();
+    eprintln!("{readings}");
+}
+
+#[test]
+#[ignore = "scrolls a sheet with a pinned column in a background AppKit window"]
+fn a_column_that_a_timeline_pins_takes_clicks_where_it_shows() {
+    super::exercise_list_fixture(
+        false,
+        "PinnedColumn",
+        include_str!("pinned-column.contract"),
+        include_str!("PinnedColumnWindow.swift"),
+    );
+}

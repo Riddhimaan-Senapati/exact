@@ -155,3 +155,57 @@ fn numeric_transition_selects_only_the_apple_text_reader() {
         assert!(refusal.contains("style.content_transition"), "{refusal}");
     }
 }
+
+#[test]
+fn scaled_fonts_link_the_reader_only_where_a_size_can_use_it() {
+    for (size, scaled) in [
+        (r#""-exact-headline""#, false),
+        (r#""-exact-scaled(21px, -exact-headline)""#, true),
+        (r#"(on ? 14 : "-exact-scaled(20px, -exact-title2)")"#, true),
+    ] {
+        let page = format!(
+            "component App:\n  state on = true\n  view:\n    text \"Station\" font-size={size}\n"
+        );
+        let plan = contract::compile(&page).unwrap();
+        for product in [
+            exact_core_link::emit_uikit(&plan, false, false, true, false),
+            exact_core_link::emit_appkit(&plan, false, false, true, false),
+        ] {
+            let links = product.unwrap();
+            assert_eq!(links.contains("SCALED_STYLES"), scaled, "{size}");
+            assert_eq!(links.contains("ScaledFont("), scaled, "{size}");
+        }
+        if scaled {
+            for refusal in [
+                exact_core_link::emit_android(&plan),
+                exact_core_link::emit(&plan),
+            ] {
+                assert!(refusal.unwrap_err().contains("-exact-scaled"));
+            }
+        }
+    }
+}
+
+#[test]
+fn symbol_modes_are_apple_image_styles() {
+    for (property, values) in [
+        ("symbol-variable-value-mode", ["color", "draw"]),
+        ("symbol-color-rendering-mode", ["flat", "gradient"]),
+    ] {
+        let field = property.replace('-', "_");
+        for (index, value) in values.iter().enumerate() {
+            let plan = contract::compile(&format!(
+                "component App:\n  view:\n    image \"symbol:star\" -exact-{property}=\"{value}\"\n"
+            ))
+            .unwrap();
+            for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+                let linked = emit(&plan, true, true, true, true).unwrap();
+                assert!(linked.contains(&format!("{field}({})", index + 1)));
+            }
+            for emit in [exact_core_link::emit_android, exact_core_link::emit] {
+                let error = emit(&plan).unwrap_err().to_string();
+                assert!(error.contains(&format!("style.{field}")), "{error}");
+            }
+        }
+    }
+}
