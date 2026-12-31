@@ -1164,3 +1164,34 @@ fn an_exhausted_block_keeps_its_end_edges_before_forced_breaks() {
         );
     }
 }
+
+#[test]
+fn a_lifted_sibling_sets_the_break_for_a_bottom_inset() {
+    for (count, bottom, y) in [(3, -2., 9), (2, 0., 7)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        let mut capped = relative_block(None, 0.);
+        capped.max_size[1] = LengthValue::Px(20.);
+        let parent = tree.insert(Some(root), capped);
+        let mut first = block(Some(12.));
+        first.margin[2] = LengthValue::Px(-10.);
+        tree.insert(Some(parent), first);
+        let mut lifted = block(Some(3.));
+        lifted.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), lifted);
+        let whole = tree.insert(Some(parent), contained(10.));
+        let mut absolute = at_static_position(1., 0.);
+        absolute.inset[2] = LengthValue::Px(bottom);
+        let inset = tree.insert(Some(parent), absolute);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(job.arena().get(id).size.height.raw(), 12 * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, w, 12 * 64), (1, w, 0, w, 8 * 64)]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 10 * 64)]);
+        assert_eq!(geometry(&job, id, inset), [(0, w, y * 64, 20 * 64, 64)]);
+    }
+}

@@ -103,9 +103,9 @@ impl ChildCut {
         }
     }
 
-    /// Measure a direct block between forced sibling breaks. Overflow
-    /// contributes to the run in full, but the next inset starts from
-    /// the remaining border box. End padding traps the signed margin.
+    /// Earlier children can overflow past a lifted sibling. Measure
+    /// the run to their furthest edge, but spend the maximum only to
+    /// the last child at the break. End padding traps its signed margin.
     pub(super) fn measured_remainder(
         self,
         ctx: &StepContext<'_>,
@@ -120,14 +120,17 @@ impl ChildCut {
         let Some(limit) = limit else {
             return Ok(None);
         };
-        let mut used = height;
-        if frag.border.bottom + frag.padding.bottom > Z {
-            if let Some(last) = children.iter().rfind(|c| in_flow(ctx, c.fragment)) {
-                let child = ctx.arena.borrow(last.fragment);
-                let margin = with_end_strut(end_margin(ctx, frag, child.node)?, &child);
-                used = (bottom(&child, last.offset.y) + margin).max(self.first_decoration(frag));
-            }
-        }
+        let used = if let Some(last) = children.iter().rfind(|c| in_flow(ctx, c.fragment)) {
+            let child = ctx.arena.borrow(last.fragment);
+            let margin = if frag.border.bottom + frag.padding.bottom > Z {
+                with_end_strut(end_margin(ctx, frag, child.node)?, &child)
+            } else {
+                Z
+            };
+            (bottom(&child, last.offset.y) + margin).max(self.first_decoration(frag))
+        } else {
+            height
+        };
         Ok(Some((limit - used).max(Z)))
     }
 }
