@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod family;
 mod menus;
+mod pan;
 pub(crate) mod protocol;
 mod styles;
 use menus::{hint, Menus, MENU};
@@ -271,6 +272,9 @@ const EVENTS: &[EventKind] = {
         Pointermove,
         Pointerup,
         Pointercancel,
+        Pan,
+        Panrelease,
+        Pancancel,
         Input,
         Compositionstart,
         Change,
@@ -389,6 +393,7 @@ const STANDARD: &[&str] = &[
     "appearance none on a radiogroup",
     "appearance none on a list",
     "a color input and a select in showPicker, and showPicker from a key",
+    "drags with pan",
 ];
 
 struct Report<'a> {
@@ -635,6 +640,7 @@ impl Report<'_> {
                 self.refuse(why.into(), Some(site));
             }
         }
+        self.pan(kind, node, site);
         if hears(&[EventKind::Key]) && !self.hears_keys(kind, node) {
             self.refuse(UNFOCUSED.into(), Some(site));
         }
@@ -705,6 +711,9 @@ impl Report<'_> {
                         "Use auto, none, pan-x or pan-y as a literal touch-action on a canvas.";
                     self.refuse(why.into(), Some(site));
                 }
+                continue;
+            }
+            if self.pan_binding(node, &binding, site) {
                 continue;
             }
             if binding.kind == BindingKind::Style && binding.id == StyleId::Fit as u16 {
