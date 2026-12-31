@@ -373,7 +373,7 @@ fn quiet_push_requires_routes_and_push_registration() {
 }
 
 #[test]
-fn reply_buttons_need_an_immediate_apple_reminder_and_a_click_handler() {
+fn reply_buttons_need_an_immediate_reminder_and_a_click_handler() {
     let app = root().join("modules/packages/notifications/tests/replies");
     let entry = app.join("app.contract");
     for host in ["ios", "macos"] {
@@ -393,11 +393,11 @@ fn reply_buttons_need_an_immediate_apple_reminder_and_a_click_handler() {
             .iter()
             .any(|p| p.ends_with("NotificationActions.swift")));
     }
+    contract::compile_path_ported_for_target(&entry, "windows").unwrap();
     for (host, fix) in [
         ("web", "Remove actions"),
         ("android", "Remove actions"),
         ("linux", "Remove actions"),
-        ("windows", "no notification provider"),
     ] {
         let errors = contract::compile_path_ported_for_target(&entry, host)
             .err()
@@ -439,10 +439,12 @@ fn reply_buttons_need_an_immediate_apple_reminder_and_a_click_handler() {
         ("actions=", r#"tapUrl="/", actions="#, "Omit at"),
     ] {
         fs::write(&entry, source.replace(from, to)).unwrap();
-        let errors = contract::compile_path_ported_for_target(&entry, "ios")
-            .err()
-            .unwrap();
-        assert!(format!("{errors:?}").contains(fix), "{errors:?}");
+        for host in ["ios", "windows"] {
+            let errors = contract::compile_path_ported_for_target(&entry, host)
+                .err()
+                .unwrap();
+            assert!(format!("{errors:?}").contains(fix), "{host}: {errors:?}");
+        }
     }
 }
 
