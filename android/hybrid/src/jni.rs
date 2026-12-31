@@ -71,6 +71,17 @@ mod app_http;
 mod app_library;
 #[cfg(all(exact_app_library, exact_app_http))]
 mod app_library_http;
+#[cfg(all(
+    exact_app_library,
+    any(
+        exact_app_timers,
+        exact_app_life,
+        exact_app_library_secrets,
+        exact_app_files,
+        exact_app_background
+    )
+))]
+mod app_library_services;
 #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
 mod clipboard;
 #[cfg(exact_dynamic_colours)]
@@ -168,7 +179,14 @@ const JNI_VERSION_1_6: JInt = 0x0001_0006;
 union JValue {
     z: JBoolean,
     i: JInt,
-    #[cfg(exact_app_http)]
+    #[cfg(any(
+        exact_app_http,
+        exact_app_timers,
+        exact_app_life,
+        exact_app_library_secrets,
+        exact_app_files,
+        exact_app_background
+    ))]
     j: JLong,
     f: JFloat,
     l: JObject,
@@ -1364,6 +1382,7 @@ session_jni!(Java_exact_android_LocalCalls_complete(
         1 => Some("targetGone"),
         2 => Some("TooLarge"),
         3 => Some("PermissionDenied"),
+        5 => Some("error Presentation needs a foreground user action"),
         4 => {
             let named = bytes.and_then(|text| String::from_utf8(text).ok());
             return session.answer_local_call(id as u64, Err(named.as_deref()), now as u64) as JBoolean;

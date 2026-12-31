@@ -4532,7 +4532,7 @@ component A:
 ```
 
 ```text
-4:5 [type-set-selection-range] `setSelectionRange("id", start, end)` or `setSelectionRange("id", start, end, "backward")`: the node's `id`, the UTF-16 offsets, and optionally `forward`, `backward` or `none`. `then=action` comes last
+4:5 [type-set-selection-range] Use `setSelectionRange("id", start, end)` with UTF-16 offsets. An optional direction is `"forward"`, `"backward"` or `"none"`. For a textarea caret on iOS and macOS, give equal offsets and use `affinity="upstream"` or `affinity="downstream"` in place of the direction. Put `then=action` last.
 ```
 
 ### `type-shape-recursive`
@@ -5966,6 +5966,7 @@ Omit `-exact-sheet-placement` on … to use the platform placement.
 ```text
 Use a positive number literal for form `width` or omit it.
 `…` cannot set a form sheet’s preferred width. Omit `width` to use the platform size.
+`…` presents an inspector as a sheet. Remove `width`, `minPane` and `maxPane` from the inspector route.
 use one `sizing="form"` or `sizing="page"` on a modal or modal-on-compact route (route `…`)
 ```
 
@@ -6917,7 +6918,7 @@ this target cannot open the origin collection `…`
 ```text
 A horizontal strip moves items within one list. Remove `reorderGroup` or use vertical lists.
 reordering is not built for a virtualized list in another's row
-… cannot reorder a horizontal strip. Target iOS or macOS, or remove `reorderdrop` and `reorderFor`. To keep every clip mounted, also remove `virtualized` and options such as `estimated-item-width`. Where virtualized strips are supported, use `direction="ltr"` to keep virtualization.
+… cannot reorder a horizontal strip. Target iOS or macOS, or remove `reorderdrop` and `reorderFor`. To keep every clip mounted, also remove `virtualized` and options such as `estimated-item-width`. On Android and Linux, a strip that stays virtualized needs `direction="ltr"` if the app can run from right to left.
 ```
 
 ### `lower-collection-served-write`
@@ -7707,6 +7708,7 @@ component Composer:
 A `ListActionEvent` in a menu needs string keys. Use a string key and bind the list to its string selection.
 A `ListActionEvent` in the menu of a list takes its keys when the menu opens. Remove `contextmenu`, and write `contextPopover` on the list alone.
 A `ListActionEvent` needs string keys. Use a string key or pass the row key to a button action explicitly.
+A list press with a `ListActionEvent` needs `bind` and string row keys. Bind a virtualized list to its string selection.
 Omit `scrollLeft` on a swipe row with a `ListActionEvent`. Its action closes the row when it finishes.
 Two lists name this menu in `contextPopover`. Give each list with `bind` its own menu for a `ListActionEvent`.
 Use a `ListActionEvent` on a button in a keyed list row, or in the `role="menu"` that a `list` with `bind` names in `contextPopover`. Elsewhere, pass the key explicitly to an action taking a string.
@@ -9349,31 +9351,6 @@ component App:
 
 ```text
 4:33 warning [lower-shared-twice] `sharedElement="label"` is also on the element at line 5, and they show together. A name moves only while one element on the screen has it, so none of them moves. Give each its own name, or show one at a time
-```
-
-### `lower-signed-out-answer`
-
-```contract
-type Orders = { title: string }
-source getOrders(token: string) -> Orders:
-  url "https://notes.example/orders?of={token}"
-routes nav:
-  tab home "/"
-  login "/login"
-component App:
-  state token = "" persist
-  resource orders = getOrders(token) as shape Orders
-  action signOut():
-    token = ""
-    nav = reset(nav, "/login")
-  view:
-    column navigationKey=`${top(nav).id}`:
-      text orders.title
-      button "Sign out" press=signOut
-```
-
-```text
-9:3 warning [lower-signed-out-answer] after a sign-out the next person sees what `orders` loaded for the one who left, until a new answer arrives, or for good if that request fails. The request reads `token`, which `signOut` clears. Add `when token != ""`, which removes the answer as soon as it is false
 ```
 
 ### `lower-single-tab`
@@ -11310,8 +11287,12 @@ Write a nonempty usage description for `…`.
 
 ```text
 Add the required array entries.
+Add … to `env` of the app, or remove it here.
+Choose a different name. Two builds produce the same .app or .exe filename.
 Choose one of … instead of …. …
 Declare `…` in `worlds` or remove it from `multiTouchWorlds`.
+Declare the embedded game in worlds.world or remove host.android.glesFallback.
+Give each variant an idSuffix of its own. Two apps with one id replace each other.
 Remove U+FEFF. This byte order mark is invisible, and iOS refuses the signature of an app whose name starts with it.
 Remove U+…. An associated domain cannot contain this character.
 Remove U+…. The property list of an iOS or macOS app cannot contain this character.
@@ -11515,7 +11496,6 @@ This plan is for another platform. Rebuild it for ….
 
 ```text
 For `requestPermission("accelerometer", …)`, declare the canvas name under `worlds` in app.json with the game's package.
-`…` does not answer `requestPermission("accelerometer", …)`. Use the `platform` field of `exactPage()` to call it only on `"web"`, `"ios"` or `"android"`.
 ```
 
 ### `screenshot-target`
@@ -11527,7 +11507,7 @@ For `requestPermission("accelerometer", …)`, declare the canvas name under `wo
 ### `share-file-target`
 
 ```text
-`…` cannot share files yet. Share them only where the `canShareFiles` field of `exactPage()` is true. It is false here, even with `fs.read`. Share text with `text=` or a picture with `files=["#id"]`.
+`…` cannot share files yet in an app with a collection. Share them only where the `canShareFiles` field of `exactPage()` is true. It is false here, even with `fs.read`. Share text with `text=` or a picture with `files=["#id"]`.
 `…` needs an app file under `app:/data`, `app:/cache` or `app:/tmp` with a matching `fs.read` grant in app.json. Add a line such as `fs.read app:/data` to `grants`, or share the contents with `text=`.
 ```
 
@@ -11552,7 +11532,6 @@ For `requestPermission("accelerometer", …)`, declare the canvas name under `wo
 ### `surface-color-target`
 
 ```text
-`…=color("…")` names a token with a `-exact-platform-color()`, which only a surface on the web gets. For …, name a token whose colours the design writes, or a colour role
 `…=color(…)` passes a colour to a surface, which … does not do yet. The web, Android, iOS, macOS, Linux and Windows do. For …, keep the colours in the surface and pass a number or a boolean that says which to draw
 ```
 

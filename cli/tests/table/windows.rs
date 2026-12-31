@@ -202,7 +202,7 @@ export async function title(): Promise<string> { return "Meter"; }"#,
 }
 
 #[test]
-fn a_uniform_windows_app_has_its_own_program_and_is_refused_what_it_cannot_draw() {
+fn a_uniform_windows_app_has_its_own_program_and_the_same_motion() {
     let run = |command: &str, renderer: &str, style: &str| {
         let source = format!(
             "component App:\n  state read = false\n  action start:\n    read = true\n  view:\n    column{style}:\n      text(\"Ready\", role=\"heading\", aria-level=1)\n      button \"Read\" press=start\n"
@@ -219,31 +219,33 @@ fn a_uniform_windows_app_has_its_own_program_and_is_refused_what_it_cannot_draw(
         let found = found.collect::<Vec<_>>().join("\n");
         (out.result["build_mode"].clone(), found)
     };
-    for (renderer, mode, refused, played) in [
-        ("platform", "local-stamp", "", ""),
-        (
-            "uniform",
-            "local-cargo",
-            "a box with `scale`",
-            "The uniform renderer plays no `transition` on Windows",
-        ),
-    ] {
+    for (renderer, mode) in [("platform", "local-stamp"), ("uniform", "local-cargo")] {
         let (made, found) = run("exact build windows --plan", renderer, "");
         assert_eq!((made.as_str(), &*found), (Some(mode), ""));
-        for (style, refused) in [
-            ("(scale=2)", refused),
-            (
-                r#"(transform="skewX(-3deg) scaleY(1.06)", transform-origin="50% 0")"#,
-                refused,
-            ),
-            (
-                r#"(opacity=(read ? 1 : 0.5), transition="opacity 1s")"#,
-                played,
-            ),
+        for style in [
+            "(scale=2)",
+            r#"(transform="skewX(-3deg) scaleY(1.06)", transform-origin="50% 0")"#,
+            r#"(opacity=(read ? 1 : 0.5), transition="opacity 1s")"#,
         ] {
             let (_, found) = run("exact check windows", renderer, style);
-            assert_eq!(found.is_empty(), refused.is_empty(), "{found}");
-            assert!(found.contains(refused), "{found}");
+            assert_eq!(found, "", "{renderer} {style}");
         }
     }
+}
+
+#[test]
+fn a_uniform_windows_app_may_have_a_canvas() {
+    let files: Files = &[
+        (
+            "app.contract",
+            b"component App:\n  view:\n    canvas surface=meter() width=100 height=48 aria-label=\"Level\"\n",
+        ),
+        (
+            "app.json",
+            br#"{"app":{"id":"org.exact.meter","name":"Meter"},"renderer":"uniform","surfaces":{"meter":"meter_view::Meter"}}"#,
+        ),
+    ];
+    let found = run("exact check windows", files).0.findings;
+    let found: Vec<_> = found.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(found, [""; 0]);
 }

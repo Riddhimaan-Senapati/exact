@@ -97,6 +97,12 @@ impl SourceMap {
             errors.push(error);
         }
         if let Some(error) = sites
+            .inspector_width
+            .and_then(|span| crate::module_targets::inspector_width_refusal(target, span))
+        {
+            errors.push(error);
+        }
+        if let Some(error) = sites
             .form_width
             .and_then(|span| crate::module_targets::form_width_refusal(target, span))
         {
@@ -138,12 +144,6 @@ impl SourceMap {
             .filter(|_| !crate::module_targets::can_bind_dialog(target))
         {
             errors.push(crate::module_targets::dialog_bind_refusal(target, span));
-        }
-        if let Some(error) = sites
-            .access_actions
-            .and_then(|span| crate::module_targets::access_actions_refusal(target, span))
-        {
-            errors.push(error);
         }
         use exact_core_plan::SuggestionKind;
         for (site, kind) in [
@@ -204,7 +204,7 @@ impl SourceMap {
                 .and_then(|span| system_spacing_error(target, span)),
         );
         let apple = matches!(target, "ios" | "macos");
-        let reads = (apple || target == "windows")
+        let reads = (apple || matches!(target, "windows" | "android"))
             .then(|| map.share_reads(full, target))
             .unwrap_or_default();
         // An Apple collection app has no file reader: its host's own refusal says so.
@@ -232,7 +232,7 @@ impl SourceMap {
         }
         if !apple {
             for (&call, &span) in &sites.share_previews {
-                if !skips_share(full, call, target, target == "web") {
+                if !skips_share(full, call, target, target == "web" || !reads.is_empty()) {
                     errors.push(refusal(
                         "share-preview-target",
                         span,
@@ -255,7 +255,7 @@ impl SourceMap {
                 if skips_share(full, call, target, !reads.is_empty()) {
                     continue;
                 }
-                if !apple || map.collection_source().is_some() {
+                if collection {
                     unavailable.extend(paths.iter().map(|(span, _)| *span));
                 } else {
                     for (span, path) in paths {
@@ -266,12 +266,11 @@ impl SourceMap {
                 }
             }
             for span in unavailable {
-                let target = if apple { "a collection app" } else { target };
                 errors.push(refusal(
                     "share-file-target",
                     span,
                     format!(
-                        "`{target}` cannot share files yet. Share them only where the `canShareFiles` \
+                        "`{target}` cannot share files yet in an app with a collection. Share them only where the `canShareFiles` \
                          field of `exactPage()` is true. It is false here, even with `fs.read`. \
                          Share text with `text=` or a picture with `files=[\"#id\"]`."
                     ),

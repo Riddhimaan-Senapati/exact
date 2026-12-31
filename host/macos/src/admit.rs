@@ -126,7 +126,7 @@ pub(crate) fn collection_product(
         "An account dataActor requires a single window. Remove dataActor or the links and actions that open other windows.");
     reject_if!(!actor && (dir.join("app.ts").exists() || selected.archive_plan.ibex_carrier) =>
         "Declare dataActor in app.json for a single-window macOS account development build or remove app.ts and its calls.");
-    reject_if!(dir.join("delivery.json").exists()
+    reject_if!(contract::delivery_file(dir).exists()
         || config.store
         || draws_with_gpu(&manifest, plan) =>
         "Remove delivery.json, worlds, surfaces, shader canvases and host.macos.store from the macOS account collection `{name}`.");
@@ -157,7 +157,7 @@ pub(crate) fn collection_product(
         (selected.webview, "embedded pages"),
         (selected.video, "video"),
         (selected.audio, "audio"),
-        (selected.menus, "menus"),
+        (selected.menus, "menus and keyboard shortcuts"),
         (
             selected.reads_window_geometry(plan) || selected.reads_window_preferences(),
             "viewport reads other than size, orientation and Liquid Glass availability",
@@ -538,6 +538,12 @@ pub(super) fn plan_refusals(
         ));
     }
     if is_origin {
+        if exact_apple_stamp::classify::unlinked_inspector_width(plan).is_some() {
+            out.push(keyed(
+                "table.route_inspector_widths",
+                "Build a standalone Mac app for inspector widths or omit `width`, `minPane` and `maxPane` on the inspector.",
+            ));
+        }
         for (used, key) in [
             (
                 exact_core_plan::calls_command(plan, "canOpenURL"),

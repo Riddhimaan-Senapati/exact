@@ -1049,6 +1049,35 @@ fn installed_documents_edit_text_on_apple_and_android_and_folders_on_android() {
     }
     write(
         "app.contract",
+        r#"use ChosenDocument, createDocument, exportDocument from "local/documents"
+
+component App:
+  mutation chosen as shape ChosenDocument[] then fill
+  mutation saved as shape bool
+  action export:
+    send chosen = createDocument(name="words", mime="text/csv")
+  action fill:
+    match (chosen ?? []).at(0):
+      some(document):
+        send saved = exportDocument(id=document.id, path="app:/data/words.csv")
+      none:
+  view:
+    button "Export" press=export
+"#,
+    );
+    let apple = app.join("modules/documents/apple");
+    let (whole, earlier) = ("AppleDocuments.swift", "TextDocuments.swift");
+    for (from, to) in [(whole, earlier), (earlier, whole)] {
+        for host in ["android", "ios", "macos"] {
+            let (passed, said) = run(&["check", host]);
+            let has_both = host == "android" || from == whole;
+            assert_eq!(passed, has_both, "{host} with {from}: {said}");
+            assert!(has_both || said.contains("Use openDocuments, readText, writeText."));
+        }
+        fs::rename(apple.join(from), apple.join(to)).unwrap();
+    }
+    write(
+        "app.contract",
         include_str!("../../../modules/schema/src/local/install/documents/editor.contract"),
     );
     let (passed, said) = run(&["check", "android"]);
@@ -1110,7 +1139,7 @@ test "a folder is listed and kept":
 
 /// The page of the guide. `exact-linux` runs it too.
 #[test]
-fn the_process_module_checks_each_program_on_linux_and_macos() {
+fn the_process_module_checks_each_program_on_desktop_hosts() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
     let write_for = |hosts: &str, grants: &str| {
@@ -1156,7 +1185,7 @@ fn the_process_module_checks_each_program_on_linux_and_macos() {
         ),
     ] {
         write(grants);
-        for host in ["linux", "macos"] {
+        for host in ["linux", "macos", "windows"] {
             let (passed, said) = check(page, host);
             assert!(!passed && said.contains(remedy), "{host} {grants}: {said}");
         }
@@ -1177,6 +1206,8 @@ fn the_process_module_checks_each_program_on_linux_and_macos() {
     let (passed, said) = check(&computed, "linux");
     assert!(passed, "{said}");
     for source in [page, &computed] {
+        let (passed, said) = check(source, "windows");
+        assert!(passed, "{said}");
         let (passed, said) = check(source, "macos");
         assert!(passed, "{said}");
     }
@@ -1187,15 +1218,12 @@ fn the_process_module_checks_each_program_on_linux_and_macos() {
         !passed && said.contains("process.run") && said.contains("--profile direct"),
         "{said}"
     );
-    for (host, instead) in [
-        ("windows", "with `std::process::Command`"),
-        ("ios", "on a server"),
-        ("android", "on a server"),
-        ("web", "on a server"),
-    ] {
+    for host in ["ios", "android", "web"] {
         let (passed, said) = check(page, host);
         assert!(
-            !passed && said.contains("runs programs on macOS and Linux") && said.contains(instead),
+            !passed
+                && said.contains("runs programs on macOS, Linux and Windows")
+                && said.contains("on a server"),
             "{host}: {said}"
         );
         // A host that never runs the module needs no grant for it.
@@ -1203,7 +1231,7 @@ fn the_process_module_checks_each_program_on_linux_and_macos() {
             write(grants);
             let (passed, said) = check(page, host);
             assert!(
-                !passed && said.contains("runs programs on macOS and Linux"),
+                !passed && said.contains("runs programs on macOS, Linux and Windows"),
                 "{said}"
             );
             assert!(!said.contains("manifest-grant-missing"), "{host}: {said}");

@@ -55,8 +55,8 @@ pub mod paint;
 mod paint_field;
 pub use computed::{
     bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_scalar_style,
-    bind_selected_style, bind_style, colour_text, display_forms, flex_columns, forms, guard_calls,
-    guarded_forms, inherits_family, literal_value, math_px, may_return_unit, needs_guard_calls,
+    bind_selected_style, bind_style, colour_text, display_forms, family_keyword, flex_columns,
+    forms, guard_calls, guarded_forms, literal_value, math_px, may_return_unit, needs_guard_calls,
     open_line_height, open_style_supported, parse_scalar_open, parse_scalar_open_with,
     parse_scalar_open_with_numbers, solvers, themed_line_height, BoundStyle, Declaration, GridLink,
     LineHeights, Mounted, StyleLink, StyleUnit, StyleWrite, SCALAR_STYLES,
@@ -287,6 +287,10 @@ pub fn input_record(
     data: Option<&str>,
     composing: bool,
 ) -> Value {
+    let (direction, affinity) = match direction {
+        "upstream" | "downstream" => ("none", direction),
+        _ => (direction, "automatic"),
+    };
     Value::record(vec![
         value.clone(),
         Value::Bool(checked),
@@ -297,6 +301,7 @@ pub fn input_record(
         data.map_or(Value::NONE, |s| Value::some(Value::str(s))),
         Value::Bool(false),
         Value::Bool(composing),
+        Value::str(affinity),
     ])
 }
 
@@ -358,11 +363,11 @@ pub use regions::{
     DescriptionMargins, RegionLinks, RegionTree,
 };
 pub use theme::{
-    colour_with as theme_colour_with, css_colours as theme_css_colours,
+    colour_with as theme_colour_with, css_colours as theme_css_colours, designs_accent,
     fixed_literal as theme_fixed_literal, fixed_number as theme_fixed_number,
     fixed_scalar as theme_fixed_scalar, fixed_value as theme_fixed_value, generic_font_stack,
-    linked_colour as theme_linked_colour, paint_value as theme_paint_value, scheme_colour,
-    surface_colour, surface_colour_value, surface_colours, surface_role,
+    linked_colour as theme_linked_colour, paint_value as theme_paint_value, platform_fallback,
+    scheme_colour, surface_colour, surface_colour_value, surface_colours, surface_role,
     takes_number as theme_takes_number, SurfaceColour, FULL_THEME,
 };
 mod theme;
@@ -449,6 +454,15 @@ impl Decoder {
     pub const fn with_kinds(mut self, own: &'static str) -> Self {
         self.kinds = Some(own);
         self
+    }
+
+    /// A drawing keeps its general decoder but has only the app's native controls.
+    pub const fn with_kinds_from(self, _product: Self) -> Self {
+        Self {
+            #[cfg(exact_update_kinds)]
+            kinds: _product.kinds,
+            ..self
+        }
     }
 
     #[inline]
@@ -729,6 +743,10 @@ impl Links {
             .is_some_and(|tables| tables.windows_display.is_some())
     }
 
+    pub(crate) fn uniform_renderer(self) -> bool {
+        self.native.is_some_and(|tables| tables.uniform_renderer)
+    }
+
     pub fn windows_forms(self) -> bool {
         self.native
             .is_some_and(|tables| tables.windows_display == Some(true))
@@ -881,7 +899,8 @@ impl Links {
             self.windows_display() && self.property_mask & links::SURFACE_ERRORS != 0;
         let capture = support::CAPTURE_ROWS && (apple || host == AdmissionHost::AndroidCanvas)
             || windows_surfaces;
-        let canvas_styles = apple || preview || host == AdmissionHost::AndroidCanvas;
+        let uniform = self.uniform_renderer();
+        let canvas_styles = apple || preview || uniform || host == AdmissionHost::AndroidCanvas;
         let clipboard_writer = self.property_mask & CLIPBOARD_WRITER != 0
             && (host.supports_clipboard()
                 || host == AdmissionHost::Portable && self.clipboard.is_some());
@@ -966,6 +985,7 @@ impl Links {
                     key,
                     "command.setSelectionRange"
                         | "command.setRangeText"
+                        | "command.format"
                         | "handlers.event.compositionstart"
                 )
             {
@@ -1057,7 +1077,7 @@ impl Links {
                         && (!matches!(rule, Lower::Style(exact_core::style_ir::StylePropId::WRITING_MODE)) || self.native.is_some_and(|n| n.vertical_text))
                         // A terminal cell has one size.
                         && (!cfg!(exact_text_fit) || !terminal || key != "style.fit")
-                        && (matches!(host, AdmissionHost::UIKit | AdmissionHost::AndroidCanvas) || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16 || *id == crate::vocab::StyleId::TextShadow as u16))
+                        && (uniform || matches!(host, AdmissionHost::UIKit | AdmissionHost::AndroidCanvas) || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16 || *id == crate::vocab::StyleId::TextShadow as u16))
                         && (host != AdmissionHost::Portable || uikit || spacing || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
                         && (apple || matches!(host, AdmissionHost::Gtk | AdmissionHost::AndroidCanvas) || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })

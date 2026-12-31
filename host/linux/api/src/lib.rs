@@ -115,6 +115,9 @@ pub struct App {
     /// How long hover and keyboard focus wait before they open a hint.
     #[serde(default, skip_serializing_if = "hints::unset")]
     pub hint_delays: hints::Delays,
+    /// Whether the app chose the uniform renderer, which is in a program linked for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uniform: bool,
 }
 #[derive(Clone, Debug)]
 pub enum Payload {
@@ -230,17 +233,30 @@ pub use presenter::{
 use presenter::{package_protocol, viewport_only, COLLECTION_MENUS};
 mod presenter;
 
+/// The folder for an installed app or development session below the Exact data root.
+pub fn app_dir(root: &Path, id: &str, dev: bool) -> std::path::PathBuf {
+    root.join(if dev { "dev" } else { "apps" }).join(id)
+}
+
 pub fn describe(root: &Path, plan: &Plan, dev: bool) -> Result<App, Refusals> {
     describe_inner(root, plan, dev, None)
 }
 
-fn manifest(root: &Path) -> Result<serde_json::Value, String> {
+/// The app's `app.json`, or null without one. The command line, which links the compiler, reads the
+/// chosen variant.
+pub fn manifest(root: &Path) -> Result<serde_json::Value, String> {
     let path = root.join("app.json");
     let json = match fs::read(&path) {
         Ok(raw) => serde_json::from_slice::<serde_json::Value>(&raw)
             .map_err(|e| format!("app.json: {e}"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
         Err(e) => return Err(format!("app.json: {e}")),
+    };
+    #[cfg(feature = "activity-compiler")]
+    let json = {
+        let mut json = json;
+        contract::apply_variant(&mut json)?;
+        json
     };
     Ok(json)
 }
@@ -330,9 +346,10 @@ fn describe_build(
         streams: streams::names(&json, plan),
         drag_reads: String::new(),
         regions: regions::request(&json)?,
-        images: Images::collect(root, plan)?,
+        images: Images::collect(root, plan, payload.as_ref())?,
         vectors,
         hint_delays: hints::delays(&json, plan)?,
+        uniform: json["renderer"] == "uniform",
         id,
         name,
         workspace: workspace::Workspace::read(&json)?,
@@ -389,10 +406,8 @@ pub enum Gesture {
 }
 
 mod refusal;
-use refusal::{
-    desktop_cursor, plain_border, BORDER_REPAIR, CURSOR_REPAIR, SPLIT_PANE_REPAIR, SPLIT_REPAIR,
-};
-pub use refusal::{Refusal, Refusals};
+use refusal::{desktop_cursor, plain_border, BORDER_REPAIR, CURSOR_REPAIR};
+pub use refusal::{navigation_split, Refusal, Refusals};
 
 mod gestures;
 use gestures::gesture_kind;
@@ -440,7 +455,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
             );
         }
     }
-    app.images.check(p)?;
+    app.images.check(p, app.payload.as_ref())?;
     #[cfg(feature = "photos")]
     app.images.photos.check(p)?;
     let presenter = app.provider(p);
@@ -467,12 +482,14 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     if cfg!(not(feature = "wall-clock")) && clock(app, p) {
         return Err(CLOCK_REPAIR.into());
     }
-    if exact_core_plan::native_tables::plan_uses_transfers(p) {
+    let uses_transfers = exact_core_plan::native_tables::plan_uses_transfers(p);
+    if uses_transfers {
         #[cfg(not(feature = "transfers"))]
         return Err("Linux transfers need a transfer presenter".into());
         #[cfg(feature = "transfers")]
         {
-            if !presenter.transfers() {
+            let ordinary = matches!(presenter, Provider::Transfer | Provider::DataTransfer(_));
+            if !ordinary && (!presenter.query_drops(app) || interactions(p, false).motion) {
                 return Err(transfers::refusal(p).into());
             }
         }
@@ -494,7 +511,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     if MOTION {
         motion::owned(app, p, presenter, drags)?;
     }
-    if motion && (!MOTION || !presenter.supports_motion()) {
+    if motion && (!MOTION || !motion::plays(app, presenter)) {
         return Err("wrong Linux host or launch mode".into());
     }
     if !DATA
@@ -585,8 +602,10 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
             || app.images.remote()
             || images.keys().any(|key| !key.starts_with("symbol:"))
             || !app.vectors.is_empty()
-            || p.sources.len() != 1
-            || p.str(p.sources[0].name) != "exactSurface"
+            || p.sources.is_empty()
+            || p.sources
+                .iter()
+                .any(|s| !["exactSurface", exact_plan::PERMISSION_SEND].contains(&p.str(s.name)))
             || !p.fetches.is_empty()
         {
             return Err("a Linux game needs a self-contained Contract HUD".into());
@@ -634,8 +653,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     decorations(p)?;
     videos::admit(app, p)?;
     #[cfg(feature = "transfers")]
-    if presenter.transfers() {
-        transfers::validate(p)?;
+    if uses_transfers {
+        transfers::validate(p, presenter.query_drops(app))?;
     }
     frames::check_moves(p)?;
     if !p.modules.is_empty() && !linked {
@@ -1148,6 +1167,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | Hyphens
                         | OverflowWrap
                         | PositionArea
+                        | ViewThatFits
                 ) {
                     let name = style.name().replace('_', "-");
                     return Err(format!(
@@ -1171,8 +1191,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                     return Ok(());
                 }
                 #[cfg(feature = "transfers")]
-                if presenter.transfers() && exact_core_plan::native_tables::transfer_property(prop)
-                {
+                if uses_transfers && exact_core_plan::native_tables::transfer_property(prop) {
                     return Ok(());
                 }
                 if prop == BackgroundMaterial {
@@ -1203,15 +1222,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                     return Ok(());
                 }
                 if prop == NavigationSplit {
-                    let value = exact_core_plan::literal_value(p, &b);
-                    let word = value.as_ref().and_then(|v| v.as_str());
-                    return match (p.route_splits.is_empty(), word) {
-                        // Without a split route there is one pane, which `none` asks for.
-                        (true, Some("none")) | (false, Some("placeholder")) => Ok(()),
-                        (false, _) if panes.contains(&(index as u32)) => Ok(()),
-                        (true, _) => Err(SPLIT_REPAIR.into()),
-                        (false, _) => Err(SPLIT_PANE_REPAIR.into()),
-                    };
+                    return navigation_split(p, &b, panes.contains(&(index as u32)))
+                        .map_err(Into::into);
                 }
                 if linked && matches!(prop, NativeViewModuleName | NativeViewProps) {
                     return Ok(());
@@ -1256,6 +1268,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | ContextPopover
                         | AccessibilityHasPopup
                         | AccessibilityDescribedBy
+                        | AccessibilityActions
                         | AccessibilityDetails
                         | Interestfor
                         | AccessibilityHeadingLevel
@@ -1325,6 +1338,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | ScrollStart
                         | ScrollFollowEnd
                         | Virtualized
+                        | KeepMounted
                         | ListRows
                         | ListItemKey
                         | ReachMargin

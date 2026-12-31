@@ -11,6 +11,7 @@ pub(crate) use active::events;
 mod address_check;
 pub(crate) mod admission;
 mod agent_manifest;
+mod animation_start;
 mod disclosure;
 mod press_haptic;
 mod press_keys;
@@ -73,6 +74,7 @@ mod ground;
 mod grouped;
 pub(crate) mod head;
 mod height_drag;
+pub(crate) mod image_decoder;
 pub(crate) mod image_fade;
 mod img_dims;
 mod keyframes;
@@ -150,6 +152,7 @@ mod tx_opt;
 mod tx_patch;
 mod tx_wake;
 pub(crate) mod url_inputs;
+mod view_that_fits;
 pub(crate) mod viewport_list;
 mod viewport_pointer;
 mod visit_inputs;
@@ -424,7 +427,7 @@ fn prepare_inner(
         grouped::PointerChecks::default()
     };
     let mut pointer_local_insets = projection::styles::reads_local_inset(&census.pointer.css);
-    resource::sources::omit_unread_viewport(&mut compiled);
+    resource::sources::omit_unread_viewport(&mut compiled, &mut expansions);
     census.row_markup = None;
     let readers_plan = plan::Plan::new(&compiled);
     // A later action can select an inset expression absent from the opening markup.
@@ -668,7 +671,15 @@ fn prepare_inner(
     }
     census.modules.address(&mut assets);
     plan.facts.modules = census.modules.clone();
-    if plan.has_pictures() || modules::pastes_pictures(&plan) || modules::shows_picked(&plan) {
+    let decodes = image_decoder::selected(&plan);
+    if decodes {
+        collected.head_sources.read_pictures();
+    }
+    if decodes
+        || plan.has_pictures()
+        || modules::pastes_pictures(&plan)
+        || modules::shows_picked(&plan)
+    {
         collected.head_sources.pictures();
     }
     if commands::selected(&plan).model_send {
@@ -972,6 +983,9 @@ fn prepare_inner(
         && !(options.development || census.split_regions || tx_split || census.edit_only)
         && matches!(cold_entries, ColdEntries::Automatic)
         && regions::data_split::admitted(&plan, &routes, map);
+    if cache_session && !census.data_regions && census.modules.app_sources {
+        census.shell_entry = census.modules.loaders.get("app").cloned();
+    }
     let publishes = standalone && !options.development && !census.edit_only;
     let release = publishes && !client_shell;
     // A required route waives the weight only where nothing splits, so no app changes splitter.
@@ -1128,7 +1142,7 @@ fn prepare_inner(
         cache.clear_entries();
     }
     if cache_session && census.shell_codec.is_none() {
-        output::cache_session(&mut files, &activations);
+        output::cache_session(&mut files, &activations, census.shell_entry.as_deref());
     }
     let document_statuses = head::apply_statuses(&mut files, statuses)
         .map_err(input_error("Restore the route table"))?;

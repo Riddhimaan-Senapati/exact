@@ -167,6 +167,16 @@ fn seeded_bounded_path_segment_elides_runtime_string_and_segment_checks() {
     let dynamic_page = crate::expr_tests::build(&dynamic).unwrap();
     assert!(dynamic_page.contains("PathParameter:"));
     assert!(dynamic_page.contains("$fits"));
+
+    // A byte bound can remove extent checks, but the segment may still be invalid.
+    for (other, needs_limit) in [(r#""🍒""#, false), ("seg", true)] {
+        let segment = format!(r#"(next > 1 ? "é" : {other})"#);
+        let page =
+            crate::expr_tests::build(&dynamic.replace(", seg)", &format!(", {segment})"))).unwrap();
+        assert!(page.contains("PathParameter:"));
+        assert_eq!(page.contains("$checkedText"), needs_limit);
+        assert_eq!(page.contains("$concat"), needs_limit);
+    }
 }
 
 #[test]
@@ -202,6 +212,9 @@ component App
       tags = ["was", `${was}`]
     seen = was
     nav = push(nav, path("item", `${next}`))
+  action divide
+    if `Value ${count}` == "Value 1"
+      count = count / count
   action short
     let was = count
     count = was + 1
@@ -215,6 +228,8 @@ component App
         text `${count}:${seen}`
       button press=sameSlot
         text "Same"
+      button press=divide
+        text "Divide"
       button press=short
         text "Short"
       button press=branch
@@ -235,7 +250,12 @@ component App
         branch.contains("$stores.push(2,true)") && !branch.contains("var $s"),
         "queued writes must carry their inputs directly: {branch}"
     );
-    let short = crate::expr::lower(&plan, plan.actions[3].body, &scope).unwrap();
+    let divide = crate::expr::lower(&plan, plan.actions[3].body, &scope).unwrap();
+    assert!(
+        divide.contains("finite(") && !divide.contains("$stores"),
+        "{divide}"
+    );
+    let short = crate::expr::lower(&plan, plan.actions[4].body, &scope).unwrap();
     assert!(
         short.contains("for(const $store of $stores)$store();")
             && !short.contains("$stores.push(2,true)"),
@@ -258,6 +278,17 @@ if (s0 !== 1 || s1 !== 1 || nav !== '/items/1')
 const expected = [['nav', 'push', '/items/1'], ['w', 0, 1], ['w', 1, 1]];
 if (JSON.stringify(log) !== JSON.stringify(expected))
   throw Error('wrong straight-line order: ' + JSON.stringify(log));
+log.length = 0;
+const divide = finite => {{ {divide} }};
+divide(finite);
+if (JSON.stringify(log) !== JSON.stringify([['w', 0, 1]])) throw Error(JSON.stringify(log));
+log.length = 0;
+try {{
+  divide(() => {{ throw Error('stop'); }});
+  throw Error('missing refusal');
+}} catch (error) {{
+  if (error.message !== 'stop' || log.length) throw error;
+}}
 s0 = 0; s1 = 0; nav = null; log.length = 0;
 {same_slot}
 if (s0 !== 2 || nav !== '/items/1')
@@ -870,19 +901,25 @@ fn counted_actions_share_one_list_loop_and_keep_their_own_budgets() {
       kept = over.length
   action double:
     items = items.concat(items).map(x => x + 1)
+  action lookup(n: number):
+    let allRows = items.concat([0])
+    kept = allRows.find(x => x >= n && allRows.length > 0) ?? -1
   view:
     column:
       button "Run" press=run(2)
       button "Double" press=double
+      button "Lookup" press=lookup(2)
       text `${total}:${kept}:${items.length}`
 "#;
     let page = crate::expr_tests::build(source).unwrap();
     assert_eq!(page.matches("function $map(").count(), 1);
     assert_eq!(page.matches("$map($step,").count(), 4);
     assert_eq!(page.matches("function $budget(").count(), 1);
-    assert_eq!(page.matches("const $step=$budget(").count(), 2);
+    assert_eq!(page.matches("const $step=$budget(").count(), 3);
     // An action that nothing on the page runs does not count.
-    let unused = source.replace("      button \"Double\" press=double\n", "");
+    let unused = source
+        .replace("      button \"Double\" press=double\n", "")
+        .replace("      button \"Lookup\" press=lookup(2)\n", "");
     let page = crate::expr_tests::build(&unused).unwrap();
     assert!(!page.contains("$budget("));
 
@@ -890,8 +927,9 @@ fn counted_actions_share_one_list_loop_and_keep_their_own_budgets() {
     let plan = Plan::new(&compiled);
     let mut scope = Scope::default();
     scope.turns = true;
-    let [run, double] =
-        [0, 1].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
+    let [run, double, lookup] =
+        [0, 1, 2].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
+    assert!(lookup.contains("$af("), "{lookup}");
     let helpers = plan.facts.expr_helpers.get();
     let helpers = helpers.definitions(&plan, false, true).unwrap();
     crate::tests::run_js(&format!(
@@ -900,6 +938,7 @@ const finite = v => v;
 let s0 = [1, 2, 3, 4], s1 = 'a,b,c', s2 = 0, s3 = 0, log = [];
 const write = (slot, v) => log.push([slot, v]);
 const run = p0 => {{ {run} }}, double = () => {{ {double} }};
+const lookup = p0 => {{ {lookup} }};
 const expect = (action, error, writes) => {{
   log = [];
   let message = '';
@@ -907,6 +946,8 @@ const expect = (action, error, writes) => {{
   const seen = JSON.stringify([message, log]);
   if (seen !== JSON.stringify([error, writes])) throw Error(seen);
 }};
+expect(() => lookup(2), '', [[3, 2]]);
+expect(() => lookup(5), '', [[3, -1]]);
 expect(() => run(2), '', [[2, 7], [3, 2]]);
 // A refusal in the last loop drops the write before it, and the next action has a full budget.
 expect(() => run(65537), 'IterationLimit', []);
@@ -916,7 +957,12 @@ expect(double, '', [[0, [2, 3, 4, 5, 2, 3, 4, 5]]]);
 s0 = Array(16384).fill(1);
 expect(double, '', [[0, Array(32768).fill(2)]]);
 s0.push(1);
-expect(double, 'IterationLimit', []);"#
+expect(double, 'IterationLimit', []);
+// The first row matches, but the filter still pays for every row after it.
+s0 = Array(32767).fill(2);
+expect(() => lookup(1), '', [[3, 2]]);
+s0.push(2);
+expect(() => lookup(1), 'IterationLimit', []);"#
     ));
 }
 

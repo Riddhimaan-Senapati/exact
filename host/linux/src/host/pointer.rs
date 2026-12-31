@@ -42,12 +42,13 @@ impl Clicks {
 }
 
 impl Held {
-    /// Shift, Control, Alt and Meta in bits 0 through 3.
+    /// Four held modifiers and the two lock keys.
     pub(crate) fn bits(self) -> u8 {
         self.shift as u8
             | (self.control as u8) << 1
             | (self.alt as u8) << 2
             | (self.meta as u8) << 3
+            | (self.locks & (exact_core_plan::CAPS_LOCK | exact_core_plan::NUM_LOCK))
     }
 
     pub(crate) fn release(
@@ -69,6 +70,8 @@ impl Held {
 mod slider;
 #[cfg(feature = "slider")]
 pub(super) use slider::Slider;
+#[cfg(feature = "slider")]
+pub use slider::SliderValue;
 
 /// How far a finger may drift from where it came down and still tap, in pixels: Android's
 /// touch slop (`ViewConfiguration.getScaledTouchSlop`, 8 dp).
@@ -149,10 +152,15 @@ impl<
     }
 
     pub(crate) fn press_with(&mut self, node: u32, event: Event) -> Result<(), String> {
-        let meta = self.companion.nodes.get(&node);
         if !self.enabled(node) || self.inert(node) {
             return Ok(());
         }
+        self.press_command(node, event)
+    }
+
+    /// A press already checked against the page or the system menu's live rows.
+    pub(super) fn press_command(&mut self, node: u32, event: Event) -> Result<(), String> {
+        let meta = self.companion.nodes.get(&node);
         #[cfg(feature = "toggles")]
         if matches!(
             self.kind(node),
@@ -175,10 +183,7 @@ impl<
                 };
                 binding = next;
             }
-            if self.menus.activate(binding) {
-                self.project_panes();
-                self.stale = true;
-            }
+            self.activate_menu(binding);
             return Ok(());
         }
         self.run(node, event)
@@ -262,7 +267,11 @@ impl<
             clicks.begin(target, x, y, at);
             clicks.touch = false;
         }
+        #[cfg(feature = "status-item")]
+        let before = self.focus;
         self.aim(self.pressed);
+        #[cfg(feature = "status-item")]
+        self.dismiss_outside_panel(x, y, before);
         #[cfg(feature = "dialogs")]
         self.press_outside(x, y);
         #[cfg(feature = "slider")]
@@ -505,7 +514,7 @@ impl<
                     && p.covers(x, y)
                     && frame.shows(Target::Pointer(i), x, y)
                     && !self.inside(p.node, node)
-                    && self.handlers(p.node).takes_pointer()
+                    && self.handlers(p.node).any()
             })
         });
         hit.map(|(at, _)| frame.controls[at].node)
@@ -546,6 +555,14 @@ impl<
     /// focus, and from everything for a press on none. A disabled control leaves the
     /// focus where it is. A focus a pointer placed is not shown, but on a field.
     fn aim(&mut self, target: Option<u32>) {
+        #[cfg(feature = "native-fields")]
+        if self.engine.windows_forms()
+            && target.is_some_and(|n| {
+                !self.editable(n) && self.companion.retains_focus(&self.snapshot, n)
+            })
+        {
+            return;
+        }
         #[cfg(feature = "focus-groups")]
         self.leave_stop();
         let flags = |node: u32| self.snapshot.item(node).map_or(0, |item| item.node.flags);

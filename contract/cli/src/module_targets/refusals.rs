@@ -85,7 +85,7 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
         hosts: IOS,
         used: exact_core_plan::bar_placement,
         site: |sites| sites.bar_placement,
-        message: r#"cannot use toolbarPlacement="pinned-trailing" or toolbarPlacement="overflow". On macOS prefer -exact-visibility-priority="high" for a pin. For overflow use a button that opens a menu"#,
+        message: r#"cannot use toolbarPlacement="editor", "browser", "center", "pinned-trailing" or "overflow". Remove toolbarPlacement to keep actions on either side of the heading. On macOS prefer -exact-visibility-priority="high" for a pin. For overflow use a button that opens a menu"#,
     },
     AppleOnly {
         hosts: IOS,
@@ -261,6 +261,19 @@ pub(crate) const APPLE_ONLY: &[AppleOnly] = &[
         message: "moves a window by its title bar alone. Remove `app-region`",
     },
     AppleOnly {
+        hosts: APP_HOSTS,
+        used: exact_core_plan::access_actions,
+        site: |sites| sites.access_actions,
+        message: "cannot offer another button's press on an element. Remove `aria-actions`. The buttons it names stay available on their own",
+    },
+    // GTK tells AT-SPI of one action on a button, its click. The entry above refuses tvOS.
+    AppleOnly {
+        hosts: (&["web", "ios", "macos", "android", "windows", "tvos"], "a web, iOS, macOS, Android or Windows"),
+        used: exact_core_plan::pressed_access_actions,
+        site: |sites| sites.pressed_access_actions,
+        message: "cannot offer another button's press on an element that has its own `press` or `href`. Move `aria-actions` to a `text` or a merged group beside it",
+    },
+    AppleOnly {
         hosts: APPLE_WEB_LINUX,
         used: exact_core_plan::access_details,
         site: |sites| sites.access_details,
@@ -305,14 +318,6 @@ impl AppleOnly {
             .into()
         })
     }
-}
-
-pub(crate) fn access_actions_refusal(target: &str, span: Span) -> Option<CompileError> {
-    (!matches!(target, "web" | "ios" | "macos" | "android")).then(|| contract_lower::LowerError {
-        id: "lower-attr-tag",
-        span,
-        message: format!("`{target}` cannot offer another button's press on an element. Remove `aria-actions`. The buttons it names stay available on their own."),
-    }.into())
 }
 
 pub(crate) fn text_language_refusal(target: &str, span: Span) -> Option<CompileError> {
@@ -506,16 +511,11 @@ pub(crate) fn option_refusals<'a>(
         matches!(target, "ios" | "android") && plan.str(v.package) == local::MEDIA_PROVIDER
     });
     calls.chain(preview.into_iter().flat_map(move |view| {
-        let report = target == "ios" && exact_core_plan::native_tables::handles_view_event(
-            plan, plan.str(view.tag), "settingschange",
-        );
-        let refusal = report.then(|| (local::media::VIEW,
-            "Remove `settingschange` from Viewfinder on iOS. Live camera settings are available on Android and the web.".to_owned()));
-        refusal.into_iter().chain(local::media::WEB_VIEW_PROPS.iter().filter_map(move |prop| {
+        local::media::WEB_VIEW_PROPS.iter().filter_map(move |prop| {
             uses_view_prop(plan, plan.str(view.tag), prop).then(|| {
                 (local::media::VIEW, format!("Viewfinder supports `{prop}` only on the web. Remove `{prop}` on `{target}` to use the default framing."))
             })
-        }))
+        })
     }))
 }
 
@@ -646,6 +646,14 @@ pub(crate) fn placement_refusal(target: &str, span: Span) -> Option<CompileError
             span,
         )
     })
+}
+
+pub(crate) fn inspector_width_refusal(target: &str, span: Span) -> Option<CompileError> {
+    (!matches!(target, "ios" | "macos")).then(|| name_error(
+        "route-sizing",
+        format!("`{target}` presents an inspector as a sheet. Remove `width`, `minPane` and `maxPane` from the inspector route."),
+        span,
+    ))
 }
 
 pub(crate) fn form_width_refusal(target: &str, span: Span) -> Option<CompileError> {

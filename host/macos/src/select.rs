@@ -84,6 +84,7 @@ macro_rules! selection_flags {
             pub worker_font_weights: Vec<u32>,
             pub image_events: exact_apple_tool::build::ImageEvents,
             pub(crate) split_preferences: Vec<(u32, String, bool)>,
+            pub inspector_widths: String,
             pub route_dividers: Vec<(u32, u32, u32, u32)>,
             pub route_heights: Vec<(u32, String)>,
             pub form_widths: Vec<(u32, f64)>,
@@ -100,6 +101,7 @@ macro_rules! selection_flags {
             pub(crate) default_world: String,
             pub(crate) world_selector: String,
             pub(crate) embedded_session: bool,
+            pub(crate) app_group: Option<String>,
             pub captured: Option<CapturedInputs>,
             $(pub $flag: bool,)*
             pub no_std: bool,
@@ -223,15 +225,21 @@ macro_rules! selection_flags {
                     text_size_limit: _,
                     // The shared text session is a build choice. Development hosts
                     // and releases with signed updates keep the general readers.
-                    text_root: _, uikit: _, quick: _,
+                    text_root: _, uikit: _, quick: _, mac_updates: _,
                     // `mac_reader` selects the reader of this host.
                     reader: _,
+                    app_services,
                     queries, mac_store, mac_store_package, mac_store_sources, data_actor, event_streams, $($core,)*
                 } = &self.archive_plan;
                 let mut flags = std::collections::BTreeSet::new();
                 let mut add = |name, enabled: bool| flags.extend(enabled.then_some(name));
                 $(add(stringify!($flag), self.$flag);)*
                 $(add(concat!("core.", stringify!($core)), *$core);)*
+                add("core.app_timers", app_services.timers);
+                add("core.app_life", app_services.life);
+                add("core.app_library_secrets", app_services.secrets);
+                add("core.app_files", app_services.files);
+                add("core.app_background", app_services.background);
                 add("data_actor", !data_actor.is_empty());
                 add("event_streams", !event_streams.is_empty());
                 add("socket_streams", exact_apple_tool::build::streams::sockets(event_streams));
@@ -294,6 +302,7 @@ selection_flags! {
             node.node_type == NodeType::View as u8 && can_have_role(plan, &node, "meter")),
         mac_access_sets: false [hint] from mac_access_sets(plan),
         list_selection: false [input, account_control] from exact_core_plan::lists::uses_selection(plan),
+        list_primary: false [input, account_control] from plan.has_list_primary(),
         list_strip: false [input] from exact_core_plan::lists::uses_strip(plan),
         list_pins: false [input] from exact_core_plan::lists::uses_pins(plan),
         mac_type_select: false [hint] from selection::native_property(plan, &[PropId::TypeSelect]),
@@ -513,7 +522,7 @@ selection_flags! {
         screen_reader: true from selection::reads_resource(plan, "exactViewport", &["screenReader"]),
         fullscreen: true from selection::reads_resource(plan, "exactViewport", &["displayMode", "fullscreen"]),
         color_scheme: true from selection::reads_resource(plan, "exactViewport", &["prefersColorScheme"]),
-        reduced_motion: true from selection::reads_resource(plan, "exactViewport", &["prefersReducedMotion"]),
+        reduced_motion: true from exact_core_plan::visibility::timed(plan) || selection::reads_resource(plan, "exactViewport", &["prefersReducedMotion"]),
         reduced_transparency: true from selection::reads_resource(plan, "exactViewport", &["prefersReducedTransparency"]),
         contrast: true from selection::reads_resource(plan, "exactViewport", &["prefersContrast"]),
         color_differentiation: true from selection::reads_resource(plan, "exactViewport", &["differentiateWithoutColor"]),
@@ -540,6 +549,7 @@ selection_flags! {
             .any(|row| exact_core_plan::host_facts::reads_window(plan, row, None)),
         window_name: true from selection::reads_resource(plan, exact_plan::page::SOURCE, &["name"]),
         keep_running: true from config.window.keep_running,
+        ideal_window_size: true from config.has_ideal_size(Some(plan)),
         hidden_title: true => "macosHasHiddenTitle" from config.window.hidden_title,
         hide_buttons: true => "macosCanHideButtons" from !config.window.traffic_lights,
         window_background: true => "macosHasWindowBackground" from config.window.background.is_some(),
@@ -553,6 +563,10 @@ selection_flags! {
         symbol_paint: true from has_style(plan, StyleId::SymbolRendering),
         symbol_value: true from selection::symbol_value(plan),
         symbol_modes: true from selection::symbol_modes(plan),
+        preferred_symbol: true from plan.bindings.iter().any(|b| {
+            b.is_style(StyleId::SymbolColorRenderingMode)
+                && selection::literal_string(plan, b.expr).is_none_or(|mode| mode == "preferred")
+        }),
         symbol_scale: true from selection::symbol_scale(plan),
         symbol_replace: true from selection::symbol_replace(plan),
         face_options: true from selection::face_options(plan),
@@ -601,7 +615,7 @@ selection_flags! {
         template_icons: true from exact_apple_stamp::vectors::has_templates(plan),
         vector_metrics: true derived(base.vectors && exact_core_plan::native_tables::bound_vector_metrics(plan)),
         selection_colours: true from !config.uniform && exact_core_link::appkit_selection_colours(plan),
-        system_backgrounds: true from !config.uniform && !exact_core_link::appkit_system_colours(plan,false).is_empty(),
+        system_backgrounds: true from !exact_core_link::appkit_system_colours(plan,false).is_empty(),
         vector_colours: true derived(base.vectors && (base.selection_colours || !exact_vector::appkit_system_colors(plan).is_empty() || !exact_core_link::appkit_system_colours(plan,true).is_empty())),
         vector_dashes: true derived(base.vectors && exact_vector::has_live_dashes(plan, exact_vector::Catalogue::Appkit)),
         vector_loops: true derived(base.vectors && exact_vector::has_loops(plan, exact_vector::Catalogue::Appkit)),
@@ -790,6 +804,7 @@ selection_flags! {
         swipe_cues: false derived(base.swipes && presentation::trackpad_swipe_cues(plan)),
         history_swipe: true from handles(plan, &[Historyswipe]),
         mouse_press: true [input] => "macMouseValues" from plan.reads_mouse_record(),
+        opens_list: true [input, account_control] => "macListPrimary" derived(base.archive_plan.list_primary),
         double_clicks: true [shown] from handles(plan, &[Dblclick]),
         context_events: true => "macContextEvents" from plan.takes_event_record(Contextmenu, 0),
         text_menus: true derived(plan.nodes.iter().enumerate().any(|(i, node)| {
@@ -868,8 +883,12 @@ selection_flags! {
 impl SelectedPlan {
     /// Finish archive selection and return the generated links for this plan.
     pub fn core_links(&mut self, plan: &Plan) -> Result<String, crate::MacosAdmissionRefusal> {
+        // The minimal archive was inspected before the build read delivery.json.
+        // A fixed evaluator now needs the product's kind list as well.
         if let Some(links) = self.release_links.take() {
-            return links;
+            if !self.archive_plan.mac_updates || self.archive_plan.any_expression {
+                return links;
+            }
         }
         let mut gaps = Default::default();
         self.archive_plan
@@ -1168,6 +1187,7 @@ pub(crate) fn select_with_modules(
     // The sessions of a collection and of an account have no owner that a pane could report to.
     let panes = !matches!(session, Session::Origin | Session::Account);
     let mut s = SelectedPlan::from_plan(plan, config, release, local_views, app_modules, panes);
+    s.app_group = config.app_group.clone();
     if s.fades {
         let (named, view) = exact_apple_tool::build::timelines(plan);
         s.timelines = named || view;
@@ -1218,6 +1238,7 @@ pub(crate) fn select_with_modules(
     };
     s.window_content_insets |= sidebar_width;
     s.viewport = config.any_expression
+        || s.reduced_motion
         || s.system_scheme
         || s.archive_plan.mac_margins
         || s.window_corners
@@ -1334,6 +1355,7 @@ pub(crate) fn select_with_modules(
                 .push((split.route.0 + 1, plan.str(route.name).to_owned(), choice));
         }
     }
+    s.inspector_widths = selection::inspector_widths(plan);
     s.route_dividers.extend(
         plan.route_splits
             .iter()

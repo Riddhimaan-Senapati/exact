@@ -32,6 +32,7 @@ pub(super) fn route_detent_specs(plan: &exact_plan::Plan) -> Vec<(u32, Vec<Strin
 /// change them, so `delivery.json` names their digest.
 pub(crate) fn numbered_settings(plan: &exact_plan::Plan) -> String {
     let mut out = String::new();
+    out.push_str(&selection::inspector_widths(plan));
     for split in route_split_specs(plan) {
         let _ = writeln!(out, "split {split:?}");
     }
@@ -118,6 +119,9 @@ pub(super) fn emit_initial_detent_hook(
 }
 
 pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
+    if hooks.window_host {
+        out.push_str(&hooks.inspector_widths);
+    }
     if hooks.live_routes()
         || hooks.window_host && hooks.route_sheet_sizes.iter().any(|s| s.2.is_some())
     {
@@ -805,6 +809,9 @@ func groupedMargin(_ view: SessionView) -> UInt32 {
         live || insets.opening_display => [&inset_reader("readsOpeningDisplay", "opening_display", true)];
         live || insets.keyboard => [&inset_reader("readsKeyboardHeight", "keyboard", true)];
         hooks.snap => [include_str!("../../../swift/SnapAreas.swift")];
+        hooks.snap && hooks.accessibility && (policy.scroll_status || universal) => [
+            include_str!("../../../accessibility/ScrollStatus.swift")
+        ];
         hooks.snap && policy.snap_changes => [
             include_str!("../../../scroll/SnapChanges.swift"),
             r#"@MainActor private func postSnapChange(
@@ -1254,7 +1261,9 @@ pub(crate) fn attach_text_selection(
     sources.swift(vertical, "vertical/ColumnSelection");
     if articles || exact_core_plan::uses_selectable_paragraph(plan, AdmissionHost::UIKit) {
         sources.swift(vertical, "vertical/ColumnReader");
-        sources.swift(hooks.tier2_text, "selection/MeasuredParagraph");
+        if hooks.tier2_text {
+            sources.group("selection", &["MeasuredLines", "MeasuredParagraph"]);
+        }
         let links = reloadable
             || exact_core_plan::presentation::uses_paragraph_links(plan, AdmissionHost::UIKit);
         let file = super::swift(links, "ParagraphLinks", "NoParagraphLinks");

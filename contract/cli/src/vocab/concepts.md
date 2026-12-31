@@ -1024,7 +1024,7 @@ names: record, struct, interface, typedef, model
 `type Item = { field: type, ... }` declares a record; a type is `number`, `string`, `bool`,
 `T?`, `T[]` or another shape. Build a record with named arguments, `Item(id="1", ...)`,
 and update it with postfix `item with { done: true }`. A resource's `as shape T` and a data
-source's answer are this type.
+source's answer are this type. A field can start with `$`: `item.$type`.
 
 ```contract
 type Item = {
@@ -2223,12 +2223,11 @@ component App:
 When a host refuses a share, nothing opens and its log says why. Closing the sheet is
 not an error.
 
-In standalone iOS and macOS apps, `share(files=["app:/data/words.csv"])` sends a copy named
-`words.csv`. Grant `fs.read app:/data/words.csv` in app.json and write the file
+In an Android app and in standalone iOS and macOS apps,
+`share(files=["app:/data/words.csv"])` sends a copy named `words.csv`. Grant `fs.read app:/data/words.csv` in app.json and write the file
 before sharing. You can share up to 20 regular files under `app:/data/`,
 `app:/cache/` or `app:/tmp/`, up to 16 MiB in all. A missing or ungranted file
-keeps the sheet closed. Android shares pictures only in `files=`. Use
-`if page.canShareFiles` to offer text elsewhere.
+keeps the sheet closed. Use `if page.canShareFiles` to offer text elsewhere.
 
 ## use: an app in several `.contract` files
 names: import, imports, export, exports, require, include, multiple files, several files, split, by platform, platform-specific file
@@ -2427,10 +2426,12 @@ names: env(), safe-area-inset, safe-area-inset-top, safe-area-inset-bottom, safe
 Inside a route, leave it unsaid: the host keeps the route's content clear of the status bar
 and its bars (UIKit's inset on the route's scroller, else the route's padding), and a
 scroller's end clear of the home indicator, as a hand-built screen is. `env()` is CSS's, in
-any length (`padding-bottom="calc(env(safe-area-inset-bottom) + 16px)"`). On a native host
-under the default `viewport-fit="auto"` it is 0, so `env()` padding inside a route adds
-nothing; under the root's `viewport-fit="cover"` it is the device's insets, and a route's
-content goes under the bar unless its column pads `var(--exact-safe-area-inset-top)`, as
+any length (`padding-bottom="calc(env(safe-area-inset-bottom) + 16px)"`). Under the default
+`viewport-fit="auto"` it is 0 on Android. On iOS it can still be the window's inset, as in an
+app with tabs, and as padding inside a route it then doubles the gap: read
+`var(--exact-safe-area-inset-top)`, which is 0 where the route is already clear. Under the
+root's `viewport-fit="cover"` it is the device's insets, and a route's content goes under
+the bar unless its column pads `var(--exact-safe-area-inset-top)`, as
 `env()` leaves out the navigation bar. On the web it is the browser's. `env(-exact-layout-margins-inset-left)` is UIKit's layout margin.
 
 `var(--exact-safe-area-inset-top)` (and `-right`, `-bottom`, `-left`) is the safe area where
@@ -2711,7 +2712,7 @@ component App:
 
 - The value is one or more literal ids, separated by spaces. Each belongs to a `button` with `press` in the same component and, in a `for`, in the same row.
 - Use it on a `text`, a `button`, a `link`, a box with `role="group" a11y-merge=true` or an element with a widget role.
-- VoiceOver on iOS and macOS and TalkBack on Android offer the press under the button's name, except while the button is disabled or not shown. The web writes the attribute for browsers that support it. Linux and Windows refuse it.
+- VoiceOver on iOS and macOS and TalkBack on Android offer the press under the button's name, except while the button is disabled or not shown. The web writes the attribute for browsers that support it, and an app on Windows 11 names the buttons in the same UI Automation property as Chromium browsers. Linux offers the press too, but refuses the attribute on a `summary` and on an element that has its own `press` or `href`.
 
 ## aria-details: more to hear on demand
 names: accessibilityCustomContent

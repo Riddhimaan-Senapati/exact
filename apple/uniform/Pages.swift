@@ -1,3 +1,4 @@
+import CoreText
 import ObjectiveC
 import QuartzCore
 
@@ -27,13 +28,13 @@ typealias UniformFont =
   }
   /// How many refreshes after a change look for a page or a sheet that the platform has yet to put up.
   private static let patience = 30
-  /// The most views that move with a drawing of their own, and the points that each goes beyond its box.
-  private static let mostMoving = 32
+  /// The most views inside a page with a drawing of their own, and the points that each goes beyond its box.
+  private static let mostApart = 256
   private static let overflow: CGFloat = 48
   /// How long after a state the host may still scale the view back.
   private static let landing: CFTimeInterval = 1
 
-  private let view: UnsafeMutableRawPointer
+  let view: UnsafeMutableRawPointer
   /// The parts by the node that each shows, or 0 for what is in no page and no sheet.
   private var parts: [UInt32: Part]
   private var carried: [UInt32: (PlatformView, NSObjectProtocol?)] = [:]
@@ -51,6 +52,10 @@ typealias UniformFont =
   /// Whether memory is to be given back soon.
   private var tidies = false
   private var given: [String: CGImage] = [:]
+  /// The renderer's own fonts that text views took, by the face and the bits of the size.
+  private var fonts: [UInt64: CTFont] = [:]
+  /// The appearance that the system's colours were read for.
+  var coloured = ""
 
   private static let key = UnsafeRawPointer(bitPattern: 0x4341_4E4F)!
 
@@ -86,7 +91,7 @@ typealias UniformFont =
     link = uniformLink(host, self, #selector(step))
     link?.isPaused = true
     link?.add(to: .main, forMode: .common)
-    if let name = uniformDisplayChange {
+    for name in uniformDisplayChanges {
       NotificationCenter.default.addObserver(
         self, selector: #selector(displayChanged), name: name, object: nil)
     }
@@ -114,6 +119,7 @@ typealias UniformFont =
 
   @objc private func displayChanged() {
     for part in parts.values { part.look = nil }
+    coloured = ""
     refresh()
   }
 
@@ -133,6 +139,18 @@ typealias UniformFont =
 
   private func takes(_ revision: UnsafeMutableRawPointer) -> Bool {
     exact_uniform_apply(view, exact_revision_header(revision), revision, exact_revision_rows)
+  }
+
+  /// The `CTFont` of a face and the bits of a size in the lines of glyphs, for a text view that lays
+  /// them out.
+  func font(_ face: UInt32, _ size: UInt32) -> UnsafeRawPointer? {
+    let key = UInt64(face) << 32 | UInt64(size)
+    if fonts[key] == nil {
+      let own = exact_uniform_own_font(face, size)
+      fonts[key] = own.map { Unmanaged<CTFont>.fromOpaque($0).takeRetainedValue() }
+    }
+    guard let own = fonts[key] else { return uniformFont(host?.session, face, size) }
+    return UnsafeRawPointer(Unmanaged.passUnretained(own).toOpaque())
   }
 
   /// Gives a picture to the images that name `source`.
@@ -176,32 +194,34 @@ typealias UniformFont =
     guard let host, host.snapshot != nil else { return }
     var shown = uniformParts(host)
     shown[0] = host
-    // Core Animation moves the layer of a view, and with it what is drawn there. A scroll view
-    // would scroll it too.
-    let nodes = [UInt32](unsafeUninitializedCapacity: Self.mostMoving) {
-      $1 = exact_uniform_moving(self.view, $0.baseAddress, $0.count)
+    // Core Animation moves the layer of a view, and with it what is drawn there. A material in a view
+    // shows what is behind that. A scroll view would scroll the drawing too.
+    let nodes = [UInt32](unsafeUninitializedCapacity: Self.mostApart) {
+      $1 = exact_uniform_apart(self.view, $0.baseAddress, $0.count)
     }
-    var moving: Set<UInt32> = []
+    var inner: Set<UInt32> = []
     let now = CACurrentMediaTime()
     lifted = lifted.compactMapValues { $0.contains { $1 > now } ? $0 : nil }
       .filter { host.views[$0.key] != nil }
     for node in nodes + lifted.keys.sorted() where shown[node] == nil {
       guard let view = host.views[node], uniformMoved(view) == nil else { continue }
       shown[node] = view
-      moving.insert(node)
+      inner.insert(node)
     }
     for (top, part) in parts
-    where shown[top] !== part.view || moving.contains(top) != (part.beyond > 0) {
+    where shown[top] !== part.view || inner.contains(top) != (part.beyond > 0) {
       part.root.removeFromSuperlayer()
-      exact_uniform_part(view, top, nil, false)
+      exact_uniform_part(view, top, nil, nil, false)
       parts[top] = nil
     }
     for (top, view) in shown {
       if parts[top] == nil {
-        let moves = moving.contains(top)
-        let part = Part(view, beyond: moves ? Self.overflow : 0)
+        let isInner = inner.contains(top)
+        let part = Part(view, beyond: isInner ? Self.overflow : 0)
         parts[top] = part
-        exact_uniform_part(self.view, top, Unmanaged.passUnretained(part.root).toOpaque(), moves)
+        exact_uniform_part(
+          self.view, top, Unmanaged.passUnretained(part.root).toOpaque(),
+          uniformLayer(view).map { Unmanaged.passUnretained($0).toOpaque() }, isInner)
       }
       guard let part = parts[top] else { continue }
       let (home, corner) =
@@ -209,7 +229,10 @@ typealias UniformFont =
         ? (view, CGPoint(x: part.beyond, y: part.beyond)) : uniformHome(host, top, view)
       if part.home !== home { part.look = nil }
       part.home = home
-      if let layer = uniformLayer(home), part.root.superlayer !== layer {
+      // A material would hide what is under it.
+      if let layer = uniformLayer(uniformMaterial(host, home) ?? home),
+        part.root.superlayer !== layer
+      {
         layer.insertSublayer(part.root, at: 0)
       }
       if let corner { exact_uniform_place(self.view, top, Float(corner.x), Float(corner.y)) }
@@ -227,12 +250,13 @@ typealias UniformFont =
         carried[id] = (view, uniformFollow(view) { [weak self] in self?.scrolled(id, view: $0) })
       }
       exact_uniform_carry(
-        self.view, id, Unmanaged.passUnretained(layer).toOpaque(), Float(wider.left),
+        self.view, id, Unmanaged.passUnretained(layer).toOpaque(),
+        uniformLayer(view).map { Unmanaged.passUnretained($0).toOpaque() }, Float(wider.left),
         Float(wider.top), Float(wider.right), Float(wider.bottom))
       exact_uniform_scroll(self.view, id, Float(to.x), Float(to.y))
     }
     for id in gone.keys {
-      exact_uniform_carry(self.view, id, nil, 0, 0, 0, 0)
+      exact_uniform_carry(self.view, id, nil, nil, 0, 0, 0, 0)
       carried[id] = nil
     }
   }
@@ -278,6 +302,7 @@ typealias UniformFont =
   /// Returns whether there is more to draw.
   @discardableResult private func refresh() -> Bool {
     guard let host, away == nil else { return false }
+    readColours()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
@@ -290,7 +315,7 @@ typealias UniformFont =
       if part.root.bounds.size != size { part.root.frame = area }
       let look = uniformLook(host, part.home ?? view, part.look)
       part.look = look
-      // What moves has no one colour behind it.
+      // What moves or has a material has no one colour behind it.
       let ground = part.beyond > 0 ? 0 : look.ground
       let again = exact_uniform_refresh(
         self.view, top, UInt32((size.width * look.scale).rounded()),

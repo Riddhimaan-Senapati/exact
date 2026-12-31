@@ -256,7 +256,7 @@ final class MacImageLoader {
     let clean = raw.lowercased().filter {
       ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") || $0 == "." || $0 == "-" || $0 == "_"
     }
-    return clean.isEmpty ? "exact-macos" : String(clean.prefix(64))
+    return clean.isEmpty ? "exact-macos" : clean
   }
 
   private func unlink(_ entry: Entry) {
@@ -1277,7 +1277,8 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   }
 
   func applyImageLayer() {
-    if macosIsUniform { return givePicture() }
+    // A symbol is AppKit's own drawing.
+    if macosIsUniform && kind != 2 { return givePicture() }
     let preview = standIn(self)
     let currentImage = self.currentImage ?? preview?.0
     let natural = preview?.1 ?? self.natural

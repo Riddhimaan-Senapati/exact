@@ -297,9 +297,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
             emit("value.style.safe_area");
         }
         #[cfg(not(exact_core_no_std))]
-        // Android paints radial gradients and several layers, and the Apple hosts every form.
+        // Android paints radial gradients and several layers. The Apple hosts and the uniform renderer
+        // paint every form.
         if paint::LAYERS
-            && !apple
+            && !(apple || links.uniform_renderer())
             && b.is_style(StyleId::BackgroundImage)
             && styles.is_some_and(|s| {
                 let refused = match host {
@@ -533,6 +534,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
             styled && b.is_style(StyleId::FlexDirection) && sites::reverses_scroll(p, &b);
         c.node_check |= c.reverse_scroll
             || c.check_press_target
+            || (apple && cfg!(exact_visibility_motion) && visibility::timed_binding(p, &b))
             || c.refused_transition
             || c.svg_transition
             || c.refused_axis.is_some()
@@ -579,7 +581,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
             && rules
                 .get(rule_key(BindingKind::Style, sel))
                 .is_some_and(|r| r.1.is_some());
-        native_required |= native_tables::handlers(p, linked);
+        native_required = native_tables::with_handlers(p, linked, native_required);
         let gap = (native_required & !native_tables).count_ones() as usize;
         a.count_str("prop.native-tables-unlinked", gap, true);
     }
@@ -621,9 +623,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     let leaf = |id: NodesId| is_leaf(id.0 as usize);
     let apple_visibility = opt_outs.mounts.apple_visibility(uikit);
     let hidden_content = opt_outs.mounts.hidden_content(&leaf);
-    let filters =
-        filters.filter(|_| (styled || controls()) && matches!(host, UIKit | AndroidCanvas));
+    let filters = filters.filter(|_| {
+        (styled || controls())
+            && (matches!(host, UIKit | AndroidCanvas) || links.uniform_renderer())
+    });
     let has_semantic_tag = words && has_prop(PropId::SemanticTag);
+    #[cfg(not(exact_core_no_std))]
+    let check_page_height = uikit && (ignores_looks || has_prop(PropId::NavigationDetent));
     let has_refreshing = has_prop(PropId::Refreshing);
     let has_submit = lookup("handlers.event.submit").is_some();
     let has_error = lookup("handlers.event.error").is_some();
@@ -663,6 +669,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
         reports,
         surfaces,
         no_images,
+        windows_hover: host == AdmissionHost::Portable && links.windows_display(),
+        #[cfg(feature = "windows-cursor")]
+        windows_pointer: links.columns.is_some_and(|c| c.windows_cursor),
         has_submit,
         has_error,
         has_drag_start,
@@ -696,7 +705,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                 site(row, &key);
                 a.count_str(&key, 1, true);
             };
-            lists::inspect::<SELECT>(p, node_id, links, target, &fixed_children, &mut record);
+            lists::inspect(
+                &opt_outs.mounts,
+                node_id,
+                links,
+                target,
+                &fixed_children,
+                &mut record,
+            );
         }
         let opt_out = opt_outs.for_node(n);
         if computed_appearance
@@ -821,7 +837,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
             }
         }
         #[cfg(not(exact_core_no_std))]
-        if uikit && native_tables::page_fits(p, &n) {
+        if check_page_height && native_tables::page_fits(p, &n) {
             if let Some(id) = pages::fixed_height(p, &n) {
                 let key = "navigationDetent.page-height";
                 site(NodeBinding(node_id, id), key);
@@ -1239,6 +1255,12 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                     });
                 }
             }
+            // The check of drawings above has named a transition inside an SVG.
+            #[cfg(not(exact_core_no_std))]
+            let apple = apple && !sites::in_svg(&n);
+            if apple && !visibility::apple_transition(p, &n, &b, || apple_visibility(node_id)) {
+                mark(location, "value.style.transition", true);
+            }
             if SELECT & links.property_mask & HIDDEN_TEXT != 0
                 && visibility::declaration(&b)
                 && (!links.carries_visibility()
@@ -1326,9 +1348,16 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     }
     #[cfg(not(any(exact_core_no_std, all(exact_native, exact_core_product))))]
     if words {
-        native_tables::check_dialog_bindings(p, sheet_host, &mut a, &mut site);
+        native_tables::check_dialog_bindings(
+            p,
+            sheet_host,
+            #[cfg(not(exact_core_product))]
+            code_counts.modals,
+            &mut a,
+            &mut site,
+        );
     }
-    unlinked::evaluator::<SELECT>(p, links, &code_counts, code_at, &mut a);
+    unlinked::evaluator::<SELECT>(p, links, &code_counts.bodies, code_at, &mut a);
     let mut admission = state::delivered::admitted::<SELECT>(p, &links, a);
     if regions::LIVE_OPTIONS {
         regions::check_options(&opt_outs.mounts, &mut admission, &mut site);

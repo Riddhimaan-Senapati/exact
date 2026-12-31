@@ -264,7 +264,11 @@ fn app_code_alone_uses_queries_worker_without_javascript_and_mixed_uses_ibex_car
     assert!(sources.iter().any(|p| p.ends_with("AppWorker.swift")));
     assert!(sources.iter().any(|p| p.ends_with("Queries.swift")));
     assert!(!sources.iter().any(|p| p.ends_with("IbexCarrier.swift")));
-    assert!(swift.contains("exact_app_libraries_install(worker, exact_app_libraries())"));
+    assert!(swift
+        .contains("func loadAppCodeLibraries() -> UnsafeRawPointer? { exact_app_libraries() }"));
+    assert!(swift.contains("exact_app_libraries_install(worker, loadAppCodeLibraries())"));
+    assert!(!sources.iter().any(|p| p.ends_with("LibraryServices.swift")));
+    assert!(!swift.contains("ExactLibraryServicesHost"));
     assert!(swift.contains("{ pumpQueries(view) }"));
     assert!(!swift.contains("IbexCarrierHost"));
     assert!(!swift.contains("dlopen("));
@@ -1143,6 +1147,29 @@ fn scroll_indicator_settings_select_the_native_writer() {
             out.contains("scroll.showsVerticalScrollIndicator"),
             !attr.is_empty()
         );
+    }
+}
+
+#[test]
+fn scroll_status_links_only_for_snapping_statuses() {
+    let source = include_str!("../../tests/accessibility/scroll-status.contract");
+    for (app, expected) in [
+        (source.to_owned(), true),
+        (source.replace("off", "polite"), false),
+        (source.replace(" scroll-snap-align=\"start\"", ""), false),
+        (source.replace(" role=\"status\"", ""), false),
+        (source.replace(" aria-live=\"off\"", ""), false),
+    ] {
+        let plan = contract::compile(&app).unwrap();
+        let mut out = String::new();
+        SwiftHooks {
+            snap: crate::selection::snap(&plan),
+            accessibility: crate::selection::accessibility(&plan),
+            owner: super::owner_policy(&plan),
+            ..Default::default()
+        }
+        .emit(&mut out);
+        assert_eq!(out.contains("UIScrollViewAccessibilityDelegate"), expected);
     }
 }
 

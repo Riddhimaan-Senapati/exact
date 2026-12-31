@@ -5,6 +5,19 @@ pub fn access_actions(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::AccessibilityActions)
 }
 
+/// Whether one of those elements has a press or a link of its own.
+pub fn pressed_access_actions(plan: &Plan) -> bool {
+    use crate::vocab::{NodeType, PropId};
+    let pressed = [NodeType::Pressable as u8, NodeType::Control as u8];
+    plan.nodes.iter().any(|node| {
+        let binds = |prop| node_bindings(plan, &node).any(|b| b.is_prop(prop));
+        binds(PropId::AccessibilityActions)
+            && (pressed.contains(&node.node_type)
+                || handles(plan, &node, exact_plan::EventKind::Press)
+                || binds(PropId::Href))
+    })
+}
+
 /// Whether an app has a table, builds its own list box, tree or grid, or describes the place of an
 /// element in one. A role that the plan does not close can be one of them.
 pub fn access_sets(plan: &Plan) -> bool {
@@ -187,13 +200,14 @@ pub fn activation_point(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::AccessibilityActivationPoint)
 }
 
-/// A bottom bar is a literal declaration. Computed margins belong to the port.
+/// On a scroll port the inset sets margins. On a sibling it names the
+/// port, even when the chosen ID depends on a component argument.
 pub fn has_bottom_bar(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.is_prop(crate::vocab::PropId::ScrollContentInset)
-            && b.direct_text(plan)
-                .and_then(exact_schema::safe_area::bottom_bar)
-                .is_some()
+    use crate::vocab::{NodeType, PropId};
+    plan.nodes.iter().any(|node| {
+        node.node_type != NodeType::ScrollView as u8
+            && node.node_type != NodeType::List as u8
+            && node_bindings(plan, &node).any(|b| b.is_prop(PropId::ScrollContentInset))
     })
 }
 

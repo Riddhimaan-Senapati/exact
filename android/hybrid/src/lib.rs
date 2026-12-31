@@ -7,7 +7,8 @@
 #[cfg(exact_native)]
 use exact_engine_api::InsetViewport;
 use exact_engine_api::{
-    Engine, Event, FailureKind, KeptAnswers, Reply, SafeAreaInsets, ScrollMotion, Verdict, Viewport,
+    Engine, Event, FailureKind, KeptAnswers, Reply, SafeAreaInsets, ScrollMotion, ScrollPosition,
+    Verdict, Viewport,
 };
 use exact_loader::Loader;
 use exact_route::loc::is_web_url;
@@ -73,6 +74,20 @@ mod jni_measure;
 mod kept_secrets;
 #[cfg(all(exact_app_library, exact_app_http))]
 pub mod library_http;
+#[cfg(any(
+    test,
+    all(
+        exact_app_library,
+        any(
+            exact_app_timers,
+            exact_app_life,
+            exact_app_library_secrets,
+            exact_app_files,
+            exact_app_background
+        )
+    )
+))]
+pub mod library_services;
 #[cfg(all(exact_app_secrets, exact_rust_sources))]
 pub use kept_secrets::query_secrets;
 #[cfg(all(feature = "data-actor", exact_local_calls))]
@@ -1135,7 +1150,11 @@ impl Session {
         let event = Event::Scroll {
             node,
             motion: ScrollMotion::Offset(offset),
-            position: None,
+            // The engine replaces the maximum with its own.
+            position: Some(ScrollPosition {
+                offset,
+                maximum: offset,
+            }),
         };
         self.post_one(event, now_ms)
     }

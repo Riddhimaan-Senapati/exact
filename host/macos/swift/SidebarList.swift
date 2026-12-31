@@ -100,14 +100,14 @@ extension UserDefaults {
   func windowFocusChanged(_ host: SessionView) {
     updateFocus()
     guard let scene = host.snapshot else { return }
-    for list in columns.keys { refreshCounts(host, scene, list) }
+    for list in columns.keys { refreshSidebarInk(host, scene, list) }
   }
 
-  private func refreshCounts(_ host: SessionView, _ scene: Snapshot, _ list: UInt32) {
-    let badges = scene.subtree([list]).filter { id in
-      filledCount(scene, id, scene.row(id, .paint))
+  private func refreshSidebarInk(_ host: SessionView, _ scene: Snapshot, _ list: UInt32) {
+    let ids = scene.subtree([list]).filter { id in
+      filledCount(scene, id, scene.row(id, .paint)) || macPreferredSymbol(scene, id)
     }
-    if !badges.isEmpty { host.refreshAppearances(in: badges) }
+    if !ids.isEmpty { host.refreshAppearances(in: ids) }
   }
 
   func countColours(
@@ -152,16 +152,24 @@ extension UserDefaults {
       trackingChanged || revision.header.whole != 0 || revision.header.tables & tables != 0
       || !revision.route_sources.isEmpty || !revision.removals.isEmpty
     trackingChanged = false
+    var pending: [MacSidebarColumn] = []
     for list in lists.union(columns.keys) {
-      guard changed || touches(scene, list, touched) else { continue }
+      guard changed || touches(scene, list, touched) else {
+        if let column = columns[list], let detail = column.visibleDetail,
+          touches(scene, detail, touched)
+        {
+          pending.append(column)
+        }
+        continue
+      }
       if scene.node(list) == nil { lists.remove(list) }
       let shown = lists.contains(list) ? pane(host, scene, list) : nil
-      guard let (entry, detail) = shown, let page = host.views[entry.node],
+      guard let (entry, detail, visible) = shown, let page = host.views[entry.node],
         let scroll = host.views[list] as? SceneScrollView
       else {
         if let column = columns.removeValue(forKey: list) {
           column.clear()
-          if !host.isWindowKey && lists.contains(list) { refreshCounts(host, scene, list) }
+          if !host.isWindowKey && lists.contains(list) { refreshSidebarInk(host, scene, list) }
           host.keyViewLoopDirty = true
         }
         continue
@@ -169,10 +177,14 @@ extension UserDefaults {
       let entering = columns[list] == nil
       let column = columns[list] ?? MacSidebarColumn()
       columns[list] = column
-      if entering && !host.isWindowKey { refreshCounts(host, scene, list) }
+      if entering && !host.isWindowKey { refreshSidebarInk(host, scene, list) }
+      column.visibleDetail = visible
       column.display(
         host, scene, page, scroll, detail, full: fillsWindow(host, scene, entry), resized: resized)
+      pending.append(column)
     }
+    // The next column may itself be a sidebar. Its rows must share one key view first.
+    for column in pending { column.linkDetail(host, scene) }
     guard let edges else { return }
     let full = columns.values.contains { $0.inWindow }
     if edges.full.isActive != full {
@@ -191,7 +203,7 @@ extension UserDefaults {
 
   /// The page that holds the list and the first page beside it.
   private func pane(_ host: SessionView, _ scene: Snapshot, _ list: UInt32) -> (
-    ExactSceneEntry, ExactSceneEntry
+    ExactSceneEntry, ExactSceneEntry, UInt32?
   )? {
     let entries = scene.entries
     let above = Set(sequence(first: list) { UInt32(exactly: scene.parent($0)) })
@@ -203,13 +215,22 @@ extension UserDefaults {
       let chrome: ExactSceneChrome = scene.row(entry.node, .chrome), chrome.scroll == list
     else { return nil }
     // Retained visits in another tab can have the same outlet, column and order.
-    let detail = entries.lazy.filter {
+    let pages = entries.lazy.filter {
       $0.modal_group == 0 && $0.outlet == entry.outlet && $0.column == entry.column + 1
         && entryPresentedStack($0) == entryPresentedStack(entry)
-    }.min { $0.stackOrder < $1.stackOrder }
-    guard let detail else { return nil }
-    return (entry, detail)
+    }
+    guard let detail = pages.min(by: { $0.stackOrder < $1.stackOrder }) else { return nil }
+    // The first visit selects the row, but a push replaces the accessible page.
+    return (entry, detail, pages.first { host.routeRoots.visible.contains($0.node) }?.node)
   }
+}
+
+@MainActor func clearMacSidebarLink(_ box: SceneBoxView) {
+  guard let peer = box.accessibilityLinkedUIElements()?.first as? NSAccessibilityProtocol else {
+    return
+  }
+  peer.setAccessibilityLinkedUIElements(nil)
+  box.setAccessibilityLinkedUIElements(nil)
 }
 
 @MainActor final class MacSidebarColumn {
@@ -220,6 +241,7 @@ extension UserDefaults {
   fileprivate private(set) var inWindow = false
   private var backing: MacSidebarBacking?
   private let plate = MacSidebarPlate(.selection)
+  fileprivate var emphasizedRow: UInt32? { plate.isEmphasized ? plate.row?.nodeId : nil }
 
   private var prefix = ""
   private var typedAt: TimeInterval = 0
@@ -227,6 +249,39 @@ extension UserDefaults {
   fileprivate func updateFocus(_ focused: Bool) {
     plate.update()
     if !focused { prefix = "" }
+  }
+
+  fileprivate var visibleDetail: UInt32?
+
+  private func element(_ view: NSView) -> NSAccessibilityProtocol? {
+    // Lists take keys on the document, but expose the scroll view to accessibility.
+    let target = (view as? FlippedDocumentView)?.scrollOwner ?? view
+    let element: NSAccessibilityProtocol = (target as? NSControl)?.cell ?? target
+    return element.isAccessibilityElement() ? element : nil
+  }
+
+  fileprivate func linkDetail(_ host: SessionView, _ scene: Snapshot) {
+    guard let row = plate.row, let window = row.window, row.isAccessibilityElement(),
+      !row.isHiddenOrHasHiddenAncestor, !scene.isAccessibilityHidden(row.nodeId),
+      let detail = visibleDetail
+    else { return unlink() }
+    var stack = [detail]
+    while let id = stack.popLast() {
+      guard !scene.isAccessibilityHidden(id) else { continue }
+      if let key = host.keyView(id, in: scene, owner: window), let control = element(key) {
+        guard row.accessibilityLinkedUIElements()?.first as AnyObject? !== control else { return }
+        clearMacSidebarLink(row)
+        row.setAccessibilityLinkedUIElements([control])
+        control.setAccessibilityLinkedUIElements([row])
+        return
+      }
+      stack.append(contentsOf: scene.children(id).reversed())
+    }
+    unlink()
+  }
+
+  private func unlink() {
+    if let row = plate.row { clearMacSidebarLink(row) }
   }
 
   fileprivate func clear() {
@@ -290,7 +345,10 @@ extension UserDefaults {
   }
 
   private func mark(_ row: SceneControlView?, _ scroll: SceneScrollView?) {
-    if let old = plate.row, old !== row { old.setAccessibilitySelected(false) }
+    if let old = plate.row, old !== row {
+      clearMacSidebarLink(old)
+      old.setAccessibilitySelected(false)
+    }
     guard let row, let card = row.superview else {
       plate.clear()
       plate.removeFromSuperview()
@@ -418,19 +476,38 @@ private final class MacSidebarPlate: MacSidebarBacking {
   }
 
   private func emphasize(_ keys: Bool) {
-    if keys != isEmphasized {
+    let changed = keys != isEmphasized
+    if changed {
       isEmphasized = keys
       state = keys ? .active : .followsWindowActiveState
     }
     // A revision can change the authored scheme while the same row keeps the accent.
     guard let row, let host = row.enclosingSessionView(), let scene = host.snapshot else { return }
     let desired = keys ? NSAppearance(named: .darkAqua) : macAuthoredAppearance(scene, row.nodeId)
-    guard row.appearance?.name != desired?.name else { return }
-    row.appearance = desired
+    if row.appearance?.name != desired?.name {
+      row.appearance = desired
+    } else if !changed {
+      return
+    }
     if !host.retired && host.views[row.nodeId] === row {
       host.refreshAppearances(in: scene.subtree([row.nodeId]))
     }
   }
+}
+
+@inline(__always) private func macPreferredSymbol<T>(_: T, _: UInt32) -> Bool { false }
+
+@MainActor func macSidebarInk(
+  _ lists: MacSidebarLists, _ key: Bool, _ scene: Snapshot, _ id: UInt32
+) -> NSColor? {
+  let ancestors = sequence(first: id) { UInt32(exactly: scene.parent($0)) }
+  for node in ancestors {
+    guard let column = lists.column(node) else { continue }
+    if !key { return .disabledControlTextColor }
+    if let row = column.emphasizedRow, ancestors.contains(row) { return .white }
+    break
+  }
+  return nil
 }
 
 @inline(__always) func isMacSidebarBacking(_ view: NSView) -> Bool { view is MacSidebarBacking }

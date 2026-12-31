@@ -8,19 +8,22 @@ use exact_gpu_device::{Capabilities, Size};
 use exact_gpu_metal::MetalDevice;
 use exact_painted::{Part, Read};
 use exact_scene::{
-    Effect, KeyframeAnim, PressFeedback, Revision, Snapshot, Transform, exgl, motion::press_flag,
+    Effect, KeyframeAnim, Material, ParagraphLinks, PressFeedback, Revision, Site, Snapshot,
+    Transform, exgl, motion::press_flag,
 };
 use exact_uniform::{
-    Face, Letter, LetterKey, Look, Manner, Other, Page, Pictures, RasterKey, Scheme, State, Texts,
-    Tiles, Vectors, Workers, hovered, lower_rest,
+    Colours, Face, Letter, LetterKey, Look, Manner, Other, Page, Pictures, RasterKey, RowLine,
+    Scheme, State, Texts, Tiles, Use, Vectors, Workers, hovered, in_scene, link_bytes, lower_rest,
+    mark_links,
 };
 use exact_vector::shapes;
 use objc2::rc::Retained;
 use objc2_core_graphics::CGColorSpace;
 use objc2_quartz_core::CALayer;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread::JoinHandle,
 };
 
@@ -42,14 +45,20 @@ fn wanted_soon() {
 /// can have two refreshes.
 const GIVEN: usize = 1 << 20;
 
+/// How many of the views that the platform moves or animates have a drawing of their own.
+const MOVING: usize = 32;
+
 /// The number of the part that is the whole page, but for the parts beside it.
 pub const PAGE: u32 = 0;
 
 /// A part of the scene in a layer of its own. The parts share the scene, the GPU and the pictures.
 struct Surface {
-    read: Option<Read>,
+    /// What the part draws, with the links in their colour for the scheme.
+    read: Option<(Read, Scheme)>,
     tiles: Tiles,
     layers: Layers,
+    /// The layer of the view that has the node.
+    whole: Retained<CALayer>,
     /// Where the corner of the part's top is in its layer, in points. None is where the scene has it.
     corner: Option<[f32; 2]>,
     /// Whether the scene changed since `read`, and how the page of it was lowered. None when that
@@ -71,8 +80,8 @@ struct Scroller {
     by: [f32; 2],
     /// How much farther its view goes than the scene says, to the left, top, right and bottom.
     wider: [f32; 4],
-    /// The layer that the view moves its content with.
-    layer: Option<Retained<CALayer>>,
+    /// The layer that the view moves its content with, and that of the whole view.
+    layers: Option<[Retained<CALayer>; 2]>,
 }
 
 impl Scroller {
@@ -94,6 +103,7 @@ pub enum Again {
 pub struct View {
     gpu: Gpu,
     scene: Snapshot,
+    system: System,
     vectors: Vectors,
     pictures: Pictures,
     texts: Texts,
@@ -107,6 +117,8 @@ pub struct View {
     scrollers: HashMap<u32, Scroller>,
     /// What states change in the scene, and the elements that are in them.
     looks: Vec<Look>,
+    /// Those between the rows of its grouped lists.
+    lines: Vec<RowLine>,
     states: Vec<(State, u32)>,
     /// What the view has said that it does not draw.
     said: HashSet<String>,
@@ -115,11 +127,12 @@ pub struct View {
 }
 
 impl Surface {
-    fn open(tiles: Tiles, root: Retained<CALayer>) -> Self {
+    fn open(tiles: Tiles, root: Retained<CALayer>, whole: Retained<CALayer>) -> Self {
         Self {
             read: None,
             tiles,
             layers: Layers::new(root),
+            whole,
             corner: None,
             changed: true,
             lowered: None,
@@ -139,11 +152,58 @@ impl Surface {
     }
 }
 
+/// Gives a colour of the system's, by its number in the scene, for a page that is dark or not.
+pub type SystemColour = extern "C" fn(u32, bool) -> u32;
+
+/// The system's colours, which are UIKit's if the host does not give them.
+#[derive(Default)]
+struct System {
+    ask: Option<SystemColour>,
+    /// Both forms of those that the page has asked for.
+    known: RefCell<HashMap<u32, [u32; 2]>>,
+}
+
+impl System {
+    fn colour(&self, role: u32) -> Option<[u32; 2]> {
+        let nth = usize::try_from(role).ok()?.checked_sub(1)?;
+        let own = exact_schema::COLOR_ROLES.get(nth)?;
+        let Some(ask) = self.ask else {
+            return Some([own.light, own.dark]);
+        };
+        let mut known = self.known.borrow_mut();
+        let both = known.entry(role);
+        Some(*both.or_insert_with(|| [false, true].map(|dark| ask(role, dark))))
+    }
+}
+
+fn lines(scene: &Snapshot, system: &System) -> Vec<RowLine> {
+    let bits = |node| {
+        scene
+            .row::<Site>(node)
+            .map_or(0, |(row, _)| row.grouped_edges)
+    };
+    // Few scenes have a row in a grouped list.
+    let mut sites = scene.rows::<Site>().values();
+    if !sites.any(|(row, _)| row.grouped_edges & 1 != 0) {
+        return vec![];
+    }
+    let mut roles = exact_schema::COLOR_ROLES.iter();
+    let separator = roles.position(|role| role.name == "separator");
+    let colours = match cfg!(target_os = "macos") {
+        // AppKit's drawing has these in a card.
+        true => Some([0x0000000c, 0xffffff0c]),
+        false => separator.and_then(|at| system.colour(at as u32 + 1)),
+    };
+    colours.map_or(vec![], |colours| RowLine::of_scene(scene, colours, bits))
+}
+
 /// What states change in a scene, in the order of the nodes. The host says of each node with a press of
 /// its own whether that shows, also where another control is pressed.
-fn looks(scene: &Snapshot) -> Vec<Look> {
-    // The scene has no colours for a role of the system's.
-    let mut looks = hovered(scene, |_| None);
+fn looks(scene: &Snapshot, system: &System) -> Vec<Look> {
+    let (of, all) = in_scene(scene, |_, role| system.colour(role));
+    let colours = Colours { of: &of, all };
+    let ground = |node, own| colours.pair(node, Use::Ground, 0, own).unwrap_or(own);
+    let mut looks = hovered(scene, colours);
     #[cfg(exact_focus_look)]
     for (row, _) in scene.rows::<exact_scene::FocusFeedback>().values() {
         use exact_scene::motion::hover_flag;
@@ -156,7 +216,10 @@ fn looks(scene: &Snapshot) -> Vec<Look> {
             })
         };
         if row.flags & hover_flag::HAS_BG != 0 {
-            add(Other::Background([row.bg_light, row.bg_dark]));
+            add(Other::Background(ground(
+                row.node,
+                [row.bg_light, row.bg_dark],
+            )));
         }
         if row.flags & hover_flag::HAS_OPACITY != 0 {
             add(Other::Opacity(row.opacity));
@@ -172,7 +235,10 @@ fn looks(scene: &Snapshot) -> Vec<Look> {
             });
         };
         if row.flags & press_flag::HAS_BG != 0 {
-            add(Other::Background([row.bg_light, row.bg_dark]));
+            add(Other::Background(ground(
+                row.node,
+                [row.bg_light, row.bg_dark],
+            )));
         }
         if row.flags & press_flag::HAS_OPACITY != 0 {
             let rest = scene.row::<Effect>(row.node);
@@ -230,16 +296,18 @@ impl View {
         Ok(Self {
             gpu,
             scene: Snapshot::default(),
+            system: System::default(),
             vectors: Vectors::default(),
             pictures: Pictures::default(),
             texts: Texts::default(),
             fonts: None,
             workers: Workers::start(wanted_soon),
-            surfaces: HashMap::from([(PAGE, Surface::open(tiles, root))]),
+            surfaces: HashMap::from([(PAGE, Surface::open(tiles, root.clone(), root))]),
             spare: vec![],
             closing: vec![],
             scrollers: HashMap::new(),
             looks: vec![],
+            lines: vec![],
             states: vec![],
             said: HashSet::new(),
             moved: false,
@@ -247,17 +315,17 @@ impl View {
     }
 
     /// Shows the node `top` and what is in it in a layer of its own from now on, and leaves it out
-    /// of the part around it. `moves` says whether the platform turns or scales that layer. Without a
-    /// layer, ends that.
-    pub fn part(&mut self, top: u32, root: Option<Retained<CALayer>>, moves: bool) {
+    /// of the part around it. `moves` says whether the platform turns or scales that layer. The second
+    /// layer is that of the view that has the node. Without layers, ends that.
+    pub fn part(&mut self, top: u32, layers: Option<[Retained<CALayer>; 2]>, moves: bool) {
         if let Some(mut closed) = self.surfaces.remove(&top) {
             closed.layers.clear();
             self.closing.push((closed.layers, closed.tiles));
             self.end_closed();
         }
-        if let Some(root) = root {
+        if let Some([root, whole]) = layers {
             let tiles = self.spare.pop().unwrap_or_else(|| self.gpu.tiles());
-            let mut surface = Surface::open(tiles, root);
+            let mut surface = Surface::open(tiles, root, whole);
             surface.layers.moves = moves;
             self.surfaces.insert(top, surface);
         }
@@ -266,12 +334,18 @@ impl View {
         }
     }
 
-    /// The nodes that the platform moves or animates.
-    pub fn moving(&self) -> Vec<u32> {
+    /// The nodes to be drawn in their own views: those that the platform moves or animates, up to
+    /// [`MOVING`], and those with a `backgroundMaterial`, which their view has.
+    pub fn apart(&self) -> Vec<u32> {
         let moved = self.scene.rows::<Transform>().values();
         let animated = self.scene.rows::<KeyframeAnim>().values();
         let animated = animated.map(|(row, _)| row.node);
         let mut nodes: Vec<u32> = moved.map(|(row, _)| row.node).chain(animated).collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        nodes.truncate(MOVING);
+        let materials = self.scene.rows::<Material>().values();
+        nodes.extend(materials.map(|(row, _)| row.node));
         nodes.sort_unstable();
         nodes.dedup();
         nodes
@@ -303,7 +377,8 @@ impl View {
                 eprintln!("The uniform renderer cannot read the scene: {why}");
             }
         })?;
-        self.looks = looks(&self.scene);
+        self.looks = looks(&self.scene, &self.system);
+        self.lines = lines(&self.scene, &self.system);
         // The host says nothing more of an element that is gone, and another can get its number.
         let (mut states, mut elements) = (std::mem::take(&mut self.states), elements.into_iter());
         states.retain(|it| elements.next() == Some(self.element(it.1)));
@@ -391,6 +466,16 @@ impl View {
         }
     }
 
+    /// Asks `ask` for the system's colours, also for those that the page has already.
+    pub fn colours(&mut self, ask: SystemColour) {
+        self.system = System {
+            ask: Some(ask),
+            known: RefCell::default(),
+        };
+        self.looks = looks(&self.scene, &self.system);
+        self.again();
+    }
+
     /// Gives the app's drawings, as the build encodes them.
     pub fn drawings(&mut self, catalogue: &[u8]) -> Result<(), &'static str> {
         for (site, drawing) in shapes::Drawing::read_catalogue(catalogue)? {
@@ -416,7 +501,7 @@ impl View {
         self.moved = true;
         let scroller = self.scrollers.entry(node).or_default();
         scroller.by = to;
-        if scroller.layer.is_none() {
+        if scroller.layers.is_none() {
             return true;
         }
         let mut surfaces = self.surfaces.values();
@@ -431,9 +516,9 @@ impl View {
 
     /// Shows what a scroller holds in the layer that its view moves, which goes `wider` than the
     /// scene says. Without a layer, moves it itself.
-    pub fn carry(&mut self, node: u32, layer: Option<Retained<CALayer>>, wider: [f32; 4]) {
+    pub fn carry(&mut self, node: u32, layers: Option<[Retained<CALayer>; 2]>, wider: [f32; 4]) {
         let scroller = self.scrollers.entry(node).or_default();
-        scroller.layer = layer;
+        scroller.layers = layers;
         self.surfaces.values_mut().for_each(|it| it.placed = true);
         if scroller.wider != wider {
             scroller.wider = wider;
@@ -528,18 +613,35 @@ impl View {
         let Some(mut surface) = self.surfaces.remove(&top) else {
             return Again::No;
         };
-        if surface.changed {
+        let links = !self.scene.rows::<ParagraphLinks>().is_empty();
+        let turned = |(_, was): &(_, Scheme)| links && *was != scheme;
+        if surface.changed || surface.read.as_ref().is_some_and(turned) {
             let apart: Vec<u32> = self.surfaces.keys().copied().collect();
             let mut varied: Vec<_> = self.looks.iter().filter_map(Look::fades).collect();
             varied.dedup();
+            let inner = self.surfaces.iter().filter(|(_, it)| it.layers.moves);
+            let inner = inner.map(|(top, _)| *top);
+            let inner = inner.chain(surface.layers.moves.then_some(top));
+            let stays = |node: &u32| {
+                self.scene.row::<Material>(*node).is_some()
+                    && self.scene.row::<Transform>(*node).is_none()
+                    && self.scene.row::<KeyframeAnim>(*node).is_none()
+            };
+            let materials: Vec<u32> = inner.filter(stays).collect();
             let part = Part {
                 top: (top != PAGE).then_some(top),
                 apart: &apart,
                 varied: &varied,
+                materials: Some(&materials),
                 ..Part::default()
             };
             match self.texts.read(&self.scene, part) {
-                Ok(read) => surface.read = Some(read),
+                Ok(mut read) => {
+                    if links {
+                        self.mark(&mut read, scheme);
+                    }
+                    surface.read = Some((read, scheme));
+                }
                 Err(why) => self.say(why),
             }
             (surface.changed, surface.lowered) = (false, None);
@@ -553,7 +655,8 @@ impl View {
             || surface.tiles.lacks(size, [0; 2], &self.pictures, scrolled)
         {
             let read = surface.read.as_ref();
-            if let Some((page, refused)) = read.map(|read| self.page(read, shift, scheme, scale)) {
+            let page = read.map(|(read, _)| self.page(read, shift, scheme, scale));
+            if let Some((page, refused)) = page {
                 surface.apart = page.apart.iter().map(|part| part.node).collect();
                 let shown = surface.tiles.show(&page.while_in(&self.states));
                 refused.into_iter().for_each(|why| self.say(why));
@@ -596,12 +699,12 @@ impl View {
             return later(&self.gpu);
         }
         let carrier = |node: u32| {
-            let layer = scrollers.get(&node)?.layer.clone()?;
+            let [layer, whole] = scrollers.get(&node)?.layers.clone()?;
             let (x, y, ..) = scene.window_frame(node)?;
-            Some((layer, [x + shift[0], y + shift[1]].map(f64::from)))
+            Some((layer, whole, [x + shift[0], y + shift[1]].map(f64::from)))
         };
-        let root = |node| surfaces.get(node).map(|part| part.layers.root());
-        let parts: Vec<_> = surfaces[&top].apart.iter().map(root).collect();
+        let whole = |node| surfaces.get(node).map(|part| part.whole.clone());
+        let parts: Vec<_> = surfaces[&top].apart.iter().map(whole).collect();
         let surface = surfaces.get_mut(&top).expect("a part that is shown");
         surface.placed = false;
         surface.layers.fit(size, scale.into());
@@ -620,6 +723,17 @@ impl View {
         }
     }
 
+    /// Gives the links of the texts their look.
+    fn mark(&self, read: &mut Read, scheme: Scheme) {
+        for drawing in &mut read.display {
+            let links = self.scene.row::<ParagraphLinks>(drawing.node);
+            if let (Some((_, links)), Some(text)) = (links, &mut drawing.glyphs) {
+                let bytes = link_bytes(&text.source_text, links);
+                mark_links(Arc::make_mut(text), &bytes, scheme == Scheme::Dark, None);
+            }
+        }
+    }
+
     /// The page without what this renderer does not draw, and why.
     fn page(&self, read: &Read, by: [f32; 2], scheme: Scheme, scale: f32) -> (Page, Vec<String>) {
         let (pictures, vectors) = (&self.pictures, &self.vectors);
@@ -635,6 +749,7 @@ impl View {
                 height + top + bottom,
             );
         }
+        let (of, all) = in_scene(&self.scene, |_, role| self.system.colour(role));
         lower_rest(
             &read.display,
             &clippers,
@@ -645,6 +760,8 @@ impl View {
                 scale,
                 by,
                 looks: &self.looks,
+                lines: &self.lines,
+                colours: Colours { of: &of, all },
             },
         )
     }
@@ -702,7 +819,7 @@ fn keyboard_paint_is_separate_from_the_pointer_on_the_same_box() {
         other,
     };
     assert_eq!(
-        looks(&scene),
+        looks(&scene, &System::default()),
         [
             #[cfg(exact_hover_look)]
             expected(State::Over, Other::Opacity(0.25)),
@@ -795,6 +912,70 @@ fn a_page_that_rests_lends_its_pictures_to_the_system() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert!(view.gpu.lent.is_empty());
+}
+
+#[cfg(all(test, exact_native, exact_tier2_text))]
+#[test]
+fn a_link_in_a_text_has_its_colour_for_the_scheme() {
+    use exact_scene::{GlyphLines, Item, Kind, Node, Producer, Side, Tables};
+    let glyph = |source_start| exgl::ExglGlyph {
+        source_start,
+        source_end: source_start + 1,
+        ..Default::default()
+    };
+    let run = exgl::ExglRun {
+        glyphs: (0..3).map(glyph).collect(),
+        ..Default::default()
+    };
+    let line = exgl::ExglLine {
+        runs: vec![run],
+        ..Default::default()
+    };
+    let text = exgl::ExglDocument {
+        version: exgl::MAX_VERSION,
+        source_text: "see".into(),
+        lines: vec![line],
+        ..Default::default()
+    };
+    let node = Node {
+        node: 1,
+        generation: 1,
+        kind: Kind::Text as u32,
+        width: 100.,
+        height: 20.,
+        ..Default::default()
+    };
+    let mut scene = Tables::default();
+    scene.roots.push(1);
+    scene.items.push(Item {
+        node,
+        children: vec![],
+    });
+    let lines = exgl::encode_base64(&exgl::encode_v3(&text));
+    let row = GlyphLines {
+        node: 1,
+        ..Default::default()
+    };
+    GlyphLines::of_mut(&mut scene.sides).insert(1, (row, lines));
+    let links = "1:2:https://example.org/\n".into();
+    ParagraphLinks::of_mut(&mut scene.sides).insert(1, (ParagraphLinks::new(1), links));
+    let mut view = View::open(CALayer::new()).unwrap();
+    let scene = Producer::new(1, 1).unwrap().next(scene).unwrap().unwrap();
+    view.apply(&scene).unwrap();
+    for (scheme, ink) in [(Scheme::Light, 0x0000_eeff), (Scheme::Dark, 0x9e9e_ffff)] {
+        let (size, space) = (
+            Size {
+                width: 100,
+                height: 20,
+            },
+            crate::display::srgb(),
+        );
+        view.refresh(PAGE, size, 1., scheme, None, &space);
+        let (read, _) = view.surfaces[&PAGE].read.as_ref().unwrap();
+        let runs = &read.display[0].glyphs.as_ref().unwrap().lines[0].runs;
+        let shown = runs.iter().map(|run| (run.glyphs.len(), run.color_rgba));
+        assert_eq!(shown.collect::<Vec<_>>(), [(1, 0), (2, ink)]);
+    }
 }
 
 #[test]

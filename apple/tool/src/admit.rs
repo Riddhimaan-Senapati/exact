@@ -87,6 +87,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("value.style.rotate_axis", ROTATION_HINT),
         ("value.style.rotate", ROTATION_HINT),
         ("value.style.transform_origin", SCALE_ORIGIN_HINT),
+        ("value.style.transform", "Put the `transform` of an `svg` on a `box` around it. On a `g` or a shape inside the `svg`, write a literal `transform`."),
         ("value.style.control_size", CONTROL_SIZE_HINT),
         ("value.style.shadow_pair", "UIKit draws one alpha shadow per element. To combine filter and text-shadow, put the shadow on an element around it."),
         ("value.style.shadow_clip", "UIKit clips drop-shadow() and text-shadow when overflow is hidden or clip. Keep overflow visible or put the shadow on an element around it."),
@@ -172,6 +173,12 @@ fn transition_guidance(plan: &Plan, bindings: impl Iterator<Item = BindingsRow>)
     let names: BTreeSet<_> = bindings
         .flat_map(|b| exact_core_plan::presentation::refused_transitions(plan, &b))
         .collect();
+    if names.len() == 1 && names.contains("visibility") {
+        if exact_core_plan::uses_motion_results(plan) {
+            return "Set visibility on the same box and choose between visible and hidden. A motion(..., then=...) action cannot wait for a visibility deadline. Remove the wait or target a separate layer by its literal id.".into();
+        }
+        return "Set visibility on the same box and choose between visible and hidden. Use a literal transition list or a choice of lists. For example, use visibility 0s 600ms to delay a change.".into();
+    }
     if names.is_empty() {
         return TRANSITION_HINT.into();
     }

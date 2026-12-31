@@ -800,6 +800,8 @@ fn seeded_list_item_joins_with_its_pressable() {
     ordinary(child, &old);
     child.meta.has_gesture = false;
     child.meta.popover = Some(Box::new(exact_core_engine::terminal_menus::Popover {
+        panel: None,
+        system_menu: false,
         site: 1,
         target: None,
         hide: false,
@@ -1190,7 +1192,10 @@ pub(super) fn button_window(input: Sender<Action>) -> WindowState {
     root.set_child(Some(&fixed));
     WindowState {
         #[cfg(feature = "uniform")]
-        stages: uniform::Stages::new(uniform::Stage::new("test", &gtk4::ScrolledWindow::new())),
+        stages: uniform::Stages::new(
+            uniform::Stage::new("test", &gtk4::ScrolledWindow::new()),
+            None,
+        ),
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
         projected: canvas::Display::new(unbounded().0, false),
         #[cfg(feature = "transfers")]
@@ -1232,6 +1237,7 @@ pub(super) fn button_window(input: Sender<Action>) -> WindowState {
         spare: None,
         parked: Default::default(),
         details: Default::default(),
+        actions: Default::default(),
         sources: Default::default(),
         #[cfg(feature = "providers")]
         views: Default::default(),

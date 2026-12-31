@@ -315,6 +315,23 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         })
     }
 
+    /// The first and last rows that a list with `keep-mounted` mounts for its port. A kept row can
+    /// stand apart from them.
+    pub fn port_rows(&self, id: SlotId) -> Option<[SlotId; 2]> {
+        #[cfg(not(exact_list_pins))]
+        {
+            let _ = id;
+            None
+        }
+        #[cfg(exact_list_pins)]
+        {
+            let list = self.list(id)?;
+            list.options.policy.as_ref()?.pins.as_ref()?;
+            let rows = list.window_mounts();
+            Some([rows.first()?.slot?, rows.last()?.slot?])
+        }
+    }
+
     /// The reading row's cumulative displacement across keyed edits and measurements.
     pub fn list_shift(&self, id: SlotId) -> Option<f64> {
         self.list(id).map(|list| list.anchor_shift)
@@ -381,9 +398,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let within = inside.as_ref().map(|(at, section)| (*at, section));
         let padding = f64::from(self.list_port(slot)?.padding[0]);
         let span = list.span(&index, pos, within)?.map(|edge| edge + padding);
-        let margins = self.row_slot(slot, pos, place).map_or([0.; 2], |row| {
-            self.clearance(row, true, list.options.across())
-        });
+        let margins = self
+            .row_slot(slot, pos, place)
+            .map_or([0.; 2], |row| self.clearance(slot, Some(row)));
         Some((slot, span, self.edges(slot, span, margins)?))
     }
 
@@ -546,9 +563,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let top = top + f64::from(port.padding[0]);
             let height = bottom - top + f64::from(port.padding[0]);
             let Some(offset) = offset else {
-                let margins = mounted(session).map_or([0.; 2], |row| {
-                    session.clearance(row, true, list.options.across())
-                });
+                let margins =
+                    mounted(session).map_or([0.; 2], |row| session.clearance(slot, Some(row)));
                 return session.landing(slot, block, start, [top, top + height], margins);
             };
             if force || index.range_measured(pos..pos + 1) {
@@ -765,8 +781,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if !remeasure
             && list.port == Some((height, row_width(&port), self.core.body_font()))
             && self.spacing_stands(list, &index, id, &port)
-            // New rows can replace a tall header without changing the outer size.
-            && (!list.sections.grouped() || list.sections_measured())
+            // New rows can replace a tall header without changing the outer size, and a shorter
+            // loop can replace a taller one and leave no row where the reader is.
+            && (!list.sections.grouped() || list.sections_measured() && list.sections_stand())
         {
             return None;
         }
@@ -823,6 +840,25 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let index = l.index.borrow();
         let offset = (l.offset + index.leading()).max(0.0);
         Some((offset, physical_max(&index, &self.list_port(id)?)))
+    }
+
+    /// The host can repeat its clip while a scroll handler's edits await
+    /// acknowledgement. Those edits belong to a different revision.
+    pub fn list_report_maximum(&self, id: SlotId, revision: u64, limit: f64) -> f64 {
+        self.list(id)
+            .and_then(|list| list.jump_range.as_deref())
+            .filter(|range| range.revision == revision && range.limit == limit)
+            .map_or(limit, |range| range.end)
+    }
+
+    pub fn remember_list_jump(&mut self, id: SlotId, revision: u64, limit: f64, end: f64) {
+        if let Some((list, _)) = self.window_mut(id) {
+            list.jump_range = Some(Rc::new(JumpRange {
+                revision,
+                limit,
+                end,
+            }));
+        }
     }
 
     /// A native inset can move the clip past the last full window of rows.

@@ -608,13 +608,22 @@ pub(super) fn link(
         if let Some(origin) = &origin {
             origin.check_view(text_styles, scroll || reports)?;
         }
-        let clock = enabled(selection::clock);
+        let saves = simulator_dev
+            && matches!(action, BuildAction::LinkInteractive(_))
+            && own.is_core()
+            && !canvas
+            && !multiple_scenes
+            && !hooks.shaders
+            && origin.is_none()
+            && own.config.queries.is_none()
+            && !own.config.uniform;
+        let clock = saves || enabled(selection::clock);
         // Collection openers and wake handlers already lend a live clock.
         let elapsed_only =
             origin.is_none() && !clock && exact_engine_origin::reads_elapsed_clock(&plan);
         selected_inputs = if canvas {
             None
-        } else if reloadable {
+        } else if reloadable || saves {
             Some(CapturedInputs::CLOCK_SHOWN)
         } else {
             captured_inputs::CapturedInputs::for_plan(
@@ -717,6 +726,15 @@ pub(super) fn link(
             ibex_carrier,
             app_code,
             app_code_loaded: app_code && simulator && development,
+            app_services: own.config.app_services.any(),
+            app_group: manifest
+                .json
+                .pointer("/host/ios/appGroups/0")
+                .and_then(|v| {
+                    v.as_str()
+                        .or_else(|| v.get("id").and_then(|id| id.as_str()))
+                })
+                .map(str::to_owned),
             secret_unlocks: own.config.app_secrets && own.packages.local_auth(),
             rust_queries: own.config.queries.is_some(),
             app_http,
@@ -743,6 +761,7 @@ pub(super) fn link(
         own.config.uikit.sheet_stops = hooks.sheet_stops;
         own.config.uikit.activities &= declares_activities;
         let worker_engine = !embedded
+            && !saves
             && hooks.worker_engine_enabled(
                 app_dir,
                 own.is_core() && !own.has_companions(),
@@ -1152,7 +1171,7 @@ pub(super) fn link(
             app_bytecode.as_deref(),
             own.packages.launches(),
         )?;
-        if app_http && !hooks.background_tasks.is_empty() {
+        if app_http && !hooks.background_tasks.is_empty() && hooks.ibex_carrier {
             header += http_links::WAKE_HTTP_HEADER;
             sources.swift(true, "background/WakeHTTP");
         }
@@ -1191,9 +1210,14 @@ pub(super) fn link(
         );
         push_answers::link(&manifest, &identifier, &mut registry, &mut sources)?;
         sources.applier_sources(&hooks, app == "notes");
-        if own.phone {
+        own.config.uikit.simulator_saves = saves;
+        if own.phone || own.config.uikit.simulator_saves {
             reject_if!(worker_engine || piece != "inputs" => "Phone saves require the direct clock and shown-input session.");
-            sources.swift(true, "phone/PhoneSaves");
+            sources.swift(true, "phone/SessionSaves");
+            sources.swift(
+                true,
+                swift(own.phone, "phone/PhoneSaves", "phone/SimulatorSaves"),
+            );
             header += "bool exact_phone_save(void *, const uint8_t *, size_t, const uint8_t *, size_t);\n";
         }
         if hooks.checks_script() {
@@ -1209,6 +1233,10 @@ pub(super) fn link(
         own.link_companions(app_dir, &manifest, &plan, &mut registry, &mut sources)?;
         let haptic_commands = own.select_haptic_commands(&plan, &hooks);
         let prefix = haptics::action_prefix(origin.as_ref(), selected_inputs, worker_engine);
+        if hooks.animation_start {
+            header += &format!("double {prefix}clock_origin(void *);\n");
+            registry += &format!("let animationClockOrigin = {prefix}clock_origin\n");
+        }
         if own.config.uikit.delivery_check {
             if worker_engine || canvas {
                 header += "size_t exact_apple_check_update(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t);\n";
@@ -1342,7 +1370,8 @@ pub(super) fn link(
                 || images::declared(&manifest)
                 || own.packages.writes_clipboard_image()
                 || selection::drag_assets(&plan)
-                || exact_module_schema::local::maps::has_layers(&plan),
+                || exact_module_schema::local::maps::has_layers(&plan)
+                || own.config.app_services.files,
         )?;
         given.omit_shader_sources(&bundle)?;
         haptics.stage(&bundle)?;
@@ -1393,7 +1422,11 @@ pub(super) fn link(
         swift_hooks::SwiftHooks::without_a_plan(typography, native_hints, is_resident)
     };
     publication::add_launch_sources(&mut sources, &out, options, launch_marks, audit_launch)?;
-    let keeps = simulator_dev && matches!(action, BuildAction::LinkPath { core: true, .. });
+    let keeps = simulator_dev
+        && matches!(
+            action,
+            BuildAction::LinkPath { core: true, .. } | BuildAction::LinkInteractive(_)
+        );
     let drawing = (&app_worlds, &given);
     let target = (!compile_only).then(|| catalogue::target(simulator));
     let keep_world = keeps && own.packages.selected();

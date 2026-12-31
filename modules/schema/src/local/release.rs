@@ -180,11 +180,14 @@ pub fn protocol_routes(app: &Path) -> Result<BTreeMap<String, String>, String> {
 
 pub(super) fn read_manifest(app: &Path) -> Result<Value, String> {
     let path = app.join("app.json");
-    if !path.try_exists().map_err(|e| e.to_string())? {
-        return Ok(Value::Null);
-    }
-    serde_json::from_slice(&fs::read(child(app, "app.json")?).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    let mut json = if path.try_exists().map_err(|e| e.to_string())? {
+        let bytes = fs::read(child(app, "app.json")?).map_err(|e| e.to_string())?;
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?
+    } else {
+        Value::Null
+    };
+    super::variant::apply_variant(&mut json)?;
+    Ok(json)
 }
 
 fn routes(manifest: &Value) -> Result<BTreeMap<String, String>, String> {
@@ -802,16 +805,18 @@ pub fn linux_providers(
 ) -> Result<(Release, Vec<ModuleSchema>), String> {
     let mut standard = vec![];
     for id in provider_ids(plan) {
-        let mut schema = if provider_interface(id) == app_icon::PACKAGE_ID {
-            app_icon::desktop_provider(plan, id)?
-        } else {
-            let Some(schema) = declared(provider_interface(id)) else {
-                continue;
-            };
-            match provider_interface(id) {
-                clipboard::PACKAGE_ID => clipboard_provider(plan, id, schema, Target::Linux)?,
-                local_network::PACKAGE_ID => local_network_provider(plan, id, schema)?,
-                _ => reminder_provider(plan, id, schema)?,
+        let mut schema = match provider_interface(id) {
+            app_icon::PACKAGE_ID => app_icon::desktop_provider(plan, id)?,
+            login_item::PACKAGE_ID => login_item::desktop_provider(plan, id)?,
+            interface => {
+                let Some(schema) = declared(interface) else {
+                    continue;
+                };
+                match interface {
+                    clipboard::PACKAGE_ID => clipboard_provider(plan, id, schema, Target::Linux)?,
+                    local_network::PACKAGE_ID => local_network_provider(plan, id, schema)?,
+                    _ => reminder_provider(plan, id, schema)?,
+                }
             }
         };
         finish_selection(id, &mut schema)?;

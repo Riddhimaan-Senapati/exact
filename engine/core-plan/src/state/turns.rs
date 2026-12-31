@@ -365,7 +365,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         env: Option<exact_core::layout_seam::LayoutEnv>,
         split_geom: Option<ViewportGeometry>,
     ) -> Result<(), super::ActionError> {
-        self.resize_with(
+        let result = self.resize_with(
             roots,
             space,
             host,
@@ -378,7 +378,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     turn.set_font_viewport(viewport_sample.points)
                 }
             },
-        )
+        );
+        #[cfg(all(exact_visibility_motion, not(exact_core_no_std)))]
+        if result.is_ok() {
+            if let Some(times) = self.state.as_mut().and_then(|s| s.live_times.as_mut()) {
+                times.preferences(viewport_sample.preferences);
+            }
+        }
+        result
     }
 
     fn resize_with(
@@ -505,6 +512,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// before has `asked` for some of it.
     pub(super) fn ask_guards(&mut self, reset: bool, asked: &[usize]) {
         let sending = self.data().is_some_and(|data| data.sending());
+        if reset && sending {
+            // The server may not know of the sign-out yet, so these answers can be the last
+            // person's.
+            let next = self.next_ticket();
+            if let Some(state) = self.state.as_mut() {
+                state.kept_from = next;
+            }
+        }
         let Some(state) = self.state.as_mut().filter(|s| s.guards_ask && !sending) else {
             return;
         };

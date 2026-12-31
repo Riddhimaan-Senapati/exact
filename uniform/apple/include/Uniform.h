@@ -21,11 +21,19 @@ bool exact_uniform_apply(void *view, const void *header, const void *revision,
 // Gives the app's vector drawings, as the build encodes them for this host.
 void exact_uniform_drawings(void *view, const uint8_t *catalogue, size_t count);
 
+// Says how to get a colour of the system's by its number in the scene, for a page that is dark or not. The
+// view keeps what `colour` returns, as 0xRRGGBBAA, until the next call. Without one it has UIKit's.
+void exact_uniform_colours(void *view, uint32_t (*colour)(uint32_t, bool));
+
 // Says how to get a font of the platform that the engine shaped text in: `font` returns a CTFont, or
 // null, for a face index and the bits of a size in the engine's lines of glyphs. The view calls it
 // with `context` during exact_uniform_apply, and keeps what it draws of the font.
 void exact_uniform_fonts(void *view, void *context,
                            const void *(*font)(void *, uint32_t, uint32_t));
+
+// One of the renderer's own fonts, a CTFont that the caller releases, for a face index and the bits of
+// a size in the engine's lines of glyphs. Null for a font of the platform.
+const void *exact_uniform_own_font(uint32_t face, uint32_t size);
 
 // Gives the picture that the scene names by `source`, a CGImage, which the view retains. Threads of the
 // view decode it for each size that it is shown in. Replaces the last one.
@@ -33,12 +41,13 @@ void exact_uniform_picture(void *view, const uint8_t *source, size_t count, void
 
 // Shows a node and what is in it in the sublayers of another CALayer, and no longer in the page. For
 // what the platform moves apart from the page: a page of a navigation, a sheet. `moves` says that it
-// also turns or scales the layer. Null ends it.
-void exact_uniform_part(void *view, uint32_t top, void *layer, bool moves);
+// also turns or scales the layer. `whole` is the layer of the view that the node has. Null ends it.
+void exact_uniform_part(void *view, uint32_t top, void *layer, void *whole, bool moves);
 
-// Gives the nodes that the platform moves or animates, the first `most` of them, and returns how many it
-// gave. Each is to be a part in the layer of its own view, or it is left out.
-size_t exact_uniform_moving(void *view, uint32_t *nodes, size_t most);
+// Gives the nodes that the platform moves or animates and those with a `backgroundMaterial`, `most` of them
+// at most, and returns how many it gave. Each is to be a part in the layer of its own view. Otherwise one that
+// moves is left out, and a material is a translucent colour.
+size_t exact_uniform_apart(void *view, uint32_t *nodes, size_t most);
 
 // Says where the top left corner of a part's node is in its layer, in points. Until then it is
 // where the scene has it.
@@ -50,9 +59,10 @@ bool exact_uniform_scroll(void *view, uint32_t node, float x, float y);
 
 // Draws what a scroller holds in the CALayer of the platform's scrolling view, below what is there,
 // so that it moves with it. The view goes this many points farther to each side than the scene
-// says. Null moves it in the layers of the page, as before the first call.
-void exact_uniform_carry(void *view, uint32_t node, void *layer, float left, float top, float right,
-                           float bottom);
+// says. `whole` is the layer of the whole scrolling view. Null moves it in the layers of the page, as
+// before the first call.
+void exact_uniform_carry(void *view, uint32_t node, void *layer, void *whole, float left, float top,
+                           float right, float bottom);
 
 // Shows a part, or the page for 0, as it is now, in a view of this many pixels, `scale` of them to
 // a point. `ground` is the opaque colour behind it, as 0xRRGGBBAA, or 0 where that is not one

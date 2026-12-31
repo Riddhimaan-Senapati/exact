@@ -2,6 +2,8 @@
 use crate::{App, Plan, Standard};
 #[cfg(feature = "queries")]
 pub use exact_linux::live::Queries;
+#[cfg(any(feature = "taskbar-badge", feature = "reminders"))]
+pub use exact_windows::badge;
 #[cfg(all(windows, feature = "clipboard-rgba"))]
 pub use exact_windows::clipboard::write_rgba;
 #[cfg(feature = "login-item")]
@@ -152,7 +154,7 @@ fn link_page(
         }
         let mut grants = SessionGrants::default();
         for grant in &app.grants {
-            grants.allow_capability(grant);
+            grants.allow_manifest_line(grant);
         }
         let folder = folder(app);
         if let Some(artwork) = &mut page.artwork {
@@ -176,13 +178,11 @@ pub fn install_decoders(page: &mut Standard, names: &[&str]) {
     let (Some(artwork), Some(services)) = (&mut page.artwork, &page.modules) else {
         return;
     };
-    if artwork.folder.is_some() {
-        let mut decoders = Default::default();
-        services.add_decoders(&mut decoders, |slug| names.contains(&slug));
-        if !decoders.is_empty() {
-            let art = std::sync::Arc::make_mut(artwork);
-            art.decoders.get_or_insert_with(Default::default).0 = decoders;
-        }
+    let mut decoders = Default::default();
+    services.add_decoders(&mut decoders, |slug| names.contains(&slug));
+    if !decoders.is_empty() {
+        let art = std::sync::Arc::make_mut(artwork);
+        art.decoders.get_or_insert_with(Default::default).0 = decoders;
     }
 }
 
