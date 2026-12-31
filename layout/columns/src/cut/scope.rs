@@ -894,7 +894,9 @@ impl Cutter<'_, '_> {
 
         let following = ctx.arena.borrow(next.fragment);
         let whole = monolithic(ctx.tree, following.node);
-        let capped = next.outer.capped || !ctx.tree.style(parent.node).max_size[1].is_auto();
+        // An outer limit can carry a whole child through a nested
+        // break. A divided child still needs its own block's limit.
+        let capped = automatic_max(ctx, parent)?.is_some() || whole && next.outer.capped;
 
         // The gap includes margins that collapsed through descendants.
         // Only the following start margin survives a forced break.
@@ -904,8 +906,11 @@ impl Cutter<'_, '_> {
             // Only the last block can measure its resumed end from the
             // moved child. An earlier sibling can spend the first column
             // before a positive margin reaches the break.
+            // A whole child keeps its trailing margin with its box.
+            // A split can leave the margin in a separate piece.
             let clamped = next.outer.clamped
-                || margins::collapsed_end_margin(ctx, parent, next.fragment)? == Some(Z);
+                || margins::collapsed_end_margin(ctx, parent, next.fragment)?
+                    .is_some_and(|margin| margin == Z || !whole);
             let retained = start > Z
                 && self.segment.len() == 1
                 && (whole || bottom(&following, next.top) > self.run_start);

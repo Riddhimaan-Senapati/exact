@@ -314,6 +314,7 @@ impl EnclosingEnd {
         ctx: &StepContext<'_>,
         parent: &Fragment,
         end: edges::AttachedEnd,
+        child_end: U,
     ) -> Result<Self, LayoutRefusal> {
         let own = parent.padding.bottom + parent.border.bottom;
         if end.space > own {
@@ -321,11 +322,12 @@ impl EnclosingEnd {
         }
         // A collapsed margin can leave only the border and padding
         // even though the last child has a positive height.
-        let clamped = end.space < own && margins::collapsed_to_edges(ctx, parent)?;
+        let lifted = end.space < own || child_end < parent.size.height - own;
+        let clamped = lifted && margins::collapsed_to_edges(ctx, parent)?;
         Ok(Self {
             decoration: self.decoration + own,
             height: self.height.max(parent.size.height),
-            capped: self.capped || !ctx.tree.style(parent.node).max_size[1].is_auto(),
+            capped: self.capped || automatic_max(ctx, parent)?.is_some(),
             clamped: self.clamped || clamped,
         })
     }
@@ -964,7 +966,11 @@ impl<'a, 'b> Cutter<'a, 'b> {
             // pieces (CSS Fragmentation 3 §5.4).
             let final_edge = last.filter(|edge| edge.index == index);
             let ancestors = match (enclosing, final_edge) {
-                (Some(outer), Some(edge)) => outer.ancestors.include(ctx, frag, edge)?,
+                (Some(outer), Some(edge)) => {
+                    outer
+                        .ancestors
+                        .include(ctx, frag, edge, c.offset.y + child.size.height)?
+                }
                 _ => EnclosingEnd::default(),
             };
             let kept = enclosing.map(|outer| {

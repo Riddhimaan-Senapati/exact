@@ -757,3 +757,68 @@ fn a_previous_run_can_fit_both_children_but_leave_the_end_edge_across_a_cut() {
     tree.insert(Some(parent), block(Some(21.)));
     refuse_overlap(tree, root);
 }
+
+#[test]
+fn a_percentage_without_a_basis_cannot_bound_the_resumed_piece() {
+    for forced in [false, true] {
+        let (mut tree, root, parent) = padded_row(3, [2., 10.]);
+        let mut style = tree.style(parent).clone();
+        style.max_size[1] = LengthValue::Percent(1.);
+        tree.set_style(parent, style);
+        let mut first = block(Some(5.));
+        let next = if forced {
+            first = force_after(first, -12.);
+            block(Some(4.))
+        } else {
+            first.margin[2] = LengthValue::Px(-2.);
+            contained(4.)
+        };
+        tree.insert(Some(parent), first);
+        tree.insert(Some(parent), next);
+        refuse_overlap(tree, root);
+    }
+}
+
+#[test]
+fn an_outer_limit_cannot_place_an_inner_sibling_after_a_forced_break() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(5, None, ColumnFill::Balance));
+    tree.insert(Some(root), block(Some(0.)));
+    let mut padded = block(None);
+    padded.padding[0] = LengthValue::Px(2.);
+    padded.padding[2] = LengthValue::Px(11.);
+    padded.max_size[1] = LengthValue::Px(32.);
+    let outer = tree.insert(Some(root), padded);
+    let parent = tree.insert(Some(outer), block(None));
+    let mut first = block(Some(9.));
+    first.margin[2] = LengthValue::Px(-20.);
+    tree.insert(Some(parent), first);
+    let mut next = block(Some(24.));
+    next.column_style_mut().breaks[0] = ColumnBreak::Force;
+    tree.insert(Some(parent), next);
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn a_trailing_margin_can_hide_the_cost_of_a_forced_break() {
+    for (padding, margin, tail) in [([0., 5.], -12., 3.), ([2., 2.], -13., -3.)] {
+        let (mut tree, root, parent) = padded_row(3, padding);
+        tree.insert(Some(parent), force_after(block(Some(5.)), margin));
+        let mut next = block(Some(4.));
+        next.margin[2] = LengthValue::Px(tail);
+        tree.insert(Some(parent), next);
+        refuse_overlap(tree, root);
+    }
+}
+
+#[test]
+fn a_forced_break_can_lift_the_inner_block_above_its_outer_padding() {
+    let (mut tree, root, outer) = padded_row(3, [2., 10.]);
+    let mut before = block(Some(4.));
+    before.margin[2] = LengthValue::Px(-14.);
+    tree.insert(Some(outer), before);
+    let parent = tree.insert(Some(outer), block(None));
+    tree.insert(Some(parent), force_after(block(Some(12.)), -10.));
+    tree.insert(Some(parent), block(Some(4.)));
+    refuse_overlap(tree, root);
+}
