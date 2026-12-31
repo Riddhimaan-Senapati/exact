@@ -1383,3 +1383,48 @@ fn a_leaf_cannot_move_the_end_padding_of_a_resumed_block() {
         ))
     );
 }
+
+#[test]
+fn a_negative_margin_can_leave_only_padding_before_a_forced_break() {
+    check_forced_padding(3, [0., 2., 3.], 3., block(Some(3.)), -2, [3, 2]);
+}
+
+#[test]
+fn the_end_padding_can_set_the_height_after_a_forced_break() {
+    check_forced_padding(4, [0., 6., 1.], 5., block(Some(5.)), -4, [6, 1]);
+    check_forced_padding(4, [4., 6., 4.], 1., contained(5.), 2, [9, 5]);
+}
+
+fn check_forced_padding(
+    count: u16,
+    [start, padding, limit]: [f32; 3],
+    inner_edge: f32,
+    mut first: BoxStyle,
+    margin: i32,
+    [height, rest]: [i32; 2],
+) {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+    let mut capped = relative_block(None, padding);
+    capped.padding[0] = LengthValue::Px(start);
+    capped.max_size[1] = LengthValue::Px(limit);
+    let outer = tree.insert(Some(root), capped);
+    let mut wrapper = block(None);
+    wrapper.padding[2] = LengthValue::Px(inner_edge);
+    let inner = tree.insert(Some(outer), wrapper);
+    first.margin[2] = LengthValue::Px(-5.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), first);
+    let mut next = contained(2.);
+    next.margin[0] = LengthValue::Px(margin as f32);
+    let whole = tree.insert(Some(outer), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 600 * 64 / i32::from(count);
+    assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [(0, 0, 0, w, height * 64), (1, w, 0, w, rest * 64)]
+    );
+    assert_eq!(geometry(&job, id, whole), [(0, w, margin * 64, w, 2 * 64)]);
+}

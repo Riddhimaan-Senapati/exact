@@ -930,7 +930,14 @@ impl<'a, 'b> Cutter<'a, 'b> {
             });
             if parallel || monolithic(ctx.tree, child.node) {
                 let [lead, trail] = kept.filter(|_| keeps_edges).unwrap_or([Z; 2]);
-                if keeps_edges && final_edge.is_some() {
+                // A capped block can end inside the last child. With
+                // no gap after a forced break the edge still needs room.
+                let forced_end = overlap.is_some()
+                    && lead <= Z
+                    && self.row.last == Some(frag.node)
+                    && ends_block(ctx, frag, index)
+                    && !ctx.tree.style(frag.node).max_size[1].is_auto();
+                if keeps_edges && (final_edge.is_some() || forced_end) {
                     self.tallest = self.tallest.max(frag.padding.bottom + frag.border.bottom);
                 }
                 // When the capped block fits, its first child can overflow it.
@@ -1032,6 +1039,16 @@ impl<'a, 'b> Cutter<'a, 'b> {
             // child. A maximum can shorten the block independently.
             let edge = frag.padding.bottom + frag.border.bottom;
             let ceiling = bottom(frag, top) - edge;
+            // A negative margin can leave only the padding above a
+            // forced break. The padding must still fit in one column.
+            if attached.is_some()
+                && frag.node != ctx.node
+                && edge > self.tallest
+                && ceiling == top
+                && edge_break(ctx, previous.id, 1) == ColumnBreak::Force
+            {
+                self.tallest = edge;
+            }
             if top == self.start
                 && edge > Z
                 && self.end <= ceiling
