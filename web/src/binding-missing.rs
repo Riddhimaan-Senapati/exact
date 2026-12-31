@@ -1,12 +1,15 @@
 //! Name the expression that reads a state which the page does not publish.
 use crate::plan::Plan;
+use contract::SourceMap;
 use exact_diag::Range;
 use exact_plan::{Code, ComponentUsesId, Opcode};
 use std::path::Path;
 
+const MISSING: &str = "which is missing from the page's dependencies";
+
 /// An expression of the view, its source text and the range of that text.
 type Reader<'a> = (Code, Option<(&'a str, Range)>);
-type Places<'a> = Option<(&'a contract::SourceMap, &'a Path)>;
+type Places<'a> = Option<(&'a SourceMap, &'a Path)>;
 
 fn readers<'a>(plan: &'a Plan<'_>, places: Places<'a>) -> impl Iterator<Item = Reader<'a>> + 'a {
     let bindings = plan.nodes.iter().enumerate().flat_map(move |(site, node)| {
@@ -45,7 +48,7 @@ fn message(plan: &Plan, slot: u32, place: Option<&(&str, Range)>) -> String {
         || "The view".into(),
         |(text, at)| format!("`{text}` at {}:{}:{}", at.file, at.line, at.column),
     );
-    format!("{reader} reads the state `{name}`, which is missing from the page's dependencies")
+    format!("{reader} reads the state `{name}`, {MISSING}")
 }
 
 /// Why the page cannot print or follow a read of this slot in `code`.
@@ -57,12 +60,8 @@ pub(crate) fn why(plan: &Plan, slot: u32, code: Code) -> String {
 }
 
 /// The range that a message of [`why`] names.
-pub(crate) fn range(
-    plan: &Plan,
-    map: &contract::SourceMap,
-    app: &Path,
-    why: &str,
-) -> Option<Range> {
+pub(crate) fn range(plan: &Plan, map: &SourceMap, app: &Path, why: &str) -> Option<Range> {
+    why.strip_suffix(MISSING)?;
     readers(plan, Some((map, app))).find_map(|(code, place)| {
         let place = place?;
         crate::active::access(plan, code, Opcode::LoadSlot)
