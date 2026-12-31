@@ -1477,10 +1477,10 @@ if the start is negative or the resulting part is empty.
   part is set by then, the video first pauses on the last frame. It goes
   on when you set a new part.
 
-In a standalone iOS or macOS app, use `-exact-video-cuts` when you know
-the cuts before playback starts. The player prepares picture and sound
-together, so it can skip a section without stopping to seek. This preview
-plays seconds 1–5 and 7–10 of a local file.
+On the web and in a standalone iOS or macOS app, use `-exact-video-cuts`
+when you know the cuts before playback starts. The player prepares the
+next cut while the current one plays, so it can skip a section without
+stopping to seek. This preview plays seconds 1–5 and 7–10 of a local file.
 
 ```contract
 component App:
@@ -1490,8 +1490,10 @@ component App:
 
 Each pair gives a start and an exclusive end in seconds. Use increasing,
 non-overlapping parts within the file. You can bind the list to a string.
-Changing it starts a new preview. Leave out `startTime`, `endTime`, `loop`,
-`controls`, `metadata` and `-exact-video-start`.
+On iOS and macOS, changing it starts a new preview. On the web the video
+keeps its place, or goes to the next cut if that place is now in a gap.
+Leave out `startTime`, `endTime`, `loop`, `controls`, `metadata` and
+`-exact-video-start`.
 
 Each cut sends `ended`. A join needs no new `playing` or `seeked`.
 `timeupdate`, `playing`, `currentTime` and `fastSeek` use seconds in the
@@ -1499,6 +1501,14 @@ original file. `durationchange` gives the length of that file. A seek into
 a gap lands at the next cut. A seek to or past the last end reports that
 end and shows the last frame of the cut. A list from data that the player
 cannot use sends `error`.
+
+On the web, one `video` element plays a cut while another one gets ready
+for the next. If the next one is not ready in time, for example in a cut
+shorter than the browser needs to load it, the video seeks and the last
+frame stays until the new one comes. It also seeks where the browser lets
+only an element that a person started play with sound. Such a video cannot
+float above other apps, and `exact check` refuses the picture-in-picture
+actions and events on it.
 
 A person can [float a video](../web/INTERACTIONS.md#float-a-video) above
 other apps on the web, iOS and macOS.

@@ -850,7 +850,7 @@ fn shared_ios_names_video_cuts_beside_background_audio() {
 }
 
 #[test]
-fn video_cuts_need_a_standalone_apple_player() {
+fn video_cuts_need_the_web_or_a_standalone_apple_player() {
     for host in ["ios", "macos", "android", "linux", "windows", "web"] {
         let out = run(
             &format!("exact check {host} --strict"),
@@ -860,7 +860,7 @@ fn video_cuts_need_a_standalone_apple_player() {
                 ("assets/character.mp4", include_bytes!("../../../web/tests/fixtures/video-part/assets/numbers.mp4")),
             ],
         ).0;
-        if matches!(host, "ios" | "macos") {
+        if matches!(host, "ios" | "macos" | "web") {
             assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
         } else {
             assert_eq!(out.exit_code, 1);

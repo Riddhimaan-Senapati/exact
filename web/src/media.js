@@ -231,6 +231,7 @@ function mediaPart(el, st, props, srcChanged) {
 }
 
 function mediaGo(el, st) {
+  /*media.cuts{*/if (st.cuts && st.over) mediaCut(st, 0);/*}else{*//*}media.cuts*/
   st.over = 0;
   st.seek = st.part[0];
   if (el.readyState) st.onMeta();
@@ -238,13 +239,19 @@ function mediaGo(el, st) {
 
 function mediaNext(el, st) {
   const end = st.part[1];
-  [st.part, st.next] = [st.next];
-  if (Math.abs(st.part[0] - end) > 0.001) mediaGo(el, st);
+  /*media.cuts{*/if (st.cuts) mediaCut(st, st.at + 1);
+  else /*}else{*//*}media.cuts*/[st.part, st.next] = [st.next];
+  if (Math.abs(st.part[0] - end) > 0.001) /*media.cuts{*/{
+    st.player?.joins();
+    mediaGo(el, st);
+  }
+  /*}else{*/mediaGo(el, st);/*}media.cuts*/
 }
 
 // A move to a time in the next part starts that part at once.
 function mediaWithin(el, st, time) {
-  if (st.next && time >= st.next[0] && time < st.next[1]) [st.part, st.next] = [st.next];
+  /*media.cuts{*/if (st.cuts) mediaCut(st, mediaCutAt(st, time));
+  else /*}else{*//*}media.cuts*/if (st.next && time >= st.next[0] && time < st.next[1]) [st.part, st.next] = [st.next];
   const [start, end] = st.part;
   // As at the end of a file, Play then starts the part again.
   st.over = el.paused && time >= end ? end - 0.001 : 0;
@@ -277,7 +284,7 @@ function mediaWatch(el, st) {
     const [start, end] = st.part, { duration } = el;
     // This frame is the last one if the next has no place in the part. The browser itself ends or
     // repeats a part that ends with the file.
-    if (time + ahead >= Math.min(end, duration) - 0.001 && (end < duration || st.next || el.loop && start)) mediaEnd(el, st, time);
+    if (time + ahead >= Math.min(end, duration) - 0.001 && (end < duration || st.next || el.loop && start)/*media.cuts{*/ && !st.player?.turns(time)/*}else{*//*}media.cuts*/) mediaEnd(el, st, time);
   };
   // A browser that rounds its times can report the start of the part up to 0.1 s early.
   const outside = time => time < st.part[0] - 0.2 || time >= st.part[1];
@@ -534,7 +541,8 @@ function mediaSync(el, props = {}/*media.listed{*/, again/*}else{*//*}media.list
   }
   /*}else{*//*}media.times*/
   /*media.part{*/
-  if (st.part || 'startTime' in props || 'endTime' in props) mediaPart(el, st, props, srcChanged);
+  /*media.cuts{*/if ('cuts' in props) mediaCuts(el, st, props, srcChanged);
+  else /*}else{*//*}media.cuts*/if (st.part || 'startTime' in props || 'endTime' in props) mediaPart(el, st, props, srcChanged);
   /*}else{*//*}media.part*/
   const timeChanged = changed('currentTime');
   if (timeChanged || srcChanged && props.currentTime != null) {
