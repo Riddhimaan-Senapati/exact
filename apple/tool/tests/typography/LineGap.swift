@@ -131,6 +131,7 @@ extension MultilineLineHeightMain {
     trimmedLines(view)
     editors()
     inputs()
+    editorMarks()
 
     let worker = WorkerCoreTextMeasurer()
     let faults =

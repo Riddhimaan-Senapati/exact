@@ -305,6 +305,12 @@ fn every_line_has_the_height_that_its_fonts_give() {
     for (at, find, replace, expected) in [
         (
             LABELS,
+            "ceil(ink.maxY) + headroom",
+            "box.above",
+            "FAIL: editor ink",
+        ),
+        (
+            LABELS,
             "box.above + box.below <= available",
             "true",
             "FAIL: fixed text area ignored padding",
@@ -341,14 +347,14 @@ fn every_line_has_the_height_that_its_fonts_give() {
         ),
         (
             LABELS,
-            "guard box != own else { continue }",
-            "guard box != own, row.length == text.length else { continue }",
+            "guard box != own else { return }",
+            "guard box != own, row.length == text.length else { return }",
             "FAIL: text area wrapped",
         ),
         (
             LABELS,
-            "CTTypesetterSuggestLineBreak(typesetter, start, width) : text.length",
-            "text.length : text.length",
+            "CTTypesetterSuggestLineBreak(typesetter, start, limit)",
+            "text.length - start",
             "FAIL: text area wrapped",
         ),
         (MEASURE, " && p.field < 2", "", "FAIL: text area breaks"),

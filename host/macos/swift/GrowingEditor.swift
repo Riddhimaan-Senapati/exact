@@ -67,9 +67,7 @@ class MacGrowingArea: MacGrowingBase {
     return NSSize(width: size.width, height: height)
   }
 
-  // Layout already owns the frame. TextKit owns the document and scrolls
-  // inside it when the author limits the available height. An editor of a fixed height takes
-  // only its letter spacing here, and the lines of a font with a line gap.
+  // Layout owns the frame. TextKit owns the document and scrolls inside the frame.
   func applyGrowingEditor(_ style: ExactSceneTextStyle?, grows: Bool = true) {
     guard !hasMarkedText() else { return }
     defer { selectionWatch.refresh() }
@@ -78,11 +76,15 @@ class MacGrowingArea: MacGrowingBase {
     let own = formatting == nil ? (authoredStyle?.font).flatMap { normalLine($0) } : nil
     let leading = authoredStyle.flatMap { macLeading(authored, $0.font) }
     let fixed = leading?.line ?? fixedLine(authored)
-    let line = fixed == nil && (grows || authored == nil) ? own : nil
+    let fallback = formatting == nil && fixed == nil && (grows || authored == nil)
+    let line = fallback ? own : nil
     let height = fixed ?? line?.height ?? 0
-    editorFallback(textLayoutManager, line != nil)
+    editorFallback(textLayoutManager, fallback)
     resizeLinesToViewport()
-    omitsLineGap(self, own != nil && height > 0)
+    let leadingEnabled = !fallback && !(own != nil && height > 0)
+    if textLayoutManager?.usesFontLeading != leadingEnabled {
+      textLayoutManager?.usesFontLeading = leadingEnabled
+    }
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineSpacing = leading?.spacing ?? lineRoom(authored)
     paragraph.minimumLineHeight = height

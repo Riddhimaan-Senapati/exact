@@ -604,7 +604,8 @@ fn a_line_gap_links_only_for_an_app_with_its_own_fonts_or_reload() {
         (named_label, true, false, false),
         (generic, false, false, false),
         (generic_reader.as_str(), false, false, false),
-        (generic_area.as_str(), false, false, false),
+        (generic_area.as_str(), false, true, false),
+        (r#"textarea aria-label="Note""#, false, true, false),
         (r#"text "Title" font-style="italic""#, false, false, false),
     ] {
         let source = format!("component App:\n  view:\n    {view}\n");
@@ -621,11 +622,11 @@ fn a_line_gap_links_only_for_an_app_with_its_own_fonts_or_reload() {
                 &Selected::of(&BuildAction::Link),
             )
             .unwrap();
-            hooks.growing_textarea = reload || crate::selection::growing_textarea(&app);
+            hooks.growing_textarea = reload || crate::selection::editor_lines(&app);
             hooks.select_editors(false, false, &mut sources);
             for (file, expected) in [
                 ("fonts/FontsHost.swift", true),
-                ("fonts/NormalBox.swift", named),
+                ("fonts/NormalBox.swift", named || editor),
                 ("fonts/NormalLine.swift", named),
                 ("fonts/EditorLines.swift", editor),
                 ("fonts/ReaderLayout.swift", selection),

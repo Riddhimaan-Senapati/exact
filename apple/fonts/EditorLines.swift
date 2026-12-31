@@ -2,12 +2,78 @@ import CoreText
 
 #if canImport(UIKit)
   import UIKit
+  private func editorDescent(_ font: CTFont) -> CGFloat { CTFontGetDescent(font) }
+  private func editorHeadroom(_ font: CTFont) -> CGFloat { 0 }
+
+  private func naturalEditorBox(_ font: CTFont) -> EditorBox {
+    (CTFontGetAscent(font), CTFontGetDescent(font))
+  }
 #else
   import AppKit
+  private func editorDescent(_ font: CTFont) -> CGFloat { CTFontGetDescent(font).rounded() }
+  // For some system sizes TextKit rounds the descent up and draws a point higher.
+  private func editorHeadroom(_ font: CTFont) -> CGFloat {
+    CTFontGetLeading(font) == 0 ? ceil(CTFontGetDescent(font)) - editorDescent(font) : 0
+  }
+
+  private func naturalEditorBox(_ font: CTFont) -> EditorBox { lineBox([font]) }
 #endif
 
-/// TextKit draws fallback glyphs but sizes a line from the fonts named in its attributes.
-/// Name the fallback fonts in the layout copy only, so typing and Undo keep the author's font.
+private typealias EditorBox = (above: CGFloat, below: CGFloat)
+
+/// A fallback font can be taller than the author's font. A stack of marks can reach past both.
+private func editorRows(
+  _ text: NSAttributedString, _ strut: CTFont, _ width: CGFloat,
+  _ visit: (NSRange, CTLine, EditorBox) -> Void
+) {
+  // Measure the ink before applying the offset that places it in its new line.
+  var words = text
+  if text.length > 0,
+    let offset = text.attribute(.baselineOffset, at: 0, effectiveRange: nil) as? CGFloat,
+    offset != 0
+  {
+    let plain = NSMutableAttributedString(attributedString: text)
+    plain.removeAttribute(.baselineOffset, range: NSRange(0..<text.length))
+    words = plain
+  }
+  let typesetter = CTTypesetterCreateWithAttributedString(words)
+  let limit = width > 0 && width.isFinite ? width : CGFloat.greatestFiniteMagnitude
+  let own = lineBox([strut])
+  let natural = normalBox(strut) == nil ? naturalEditorBox(strut) : own
+  let headroom = editorHeadroom(strut)
+  var start = 0
+  while start < text.length {
+    let count = CTTypesetterSuggestLineBreak(typesetter, start, limit)
+    let row =
+      count > 0
+      ? NSRange(location: start, length: count)
+      : (text.string as NSString).rangeOfComposedCharacterSequence(at: start)
+    start = NSMaxRange(row)
+    let line = CTTypesetterCreateLine(
+      typesetter, CFRange(location: row.location, length: row.length))
+    let box = lineBox(lineFonts(line).fonts + [strut])
+    let ink = CTLineGetImageBounds(line, nil)
+    let above = max(box.above, ceil(ink.maxY) + headroom)
+    let below = max(box.below, ceil(-ink.minY))
+    visit(row, line, (above, below) == own ? natural : (above, below))
+  }
+}
+
+func editorMetrics(_ text: NSAttributedString, _ font: CTFont, _ width: Float, _ gap: CGFloat)
+  -> ExactSceneMetrics?
+{
+  guard !text.string.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+  var result = ExactSceneMetrics()
+  editorRows(text, font, CGFloat(width)) { row, line, box in
+    if row.location == 0 { result.baseline = Float(box.above) } else { result.height += Float(gap) }
+    result.height += Float(box.above + box.below)
+    result.width = max(result.width, Float(CTLineGetTypographicBounds(line, nil, nil, nil)))
+  }
+  return result
+}
+
+/// Give only the layout copy a height and baseline per visual line. Typing and Undo keep
+/// the authored attributes. TextKit positions the baseline one descent above the line bottom.
 private final class EditorLines: NSObject, NSTextContentStorageDelegate {
   var width: CGFloat?
   var available: CGFloat = .infinity
@@ -18,42 +84,24 @@ private final class EditorLines: NSObject, NSTextContentStorageDelegate {
     guard range.length > 0, let text = content.textStorage?.attributedSubstring(from: range),
       !text.string.utf8.allSatisfy({ $0 < 128 }),
       let font = text.attribute(.font, at: 0, effectiveRange: nil),
-      let base = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
-    else { return nil }
-    let strut = font as! CTFont
-    let own = lineBox([strut])
-    guard lineBox(lineFonts(text) + [strut]) != own,
       let container = content.textLayoutManagers.first?.textContainer
     else { return nil }
+    let base = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+    let strut = font as! CTFont
+    let own = normalBox(strut) ?? naturalEditorBox(strut)
     let width = container.size.width - 2 * container.lineFragmentPadding
-    let typesetter = CTTypesetterCreateWithAttributedString(text)
     var raised: NSMutableAttributedString?
-    var start = 0
-    while start < text.length {
-      // A container without a width does not wrap its lines.
-      let wraps = width > 0 && width.isFinite
-      let count = wraps ? CTTypesetterSuggestLineBreak(typesetter, start, width) : text.length
-      let row = NSRange(location: start, length: min(max(1, count), text.length - start))
-      start = NSMaxRange(row)
-      let line = CTTypesetterCreateLine(
-        typesetter, CFRange(location: row.location, length: row.length))
-      let box = lineBox(lineFonts(line).fonts + [strut])
-      guard box != own else { continue }
-      // Raising a line beyond the viewport can push its marks out of reach even after scrolling.
-      guard box.above + box.below <= available else { continue }
+    editorRows(text, strut, width) { row, _, box in
+      guard box != own else { return }
+      // A higher baseline can hide more ink if even one line exceeds the viewport.
+      guard box.above + box.below <= available else { return }
       let copy = raised ?? NSMutableAttributedString(attributedString: text)
       raised = copy
-      let style = base.mutableCopy() as! NSMutableParagraphStyle
-      style.maximumLineHeight = box.above + box.below
-      copy.addAttribute(.paragraphStyle, value: style, range: row)
-      copy.removeAttribute(.baselineOffset, range: row)
-      for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-        let span = CTRunGetStringRange(run)
-        if let face = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] {
-          copy.addAttribute(
-            .font, value: face, range: NSRange(location: span.location, length: span.length))
-        }
-      }
+      let style = (base ?? .default).mutableCopy() as! NSMutableParagraphStyle
+      style.minimumLineHeight = box.above + box.below
+      style.maximumLineHeight = style.minimumLineHeight
+      copy.addAttributes(
+        [.paragraphStyle: style, .baselineOffset: box.below - editorDescent(strut)], range: row)
     }
     return raised.map { NSTextParagraph(attributedString: $0) }
   }

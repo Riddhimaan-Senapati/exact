@@ -510,8 +510,8 @@ pub(super) fn link(
         sources.swift(hooks.alerts, "swift/AlertUpdate");
         hooks.dialog_access_fixture =
             hooks.alerts && simulator_checks && products::is_dialog_fixture(source);
-        let paragraphs = enabled(selection::inline_paragraphs);
-        typography |= paragraphs
+        typography |= hooks.growing_textarea
+            || enabled(selection::inline_paragraphs)
             || selection::typography(&plan)
             || native_hints
             || (own.is_core() && images)

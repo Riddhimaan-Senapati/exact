@@ -376,3 +376,100 @@ class MacGrowingBase: NSTextView {
     }
   }
 }
+
+@MainActor func checkEditorMarks() {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 240, height: 160), styleMask: .borderless,
+    backing: .buffered, defer: false)
+  let content = window.contentView!
+  content.wantsLayer = true
+  func pixels(_ draw: (CGContext) -> Void) -> [Int] {
+    let context = CGContext(
+      data: nil, width: 240, height: 160, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    draw(context)
+    let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
+    var points = [Int]()
+    for y in 0..<context.height {
+      let row = bytes + y * context.bytesPerRow
+      for x in 0..<context.width where row[x * 4 + 3] >= 128 {
+        points.append(y * context.width + x)
+      }
+    }
+    // Compare every covered pixel independently of the line's position in the view.
+    guard let first = points.first else { return [] }
+    return points.map { $0 - first }
+  }
+  for family: UInt32 in [0, 8] {
+    for size: CGFloat in [12, 16, 40] {
+      let font = face(family, size)
+      for text in ["ปู่ฎุ๋", "بَّْٰٓ", "Tiếng Việt", "🧩"] {
+        let whole = pixels {
+          $0.textPosition = CGPoint(x: 10, y: 70)
+          CTLineDraw(
+            CTLineCreateWithAttributedString(
+              NSAttributedString(string: text, attributes: [.font: font])), $0)
+        }
+        let bytes = Array(text.utf8)
+        var record = ExactSceneMeasureRun()
+        (record.style.size, record.style.family) = (Float(size), family)
+        record.text_count = UInt32(bytes.count)
+        var p = ExactSceneMeasureParagraph()
+        (p.strut, p.field, p.whitespace) = (record.style, 2, 1)
+        var result = ExactSceneMetrics()
+        measureStyledTextMac(&record, 1, &p, bytes, bytes.count, 240, &result)
+        for grows in [true, false] {
+          let rect = NSRect(x: 0, y: 20, width: 240, height: grows ? CGFloat(result.height) : 100)
+          let area = MacGrowingArea(usingTextLayoutManager: true)
+          area.frame = rect
+          area.minSize = rect.size
+          (area.textContainerInset, area.textContainer!.lineFragmentPadding) = (.zero, 0)
+          (area.isVerticallyResizable, area.drawsBackground) = (false, false)
+          (area.font, area.authoredStyle) = (font, (font, .black))
+          area.alignment = .left
+          area.insertionPointColor = .clear
+          area.string = text
+          content.addSubview(area)
+          if grows { area.growingHeight = rect.height }
+          area.applyGrowingEditor(ExactSceneTextStyle(), grows: grows)
+          let manager = area.textLayoutManager!
+          for focused in [false, true] {
+            if focused { precondition(window.makeFirstResponder(area)) }
+            area.selectedRange = NSRange()
+            manager.ensureLayout(for: manager.documentRange)
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+            let shown = pixels { content.layer!.render(in: $0) }
+            let name = "\(font.fontName) \(size) \(text) grows \(grows) focused \(focused)"
+            var selection = CGRect.null
+            manager.enumerateTextSegments(in: manager.documentRange, type: .selection, options: [])
+            {
+              _, rect, _, _ in
+              selection = selection.union(rect)
+              return true
+            }
+            let height = CGFloat(result.height)
+            precondition(
+              !whole.isEmpty && shown == whole,
+              "editor ink \(name) \(shown.count) vs \(whole.count)")
+            precondition(area.frame == rect, "editor moved \(name)")
+            for position in [0, text.utf16.count] {
+              let caret = area.firstRect(
+                forCharacterRange: NSRange(location: position, length: 0), actualRange: nil)
+              precondition(caret.height == height, "caret \(caret) \(name)")
+            }
+            precondition(
+              manager.usageBoundsForTextContainer.height == height,
+              "editor height \(name) \(manager.usageBoundsForTextContainer.height) vs \(height)")
+            precondition(
+              selection.minY <= 0 && selection.maxY >= height, "selection \(selection) \(name)")
+          }
+          window.makeFirstResponder(nil)
+          area.removeFromSuperview()
+        }
+      }
+    }
+  }
+}
