@@ -1118,6 +1118,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | PressOpacity
                         | PressOpacityTo
                         | PressScale
+                        | AnimationStartTime
                         | FontSize
                         | FontFamily
                         | FontStyle

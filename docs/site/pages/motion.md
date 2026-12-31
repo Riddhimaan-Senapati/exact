@@ -450,7 +450,7 @@ A note is halfway through its two seconds when it reaches the line, so its anima
 - The clock of `playSound(at=)` is the same one. For a backing track from the audio module, [convert its start](../../@main/modules/AUTHORING.md#schedule-short-sounds) first. In the keyboard drill, save `takeAt = some(start + shift)` in the `some(start)` arm of `match p.startClockMs` and use `match takeAt` in the view above. On Android, iOS and macOS, measure the shift again on resume because the session clock includes sleep and the audio clock does not.
 - The browser, Core Animation or the app's window moves the note. The app needs no frame task. A frame that comes late shows the note where it is by then.
 - With Reduce Motion on iOS or macOS, Remove animations on Android, or animations turned off on Linux or Windows, a finite animation finishes at once. On the web, turn it off as [`Progress`](#follow-one-scroller-or-one-element) does.
-- On Linux, an app whose window plays no `animation`, such as one with a game, refuses the animation and its start.
+- On Linux, an app whose window plays no `animation`, such as one with a game, refuses the animation.
 
 ### Follow one scroller or one element
 

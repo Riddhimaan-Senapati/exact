@@ -304,10 +304,10 @@ impl HybridGestureSession {
         if let Some((start, age)) = start {
             let restart = self.starts.get(&node) != Some(&start);
             let elapsed = f64::from(age) / 1000.;
-            let start = self.engine.sample_time() - elapsed;
+            let from = self.engine.sample_time() - elapsed;
             if self
                 .engine
-                .set_animations_at(node, list, start, elapsed, restart)
+                .set_animations_at(node, list, from, elapsed, restart)
                 .is_err()
             {
                 return false;
