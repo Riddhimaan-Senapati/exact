@@ -173,7 +173,7 @@ pub(crate) fn collection_product(
                 }
             }
         }
-        if let Some(event) = selected.unsupported_account_event(plan) {
+        if let Some(event) = selected.unsupported_account_event() {
             let feature = event.replace('_', " ");
             return Err(format!(
                 "Remove {feature} from the macOS account collection `{name}`."

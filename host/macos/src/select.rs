@@ -199,12 +199,11 @@ macro_rules! selection_flags {
                 needs
             }
 
-            pub(crate) fn unsupported_account_event(&self, plan: &Plan) -> Option<&'static str> {
+            pub(crate) fn unsupported_account_event(&self) -> Option<&'static str> {
                 if self.textarea_input || self.field_selection || self.document_selection {
                     return Some("text selection");
                 }
-                // List selection needs the mouse position even without a MouseEvent reader.
-                if plan.reads_mouse_record() {
+                if self.mouse_press {
                     return Some("MouseEvent");
                 }
                 self.requirements().unsupported_event
@@ -783,7 +782,7 @@ selection_flags! {
         changes_swipes: false => "changesSwipes" derived(base.swipes && presentation::changes_swipes(plan)),
         swipe_cues: false derived(base.swipes && presentation::trackpad_swipe_cues(plan)),
         history_swipe: true from handles(plan, &[Historyswipe]),
-        mouse_press: true [input, account_control] => "macMouseValues" derived(base.archive_plan.list_selection || plan.reads_mouse_record()),
+        mouse_press: true [input] => "macMouseValues" from plan.reads_mouse_record(),
         double_clicks: true [shown] from handles(plan, &[Dblclick]),
         context_events: true => "macContextEvents" from plan.takes_event_record(Contextmenu, 0),
         text_menus: true derived(plan.nodes.iter().enumerate().any(|(i, node)| {
