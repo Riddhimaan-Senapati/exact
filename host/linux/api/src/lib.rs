@@ -62,12 +62,13 @@ pub use images::{copied_png, copied_raster};
 pub use images::{
     large_jpeg, open_window, origin as http_origin, own_dimensions, own_file, own_raster,
     own_still, packaged_sources, plain_size, png, png_pixels, raster, sources as image_sources,
-    still, still_size, svg, Images, Raster, Still, SOURCE_PICTURE, STILL_BYTES,
+    stand_in, still, still_size, svg, Images, Raster, Still, SOURCE_PICTURE, STILL_BYTES,
 };
 pub use local::{Binding, Row};
 pub use remote::{
     asks_by_post, invalid_socket_url, loopback_client, names_client, read_url, reads_with_headers,
-    request_headers, socket_url, web_link, HEADERS_REPAIR, LOOPBACK_CLIENT_HEADER,
+    request_headers, socket_url, transport, web_link, Transport, HEADERS_REPAIR,
+    LOOPBACK_CLIENT_HEADER,
 };
 use remote::{network, window_sources};
 use serde::{Deserialize, Serialize};
@@ -218,13 +219,13 @@ pub use window::{
     before_unload, desktop_links, keydown, opens_browser, reads_page, status_item, window_links,
     without_browser,
 };
-use window::{command_control, interactions, Interactions};
+use window::{command_control, interactions, key_routes, Interactions};
 
 pub use presenter::{
     clock, context_menus, context_part, field_groups, menus, module_commands, reads_formats,
-    unsupported, DataWindow, MotionWindow, CLOCK, CLOCK_REPAIR, CONTEXT, CONTEXT_REPAIR,
+    sidebar, unsupported, DataWindow, MotionWindow, CLOCK, CLOCK_REPAIR, CONTEXT, CONTEXT_REPAIR,
     DROP_REPAIR, HIDE_REPAIR, LINKS, LINKS_REPAIR, OPEN_REPAIR, ORIENTATION, ORIENTATION_REPAIR,
-    READER, READER_REPAIR, TRAY, TRAY_REPAIR,
+    READER, READER_REPAIR, SIDEBAR, SIDEBAR_REPAIR, TRAY, TRAY_REPAIR,
 };
 use presenter::{package_protocol, viewport_only, COLLECTION_MENUS};
 mod presenter;
@@ -388,10 +389,8 @@ pub enum Gesture {
 }
 
 mod refusal;
-use refusal::{
-    desktop_cursor, plain_border, BORDER_REPAIR, CURSOR_REPAIR, SPLIT_PANE_REPAIR, SPLIT_REPAIR,
-};
-pub use refusal::{Refusal, Refusals};
+use refusal::{desktop_cursor, plain_border, BORDER_REPAIR, CURSOR_REPAIR};
+pub use refusal::{navigation_split, Refusal, Refusals};
 
 mod gestures;
 use gestures::gesture_kind;
@@ -486,6 +485,10 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
         collection_commands,
         other_commands,
     } = interactions(p, drawing);
+    #[cfg(feature = "query-clock")]
+    if cfg!(not(feature = "query-motion")) && motion && presenter.query_window() {
+        return Err(live::MOTION_REPAIR.into());
+    }
     if MOTION {
         motion::owned(app, p, presenter, drags)?;
     }
@@ -565,7 +568,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     }
     if let Some(world) = app.world {
         if keydown(p) {
-            return Err(presenter::KEYDOWN_REFUSAL.into());
+            return Err(presenter::GAME_KEYS_REFUSAL.into());
         }
         if exact_core_plan::host_facts::reads_frames(p) {
             return Err(
@@ -593,8 +596,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     let linked = presenter == Provider::Providers;
     #[cfg(not(feature = "providers"))]
     let linked = false;
+    let shows_remote = linked || presenter.query_window();
     if app.payload.is_some()
-        && (app.id != p.app_id || app.binding.is_some() || (!linked && app.images.remote()))
+        && (app.id != p.app_id || app.binding.is_some() || (!shows_remote && app.images.remote()))
     {
         return Err(
             "Linux bundled providers require the declared app identity and no other provider"
@@ -791,6 +795,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
         if has(PropId::NavigationKey) && !has(PropId::NavigationBack) {
             panes.extend(n.bindings.iter().map(|id| id.0));
         }
+        if exact_core_plan::lists::follows_unwindowed_end(p, exact_plan::NodesId(site as u32)) {
+            return Err("Linux follows the end of a virtualized list only. Put the rows in a `list virtualized=true`, or remove `scrollFollowEnd` from the Linux entry.".into());
+        }
         for id in n.bindings.iter() {
             let prop = p.binding(id);
             if prop.kind != BindingKind::Prop {
@@ -877,7 +884,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
         }
         let ignored = |id: &exact_plan::BindingsId| {
             let b = p.binding(*id);
-            surfaces::ignores(app, kind, &b) || videos::takes(p, &n, &b)
+            surfaces::ignores(app, kind, &b)
+                || videos::takes(p, &n, &b)
+                || exact_core_plan::presentation::optional_sidebar(p, &n, &b)
         };
         checked_bindings.extend(n.bindings.iter().filter(ignored).map(|id| id.0));
         if kind == NodeType::Control
@@ -1164,9 +1173,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 {
                     return Ok(());
                 }
-                if exact_core_plan::presentation::optional_sidebar(p, &b) {
-                    return Ok(());
-                }
                 if prop == BackgroundMaterial {
                     if exact_core_plan::binding_closed_values(p, &b, |v| {
                         matches!(v.as_str(), Some("glass" | "glass-clear" | "none")).then_some(())
@@ -1195,15 +1201,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                     return Ok(());
                 }
                 if prop == NavigationSplit {
-                    let value = exact_core_plan::literal_value(p, &b);
-                    let word = value.as_ref().and_then(|v| v.as_str());
-                    return match (p.route_splits.is_empty(), word) {
-                        // Without a split route there is one pane, which `none` asks for.
-                        (true, Some("none")) | (false, Some("placeholder")) => Ok(()),
-                        (false, _) if panes.contains(&(index as u32)) => Ok(()),
-                        (true, _) => Err(SPLIT_REPAIR.into()),
-                        (false, _) => Err(SPLIT_PANE_REPAIR.into()),
-                    };
+                    return navigation_split(p, &b, panes.contains(&(index as u32)))
+                        .map_err(Into::into);
                 }
                 if linked && matches!(prop, NativeViewModuleName | NativeViewProps) {
                     return Ok(());
@@ -1248,6 +1247,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | ContextPopover
                         | AccessibilityHasPopup
                         | AccessibilityDescribedBy
+                        | AccessibilityActions
                         | AccessibilityDetails
                         | Interestfor
                         | AccessibilityHeadingLevel
@@ -1314,7 +1314,10 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | ScrollDocument
                         | EstimatedItemHeight
                         | EstimatedItemWidth
+                        | ScrollStart
+                        | ScrollFollowEnd
                         | Virtualized
+                        | KeepMounted
                         | ListRows
                         | ListItemKey
                         | ReachMargin

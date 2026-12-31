@@ -30,6 +30,8 @@ mod origin_records;
 mod own_simulator;
 mod protocol;
 mod scenes;
+#[path = "../../tool/src/build/wall_clock.rs"]
+mod wall_clock;
 
 const HARNESS: &str = r#"
 import Foundation
@@ -689,8 +691,11 @@ final class SessionView: UIView {
     restored = restoring
   }
   func exportWindowRestorationActivity() -> NSUserActivity? { nil }
-  func take() {}
-  func dispose() {}
+  var updates = 0
+  func take() { updates += 1 }
+  func refuse(_ why: String) { fatalError(why) }
+  func sessionError() -> String { "clock refused" }
+  func dispose() { session = nil }
 }
 func sceneLocation(_: ScreenController, _ url: String, _ count: Int) -> String? {
   count > 1 || url.hasPrefix("callback:") ? nil : url
@@ -701,6 +706,7 @@ class ScreenController: UIViewController {
   var sessions: [SessionView] = []
   func openSessions(in area: CGRect) {}
 }
+func enableListPlacement(_: UnsafeMutableRawPointer) {}
 func attachRangeReader(_ view: SessionView, _ session: UnsafeMutableRawPointer) {}
 func measureText(
   _ bytes: UnsafePointer<UInt8>?, _ count: Int, _ size: Float, _ width: Float,
@@ -812,6 +818,7 @@ fn a_returning_scene_waits_for_its_account_and_consumes_the_activity_once() {
     let links = dir.path().join("Links.swift");
     let mut swift = APP.to_owned();
     origin_records::bind("exact_account_view_", &mut String::new(), &mut swift);
+    wall_clock::ios_account(&mut String::new(), &mut swift, true);
     std::fs::write(&links, swift).unwrap();
     let source = include_str!("../swift/AccountOriginStartup.swift");
     let early = source.replace("waitingForLogin(session) ? nil : ", "");
@@ -923,6 +930,20 @@ fn actor_https_connects_to_the_admitted_peer_with_the_original_name() {
 import Foundation
 @_cdecl("exact_account_origin_proxy")
 func proxy(_ done: UnsafeRawPointer?) -> UInt16 { UInt16(CommandLine.arguments[2])! }
+@_cdecl("exact_account_origin_streaming")
+func streaming(_ done: UnsafeRawPointer?) -> Bool { false }
+@_cdecl("exact_account_origin_part")
+func part(_ done: UnsafeMutableRawPointer?, _ status: UInt16, _ bytes: UnsafePointer<UInt8>?, _ count: Int) -> Bool {
+  fatalError("A buffered request must not open a reader")
+}
+
+let tasks = AccountOriginTasks(answered: { _, _, _, _ in }, ceiling: 1)
+let delegate = ActorReply(tasks, UnsafeMutableRawPointer(bitPattern: 1)!)
+let url = URL(string: "http://localhost")!
+let invalid = HTTPURLResponse(url: url, statusCode: 0, httpVersion: nil, headerFields: nil)!
+delegate.urlSession(.shared, dataTask: URLSession.shared.dataTask(with: url), didReceive: invalid) {
+  precondition($0 == .cancel)
+}
 
 let host = AccountOriginHost(entries: entries, planPath: { "/plan" }, environment: [:],
   protectedData: Notification.Name("protected"), becameActive: Notification.Name("active"))
@@ -954,6 +975,7 @@ heard!.release!(heard!.context)
         id: 1,
         picture: None,
         peer: Some(peer),
+        stream: None,
         method: "GET".into(),
         url: "https://account.invalid/api/me".into(),
         headers: vec![],

@@ -5,7 +5,7 @@
 **Systems:** App sources, the TypeScript carrier, grants, host services, platform builders, delivery, the web publisher
 **Related:** LLP 1172 (P1, P3, P9, P11, P12, P15, P17, P18), LLP 1172.005 (E19, E20), LLP 1172.008.003 (D3), LLP 1172.010 (E11), LLP 1172.014 (E7), LLP 1172.026 (§3.2, §8), LLP 1177.010, LLP 1198.001 (D2), LLP 1208 (D1, D6), LLP 1208.001, LLP 1229 (D1, D2), LLP 1279.000, LLP 1279.001
 **Scope:** The foundations for app code in languages other than TypeScript: how it is compiled and run, how it exchanges data with Exact and TypeScript, and what an edit costs in time and disk. LLP 1279.000 says what such code can do. Implementer: the app-code lane. First consumer: `apps/caltrain`. Games and per-frame drawing stay as they are.
-**Governs:** `app-library/`, `services/authority/`, `services/http/`, `apple/tool/src/build/app_code.rs`, `apple/src/mac_calls/library.rs`, `android/tool/src/app_code.rs`, `android/hybrid/src/app_library.rs`, `host/linux/src/app_code.rs`, `host/linux/src/library_http.rs`, `host/linux/src/library_http/`, `web/src/app_data_code.rs`, `js/api/src/direct.rs`, `js/ts-build/src/direct.rs`, `js/ibex/src/capsec_direct.rs`
+**Governs:** `app-library/`, `services/authority/`, `services/http/`, `services/timers/`, `services/secrets/`, `services/files/`, `apple/tool/src/build/app_code.rs`, `apple/src/mac_calls/library.rs`, `apple/src/library_services.rs`, `apple/native-views/LibraryServices.swift`, `apple/background/BackgroundHost.swift`, `apple/background/BackgroundIbex.swift`, `android/tool/src/app_code.rs`, `android/hybrid/src/app_library.rs`, `android/hybrid/src/library_services.rs`, `android/hybrid/app/src/main/java/exact/android/appcode/LibraryServices.kt`, `android/hybrid/app/src/main/java/exact/android/appcode/LibraryBackgroundService.kt`, `host/linux/src/app_code.rs`, `host/linux/src/library_http.rs`, `host/linux/src/library_http/`, `web/src/app_data_code.rs`, `js/api/src/direct.rs`, `js/ts-build/src/direct.rs`, `js/ibex/src/capsec_direct.rs`
 
 ## Properties
 
@@ -111,8 +111,9 @@ typedef struct {
 
 **A function is called directly.** The build generates its C declaration and a typed import for `app.ts`. It takes records and
 views. It returns a value of fixed size, a borrowed `exact_view` for a `Table<T>` (released once through `drop_view` when the JavaScript handle is collected), or writes into memory that its caller gives it. It has no session and no way to call Exact, so it cannot enter the TypeScript that waits for it.
+Its time does not count towards the two seconds after which Ibex stops an endless loop of `app.ts`.
 Two threads can call it at once, so it keeps nothing between calls. A number other than 0 as its result code becomes an exception in TypeScript.
-On macOS, iOS, Android, Linux, Windows, and the web, direct functions come from `app.rs` only (`app.c`, `app.swift`, and `app.kt` beside an `app.ts` that imports `"exact:app"` or `"exact:table"` are refused): record types are declared once in `app.contract` (or a file it `use`s), `app.rs` exports direct functions through `exact_app::export!(App: ...; fn_name)` (or `exact_app::export!(direct: fn_name)`) taking `Rows<'_, R>` (borrowed for the call) or owned `Table<R>` (reusing the reference count in O(1) when passed back from the same library) and returning scalars, fixed-size records, or `Table<R>`, and `app.ts` imports them from `"exact:app"` alongside `"exact:table"` (re-entering the same table constructor from a row getter on native hosts throws an error). Direct entry validates the IBSL v1 header, schema hash, stride, and length in O(1) while encoders enforce finiteness, bounds, and UTF-8; panics are caught before C (and on the web trap and reopen the Wasm instance on the next call, refusing handles from before the trap); and the SHA-256 digest of each function's canonical types is checked at build time and again when the library opens.
+On macOS, iOS, Android, Linux, Windows, the web, and hostless `exact test`, direct functions come from `app.rs`, `app.c`, `app.cpp`, `app.zig`, `app.lsr` (refused on Windows), and `app.blood` (refused on Android) (`app.swift` and `app.kt` beside an `app.ts` that imports `"exact:app"` or `"exact:table"` are refused): record types are declared once in `app.contract` (or a file it `use`s), `app.rs` exports direct functions through `exact_app::export!(App: ...; fn_name)` (or `exact_app::export!(direct: fn_name)`) taking `Rows<'_, R>` (borrowed for the call) or owned `Table<R>` (reusing the reference count in O(1) when passed back from the same library) and returning scalars, fixed-size records, or `Table<R>`, `app.c` exports them through `EXACT_EXPORT_DIRECT(fn_name)`, `app.cpp` exports them through `EXACT_EXPORT_DIRECT(fn_name)` (catching uncaught C++ exceptions before C), `app.zig` exports them through `pub const exact_direct = .{"fn_name"};`, `app.lsr` exports them through `const EXACT_DIRECT = "fn_name"` (catching runtime stops before C), `app.blood` exports them through `pub const EXACT_DIRECT: str = "fn_name"` (reporting runtime traps through Blood's framed export trap status), and `app.ts` imports them from `"exact:app"` alongside `"exact:table"` (re-entering the same table constructor from a row getter on native hosts throws an error). An app may export disjoint direct functions from several compiled languages at once. Direct entry validates the IBSL v1 header, schema hash, stride, and length in O(1) while encoders enforce finiteness, bounds, and UTF-8; Rust panics, C++ exceptions, Laser S stops, and Blood traps are caught before C (and on the web traps reopen the Wasm instance on the next call, refusing handles from before the trap); and the SHA-256 digest of each function's canonical types is checked at build time and again when the library opens.
 The limit of 1 µs holds for a native library that is called without JNI. On the web the build puts the function in the worker of `app.ts`. A trusted browser source runs in
 the page, so it calls a source instead. LLP 1172.026 §3.2 refuses direct calls between languages, and this is an exception to it.
 
@@ -214,7 +215,7 @@ grants say. A manifest cannot prevent it, and Exact does not slow the code down 
 | Compiled, plain WebAssembly | It can reach only the imports of D2 | The same as for `app.ts` |
 | Compiled, browser WebAssembly | Nothing. Its script can use whatever its worker can | The same as for native code |
 
-- **What the code asks of Exact is still checked,** by the policy in `grants/` through the engine-free crates `services/authority/` and `services/http/` (LLP 1279.000 D4).
+- **What the code asks of Exact is still checked,** by the policy in `grants/` through the engine-free crates `services/{authority,http,timers,secrets,files}/` (LLP 1279.000 D4).
 - **No per-request loopback relay for compiled code.** Untrusted `app.ts` routes each hop through a loopback or SOCKS5 relay pinned to a resolved IP so a hostile script cannot reach a private or link-local address by DNS rebinding between check and connect; that relay costs a fresh client and a fresh TCP and TLS handshake on every hop. Native compiled code is trusted and can open any socket directly, so Exact omits the relay and sends compiled code's requests through one pooled platform client per opened library (`URLSession` on Apple; `android.net.http.HttpEngine` on Android API 34+ or API 31–33 with S-extension 7+, falling back to `HttpURLConnection` on API 29–30; dynamically loaded `libsoup-3.0` on Linux; asynchronous WinHTTP on Windows). Grants (`net.fetch`), manual redirects (platform clients never follow redirects), cross-origin credential stripping, non-local plain-HTTP refusal, and literal private, loopback, and cloud-metadata IP refusal still run in `services/http` on every hop without giving up connection pooling or HTTP/2. Pinned-IP DNS-rebinding defense stays on `app.ts`'s blocking sender and is omitted where a host would otherwise lose connection reuse.
 - **A library is one caller.** Its crates share its grants. TypeScript packages can differ, because the compiler
   binds a capability to each one, and a native library has no such step.
@@ -284,9 +285,20 @@ a finished table of 4,096 messages and reading 15 took 12.9 µs with Kotlin and 
 | 10,000,000 rows (1.25 GB) | IBSL v1 `Table<Message>` → TS 15 rows | 973.43 ms | 34.83 µs | 973.47 ms | 0 B (+915 B 15-row strings) | 15 (2,870 B JS heap) |
 | 10,000,000 rows | Plain Rust `Arc<[Message]>` across threads | 929.25 ms | 22.46 µs | 929.27 ms | 0 B | — |
 
+**D4 readings on phones** (the same record in a release app; median of 7 runs, 3 at 1,000,000 rows). The total builds the table in Rust, hands it to TypeScript and reads 15 rows. The handoff also reads 15 rows:
+
+| Phone | Size | Table: total | Its handoff | Rust `Arc<[Message]>`: total | Its handoff | Plan encoding, in Rust alone |
+|---|---|---|---|---|---|---|
+| iPhone SE (3rd generation) | 4,096 rows | 0.64 ms | 7 µs | 0.81 ms | 7 µs | 0.78 ms |
+| | 100,000 rows | 14.8 ms | 7 µs | 14.0 ms | 10 µs | 17.8 ms |
+| | 1,000,000 rows | 135 ms | 7 µs | 146 ms | 15 µs | 168 ms |
+| Galaxy Note 9 | 4,096 rows | 1.4 to 1.8 ms | 26 to 35 µs | 1.9 to 4.2 ms | 68 to 84 µs | 2.1 to 3.8 ms |
+| | 100,000 rows | 33.4 ms | 25 µs | 46.0 ms | 56 µs | 45.5 ms |
+| | 1,000,000 rows | 322 ms | 37 µs | 479 ms | 55 µs | 488 ms |
+
 **Resource answer decode and 15-of-100,000 screen cost** (same Mac, `--release`, load 16.70, `table_decode::tests::bench_goal4_decode_and_100k_screen`): one-pass IBSL decoding into `exact_plan::Value` takes 0.181 ms for 4,096 rows (against 0.286 ms for `Value::from_bytes` + `conforms`, and 0.573 ms with intermediate plan encoding) and 4.456 ms for 100,000 rows (against 6.770 ms and 14.190 ms). Delivering a 100,000-row table to a virtualized Contract screen showing 15 rows takes 11.26 ms total (3.93 ms decode, 7.27 ms keying and `SizeIndex`, 0.06 ms frame) for ordered numeric keys and 13.81 ms total for shuffled keys, without adding a second list representation to `exact_plan::Value`.
 
-*Settled by:* the readings above on Mac and the same release app on both phones. Plan encoding is 5.2× to 6.5× slower and allocates up to 91,000× more JS heap than IBSL v1 tables, so IBSL v1 stays.
+*Settled by:* the readings above. A handoff takes the same time at every size, and no total is more than 6 % above plain Rust. On the Mac, plan encoding is 5.2× to 6.5× slower and allocates up to 91,000× more JS heap than IBSL v1 tables, so IBSL v1 stays.
 
 ### D5. An edit compiles the app's code, and disk use has a limit
 
@@ -315,11 +327,11 @@ outside the engine makes it pleasant to use. The engine contains nothing about a
 
 | Language | Built here as a native library | Web | An edit on an iPhone |
 |---|---|---|---|
-| Rust, C | macOS, iPhone, Android, Linux (`app.rs`, `app.c`), Windows (`app.rs`, `app.c`) | Plain | Interpreted |
-| C++ | macOS, iPhone, Android | Plain | Interpreted |
-| Zig 0.15 | macOS, iPhone, Android | Plain | Interpreted |
-| [Blood](https://github.com/anomalyco/blood) 0.0.26 | macOS, iPhone, Android | Plain, from its documentation | Interpreted, not tried |
-| Laser S | macOS. Its C compiled for the phones | Plain | Interpreted, not tried |
+| Rust, C | macOS, iPhone, Apple Watch, widgets, Android, Linux, Windows | Plain | Interpreted |
+| C++ | macOS, iPhone, Apple Watch, widgets, Android, Linux, Windows | Plain | Interpreted |
+| Zig 0.15.2 | macOS, iPhone, Apple Watch, widgets, Android, Linux, Windows | Plain | Interpreted |
+| [Blood](https://github.com/anomalyco/blood) 0.0.28 | macOS, iPhone, Apple Watch, widgets, Linux, Windows (`app.blood`; Android refused because Blood 0.0.28 has no Android target) | Plain (`wasm32-unknown-unknown`) | Interpreted, not tried |
+| Laser S (`ccbb448`) | macOS, iPhone, Apple Watch, widgets, Android, Linux (`app.lsr`; Windows refused because Laser S `ccbb448` requires POSIX Python) | Plain | Interpreted, not tried |
 | [Alien](https://github.com/alienlang/alien) 0.1.1 | macOS, iPhone, Android, without its collector | From its documentation | Not tried |
 | Swift | macOS 15+, iPhone iOS 18+ (`app.swift`); refused on Android, Linux and Windows | Refused | Interpreted, not tried |
 | Go 1.26 | macOS, iPhone, Android | Plain, 1.8 MB for an empty library | Interpreted, not tried |

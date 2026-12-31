@@ -47,6 +47,18 @@ pub(super) fn engine<C: crate::Sources>(
         targets.clone(),
         wake.clone(),
     )?;
+    #[cfg(feature = "custom-sidebar")]
+    let mut sidebar_shown = None;
+    #[cfg(feature = "custom-sidebar")]
+    {
+        display
+            .host
+            .set_custom_sidebar(Some(display::paint::SidebarHost {
+                width: sidebar::DEFAULT_WIDTH as u32,
+                height: 0,
+                separated: false,
+            }))?;
+    }
     #[cfg(all(windows, feature = "uniform"))]
     let elsewhere = display.present_uniform(handle, wake.clone())?;
     #[cfg(not(all(windows, feature = "uniform")))]
@@ -164,6 +176,7 @@ pub(super) fn engine<C: crate::Sources>(
         let playback = audio.map(|files| {
             let slot = targets.playback.clone();
             let publish = move |paused| transport::publish(handle, slot.as_deref(), paused);
+            let movies = C::VIDEO.then(|| files.clone());
             let playback = playback::Playback::start(
                 scope,
                 handle,
@@ -176,8 +189,18 @@ pub(super) fn engine<C: crate::Sources>(
             if C::MEDIA_SEEK {
                 display.host.on_media_seek(playback.seeker());
             }
-            if C::VIDEO {
-                display.host.pictures_with(playback.pictures());
+            if let Some(files) = movies {
+                display.host.video_pictures_with(
+                    move |key| match &files {
+                        crate::MediaFiles::Snapshots(map) => {
+                            map.get(key).is_some_and(|file| file.mime == "video/mp4")
+                        }
+                        crate::MediaFiles::Selected(map) => {
+                            map.get(key).is_some_and(|file| file.mime == "video/mp4")
+                        }
+                    },
+                    playback.pictures(),
+                );
             }
             playback
         });
@@ -222,7 +245,7 @@ pub(super) fn engine<C: crate::Sources>(
             done.recv().map_err(|_| "presenter stopped")?
         };
         #[cfg(feature = "authored-tests")]
-        let (mut buttons, mut hold) = (Some(0), None);
+        let (mut delivered, mut hold, mut dragging) = (Some(0), None, false);
         let mut input = targets.capture(Input::Tick);
         let mut pending = None;
         let mut minimized = false;
@@ -245,8 +268,15 @@ pub(super) fn engine<C: crate::Sources>(
         };
         loop {
             #[cfg(feature = "authored-tests")]
-            {
-                hold = input.hold.take().or(hold);
+            if let Some(request) = input.request.take() {
+                match request {
+                    observations::Request::Hold(n) => hold = Some(n),
+                    request => {
+                        delivered = delivered
+                            .filter(|_| request.accepted(&mut display))
+                            .map(|n| n + 1);
+                    }
+                }
             }
             #[cfg(feature = "slider")]
             if let Some(drag) = input.drag.take() {
@@ -262,7 +292,17 @@ pub(super) fn engine<C: crate::Sources>(
             }
             #[cfg(feature = "controls")]
             if let Some(files) = &mut files {
-                if let Some(why) = files.finish(&mut display.host)? {
+                #[cfg(feature = "copy-text")]
+                let refused = files.finish_with_press(&mut display.host, |interval| {
+                    let active = interval == targets.copies.lock().unwrap().interval();
+                    press.set(active.then_some(interval));
+                    active
+                })?;
+                #[cfg(feature = "copy-text")]
+                press.set(None);
+                #[cfg(not(feature = "copy-text"))]
+                let refused = files.finish(&mut display.host)?;
+                if let Some(why) = refused {
                     let why = options::failure(why);
                     if unsafe { PostMessageW(handle as HWND, options::FAILED, why, 0) } == 0 {
                         return Err(error("posting a file import error"));
@@ -321,13 +361,12 @@ pub(super) fn engine<C: crate::Sources>(
                 player.expose();
             }
             #[cfg(feature = "authored-tests")]
-            if observations::button(&input.input) {
-                let accepted = display.view.accept_for::<C>(&input);
-                buttons = if accepted.as_ref().is_some_and(observations::button) {
-                    buttons.map(|n| n + 1)
-                } else {
-                    None
-                };
+            {
+                delivered = crate::authored::observe(&display, &input, delivered, &mut dragging);
+            }
+            #[cfg(feature = "surfaces")]
+            if let Some(event) = input.composition.take() {
+                display.view.surfaces.edit(&event.0, event.1);
             }
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
@@ -340,6 +379,15 @@ pub(super) fn engine<C: crate::Sources>(
             #[cfg(feature = "shell")]
             {
                 shell::point(handle, &targets, display.host.cursor());
+                #[cfg(feature = "custom-sidebar")]
+                {
+                    let active = display.host.has_custom_sidebar();
+                    if sidebar_shown.replace(active) != Some(active) {
+                        let _ = unsafe {
+                            PostMessageW(handle as HWND, sidebar::ACTIVE, usize::from(active), 0)
+                        };
+                    }
+                }
                 if let Some(opened) = opened.take() {
                     opened(shell::Window::new(handle));
                 }
@@ -419,6 +467,8 @@ pub(super) fn engine<C: crate::Sources>(
             if !minimized {
                 entry::publish(handle, &mut display)?;
             }
+            #[cfg(feature = "surfaces")]
+            ime::publish(handle, &targets, display.view.surfaces.target())?;
             // A document goes on behind a minimized window.
             #[cfg(feature = "web")]
             frames::publish(handle, &mut display)?;
@@ -502,7 +552,7 @@ pub(super) fn engine<C: crate::Sources>(
             }
             // The window has its messages about fields and documents by now.
             #[cfg(feature = "authored-tests")]
-            if observations::publish(&display, handle, buttons, !elsewhere, hold)? {
+            if observations::publish(&display, handle, delivered, !elsewhere, hold)? {
                 observations::keep_still(hold.take())?;
             }
             let clock = start.elapsed();

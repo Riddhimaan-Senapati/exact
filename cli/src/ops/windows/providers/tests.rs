@@ -279,6 +279,19 @@ component App:
         .unwrap();
         super::super::compile(root, false)
     };
+    fs::write(
+        root.join("app.contract"),
+        format!("{page}      image \"assets/badge.png\" alt=\"Badge\"\n"),
+    )
+    .unwrap();
+    let package = super::super::compile(root, false).unwrap();
+    let (_, plan, _) = exact_windows_api::decode(&package.bytes, package.runner).unwrap();
+    fs::write(&file, b"custom").unwrap();
+    let errors = exact_windows_api::Art::collect_with(root, &plan, |_, _| true)
+        .err()
+        .expect("writeImage needs a built-in format even for a displayed picture");
+    assert!(errors.iter().any(|e| e.message.contains("writeImage")));
+    fs::copy(root.join("assets/other.png"), &file).unwrap();
     let unrelated = compile("assets/example.png").err();
     let mut bytes = Vec::new();
     png::Encoder::new(&mut bytes, 2500, 2000)
@@ -468,6 +481,67 @@ component App:
         .iter()
         .all(|op| op.requires_user_activation && !op.requires_foreground));
     assert!(manifest.contains("login-item"));
+}
+
+/// The app of the documentation (`docs/site/pages/platforms/windows.md`).
+#[test]
+fn reminders_link_with_the_apps_name_and_icon() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let guide = include_str!("../../../../../docs/site/pages/platforms/windows.md");
+    let section = guide.split("## Show a reminder").nth(1).unwrap();
+    let example = section.split("```contract\n").nth(1).unwrap();
+    let example = example.split("```").next().unwrap();
+    let mut icon = Vec::new();
+    let mut header = png::Encoder::new(&mut icon, 1, 1).write_header().unwrap();
+    header.write_image_data(&[90]).unwrap();
+    header.finish().unwrap();
+    fs::write(root.join("icon.png"), &icon).unwrap();
+    fs::write(root.join("app.contract"), example).unwrap();
+    let link = |id: &str, icons: &str, dev: bool| {
+        let manifest = format!(
+            r#"{{"app":{{"id":"{id}","name":"My \"Notes\""}},{icons}"packages":["@exact/notifications"],"grants":["notifications.deliver"]}}"#
+        );
+        fs::write(root.join("app.json"), manifest).unwrap();
+        let package = super::super::compile(root, dev).unwrap();
+        let (stage, _) = package.modules.unwrap();
+        let sdk = contract::root::sdk_root();
+        super::program((&stage, false, false), sdk, package.runner, "", &[], None).unwrap()
+    };
+    let (stage, manifest) = link(
+        "com.example.notes",
+        r#""icons":[{"src":"icon.png"}],"#,
+        false,
+    );
+    let source = |name: &str| String::from_utf8_lossy(&stage.files[name]).into_owned();
+    assert!(manifest.contains(r#""reminders""#), "{manifest}");
+    assert!(source("src/main.rs").contains("reminders::package()?"));
+    let module = source("src/reminders/mod.rs");
+    for part in [
+        r#"ID: &str = "com.example.notes""#,
+        r#"NAME: &str = "My \"Notes\"""#,
+        r#"Some(include_bytes!("icon.png"))"#,
+    ] {
+        assert!(module.contains(part), "{part} in {module}");
+    }
+    assert_eq!(stage.files["src/reminders/icon.png"], icon);
+    let schema: exact_module_schema::ModuleSchema =
+        serde_json::from_slice(&stage.files["src/reminders/schema.json"]).unwrap();
+    let mut slices: Vec<_> = schema.slices.iter().map(|slice| &*slice.name).collect();
+    slices.sort();
+    assert_eq!(slices, ["dismiss", "local"]);
+
+    let (stage, _) = link("com.example.notes", "", true);
+    let module = String::from_utf8_lossy(&stage.files["src/reminders/mod.rs"]);
+    assert!(module.contains(r#""com.example.notes-dev""#), "{module}");
+    assert!(module.contains("ICON: Option<&[u8]> = None"), "{module}");
+
+    // An AppUserModelID has at most 128 characters, and so has an app.id.
+    let long = format!("com.{}", "n".repeat(124));
+    let (stage, _) = link(&long, "", true);
+    let module = String::from_utf8_lossy(&stage.files["src/reminders/mod.rs"]);
+    let sender = format!("ID: &str = \"{}-dev\"", &long[..124]);
+    assert!(module.contains(&sender), "{module}");
 }
 
 fn screenshot_program(read: &str) -> super::super::Package {
@@ -1008,6 +1082,29 @@ fn pixels_need_the_modules_clipboard_grant() {
 }
 
 #[test]
+fn custom_sidebar_selects_the_windows_program_only_for_an_aside() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    for (name, sidebar) in [("hello", false), ("custom-sidebar", true)] {
+        let package = super::super::compile(&root.join("apps").join(name), false).unwrap();
+        assert_eq!(package.modules.is_some(), sidebar, "{name}");
+        if let Some((stage, _)) = package.modules {
+            let (_, manifest) = super::program(
+                (&stage, false, false),
+                root,
+                package.runner,
+                "sidebar",
+                &[],
+                None,
+            )
+            .unwrap();
+            assert!(manifest.contains("custom-sidebar"));
+        }
+    }
+}
+
+#[test]
 fn seeded_only_a_program_that_runs_typescript_needs_clang() {
     use super::api::Runner;
     // The video program has the engine of app.ts in every app.
@@ -1015,4 +1112,145 @@ fn seeded_only_a_program_that_runs_typescript_needs_clang() {
     assert!(super::needs_clang(Runner::Sockets, true));
     assert!(!super::needs_clang(Runner::Sockets, false));
     assert!(!super::needs_clang(Runner::Standard, false));
+}
+
+#[test]
+fn a_packaged_picture_requires_a_decoder_in_the_built_library() {
+    let root = tempfile::tempdir().unwrap();
+    let name = "assets/photo.jxl";
+    fs::create_dir(root.path().join("assets")).unwrap();
+    fs::write(root.path().join(name), b"custom").unwrap();
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    image "assets/photo.jxl" alt="Photo"
+"#,
+    )
+    .unwrap();
+    let mut stage = super::Stage::default();
+    let collect = |stage: &mut super::Stage| super::super::artwork(root.path(), &plan, Some(stage));
+    assert!(collect(&mut stage).is_err());
+    stage.provider_images = true;
+    assert_eq!(collect(&mut stage).unwrap().pictures[name], b"custom");
+    let source = contract::root::checkout();
+    let build = |decoder| {
+        super::program(
+            (&stage, false, false),
+            &source,
+            super::api::Runner::Standard,
+            "meter",
+            &[("meter.dll".into(), [0; 32], decoder)],
+            None,
+        )
+    };
+    let error = build(None).err().unwrap();
+    assert!(error.contains(name) && error.contains("IMAGE_DECODER"));
+    assert!(build(Some("meter")).is_ok());
+}
+
+#[test]
+fn clipboard_text_guide_links_only_the_text_reader() {
+    let source = contract::root::checkout();
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        guide_block("use readText, ClipboardText"),
+    )
+    .unwrap();
+    fs::copy(
+        source.join("modules/packages/clipboard/tests/paste-picture/app.json"),
+        app.path().join("app.json"),
+    )
+    .unwrap();
+    let package = super::super::compile(app.path(), false).unwrap();
+    let (stage, _) = package.modules.unwrap();
+    let (_, manifest) = super::program(
+        (&stage, false, false),
+        &source,
+        package.runner,
+        "text",
+        &[],
+        None,
+    )
+    .unwrap();
+    assert!(manifest.contains("clipboard-read-text"));
+    assert!(!manifest.contains("clipboard-read-image"));
+}
+
+#[test]
+fn clipboard_guide_pastes_at_the_selection_and_copies_both_formats() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let formats_only = r#"use clipboardKinds, ClipboardKinds from "@exact/clipboard"
+component App:
+  resource kinds = clipboardKinds() as shape ClipboardKinds
+  view:
+    column:
+      if kinds.text:
+        text "There is text to paste"
+"#;
+    for (source, grants, read, rich, kinds) in [
+        (
+            guide_block("use readText, ClipboardText, clipboardKinds"),
+            &["clipboard.read"][..],
+            true,
+            false,
+            true,
+        ),
+        (
+            guide_block("use writeHtml, writeUrl from"),
+            &["clipboard.write"],
+            false,
+            true,
+            false,
+        ),
+        (
+            guide_block("use clipboardKinds, ClipboardKinds, writeUrl"),
+            &["clipboard.write", "clipboard.read"],
+            true,
+            true,
+            true,
+        ),
+        (formats_only, &[], false, false, true),
+    ] {
+        let manifest = serde_json::json!({"app":{"id":"dev.exact.copy","name":"Copy"},"packages":["@exact/clipboard"],"grants":grants});
+        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+        fs::write(root.join("app.contract"), source).unwrap();
+        let package = super::super::compile(root, false).unwrap();
+        let (stage, _) = package.modules.unwrap();
+        assert_eq!(
+            (
+                stage.clipboard_read_text,
+                stage.clipboard_rich,
+                stage.clipboard_kinds
+            ),
+            (read, rich, kinds)
+        );
+        assert!(!stage.clipboard_read_image && !stage.clipboard_write_image);
+    }
+}
+
+#[test]
+fn clipboard_plain_copy_uses_the_standard_runner() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        include_bytes!("../../../../../modules/packages/clipboard/tests/sensitive/app.json"),
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        r#"use writeText as put from "@exact/clipboard"
+component App:
+  action copy:
+    put(text="Tea")
+  view:
+    button "Copy" press=copy
+"#,
+    )
+    .unwrap();
+    let package = super::super::compile(app.path(), false).unwrap();
+    assert_eq!(package.runner, super::api::Runner::Standard);
+    assert!(package.modules.is_none());
+    assert!(package.app.providers.is_none());
 }

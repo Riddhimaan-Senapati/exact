@@ -112,6 +112,7 @@ pub(super) const ANY: &[StyleId] = {
         ColorScheme,
         AccentColor,
         PointerEvents,
+        Cursor,
         // A window has no insets to keep clear of.
         SafeArea,
     ]
@@ -228,6 +229,25 @@ impl Report<'_> {
         b: &BindingsRow,
         site: AdmissionSite,
     ) {
+        if style == StyleId::Cursor {
+            let blocked = matches!(on, NodeType::TextInput | NodeType::WebView)
+                || matches!(site, AdmissionSite::NodeBinding(id, _) if self.unheard(on, &self.plan.node(id)).is_some());
+            if self.uniform || blocked {
+                return self.refuse("Windows needs a pointer target for `cursor`. Use a box in the standard window.".into(), Some(site));
+            }
+            let mut invalid = false;
+            let closed = binding_closed_values(self.plan, b, |value| {
+                invalid |= exact_core_plan::parse_scalar_open(self.plan, b, &value).is_none();
+                Some(())
+            });
+            if closed.is_some() && invalid {
+                return self.refuse(
+                    "Windows needs a CSS keyword for `cursor`. Use `default` for the arrow.".into(),
+                    Some(site),
+                );
+            }
+            self.controls = true;
+        }
         let name = css(style);
         let drawn = |(nodes, styles): &(&[NodeType], &[StyleId])| {
             styles.contains(&style).then(|| {
@@ -246,6 +266,12 @@ impl Report<'_> {
             // Each button of a uniform app has one (LLP 1172.023.007 D7). It is not drawn yet.
             None if self.uniform && style == StyleId::PressBackgroundColor => (),
             None if !ANY.contains(&style) => {
+                if matches!(
+                    style,
+                    StyleId::SymbolVariableValueMode | StyleId::SymbolColorRenderingMode
+                ) {
+                    return self.refuse(format!("Remove `-exact-{name}` from the Windows entry. Only iOS and macOS support this symbol mode."), Some(site));
+                }
                 if style == StyleId::SymbolScale {
                     return self.refuse(
                         "Remove `-exact-symbol-scale` from the Windows entry. Only iOS and macOS draw a symbol at another scale of its font.".into(),
@@ -263,6 +289,9 @@ impl Report<'_> {
                     message.push_str(" Remove it from the Windows entry. `text-decoration` draws the line in the text's own colour.");
                 } else if style == StyleId::TextUnderlineOffset {
                     message.push_str(" Remove it from the Windows entry. The underline is where the font puts it.");
+                } else if style == StyleId::AnimationStartTime {
+                    message
+                        .push_str(" Remove `-exact-animation-start-time` from the Windows entry.");
                 } else if style == StyleId::SymbolEffect {
                     message.push_str(" Remove `-exact-symbol-effect` from the Windows entry.");
                 }

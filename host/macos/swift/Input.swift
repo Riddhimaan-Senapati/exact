@@ -121,6 +121,7 @@ extension SessionView {
     for (index, view) in focusables.enumerated() {
       linkMacKeyView(view, to: focusables[(index + 1) % focusables.count])
     }
+    nativeKeyViews.recordLinks()
     restoreRootResponder()
   }
 
@@ -382,7 +383,36 @@ extension SessionView {
         take()
       }
     }
-    return toWorld && forwardMacWorldKey(self, event: event, down: true)
+    let took = toWorld && forwardMacWorldKey(self, event: event, down: true)
+    if !took { passedKey = event }
+    return took
+  }
+
+  /// A key of a script or the control socket. The field with the focus takes a character as it takes
+  /// a press. AppKit types nothing into a hidden window, so the text goes to the editor here. A view
+  /// of a module gets the key from its window, and what it passes on comes back to the page.
+  func pressScriptKey(_ characters: String, _ code: UInt16) -> Bool {
+    let input = macInputWindow(self)
+    guard
+      let event = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: (input ?? window)?.windowNumber ?? 0, context: nil, characters: characters,
+        charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
+    else { return false }
+    guard let input, let editor = input.firstResponder as? NSTextView, editor.isEditable,
+      characters.count == 1, event.specialKey == nil,
+      characters.rangeOfCharacter(from: .controlCharacters) == nil
+    else {
+      guard let input, let view = input.firstResponder as? NSView, macModule(view) != nil
+      else { return dispatchMacKeyEvent(event) }
+      input.sendEvent(event)
+      return passedKey !== event
+    }
+    if !routeAppEditorKey(self, input, event) {
+      editor.insertText(characters, replacementRange: editor.selectedRange())
+    }
+    return true
   }
 
   // Hidden commands have no layout. AppKit sizes native toolbar items separately, and a menu item
@@ -434,7 +464,7 @@ extension SessionView {
       return delivered
     }
     var mouseValue = ""
-    if macMouseValues, let mouse {
+    if let mouse, macMouseValues || macSelectionRow(snapshot, id) {
       let p = pointerRoot.convert(mouse.locationInWindow, from: nil)
       guard let view = views[id] else { return false }
       let (owner, box) = (view as? SceneLinkTextView)?.inlineBox ?? (view, view.bounds)
@@ -723,6 +753,13 @@ extension SessionView {
       ($0, (reach($0), views[$0] == nil ? 1 : 0, snapshot.place($0) ?? .max))
     }
     return ranks.min { $0.1 < $1.1 }?.0
+  }
+
+  /// The scene keeps the words of a closed dialog, which are on no screen.
+  func inClosedDialog(_ id: UInt32) -> Bool {
+    guard macosHasDialogs, let snapshot else { return false }
+    return sequence(first: id) { UInt32(exactly: snapshot.parent($0)) }
+      .contains { isClosedAppDialog(self, $0, snapshot) }
   }
 
   /// 0 for an element in the open, 1 behind an open dialog or in a closed one, and 2 in another

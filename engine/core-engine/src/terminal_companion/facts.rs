@@ -350,6 +350,8 @@ pub struct TerminalNodeMeta {
 #[cfg(feature = "pointer-events")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PointerHandlers {
+    #[cfg(feature = "windows-cursor")]
+    pub cursor: exact_schema::Cursor,
     pub down: bool,
     pub moves: bool,
     pub up: bool,
@@ -362,6 +364,11 @@ pub struct PointerHandlers {
 
 #[cfg(feature = "pointer-events")]
 impl PointerHandlers {
+    /// A cursor alone leaves the press to the element underneath.
+    pub fn takes_pointer(self) -> bool {
+        self.any() || self.crosses
+    }
+
     pub fn any(self) -> bool {
         self.down || self.moves || self.up || self.cancel
     }
@@ -474,6 +481,10 @@ pub(super) fn video_part(row: &TextNode) -> Option<VideoPart> {
 
 #[cfg(feature = "desktop-audio")]
 pub enum AudioEvent {
+    Play,
+    Playing(f64),
+    Pause,
+    Seeked,
     Ended,
     Error,
     RateChanged(f64),
@@ -614,12 +625,29 @@ pub struct TerminalCompanion {
     /// The top, right, bottom and left distances from a box to its text. A field that has none
     /// gets the host's own margins.
     pub insets: BTreeMap<u32, [f32; 4]>,
-    pub scopes: Option<Box<BTreeMap<u32, exact_core_plan::paint::ColourScope>>>,
+    pub(super) presentation: Option<Box<Presentation>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Presentation {
+    pub scopes: BTreeMap<u32, exact_core_plan::paint::ColourScope>,
+    pub custom_sidebar: Option<u32>,
 }
 
 impl TerminalCompanion {
+    /// The visible aside selected for this revision.
+    pub fn custom_sidebar(&self) -> Option<u32> {
+        self.presentation.as_ref()?.custom_sidebar
+    }
+
+    pub fn has_colour_scopes(&self) -> bool {
+        self.presentation
+            .as_ref()
+            .is_some_and(|p| !p.scopes.is_empty())
+    }
+
     pub fn colour_scope(&self, id: u32) -> Option<exact_core_plan::paint::ColourScope> {
-        self.scopes.as_ref()?.get(&id).copied()
+        self.presentation.as_ref()?.scopes.get(&id).copied()
     }
 
     #[cfg(any(windows, test))]
@@ -696,6 +724,45 @@ pub(super) fn carried_str(row: &TextNode, prop: PropId) -> Option<String> {
 
 pub(super) fn button_style(set: Columns<'_>) -> u8 {
     carried::style_index(set, PropId::ButtonStyle, exact_schema::BUTTON_STYLES) as u8
+}
+
+pub(super) fn popover(
+    plan: &Plan,
+    site: u32,
+    row: &TextNode,
+    columns: Columns<'_>,
+    windows: bool,
+) -> Option<Box<terminal_menus::Popover>> {
+    let (target, hide) = menu_action(columns)?;
+    let root = windows && target.is_none();
+    let menu = root && row.properties.has_role_token("menu");
+    let area = plan
+        .node(exact_plan::NodesId(site))
+        .bindings
+        .iter()
+        .find_map(|id| {
+            let binding = plan.binding(id);
+            if !binding.is_style(exact_schema::StyleId::PositionArea) {
+                return None;
+            }
+            exact_schema::PositionArea::from_name(binding.direct_text(plan)?.trim())
+        });
+    Some(Box::new(terminal_menus::Popover {
+        system_menu: menu,
+        panel: (root && !menu && !row.properties.has_role_token("tooltip")).then(|| {
+            terminal_menus::Panel {
+                manual: text(columns, PropId::Popover).as_deref() == Some("manual"),
+                anchored: columns
+                    .is_some_and(|set| set.get(PropId::PositionAnchor as u16).is_some()),
+                default_surface: carried_bool(columns, PropId::DefaultSurface),
+            }
+        }),
+        site,
+        target,
+        hide,
+        anchor: None,
+        area: area.unwrap_or_default(),
+    }))
 }
 
 pub(super) fn menu_action(columns: Columns<'_>) -> Option<(Option<String>, bool)> {

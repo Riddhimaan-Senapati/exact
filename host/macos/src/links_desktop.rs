@@ -288,6 +288,7 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
     }
     swift_sources!(swift; !worker => ["private func macOwnersReleased(_ session: UnsafeMutableRawPointer) -> Bool { true }\n"]);
     swift_sources!(swift; selected.route_inspectors && !selected.scroll => ["@MainActor func saveMacInspectorReader(_ host: SessionView, _ id: ExactContentOwnerId) {}\n"]);
+    swift.push_str(&selected.inspector_widths);
     swift_sources!(swift; selected.route_inspectors => [include_str!("../swift/Inspector.swift")]
         else include_str!("../swift/NoInspector.swift"));
 }
@@ -361,6 +362,7 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
         }
         swift.push_str("]\n");
         swift.push_str(include_str!("../swift/SplitPreferences.swift"));
+        let prefix = selected.view_prefix();
         bindings! { header, swift, prefix;
             true, "int32_t", "set_split_width", "void *, uint32_t, uint32_t" => "private let macSetSplitWidth";
         }
@@ -474,7 +476,7 @@ struct MacExportCommand {
   @inline(__always) mutating func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false }
 }
 "#);
-    swift_sources!(swift; selected.mouse_press || export => ["let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue\n"]
+    swift_sources!(swift; selected.mouse_press || selected.archive_plan.list_selection || export => ["let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue\n"]
         else "let macMouseActivation: UInt32? = nil\n");
     emit_window_page(selected, header, swift);
     emit_video_and_world_links(selected, swift);

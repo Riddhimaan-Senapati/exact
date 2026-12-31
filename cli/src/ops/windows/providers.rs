@@ -45,6 +45,13 @@ pub fn package() -> Result<Package, String> {
 
 const IMAGE: &str = "src/clipboard.json";
 
+const REMINDERS: &str = r#"
+use exact_windows_app::modules::{reminders::{Reminders, Toasts}, Package};
+pub fn package() -> Result<Package, String> {
+    Package::linked(include_bytes!("schema.json"), || Box::new(Reminders(Toasts::new(ID, NAME, ICON))))
+}
+"#;
+
 const MANIFEST: &str = r#"
 [workspace]
 resolver = "2"
@@ -93,13 +100,14 @@ pub(super) fn stage(
 ) -> Result<Option<Stage>, String> {
     let uniform = uniform(root)?;
     let queries = queries(root, plan, app)?;
-    // A page can link a module's view and call none of its functions.
-    let modules = !plan.modules.is_empty() || !plan.views.is_empty();
+    let custom_sidebar = exact_core_link::plan_uses_custom_sidebar(plan);
+    let modules = api::needs_modules(plan);
     let app_code_host = app.app_code.is_some()
         && (portable || exact_core_link::reader::selected(plan) || !app.streams.is_empty());
     if uniform {
         drawn(plan)?;
-    } else if !testing
+    } else if !custom_sidebar
+        && !testing
         && !modules
         && plan.surfaces.is_empty()
         && queries.is_none()
@@ -108,6 +116,7 @@ pub(super) fn stage(
         return Ok(None);
     }
     let mut stage = Stage::default();
+    stage.custom_sidebar = custom_sidebar;
     if modules {
         for id in local::provider_ids(plan) {
             if local::provider_interface(id) == local::app_icon::PACKAGE_ID {
@@ -142,6 +151,8 @@ pub(super) fn stage(
                     stage.files.insert(format!("src/login_item/{file}"), bytes);
                 }
                 stage.packages.push("login_item".into());
+            } else if local::provider_interface(id) == exact_pkg_notifications::PACKAGE_ID {
+                reminders(&mut stage, (root, plan, id), app)?;
             } else if local::provider_interface(id) == local::clipboard::PACKAGE_ID {
                 let schema = local::clipboard_provider(
                     plan,
@@ -150,6 +161,17 @@ pub(super) fn stage(
                     Target::Windows,
                 )?;
                 schema.validate().map_err(|errors| errors[0].to_string())?;
+                stage.clipboard_kinds = schema.slice(local::clipboard::KINDS).is_some();
+                stage.clipboard_read_text = schema
+                    .operations
+                    .iter()
+                    .any(|op| op.name == local::clipboard::READ_TEXT);
+                stage.clipboard_rich = schema.operations.iter().any(|op| {
+                    matches!(
+                        op.name.as_str(),
+                        local::clipboard::WRITE_HTML | local::clipboard::WRITE_URL
+                    )
+                });
                 stage.clipboard_read_image = schema.slice(local::clipboard::PASTE).is_some();
                 stage.clipboard_write_image = schema.slice(local::clipboard::IMAGE).is_some();
                 stage.files.insert(
@@ -242,6 +264,40 @@ pub(super) fn stage(
     }
     app.providers = Some(stamp);
     Ok(Some(stage))
+}
+
+/// Link the toasts of `scheduleLocal`, under the name and the icon of the app.
+fn reminders(
+    stage: &mut Stage,
+    (root, plan, id): (&Path, &Plan, &str),
+    app: &api::App,
+) -> Result<(), String> {
+    let mut schema = local::reminder_provider(plan, id, exact_pkg_notifications::schema())?;
+    local::finish_selection(id, &mut schema)?;
+    // Development sends its toasts apart from the built app's. An AppUserModelID has at most
+    // 128 characters, as an app.id has.
+    let sender = match app.dev {
+        true => format!("{:.124}-dev", app.id),
+        false => app.id.clone(),
+    };
+    let icon = contract::Manifest::read(root)?.square_png_icon(root)?;
+    let picture = match icon {
+        Some((_, bytes)) => {
+            stage.files.insert("src/reminders/icon.png".into(), bytes);
+            "Some(include_bytes!(\"icon.png\"))"
+        }
+        None => "None",
+    };
+    let source = format!(
+        "{REMINDERS}const ID: &str = {sender:?};\nconst NAME: &str = {:?};\nconst ICON: Option<&[u8]> = {picture};\n",
+        app.name
+    );
+    let schema = serde_json::to_vec(&schema).map_err(|e| e.to_string())?;
+    for (file, bytes) in [("mod.rs", source.into_bytes()), ("schema.json", schema)] {
+        stage.files.insert(format!("src/reminders/{file}"), bytes);
+    }
+    stage.packages.push("reminders".into());
+    Ok(())
 }
 
 fn queries(
@@ -442,7 +498,7 @@ pub(super) fn link(
     let (builds, _lease) = module_builds(root, local.as_deref())
         .map_err(|e| format!("Windows module build directory: {e}"))?;
     let mut libraries = Vec::new();
-    for library in &stage.libraries {
+    for (_, library) in &stage.libraries {
         let cache = builds.join("rust");
         library.build(root, &cache, exact_toolchain_api::TARGET, folder)?;
         let file = library.file();
@@ -468,6 +524,9 @@ pub(super) fn link(
             read,
             digest: Some(digest),
         };
+    }
+    if release {
+        super::image::check_libraries(folder)?;
     }
     let uniform = uniform(root)?;
     let app_code = app.app_code.as_ref().map(|code| (app.script, code.http));
@@ -633,6 +692,9 @@ fn program_for(
     };
     let mut extra_args = String::new();
     let mut feature = format!("{feature:?}");
+    if stage.custom_sidebar {
+        feature.push_str(r#", "custom-sidebar""#);
+    }
     if let Some((script, http)) = app_code {
         if !matches!(
             runner,
@@ -659,6 +721,11 @@ fn program_for(
         }
     }
     let decoders: Vec<_> = libraries.iter().filter_map(|(_, _, slug)| *slug).collect();
+    if let Some(name) = &stage.decoder_for {
+        if decoders.is_empty() {
+            return Err(format!("Windows needs a decoder for `{name}`. Set IMAGE_DECODER in a Rust provider or package a PNG, JPEG or WebP."));
+        }
+    }
     if stage.provider_images && !decoders.is_empty() {
         feature.push_str(r#", "provider-images""#);
         extra_args.push_str(&format!(", &{decoders:?}"));
@@ -698,10 +765,22 @@ fn program_for(
     if stage.files.contains_key("src/login_item/mod.rs") {
         feature.push_str(r#", "login-item""#);
     }
+    if stage.files.contains_key("src/reminders/mod.rs") {
+        feature.push_str(r#", "reminders""#);
+    }
     if stage.clipboard_rgba {
         feature.push_str(r#", "clipboard-rgba""#);
     }
     if stage.files.contains_key(IMAGE) {
+        if stage.clipboard_kinds {
+            feature.push_str(r#", "clipboard-kinds""#);
+        }
+        if stage.clipboard_read_text {
+            feature.push_str(r#", "clipboard-read-text""#);
+        }
+        if stage.clipboard_rich {
+            feature.push_str(r#", "clipboard-rich""#);
+        }
         if stage.clipboard_read_image {
             feature.push_str(r#", "clipboard-read-image""#);
         }

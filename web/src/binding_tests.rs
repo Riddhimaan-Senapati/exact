@@ -1,4 +1,11 @@
 use super::*;
+
+#[path = "binding_row_tests.rs"]
+mod rows;
+
+#[path = "binding_resource_tests.rs"]
+mod resources;
+
 fn covered_view() -> String {
     let compiled = contract::compile(
         "component App\n  state count = 0\n  view\n    column\n      text `${count}`\n",
@@ -61,6 +68,8 @@ fn a_count_does_not_retain_the_list_or_text() {
   derive raw = query
   derive heading = query.toUpperCase()
   derive width = heading.length
+  derive total = [1].map(n => [n].map(m => m)).length + tags.length
+  derive both = [1].map(n => tags).length + tags.length
   action add:
     tags = tags.concat([2])
     query = "pen"
@@ -100,6 +109,11 @@ fn a_count_does_not_retain_the_list_or_text() {
     assert_eq!(read(&[10, 9]), ["s1?.length"]);
     assert_eq!(read(&[9, 11]), ["s1"]);
     assert_eq!(read(&[13]), ["d12('')?.length"]);
+    assert_eq!(read(&[14]), ["s0?.length"]);
+    assert_eq!(
+        crate::derive::inputs(&plan, plan.derives[15].body, &Scope::default()).unwrap(),
+        ["s0"]
+    );
 }
 
 #[test]
@@ -375,6 +389,9 @@ fn split_navigation_omits_the_row_index_only_when_active() {
         let site = crate::prepare(&request).unwrap();
         let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
         assert!(html.contains("Pick 1"));
+        assert_eq!(html.contains("routeSplitPanes"), !fragment);
+        assert_eq!(html.contains("[data-route-top=false]"), !fragment);
+        assert_eq!(html.contains("[data-exact-visit="), !fragment);
         assert_eq!(html.contains("function viewportList("), fragment);
         assert_eq!(html.contains("function viewportEach("), fragment);
     }
@@ -1140,6 +1157,31 @@ component Dot(name: string, tone: string):
 }
 
 #[test]
+fn a_view_reads_the_answer_and_its_status_while_the_query_changes() {
+    let compiled = contract::compile(
+        r#"source lookup(term: string) -> string:
+  url "https://example.org/items/{term}"
+component App:
+  state query = ""
+  resource result = lookup(query)
+  action search:
+    query = "rain"
+  view:
+    column:
+      button "Search" press=search
+      text (pending(result) ? "Waiting" : result)
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let (body, _) = codes(&plan, None, None);
+    assert_eq!(
+        inputs(&plan, body, &Scope::default()).unwrap(),
+        ["resources[0].pending", "resources[0].value"]
+    );
+}
+
+#[test]
 fn adjacent_styles_share_their_cache_only_for_matching_inputs() {
     use crate::component_factories::component_dom;
     let (_dir, request) = crate::regressions_tests::fixture(
@@ -1161,7 +1203,11 @@ fn adjacent_styles_share_their_cache_only_for_matching_inputs() {
     );
     let html = crate::tests::publish(&request.app, &request.out);
     let js = component_dom::extract_scripts(&html);
-    assert_eq!(js.matches("kept(\"binding:").count(), 2);
+    let bindings = js
+        .split("kept(")
+        .skip(1)
+        .filter(|call| call.starts_with(|c: char| c.is_ascii_digit()));
+    assert_eq!(bindings.count(), 2);
     component_dom::run(
         &js,
         r#"
@@ -1208,6 +1254,7 @@ component App:
   state picked = 0
   state another = 1
   derive next = picked + 1
+  derive visible = picked == another ? next : picked
   state stations = [Station(id=0, channel=Channel(id=1)), Station(id=1, channel=Channel(id=0))]
   action selectStation(id: number):
     picked = id
@@ -1217,7 +1264,7 @@ component App:
         let active = picked == station.channel.id
         let upcoming = station.id == next || station.id == another
         let channel = station.channel
-        let later = channel.id != next
+        let later = visible != channel.id
         text (upcoming ? "Next" : "")
         text (later ? "Later" : "")
         button press=selectStation(station.channel.id) aria-pressed=active:
@@ -1247,7 +1294,7 @@ component App:
         ["s1", "v[0]===d0('')"]
     );
     let (mut all, _) = codes(&plan, None, arm);
-    let expected = ["s0", "s1", "v[0]===d0('')", "v[1][0]===d0('')"];
+    let expected = ["s0", "s1", "v[0]===d0('')", "v[1][0]===d1('')"];
     assert_eq!(inputs_for(all.clone()), expected);
     all.reverse();
     assert_eq!(inputs_for(all), expected);
@@ -1306,7 +1353,7 @@ component App:
         let label = sensor.name
         text label
         text `${label} ${sensor.reading}`
-        text `Unit ${suffix}`
+        text `Unit ${suffix}/${suffix}`
 "#,
     )
     .unwrap();
@@ -1352,7 +1399,8 @@ for (const [row,want] of [[['Roof',1],'1,2,kg1'],[['Roof',2],'1,3,kg1'],[['Door'
   if (got!==want) throw Error(got+' expected '+want);
 }}
 s1="lb";
-if(read([['Door',2]]).join()!=="4,5,lb2") throw Error("stale unit");"#,
+// The direct reading runs again. The forwarded label still hits its cache.
+if(read([['Door',2]]).join()!=="4,6,lb2") throw Error("stale label, reading or unit");"#,
         cache_runtime(&plan, false, false, false, false),
         census.view_functions.take(),
         reads.join(",")

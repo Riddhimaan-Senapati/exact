@@ -245,12 +245,6 @@ fn needs_ink_edges(plan: &Plan, mounts: &Mounts) -> bool {
     })
 }
 
-pub(super) fn vertical_sources(sources: &mut Vec<PathBuf>, enabled: bool) {
-    if enabled {
-        sources.group("vertical", &["VerticalText", "UIKitColumns"]);
-    }
-}
-
 /// `reload` is the host of a plan that can change. It has images and hover only if it links them.
 pub(super) fn text_sources(
     sources: &mut Vec<PathBuf>,
@@ -259,27 +253,43 @@ pub(super) fn text_sources(
     plan: &Plan,
     reload: Option<&swift_hooks::SwiftHooks>,
 ) -> (bool, bool) {
-    let reloadable = reload.is_some();
     if text_styles {
         let sizing = swift(typography, "TextMeasureTypography", "TextMeasureLabel");
         let measuring = ["TextStyle", "TextMeasurement", "FittingWidth", sizing];
         sources.group("swift", &measuring);
     }
+    sources.swift(typography, "swift/Typography");
+    text_companions(sources, typography, plan, reload)
+}
+
+/// An embedded session supplies its own styled measurer and base label presenters.
+pub(super) fn text_companions(
+    sources: &mut Vec<PathBuf>,
+    typography: bool,
+    plan: &Plan,
+    reload: Option<&swift_hooks::SwiftHooks>,
+) -> (bool, bool) {
+    let reloadable = reload.is_some();
+    sources.swift(
+        reloadable || selection::inline_paragraphs(plan),
+        "swift/InlineParagraph",
+    );
     let mut cache = Default::default();
     let mounts = Mounts::new(plan, &mut cache);
     let pressed = exact_core_plan::atom_press(plan);
     let rooms = reloadable || exact_core_plan::pads_runs(plan);
     let symbols = reload.is_some_and(|h| h.images) || exact_core_plan::symbol_runs(plan);
     if typography {
-        vertical_sources(sources, reloadable || selection::vertical_text(plan));
+        if reloadable || selection::vertical_text(plan) {
+            sources.group("vertical", &["VerticalText", "UIKitColumns"]);
+        }
         let markdown = reloadable || selection::markdown_labels(plan);
         let trim = reloadable || plan.bindings.iter().any(|b| b.is_style(TextBoxTrim));
-        sources.push(root().join("apple/swift/Typography.swift"));
         sources.swift(markdown, "scene/MarkdownWire");
         sources.swift(markdown, "fonts/MarkdownText");
         if exact_core_plan::atom_faces(plan) {
-            sources.group("fonts", &["AtomPill", "AtomText"]);
-            sources.push(root().join(ATOM_PRESS[usize::from(pressed)]));
+            let press = swift(pressed, "AtomPress", "NoAtomPress");
+            sources.group("fonts", &["AtomPill", "AtomText", press]);
         }
         sources.swift(rooms, "fonts/RunRoom");
         if reloadable || exact_core_plan::text_language(plan) {
@@ -325,12 +335,6 @@ pub(super) fn text_sources(
     }
     (inline, standalone)
 }
-
-/// What a pill's row says of a press, without and with an app that hears one.
-const ATOM_PRESS: [&str; 2] = [
-    "apple/fonts/NoAtomPress.swift",
-    "apple/fonts/AtomPress.swift",
-];
 
 pub(super) fn link_label_layout(sources: &mut Vec<PathBuf>) {
     let layout = root().join("apple/swift/TextSelectionLayout.swift");
@@ -648,6 +652,8 @@ pub(super) fn select_opt_in_hosts(
         sources.group("motion", &tracks);
         hooks.shared_press = reloadable || plan.looks.iter().any(|look| look.follows_controls());
         sources.swift(hooks.shared_press, "motion/SharedPress");
+        hooks.animation_start = reloadable || selection::animation_start(plan);
+        sources.swift(hooks.animation_start, "motion/AnimationStart");
         let (named, view) = if reloadable {
             (true, true)
         } else if animations {
@@ -1201,6 +1207,7 @@ pub(super) fn compile_and_link(
     }
     if ctx.own.background_tasks {
         sources.push(root().join("apple/background/BackgroundHost.swift"));
+        sources.swift(hooks.ibex_carrier, "background/BackgroundIbex");
         sources.swift(
             ctx.own.packages.background_calls,
             "background/BackgroundModules",
@@ -1273,21 +1280,7 @@ pub(super) fn compile_and_link(
     }
     fs::write(ctx.out.join("Bridge.h"), bridge)?;
     if hooks.vectors || hooks.sdui {
-        let archive = vectors::swift(
-            ctx.out,
-            ctx.sdk,
-            ctx.triple,
-            development,
-            [
-                ctx.shared_host || ctx.own.config.uikit.vector_clips,
-                ctx.shared_host || ctx.own.config.uikit.vector_gradients,
-                ctx.shared_host || hooks.vector_motion,
-                ctx.shared_host || hooks.vector_loops,
-            ],
-            &hooks.vector_colours,
-            ctx.swift_cache_root,
-            separate.then_some(&mut args),
-        )?;
+        let archive = vectors::swift(ctx, separate.then_some(&mut args))?;
         if !ctx.compile_only {
             let linker = if separate { &mut link } else { &mut args };
             linker.push(archive.display().to_string());

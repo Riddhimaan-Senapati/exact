@@ -178,6 +178,55 @@ fn pointer_positions<C: Sources>(
     (hit, hit)
 }
 
+/// Where the primary button went down, and whether the pointer has dragged since. The window
+/// keeps this, because the engine reads only the newest of several moves.
+#[cfg(all(feature = "pointers", any(windows, test)))]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Press {
+    pub(crate) at: (i32, i32),
+    pub(crate) dragged: bool,
+}
+
+#[cfg(all(feature = "pointers", any(windows, test)))]
+impl Press {
+    /// Follow the pointer in a page of this DPI while the button is down.
+    pub(crate) fn travel(&mut self, (x, y): (i32, i32), dpi: u32, flags: usize) -> crate::Button {
+        let (across, down) = ((x - self.at.0) as f32, (y - self.at.1) as f32);
+        self.dragged |= across.hypot(down) * 96. > display::host::DRAG * dpi as f32;
+        match self.dragged {
+            true => crate::Button::Dragged,
+            false => crate::Button::Down,
+        }
+        .with_buttons(other_buttons(flags))
+    }
+}
+
+/// WM_MOUSEMOVE puts Shift and Control between the right and middle buttons.
+#[cfg(all(feature = "pointers", any(windows, test)))]
+pub(super) fn other_buttons(flags: usize) -> u8 {
+    (flags & 2 | (flags & 0x70) >> 2) as u8
+}
+
+#[cfg(feature = "pointers")]
+#[test]
+fn hover_buttons_exclude_modifiers() {
+    assert_eq!(other_buttons(0x0d), 0);
+    assert_eq!(other_buttons(0x72), 30);
+}
+
+#[cfg(feature = "pointers")]
+#[test]
+fn hover_drag_first_seen_on_release_keeps_other_buttons() {
+    let mut press = Press::default();
+    assert_eq!(
+        press.travel((10, 0), 96, 0x12),
+        crate::Button::Chord {
+            buttons: 7,
+            dragged: true
+        }
+    );
+}
+
 pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
     host: &mut Host<C>,
     input: Input,
@@ -353,6 +402,14 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
         #[cfg(feature = "before-unload")]
         Input::Close if !host.request_close()? => (),
         Input::Close => return Ok(false),
+        #[cfg(feature = "custom-sidebar")]
+        Input::SidebarWidth(width) => {
+            host.set_custom_sidebar(Some(display::paint::SidebarHost {
+                width,
+                height: 0,
+                separated: false,
+            }))?;
+        }
         #[cfg(feature = "surfaces")]
         Input::Physical(..) | Input::Pointing(..) | Input::BlurCanvas => (),
         #[cfg(feature = "dialog-blur")]
@@ -554,7 +611,7 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
                 let spare = restores.then(|| std::mem::take(&mut pixels));
                 labels.ground.begin(spare);
                 #[cfg(feature = "forms")]
-                forms.tops(&mut labels.tops);
+                forms.paint_fields(host, &mut labels.fields);
                 let mut painted = host.stage_native_layers::<HARDWARE>(
                     pixels,
                     labels,
@@ -655,13 +712,25 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
             let moved = host.presented().is_none_or(|old| {
                 let moved = old.controls != painted.controls || old.scrollers != painted.scrollers;
                 #[cfg(feature = "pointers")]
-                let moved = moved || old.pointers != painted.pointers;
+                let moved = moved || {
+                    let hears =
+                        |(p, _): &&(display::paint::Control, usize)| host.takes_pointer(p.node);
+                    old.pointers
+                        .iter()
+                        .filter(hears)
+                        .ne(painted.pointers.iter().filter(hears))
+                };
+                #[cfg(all(feature = "scales", feature = "pointers"))]
+                let receives = |node| host.takes_pointer(node);
+                #[cfg(all(feature = "scales", not(feature = "pointers")))]
+                let receives = |_| true;
                 #[cfg(feature = "scales")]
-                let moved = moved || (scales && !old.same_target_poses(&painted));
+                let moved = moved || (scales && !old.same_target_poses(&painted, receives));
                 // The person sees where the motion is, and presses it there.
                 #[cfg(feature = "motion")]
                 {
-                    glided = moved && v.motion.is_some() && glides(v, revision, old, &painted);
+                    glided =
+                        moved && v.motion.is_some() && glides(v, revision, old, &painted, receives);
                 }
                 #[cfg(feature = "motion")]
                 let moved = moved && !glided;
@@ -674,7 +743,13 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
                 let scene = host.snapshot();
                 let live = painted.controls.iter();
                 #[cfg(feature = "pointers")]
-                let live = live.chain(painted.pointers.iter().map(|(p, _)| p));
+                let live = live.chain(
+                    painted
+                        .pointers
+                        .iter()
+                        .map(|(p, _)| p)
+                        .filter(|p| host.takes_pointer(p.node)),
+                );
                 let live = live
                     .map(|c| scene.item(c.node).map_or(0, |i| i.node.generation))
                     .collect();
@@ -736,6 +811,8 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
             }
             pixels.unwrap_or_default()
         };
+        #[cfg(feature = "tray")]
+        host.settle_panel();
         #[cfg(all(windows, feature = "directwrite"))]
         if let Some(labels) = view.as_mut().and_then(|v| v.labels.as_mut()) {
             labels.ground.presented();
@@ -748,7 +825,7 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
     if let Some(v) = view.as_deref_mut() {
         // An action can change just a canvas argument, without making a new frame.
         let pixels = if native { dest } else { host.size() };
-        v.surfaces.sync(host, pixels)?;
+        v.surfaces.sync(host, pixels, dest)?;
         v.surfaces.post(host);
         #[cfg(feature = "canvas-capture")]
         v.surfaces.capture(host);
@@ -767,11 +844,23 @@ fn seen(press: bool, view: Option<&mut Viewport>) -> Option<&mut display::Painte
 
 /// Whether only motion moved the targets from one frame to the next.
 #[cfg(feature = "motion")]
-fn glides(view: &Viewport, revision: u64, old: &display::Painted, new: &display::Painted) -> bool {
+fn glides(
+    view: &Viewport,
+    revision: u64,
+    old: &display::Painted,
+    new: &display::Painted,
+    _receives: impl Fn(u32) -> bool,
+) -> bool {
     let nodes = |painted: &display::Painted| {
         let controls = painted.controls.iter().map(|c| c.node);
         #[cfg(feature = "pointers")]
-        let controls = controls.chain(painted.pointers.iter().map(|(c, _)| c.node));
+        let controls = controls.chain(
+            painted
+                .pointers
+                .iter()
+                .map(|(c, _)| c.node)
+                .filter(|&node| _receives(node)),
+        );
         controls.collect::<Vec<_>>()
     };
     view.revision == revision && old.scrollers == new.scrollers && nodes(old) == nodes(new)

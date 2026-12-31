@@ -314,11 +314,7 @@ pub(super) fn window(
         Some(code) => !code.script_sources.is_empty(),
         None => root.join("app.ts").exists(),
     };
-    let services = api::providers::WindowServices::select(
-        api::providers::reminders(plan),
-        collection.is_some(),
-        script,
-    );
+    let services = api::providers::WindowServices::select(plan, collection.is_some(), script);
     let uses = services.uses;
     if root.join("app.ibc").exists()
         || exact_static_web::rust_snapshot::package(root)
@@ -972,6 +968,27 @@ fn seeded_an_app_links_the_player_beside_its_modules_only_for_a_video() {
 }
 
 #[test]
+fn a_window_with_reminders_links_the_browser_for_an_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("app.json"), r#"{"app":{"id":"org.example.notes","name":"Notes"},"packages":["@exact/notifications"],"grants":["notifications.deliver"]}"#).unwrap();
+    for (action, features, lock) in [
+        ("", r#"desktop", "notifications"#, "Provider.lock"),
+        (
+            "\n    openURL(\"https://help.example/\")",
+            r#"desktop", "commands", "notifications", "web-links"#,
+            "commands-Provider.lock",
+        ),
+    ] {
+        let source = format!("use cancelLocal from \"@exact/notifications\"\ncomponent Notes:\n  action clear:\n    cancelLocal(id=\"one\"){action}\n  view:\n    button \"Clear\" press=clear\n");
+        fs::write(root.join("app.contract"), source).unwrap();
+        let (app, plan, _) = super::compile(root, false, None).unwrap();
+        let linked = services(&app, &plan, false);
+        assert_eq!(linked, (features.to_owned(), lock.to_owned()));
+    }
+}
+
+#[test]
 fn an_app_links_the_search_for_nearby_services() {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/packages/local-network/tests");
@@ -1002,8 +1019,8 @@ pub(super) fn camera(root: &Path, plan: &Plan, app: &api::App) -> Result<bool, S
 
 /// The features of the presenter's services, and the lockfile that fits them.
 fn services(app: &api::App, plan: &Plan, script: bool) -> (String, String) {
-    use api::providers::Transport;
-    let (extra, lock) = match api::providers::transport(app, plan) {
+    use api::Transport;
+    let (extra, lock) = match api::transport(app, plan) {
         Transport::Offline => ("desktop", "Provider.lock"),
         Transport::Reads => ("reads", "reads.lock"),
         Transport::Sends => ("sends", "sends.lock"),
@@ -1013,6 +1030,9 @@ fn services(app: &api::App, plan: &Plan, script: bool) -> (String, String) {
     if let Some(row) = api::providers::WindowServices::for_app(app, plan) {
         for name in row.features {
             features.push_str(&format!(r#"", "{name}"#));
+        }
+        if api::module_commands(app, plan) && api::opens_browser(plan) {
+            features.push_str(r#"", "web-links"#);
         }
         return (features, row.lock.to_owned());
     }
@@ -1102,6 +1122,9 @@ fn linked(sources: &Sources, app: &api::App, plan: &Plan) -> (String, String) {
     if api::status_item(plan) {
         features.push_str(r#"", "tray"#);
     }
+    if api::sidebar(app, plan) {
+        features.push_str(r#"", "custom-sidebar"#);
+    }
     if app.surfaces.is_some() {
         features.push_str(r#"", "surfaces"#);
     }
@@ -1142,9 +1165,7 @@ pub(super) fn link(
     let (mut sources, input) = Sources::verified(root, plan, app)?;
     if !sources.stage.libraries.is_empty() {
         let cache = root.join("target/exact-linux/modules/rust");
-        for library in &sources.stage.libraries {
-            library.build(root, &cache, exact_toolchain_api::TARGET, output)?;
-        }
+        sources.stage.compile(root, &cache, output)?;
         // Cargo read the app's own files.
         Sources::verified(root, plan, app)?;
     }
@@ -1414,4 +1435,48 @@ fn app_icon_uses_the_desktop_provider() {
     sources.main(b"");
     let main = String::from_utf8_lossy(&sources.stage.files["src/main.rs"]);
     assert!(main.contains("fixed_icon::package("));
+}
+
+/// The kind of the app stays, and with it what the build does for that kind.
+#[test]
+fn an_aside_asks_every_kind_of_presenter_for_the_pane() {
+    let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps");
+    let pane = (api::SIDEBAR, api::SIDEBAR_REPAIR);
+    let aside = |source: &str| {
+        let (before, view) = source.split_once("  view:\n").unwrap();
+        format!(
+            "{before}  view:\n    column:\n      aside toolbarPlacement=\"sidebar\":\n        text \"Side\"\n{}",
+            view.lines().map(|line| format!("  {line}\n")).collect::<String>()
+        )
+    };
+    let library = apps.join("web-fixture/data-rust");
+    let copy = "component App:\n  action copy:\n    copyText(\"tea\")\n  view:\n    button \"Copy\" press=copy\n";
+    let grants = r#"{"app":{"id":"org.example.side","name":"Side"},"grants":["clipboard.write"]}"#;
+    let hello = fs::read_to_string(apps.join("hello/app.contract")).unwrap();
+    let data = fs::read_to_string(library.join("app.contract")).unwrap();
+    for (source, folds) in [(&*hello, false), (copy, false), (&*data, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |file: &str, text: &str| fs::write(root.join(file), text).unwrap();
+        write("app.json", grants);
+        if folds {
+            for file in ["app.json", "app.rs"] {
+                fs::copy(library.join(file), root.join(file)).unwrap();
+            }
+        }
+        let build = |source: &str| {
+            write("app.contract", source);
+            super::compile(root, false, None).unwrap()
+        };
+        let (app, plan, _) = build(source);
+        let kind = app.provider(&plan);
+        assert!(!super::parts(&app, &plan).contains(&pane));
+        let (app, plan, _) = build(&aside(source));
+        assert_eq!(app.provider(&plan), kind);
+        assert!(super::parts(&app, &plan).contains(&pane), "{kind:?}");
+        if kind == api::Provider::Providers {
+            let (sources, _) = Sources::verified(root, &plan, &app).unwrap();
+            assert!(linked(&sources, &app, &plan).0.contains("custom-sidebar"));
+        }
+    }
 }

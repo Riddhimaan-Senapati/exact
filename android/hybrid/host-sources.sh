@@ -32,10 +32,17 @@ for f in "$host_dir"/*.kt; do
                 f="$host_dir/appcode/LibraryHttp.kt"
             fi
             ;;
+        LibraryServicesStub.kt)
+            if [ "${has_library_services:-0}" = 1 ]; then
+                [ "${app_code_background:-0}" = 0 ] || set -- "$@" "$host_dir/appcode/LibraryBackgroundService.kt"
+                f="$host_dir/appcode/LibraryServices.kt"
+            fi
+            ;;
         UniformStub.kt)
             [ "$has_uniform" != 1 ] || {
                 set -- "$@" "$host_dir/uniform/UniformScreen.kt" "$host_dir/uniform/FieldPictures.kt" \
                     "$host_dir/uniform/KnownPictures.kt"
+                [ "$has_images" = 0 ] || set -- "$@" "$host_dir/uniform/PictureDecoder.kt"
                 f="$host_dir/uniform/Uniform.kt"
             }
             ;;
@@ -260,6 +267,7 @@ for f in "$host_dir"/*.kt; do
         "$field_scheme:fields/FieldScheme.kt" \
         "$field_length:fields/FieldLength.kt" \
         "$has_field_decorations:fields/FieldDecorations.kt" \
+        "$has_field_toolbar:fields/FieldToolbar.kt" \
         "$has_markdown_field:fields/MarkdownField.kt" \
         "$has_vertical_input:fields/VerticalInput.kt" \
         "$has_set_scheme:scheme/AppScheme.kt" \

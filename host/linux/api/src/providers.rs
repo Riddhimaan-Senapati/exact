@@ -124,9 +124,10 @@ pub struct WindowServices {
 }
 
 impl WindowServices {
-    /// A collection without reminders uses the clipboard.
-    pub fn select(reminders: bool, collection: bool, script: bool) -> Self {
-        if !reminders {
+    /// The row for an app with reminders, or with a collection that uses the clipboard.
+    pub fn select(plan: &Plan, collection: bool, script: bool) -> Self {
+        // app.ts brings the commands' dependencies, so its lockfiles fit both windows.
+        if !reminders(plan) {
             let (features, lock): (&[_], _) = match script {
                 false => (&["commands", "origin"], "commands-origin-Provider.lock"),
                 true => (
@@ -140,12 +141,29 @@ impl WindowServices {
                 uses: "the clipboard in an app with a collection",
             };
         }
-        let (features, lock): (&[_], _) = match (collection, script) {
-            (false, false) => (&["notifications"], "Provider.lock"),
-            (true, false) => (&["notifications", "origin"], "origin-Provider.lock"),
-            (false, true) => (&["notifications", "script"], "script-Provider.lock"),
-            (true, true) => (
+        let commands = match collection {
+            true => origin::commands(plan),
+            false => presenter::window_commands(plan),
+        };
+        let (features, lock): (&[_], _) = match (collection, script, commands) {
+            (false, false, false) => (&["notifications"], "Provider.lock"),
+            (false, false, true) => (&["commands", "notifications"], "commands-Provider.lock"),
+            (true, false, false) => (&["notifications", "origin"], "origin-Provider.lock"),
+            (true, false, true) => (
+                &["commands", "notifications", "origin"],
+                "commands-origin-Provider.lock",
+            ),
+            (false, true, false) => (&["notifications", "script"], "script-Provider.lock"),
+            (false, true, true) => (
+                &["commands", "notifications", "script"],
+                "script-Provider.lock",
+            ),
+            (true, true, false) => (
                 &["notifications", "script", "origin"],
+                "script-origin-Provider.lock",
+            ),
+            (true, true, true) => (
+                &["commands", "notifications", "script", "origin"],
                 "script-origin-Provider.lock",
             ),
         };
@@ -183,8 +201,9 @@ impl WindowServices {
             }
             _ => return None,
         };
-        let (reminds, collection) = (reminders(plan), data.collection.is_some());
-        (reminds || collection).then(|| Self::select(reminds, collection, data.module.is_some()))
+        let collection = data.collection.is_some();
+        (reminders(plan) || collection)
+            .then(|| Self::select(plan, collection, data.module.is_some()))
     }
 
     pub(super) fn collection(&self) -> bool {
@@ -202,14 +221,10 @@ impl WindowServices {
             let mut modules = plan.modules.iter();
             modules.any(|m| other(provider_interface(plan.str(m.package))))
         };
-        let omit = if reads_page(plan) {
+        let omit = if self.collection() && reads_page(plan) {
             "exactPage"
         } else if remote_images || !self.features.contains(&"account") && !plan.fetches.is_empty() {
             "network requests and remote images"
-        } else if !self.commands()
-            && (presenter::commands(plan).open_window || origin::commands(plan))
-        {
-            "commands such as openWindow, checkbox, select, title and aria-keyshortcuts"
         } else if self.features.contains(&"account") && images::pastes(plan) {
             "readImage"
         } else if presenter::commands(plan).open_window {
@@ -357,23 +372,6 @@ pub fn links(plan: &Plan) -> exact_core_plan::Links {
     .with_clipboard_writer(exact_core_plan::clipboard_writer_required(plan))
 }
 
-#[derive(Clone, Copy)]
-pub enum Transport {
-    Offline,
-    Reads,
-    Sends,
-}
-
-pub fn transport(app: &App, plan: &Plan) -> Transport {
-    if plan.fetches.iter().any(|f| plan.str(f.method) != "GET") {
-        Transport::Sends
-    } else if app.images.remote() || !plan.fetches.is_empty() {
-        Transport::Reads
-    } else {
-        Transport::Offline
-    }
-}
-
 pub fn check_identity(bytes: &[u8], expected: [u8; 32]) -> Result<(), String> {
     if Sha256::digest(bytes)[..] != expected {
         return Err("Linux executable and application come from different builds".into());
@@ -422,7 +420,8 @@ pub fn decode(bytes: &[u8], expected: [u8; 32]) -> Result<(App, Plan), String> {
 /// Files the app can show, and the decoder of each module that owns them.
 #[derive(Clone)]
 pub struct Saved {
-    pub root: std::path::PathBuf,
+    /// None if the session has no folder for the app's data.
+    pub root: Option<std::path::PathBuf>,
     pub decoders: std::collections::BTreeMap<String, Decoder>,
 }
 
@@ -440,8 +439,15 @@ impl std::fmt::Debug for Saved {
 }
 
 impl Saved {
+    /// What can decode the picture of `source`. A file that a module saved is for that module
+    /// alone. The others go to each module in the order of their names, until one knows the format.
     pub fn decoder(&self, source: &str) -> Option<Decoder> {
-        self.decoders.get(Self::owner(source)?).cloned()
+        if own_file(source) {
+            return self.decoders.get(Self::owner(source)?).cloned();
+        }
+        let all: Vec<_> = self.decoders.values().cloned().collect();
+        let ask = move |file: &[u8], cover| all.iter().find_map(|decode| decode(file, cover));
+        (!self.decoders.is_empty()).then(|| std::sync::Arc::new(ask) as Decoder)
     }
 
     pub fn owner(source: &str) -> Option<&str> {
@@ -449,12 +455,18 @@ impl Saved {
         Some(slug)
     }
 
-    /// A recognized file stays with its decoder even if damaged or over budget.
-    pub fn accepts(bytes: &[u8]) -> bool {
+    /// Whether a module can get the file of `source`. A recognized file stays with its decoder
+    /// even if damaged or over budget.
+    pub fn accepts(source: &str, bytes: &[u8]) -> bool {
         use image::ImageFormat::*;
         if heif(bytes) {
             return heif_fits(bytes).is_ok() && heif_size(bytes).is_ok();
         }
-        bytes.len() <= STILL_BYTES && !matches!(image::guess_format(bytes), Ok(Png | Jpeg | WebP))
+        let most = if own_file(source) {
+            STILL_BYTES
+        } else {
+            8 << 20
+        };
+        bytes.len() <= most && !matches!(image::guess_format(bytes), Ok(Png | Jpeg | WebP))
     }
 }

@@ -7,14 +7,16 @@ use exact_scene::{flag, state, Authored, Role, Text};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+mod frame;
 mod input;
-mod intersect;
+pub(super) mod intersect;
 pub(super) mod lines;
 mod project;
 pub(super) mod sizes;
 pub(super) use crate::host::motion_ends::Ended;
-use input::Visits;
+pub(super) use frame::Frame;
 pub(super) use input::{watch_parent, Action, Interactions, Jump, Port, Receipt, Target};
+use input::{End, Visits};
 #[cfg(test)]
 use project::reserve_list;
 use project::{project, stops, Pictures};
@@ -140,6 +142,8 @@ pub(super) struct Control {
     pub group: bool,
     pub passive: bool,
     pub modal: bool,
+    #[cfg(feature = "custom-sidebar")]
+    pub sidebar: bool,
     pub font: Option<f32>,
     pub ink: Option<u32>,
     pub language: exact_schema::Language,
@@ -177,92 +181,6 @@ pub(super) struct Modal {
 pub(super) enum Background {
     Pixels(Vec<u8>),
     Fills(std::sync::Arc<[paint::Quad]>),
-}
-
-#[derive(Default)]
-pub(super) struct Frame {
-    #[cfg(feature = "origin")]
-    pub refusal: Option<Box<origin::startup::Prompt>>,
-    #[cfg(feature = "signed-live")]
-    pub step: Step,
-    /// Such a frame carries nothing else.
-    #[cfg(feature = "signed-live")]
-    pub fonts: Option<fonts::Change>,
-    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    pub reload: bool,
-    pub expedite: bool,
-    /// The first frame asks GTK to track input even before a focus style mounts.
-    pub watch_focus: bool,
-    pub watch_keys: Option<bool>,
-    /// The app asks when an element comes into view, or what is under a point.
-    pub observed: bool,
-    #[cfg(feature = "providers")]
-    pub view_commands: Vec<crate::providers::ViewCommand>,
-    #[cfg(feature = "account")]
-    pub screen: account::Screen,
-    #[cfg(feature = "commands")]
-    pub commands: commands::Bindings,
-    #[cfg(feature = "commands")]
-    pub unshown: Vec<forms::files::Unshown>,
-    #[cfg(feature = "commands")]
-    pub epoch: u64,
-    /// Such a frame carries nothing else.
-    #[cfg(feature = "commands")]
-    pub ranges: Option<native::ranges::Ask>,
-    #[cfg(feature = "tray")]
-    pub status: Vec<tray::Item>,
-    /// Such a frame carries nothing else.
-    #[cfg(feature = "tray")]
-    pub asked: Option<tray::Ask>,
-    /// The ticket and the element of each motion that an action awaits. The window shows the
-    /// revision that starts it. Such a frame carries nothing else.
-    pub motions: Vec<(u32, u32)>,
-    /// An action called `close()`. Such a frame carries nothing else.
-    pub closes: bool,
-    /// Whether the window drops the selection of its paragraphs.
-    #[cfg(feature = "commands")]
-    pub unselect: bool,
-    /// The app asked for the full screen, or for its window back. Such a frame carries
-    /// nothing else.
-    pub fill: Option<bool>,
-    #[cfg(feature = "reader")]
-    pub asks: Vec<(u32, crate::host::asks::Ask)>,
-    #[cfg(feature = "videos")]
-    pub seeks: Vec<(u32, f64)>,
-    /// Such a frame carries nothing else.
-    #[cfg(feature = "surfaces")]
-    pub drawn: Vec<surface::Pass>,
-    pub title: Option<String>,
-    pub url: String,
-    /// The visits of the page and of the dialog over it.
-    pub visits: [u64; 2],
-    pub live: Vec<(Target, bool, String)>,
-    // None retains the presented ground. One native-endian RGB24 word fills the viewport.
-    pub background: Option<Background>,
-    #[cfg(feature = "uniform")]
-    pub sheets: Vec<uniform::Sheet>,
-    pub size: (u32, u32),
-    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    pub projections: Vec<canvas::Layer>,
-    pub controls: Vec<Control>,
-    /// The app can have a toolbar or a grid.
-    pub groups: bool,
-    pub layers: layers::Stack,
-    pub lifted: Vec<motion::Lifted>,
-    pub dialog: Option<Modal>,
-    pub back: Option<u64>,
-    #[cfg_attr(not(feature = "wayland-desktop"), allow(dead_code))]
-    pub palette: paint::Palette,
-    pub edit: u64,
-    pub receipt: Receipt,
-    pub parts: HashMap<u32, exact_core_engine::ReorderPart>,
-    /// The nodes in closed disclosures, each with the button that opens it.
-    pub folded: HashMap<u32, u32>,
-    /// The elements around a box with an exit that have left the scene.
-    pub lost: Vec<motion::Element>,
-    pub details: details::Details,
-    pub blur: Option<crate::host::Editor>,
-    pub aim: Vec<(u32, crate::host::Aimed)>,
 }
 
 mod live;
@@ -421,10 +339,13 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
         let mut drawn_lines = None;
         let mut resume_input = false;
         let mut queued = std::collections::VecDeque::new();
+        let mut downs = keydown::Downs::default();
         #[cfg(feature = "reader")]
         let mut asks = Vec::new();
         #[cfg(feature = "videos")]
         let mut seeks = Vec::new();
+        #[cfg(feature = "videos")]
+        let videos = std::cell::OnceCell::new();
         // The last visit of the screens that expired.
         #[cfg(all(feature = "videos", feature = "account"))]
         let mut retired = 0;
@@ -437,7 +358,9 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
         let mut changed = false;
         // When the pictures that came are due at the latest, and when the last frame was.
         let mut pictures = (None::<f64>, 0.);
-        let mut moved = std::collections::HashSet::new();
+        let mut moved = intersect::Moved::default();
+        // Whether other pictures may be near the view since they were last asked for.
+        let mut scrolled = false;
         #[cfg(feature = "commands")]
         let mut epoch = ticket.epoch();
         let mut draining = false;
@@ -596,6 +519,19 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     watch.report(host, visits.active, seen.page)?;
                 }
             }
+            if scrolled {
+                #[cfg(feature = "commands")]
+                let Some(_images) = ticket.enter()?
+                else {
+                    return Ok(());
+                };
+                let surface = host.surface();
+                let images = surface.media.map_or(&[][..], |media| &media.images);
+                moved.look(&mut cache, &surface, images, seen.page, false);
+                cache.load(host.provider(), surface.view.snapshot, images);
+            }
+            // Those that wait for a frame's receipt scroll once more.
+            scrolled = !queued.is_empty();
             // A busy clock can dirty every frame before its receipt arrives.
             // Give a waiting input one turn before staging the next frame.
             let can_stage = pending.is_none() && !std::mem::take(&mut resume_input);
@@ -680,6 +616,9 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     changed = true;
                     continue;
                 }
+                if new_page {
+                    downs.clear();
+                }
                 visits.change(new_page, scope.2.is_some());
                 previous = Some(scope);
             }
@@ -740,6 +679,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     if !cfg!(feature = "uniform") {
                         cache.enlarge(&surface, rows);
                     }
+                    moved.look(&mut cache, &surface, rows, seen.page, true);
                     cache.resolve(host.provider(), scene, rows, symbol_size)
                 };
                 #[cfg(feature = "canvas-trial")]
@@ -748,6 +688,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     host.canvases(&mut photos);
                     photos
                 };
+                let pictured = rows.iter().any(|row| row.kind != 2);
                 let mut drawings = vector::resolve(scene, &catalogue, vectors)?;
                 for row in rows.iter().filter(|row| row.kind == 2) {
                     let Some(record) = surface
@@ -797,6 +738,11 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     _ => Some(checked.unwrap_or_else(read_lines)),
                 };
                 let observed = watch.hears(surface.engine);
+                let (has_details, has_actions) = *detailed.get_or_insert_with(|| {
+                    let plan = surface.engine.plan();
+                    use exact_core_plan::{access_actions, access_details};
+                    (access_details(plan), access_actions(plan))
+                });
                 let mut fills = Vec::new();
                 let (staged, controls, mut dialog) = project::<MOTION>(
                     &mut fills,
@@ -826,8 +772,14 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                         lines: lines.as_ref(),
                         observed,
                         nests,
+                        acts: has_actions,
                         drawings,
                         photos,
+                        #[cfg(feature = "videos")]
+                        videos: Some(videos.get_or_init(|| {
+                            // An account has no engine to read until its first screen.
+                            api::videos::Sources::read(surface.engine.plan())
+                        })),
                         images: rows,
                     },
                     #[cfg(feature = "world-trial")]
@@ -850,11 +802,14 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 let controls = pickers.stage(controls, active);
                 let mut controls = controls;
                 let plan = surface.engine.plan();
-                let details =
-                    match detailed.get_or_insert_with(|| exact_core_plan::access_details(plan)) {
-                        true => details::read(&surface, &mut controls),
-                        false => Default::default(),
-                    };
+                let details = match has_details {
+                    true => details::read(&surface, &mut controls),
+                    false => Default::default(),
+                };
+                let actions = match has_actions {
+                    true => actions::read(&surface, &controls, dialog.is_some()),
+                    false => Default::default(),
+                };
                 #[cfg(feature = "transfers")]
                 transfers.remember_lifts(&controls);
                 let mut lost = Vec::new();
@@ -894,6 +849,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                         && exact_core_plan::focus_looks(surface.engine.plan()),
                     watch_keys: shown.is_none().then(|| api::keydown(plan)),
                     observed: observed || surface.engine.reads_places(),
+                    pictured,
                     #[cfg(feature = "commands")]
                     epoch,
                     #[cfg(feature = "commands")]
@@ -921,10 +877,15 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     seeks: std::mem::take(&mut seeks),
                     #[cfg(feature = "surfaces")]
                     drawn: Vec::new(),
+                    order: match parts.is_empty() {
+                        true => Vec::new(),
+                        false => reorder::reading(scene),
+                    },
                     parts,
                     folded: disclosure::folded(scene),
                     lost,
                     details,
+                    actions,
                     url: surface.engine.url(),
                     visits: [visits.page, active],
                     title: if read_only {
@@ -945,6 +906,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     projections: host.projections(&controls)?,
                     controls,
+                    #[cfg(feature = "custom-sidebar")]
+                    has_sidebar: surface.view.companion.custom_sidebar().is_some(),
                     groups: *keyed.get_or_insert_with(|| exact_core_plan::key_groups(plan)),
                     back: (dialog.is_some() || surface.nav.back).then_some(active),
                     dialog,
@@ -1014,14 +977,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
             else {
                 return Ok(());
             };
-            let scrolls = match &action {
-                Action::Scrolled(t) | Action::Scroll(t, _) | Action::Window(t, _) => {
-                    moved.insert((t.node, t.generation));
-                    true
-                }
-                action => matches!(action, Action::Page(_)),
-            };
-            if scrolls {
+            if let Some(far) = moved.hear(&action, host.surface().view.size) {
+                scrolled |= far;
                 pictures.0 = pictures.0.map(|due| due.min(pictures.1 + TOGETHER));
             }
             // The worker must not wait on the frame clock. Hold only inputs that
@@ -1157,18 +1114,14 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     }
                     continue;
                 }
-                Action::Scrolled(_) => continue,
+                Action::Scrolled(..) => continue,
                 Action::Image(url, serial, image) => {
                     let soon = pictures.1 + TOGETHER;
                     if pictures.0.is_none_or(|due| due > soon) {
-                        let surface = host.surface();
-                        let rows = surface.media.map_or(&[][..], |media| &media.images);
-                        let scene = surface.view.snapshot;
-                        let mut rows = rows.iter().filter(|row| cache.uses(scene, row, &url));
-                        let near =
-                            rows.any(|row| intersect::near(&surface, row, seen.page, &moved));
+                        let near = cache.nears(&url);
                         pictures.0 = Some(if near { soon } else { pictures.1 + FAR });
                     }
+                    moved.catch_up(&mut cache, &host.surface(), seen.page);
                     cache.finish(url, serial, image);
                     let surface = host.surface();
                     if let Some(media) = surface.media {
@@ -1179,7 +1132,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 _ if pending.is_some() && !draining && !flushing => {
                     // Focus loss and hide can suspend painting indefinitely.
                     // Process the earlier actions against the last displayed view.
-                    if matches!(&action, Action::RequestClose) {
+                    if matches!(&action, Action::RequestClose | Action::KeysLeft(_)) {
                         flushing = true;
                     }
                     #[cfg(feature = "world-trial")]
@@ -1215,6 +1168,10 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                         (Some(Action::Size(w, h)), Action::Size(x, y)) => {
                             (*w, *h) = (*x, *y);
                         }
+                        #[cfg(feature = "custom-sidebar")]
+                        (Some(Action::Sidebar(prev)), Action::Sidebar(next)) => {
+                            *prev = *next;
+                        }
                         _ => queued.push_back(action),
                     }
                     continue;
@@ -1224,6 +1181,21 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
             if matches!(action, Action::RequestClose) {
                 host.input(action)?;
                 changed = true;
+                continue;
+            }
+            if let Action::KeyUp(stroke) = action {
+                if let Some(release) = downs.release(stroke) {
+                    host.input(release)?;
+                }
+                continue;
+            }
+            if let Action::KeysLeft(locks) = action {
+                if let Some(release) = downs.leave(locks) {
+                    // This release can itself stage a frame that will never paint.
+                    flushing = true;
+                    queued.push_front(action);
+                    host.input(release)?;
+                }
                 continue;
             }
             let surface = host.surface();
@@ -1300,7 +1272,9 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                         }) => {}
                 #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                 Action::CanvasSize(_) => {}
-                Action::Size(w, h) if dimensions(*w, *h)? != surface.view.size => {}
+                Action::Size(w, h) if dimensions(*w, *h)? != host.window_size() => {}
+                #[cfg(feature = "custom-sidebar")]
+                Action::Sidebar(_) => {}
                 Action::Jump(j) if j.key.is_some() && live(j.owner) => {}
                 Action::Window(t, positions) if live(*t) => {
                     for position in *positions {
@@ -1347,7 +1321,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     if matches!(shown(*t), Some(Kind::Button | Kind::Pressable))
                         && layers::Command::read(&surface, t.node).as_ref() == Some(binding) => {}
                 Action::Back(v) if active == *v => {}
-                Action::Key(visit, focus, ..)
+                Action::Key(visit, focus, key, _)
                     if *visit == active
                         && focus.is_none_or(|(node, generation)| {
                             live(Target {
@@ -1360,7 +1334,30 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                                     .snapshot
                                     .item(node)
                                     .is_some_and(|i| i.node.flags & flag::DISABLED == 0)
-                        }) => {}
+                        }) =>
+                {
+                    let companion = surface.view.companion;
+                    let dialog = match focus {
+                        // The field can become secure while GTK waits for a frame.
+                        Some((id, _)) if companion.node(*id).is_some_and(|m| m.secure) => {
+                            if let Action::Key(.., answer) = action {
+                                let _ = answer.send(false);
+                            }
+                            continue;
+                        }
+                        Some(_) => None,
+                        None => paint::open_dialogs(companion).last().and_then(|id| {
+                            let item = surface.view.snapshot.item(id)?;
+                            Some((id, item.node.generation))
+                        }),
+                    };
+                    if let Some(release) = downs.press(*focus, dialog, key) {
+                        // The release can change the page. Check the repeat again after it.
+                        queued.push_front(action);
+                        host.input(release)?;
+                        continue;
+                    }
+                }
                 #[cfg(all(feature = "commands", feature = "origin"))]
                 Action::Link(t, _)
                     if surface.collection_modal.is_some()

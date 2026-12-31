@@ -572,13 +572,13 @@ dependencies = [
 name = "caltrain"
 version = "0.1.0"
 dependencies = [
- "caltrain-data",
+ "caltrain-schedule",
  "contract",
  "exact-core-engine",
  "exact-core-plan",
- "exact-data-seam",
  "exact-engine-api",
- "exact-engine-carrier",
+ "exact-library-build",
+ "exact-library-session",
  "exact-plan",
  "exact-scene",
 ]
@@ -587,6 +587,7 @@ dependencies = [
 name = "caltrain-data"
 version = "0.1.0"
 dependencies = [
+ "caltrain-schedule",
  "exact-data-seam",
 ]
 
@@ -597,6 +598,10 @@ dependencies = [
  "caltrain-data",
  "exact-logic-abi",
 ]
+
+[[package]]
+name = "caltrain-schedule"
+version = "0.1.0"
 
 [[package]]
 name = "castaway"
@@ -786,6 +791,7 @@ dependencies = [
  "exact-layout-flex",
  "exact-layout-grid",
  "exact-library-build",
+ "exact-library-session",
  "exact-module-schema",
  "exact-motion",
  "exact-num",
@@ -1293,16 +1299,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
-name = "duo-lab-data"
-version = "0.1.0"
-dependencies = [
- "exact-data-seam",
- "exact-logic-abi",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
 name = "ecdsa"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1532,13 +1528,17 @@ dependencies = [
  "exact-origin-start",
  "exact-origin-state",
  "exact-partition-writer",
+ "exact-pkg-background",
  "exact-pkg-clipboard",
  "exact-plan",
  "exact-plan-observe",
  "exact-route",
  "exact-scene",
  "exact-schema",
+ "exact-service-files",
  "exact-service-http",
+ "exact-service-secrets",
+ "exact-service-timers",
  "exact-stdlib",
  "exact-store-api",
  "exact-store-file-host",
@@ -1549,6 +1549,7 @@ dependencies = [
  "getrandom 0.4.4",
  "libc",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
 ]
 
@@ -1739,6 +1740,7 @@ dependencies = [
  "exact-scene",
  "exact-secrets",
  "exact-service-http",
+ "exact-service-secrets",
  "exact-store-api",
  "exact-store-file-host",
  "getrandom 0.4.4",
@@ -1856,6 +1858,7 @@ dependencies = [
  "exact-apple-keychain",
  "exact-engine-carrier",
  "exact-grants",
+ "exact-service-secrets",
  "libc",
  "tempfile",
 ]
@@ -1868,9 +1871,11 @@ dependencies = [
  "exact-apple-session",
  "exact-apple-shown",
  "exact-collection-door",
+ "exact-core-engine",
  "exact-engine-api",
  "exact-engine-origin",
  "exact-image-api",
+ "exact-origin-home",
  "exact-origin-start",
  "exact-origin-state",
  "exact-partition-writer",
@@ -1909,11 +1914,13 @@ dependencies = [
  "exact-js-value",
  "exact-kernel-style",
  "exact-layout",
+ "exact-library-build",
  "exact-library-session",
  "exact-loader",
  "exact-location",
  "exact-markdown",
  "exact-motion",
+ "exact-pkg-background",
  "exact-pkg-clipboard",
  "exact-plan",
  "exact-plan-analysis",
@@ -1921,7 +1928,11 @@ dependencies = [
  "exact-scene",
  "exact-schema",
  "exact-service-authority",
+ "exact-service-files",
  "exact-service-http",
+ "exact-service-secrets",
+ "exact-service-timers",
+ "exact-slab",
  "exact-text",
  "exact-text-coretext",
  "exact-text-typeset",
@@ -1930,6 +1941,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "socket2",
+ "tempfile",
  "toml",
 ]
 
@@ -2201,6 +2213,7 @@ dependencies = [
 name = "exact-cli"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "contract",
  "contract-lower",
  "contract-syntax",
@@ -2669,6 +2682,7 @@ dependencies = [
  "exact-scene",
  "exact-scene-images",
  "exact-session",
+ "exact-slab",
  "serde",
  "serde_json",
  "tempfile",
@@ -2867,9 +2881,7 @@ dependencies = [
  "contract",
  "exact-core-engine",
  "exact-core-plan",
- "exact-data-seam",
  "exact-engine-api",
- "exact-engine-carrier",
  "exact-plan",
  "exact-scene",
  "exact-schema",
@@ -3032,6 +3044,8 @@ dependencies = [
  "exact-plan",
  "exact-service-authority",
  "exact-service-http",
+ "exact-service-secrets",
+ "exact-service-timers",
  "exact-slab",
  "getrandom 0.4.4",
  "ibex-bc",
@@ -3378,10 +3392,15 @@ dependencies = [
  "exact-engine-api",
  "exact-grants",
  "exact-library-carrier",
+ "exact-pkg-background",
  "exact-plan",
  "exact-service-authority",
+ "exact-service-files",
  "exact-service-http",
+ "exact-service-secrets",
+ "exact-service-timers",
  "exact-slab",
+ "libc",
  "libloading",
 ]
 
@@ -4280,6 +4299,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-service-files"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-service-http"
 version = "0.1.0"
 dependencies = [
@@ -4287,6 +4314,29 @@ dependencies = [
  "exact-grants",
  "exact-service-authority",
  "url",
+]
+
+[[package]]
+name = "exact-service-secrets"
+version = "0.1.0"
+dependencies = [
+ "exact-grants",
+ "exact-plan",
+ "exact-secrets",
+ "exact-service-authority",
+ "exact-service-http",
+ "getrandom 0.4.4",
+ "p256",
+ "ring",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-service-timers"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "libc",
 ]
 
 [[package]]
@@ -4326,10 +4376,14 @@ dependencies = [
  "exact-origin-start",
  "exact-origin-state",
  "exact-partition-writer",
+ "exact-pkg-background",
  "exact-plan",
  "exact-plan-observe",
  "exact-scene",
+ "exact-service-files",
  "exact-service-http",
+ "exact-service-secrets",
+ "exact-service-timers",
  "exact-session-api",
  "exact-session-host",
  "exact-session-host-engine",
@@ -4520,6 +4574,7 @@ dependencies = [
  "base64",
  "brotli",
  "brotlic",
+ "caltrain-schedule",
  "contract",
  "contract-difftest",
  "contract-lower",
@@ -4546,6 +4601,7 @@ dependencies = [
  "exact-js-ts-build",
  "exact-kernel-style",
  "exact-library-build",
+ "exact-library-session",
  "exact-location",
  "exact-markdown",
  "exact-module-schema",
@@ -5044,12 +5100,9 @@ dependencies = [
 name = "exact-web-bake"
 version = "0.1.0"
 dependencies = [
- "caltrain",
  "contract",
- "exact-core-engine",
  "exact-core-plan",
  "exact-data-seam",
- "exact-engine-api",
  "exact-plan",
  "exact-static-web",
  "quote",
@@ -5108,11 +5161,13 @@ dependencies = [
  "exact-core-layout",
  "exact-core-link",
  "exact-core-plan",
+ "exact-engine-api",
  "exact-fs",
  "exact-gpu-surface",
  "exact-grants",
  "exact-js-ibex-compile",
  "exact-js-ts-build",
+ "exact-layout",
  "exact-library-build",
  "exact-linux",
  "exact-linux-api",
@@ -5132,6 +5187,7 @@ dependencies = [
  "image",
  "png",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "webview2-com",
  "windows",
@@ -5177,6 +5233,7 @@ dependencies = [
  "exact-linux-api",
  "exact-module-schema",
  "exact-motion",
+ "exact-pkg-notifications",
  "exact-plan",
  "exact-plan-observe",
  "exact-scene",
@@ -6133,14 +6190,6 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-
-[[package]]
-name = "hello-data"
-version = "0.1.0"
-dependencies = [
- "exact-data-seam",
- "exact-plan",
-]
 
 [[package]]
 name = "hermit-abi"

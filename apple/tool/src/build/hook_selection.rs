@@ -51,6 +51,7 @@ impl SwiftHooks {
             self.delete_rows =
                 self.snap && (dynamic || exact_core_plan::presentation::has_grouped_delete(plan));
             sources.swift(self.delete_rows, "swift/DeleteDismissal");
+            sources.swift(self.sidebar_lists(), "panes/SidebarSelection");
             sources.swift(self.sidebar_lists(), "panes/SidebarList");
             self.sidebar_counts = self.sidebar_lists()
                 && (dynamic || exact_core_plan::presentation::has_grouped_counts(plan));
@@ -131,6 +132,7 @@ impl SwiftHooks {
         self.route_split = !plan.route_splits.is_empty();
         self.modal_sheets = navigation && reloadable || sheets;
         self.page_grounds = navigation && (reloadable || selection::page_fills(plan));
+        self.inspector_widths = selection::inspector_widths(plan);
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
         if sheets && !reloadable {

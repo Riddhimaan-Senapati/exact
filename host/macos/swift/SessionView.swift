@@ -105,6 +105,8 @@ final class SessionView: SessionViewBase {
   let isPrimaryWindow, rootedWindow: Bool
   var keyListeners = MacKeyListeners()
   var editorData = MacEditorData()
+  /// The last key that nothing on the page took.
+  weak var passedKey: NSEvent?
   var editorIdle = AppEditorIdle()
   var isWindowKey = false {
     didSet {
@@ -122,7 +124,7 @@ final class SessionView: SessionViewBase {
       }
       if isWindowKey && !oldValue { prepareMacShortcutEditor(self) }
       if oldValue != isWindowKey {
-        sidebarLists.updateFocus()
+        sidebarLists.windowFocusChanged(self)
         refreshSelectionColours(self)
         publishWindowPage(self)
       }
@@ -1016,7 +1018,7 @@ final class SessionView: SessionViewBase {
       "focused_test_id": testIds.first { ownsMacFocus($0.key) }?.value ?? "",
       "last_context_menu": lastContextMenuItems.map(\.title),
       "texts": (snapshot?.all ?? []).compactMap { id -> String? in
-        guard let node = snapshot?.node(id) else { return nil }
+        guard let node = snapshot?.node(id), !inClosedDialog(id) else { return nil }
         if node.width <= 0 && node.height <= 0 {
           let pid = snapshot?.parent(id) ?? -1
           let parentVisible =
@@ -1071,7 +1073,7 @@ final class SessionView: SessionViewBase {
 
   var snapshotContent: NSView {
     let front = macInputWindow(self)
-    return (front === window ? frontAppDialog(self) : front?.contentView) ?? self
+    return front === window ? self : front?.contentView ?? self
   }
 
   struct MissingWorldFrame: Error {}
@@ -1394,26 +1396,18 @@ final class SessionView: SessionViewBase {
             miss("A key step sends one key without modifiers. Write shortcut:\(parts[1]).")
             continue
           }
-          guard parts.count >= 2,
-            let event = NSEvent.keyEvent(
-              with: .keyDown, location: .zero, modifierFlags: [],
-              timestamp: ProcessInfo.processInfo.systemUptime,
-              windowNumber: window?.windowNumber ?? 0, context: nil, characters: parts[1],
-              charactersIgnoringModifiers: parts[1], isARepeat: false,
-              keyCode: value.flatMap(UInt16.init) ?? 0)
-          else {
+          guard parts.count >= 2 else {
             miss("Write key:<characters> or key:<characters>:<key code>.")
             continue
           }
           var took = false
           _ = timed {
-            took = dispatchMacKeyEvent(event)
+            took = pressScriptKey(parts[1], value.flatMap(UInt16.init) ?? 0)
             return true
           }
-          let editor = macInputWindow(self)?.firstResponder as? NSTextView
-          if !took, editor?.isEditable == true {
+          if !took {
             miss(
-              "A field has the focus and the app took no key. A key step types nothing: write type:<testId>:<text>, submit:<testId> or tab."
+              "Nothing took this key: no key listener or command of the page, and no native view with the focus. In a field, a key step only types one character: write type:<testId>:<text>, submit:<testId> or tab."
             )
             continue
           }

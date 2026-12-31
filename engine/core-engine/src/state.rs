@@ -444,6 +444,9 @@ pub(super) struct TurnLog {
     /// The lines of `next_limit` that a device host has logged.
     #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
     pub(super) limits: alloc::collections::BTreeSet<String>,
+    /// The answers that `keep` could not store, one line for each source and header.
+    #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
+    pub(super) unkept: alloc::collections::BTreeSet<String>,
     /// Whether a `scrollBy(x, y)` that `next_limit` has not reported found no scroller.
     #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
     pub(super) no_page: bool,
@@ -776,19 +779,29 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         matches(entry).then_some(entry.route)
     }
 
+    #[cfg(not(exact_core_no_std))]
     pub(super) fn is_active_modal_slot(&self, reader: &ReaderProjection, slot: SlotId) -> bool {
-        use exact_core::scene_delta::StringProperty::NavigationKey;
+        self.active_modal(slot, || {
+            reader
+                .with_row(slot, |r| r.properties.navigation_key())
+                .flatten()
+        })
+    }
+
+    // A sheet stops input both before its first publication and until its dismissal is shown.
+    pub(super) fn active_modal(&self, slot: SlotId, live: impl FnOnce() -> Option<u64>) -> bool {
         let modal = |e: &Entry| e.modal_group != 0 || e.presentation == Presentation::Sheet as u32;
         if let (Some(node), Some(last)) = (self.numbers.held(slot), &self.last) {
-            let entries = &last.tables.sides.entries;
-            if entries.values().any(|(e, _)| e.node == node && modal(e)) {
+            let entry = last
+                .keyed
+                .nodes
+                .get(&node)
+                .and_then(|(visit, _)| last.tables.sides.entries.get(visit));
+            if entry.is_some_and(|(e, _)| e.node == node && modal(e)) {
                 return true;
             }
         }
-        reader
-            .get(slot)
-            .and_then(|row| row.properties.owned(NavigationKey).ok().flatten())
-            .and_then(|key| key.parse::<u64>().ok())
+        live()
             .and_then(|visit| self.entries.rows.get(&visit))
             .is_some_and(|(e, _)| modal(e))
     }
@@ -799,8 +812,8 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         }
         let disabled = PropId::Disabled as u16;
         reader
-            .get(slot)
-            .is_some_and(|r| r.properties.flag(disabled) == Some(true))
+            .with_row(slot, |r| r.properties.flag(disabled) == Some(true))
+            .unwrap_or(false)
     }
 
     /// Classify the pending core delta for both native and non-native revision builders.
@@ -845,10 +858,21 @@ impl<const SELECT: u32> PublicationState<SELECT> {
                     .add_offsets(core, numbers, last, &mut change.updated);
             }
         }
+        #[cfg(all(exact_native, exact_bottom_bar))]
+        if self.sites.bottom_bar {
+            if let Some((last, change)) = self.last.as_ref().zip(change.as_mut()) {
+                publication::bottom_bar::refresh(&core.reader(), numbers, last, change);
+            }
+        }
         #[cfg(all(exact_native, exact_window_rotors))]
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             if let Some((last, change)) = self.last.as_ref().zip(change.as_mut()) {
                 publication::rotors::refresh(core, numbers, last, &mut change.updated);
+            }
+        }
+        if self.sites.projects_visibility() {
+            if let Some((last, change)) = self.last.as_ref().zip(change.as_mut()) {
+                publication::visibility::inherit(core, last, &mut change.updated);
             }
         }
         let keyed = |row: &exact_core::scene_delta::TextNode| {
@@ -1029,8 +1053,7 @@ pub(super) fn back_control<T>(
                 return Some(control);
             }
         }
-        let order = reader.child_order(slot);
-        stack.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
+        reader.append_children(slot, &mut stack).reverse();
     }
     None
 }

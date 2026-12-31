@@ -337,7 +337,11 @@ pub(crate) fn keep_rails(dom: &mut String, viewport_lists: bool) -> Result<(), S
     Ok(())
 }
 
-/// Give a page a new element when the width makes it a sheet or a pushed page. Its contents move
+pub(crate) fn changes_pages(plan: &Plan) -> bool {
+    compact_sheets(plan) || stacked_sheets(plan)
+}
+
+/// Give a page a new element when a resize or restored stack changes its presentation. Its contents move
 /// into it, and keep the focus and their scroll positions where the browser has `moveBefore`.
 pub(crate) fn change_pages(dom: &mut String) -> Result<(), String> {
     dom.patch(
@@ -423,6 +427,10 @@ pub(crate) fn has_presentation(plan: &Plan) -> bool {
 
 pub(crate) fn declared_sheets(plan: &Plan) -> bool {
     !plan.facts.route_options.sheets.is_empty()
+}
+
+pub(crate) fn stacked_sheets(plan: &Plan) -> bool {
+    plan.facts.route_options.sheets.len() > 1
 }
 
 /// Whether the route is a sheet in a compact window and a pushed page in a wider one.
@@ -702,9 +710,12 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         "container-type:inline-size;",
     );
     let sheet = sheet_selector(plan).filter(|_| !embed);
-    let sheet_ex = sheet.map_or_else(String::new, |s| format!(",:has(+[data-route-top=true]{s})"));
+    let lower = pick(stacked_sheets(plan), ",+dialog[data-route-sheet]:modal");
+    let sheet_ex = sheet.map_or_else(String::new, |s| {
+        format!(",:has(+[data-route-top=true]{s}{lower})")
+    });
     let sheet_not = sheet.map_or_else(String::new, |s| {
-        format!(":not(:has(+[data-route-top=true]{s}))")
+        format!(":not(:has(+[data-route-top=true]{s}{lower}))")
     });
     // A covered page takes no room beside the page on top (LLP 1172.007.000 D6).
     let flow = crate::output::page_in_flow(plan);
@@ -777,8 +788,11 @@ inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!impor
 {SPLIT_HOST}{{container:exact-split{names}/inline-size;min-inline-size:0}}"
         ));
         if resizable {
+            // A tab's placeholder inherits the host offset. Its children and
+            // the contents of each visit need none of the pane dimensions.
             style.push_str(
-                "[data-route-split-rail]{position:absolute;inset:0;pointer-events:none;z-index:2}\
+                "[data-exact-visit]>*,[data-route-split-empty]>*{--exact-col-offset:initial;--exact-col-width:initial;--exact-detail-offset:initial}\
+[data-route-split-rail]{position:absolute;inset:0;pointer-events:none;z-index:2}\
 [data-route-split-sep]{position:absolute;top:0;bottom:0;inline-size:8px;margin-inline-start:-4px;cursor:col-resize;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none}\
 [data-route-split-sep]:focus-visible{outline:2px solid currentColor;outline-offset:-2px}",
             );
@@ -1337,6 +1351,10 @@ pub(crate) fn runtime_for(
     }
     let pane_modal = has_route_modal(plan);
     let has_modal = pane_modal || has_presentation(plan);
+    let empty_inert = decl_split
+        && has_modal
+        && (0..plan.nodes.len())
+            .any(|site| is_placeholder(plan, site) && props::has_prop(plan, site, PropId::Inert));
     // `routeSplitAskedModes` reads what each mounted page asks for in place of its declared
     // presentation. `routeSplitUnder` tells whether a visit shows below a modal. Only the commit
     // tells what a page that opens asks for, so with `split-late` the page below one that can ask counts.
@@ -1404,7 +1422,11 @@ pub(crate) fn runtime_for(
         ("split-decl", decl_split),
         ("split-modal", has_modal),
         ("split-scopes", crate::bindings::scoped(plan)),
-        ("split-inert", crate::output::covered_inert(plan)),
+        ("empty-inert", empty_inert),
+        (
+            "split-inert",
+            empty_inert || crate::output::covered_inert(plan),
+        ),
         ("split-embed", embed),
         ("split-control", controls),
         ("split-position", crate::route_scroll::places(plan)),

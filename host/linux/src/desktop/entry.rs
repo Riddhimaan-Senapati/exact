@@ -92,19 +92,7 @@ impl LaunchUrl {
         let Some(path) = self.path.as_deref() else {
             return Ok(());
         };
-        if plan.router.is_none() {
-            return if path == "/" {
-                Ok(())
-            } else {
-                Err("Use / for an application without routes.".into())
-            };
-        }
-        let (routes, _) = (exact_core_plan::ROUTES.launch)(plan, path)?;
-        // The launch table records some refusals alongside a fallback root.
-        if routes.launch_refusal().is_some() || routes.canonical_url(path).is_err() {
-            return Err("Use a path and query declared by this application.".into());
-        }
-        Ok(())
+        crate::navigation::check_path(plan, path)
     }
 }
 
@@ -195,7 +183,7 @@ pub(super) fn print_protocol(provider: api::Provider) {
 }
 
 /// The protocol of `provider`, with the optional parts that this build links.
-fn protocol(provider: api::Provider) -> String {
+pub(super) fn protocol(provider: api::Provider) -> String {
     let tray = cfg!(feature = "tray").then_some(api::TRAY);
     let reader = cfg!(feature = "reader").then_some(api::READER);
     let links = cfg!(feature = "web-links").then_some(api::LINKS);
@@ -214,8 +202,10 @@ fn protocol(provider: api::Provider) -> String {
     let files = Some(api::live::FILES);
     #[cfg(not(feature = "query-files"))]
     let files = None::<&str>;
+    let sidebar = cfg!(feature = "custom-sidebar").then_some(api::SIDEBAR);
     let parts = tray.into_iter().chain(reader).chain(surface).chain(context);
     let linked: String = parts
+        .chain(sidebar)
         .chain(links)
         .chain(turns)
         .chain(video)
@@ -224,8 +214,25 @@ fn protocol(provider: api::Provider) -> String {
         .chain(clock)
         .chain(secrets)
         .chain(files)
+        .chain(beside_queries(provider))
         .collect();
     format!("{}{linked}", provider.protocol())
+}
+
+/// The parts of the window with commands of an app with live queries.
+fn beside_queries(provider: api::Provider) -> impl Iterator<Item = &'static str> {
+    #[cfg(feature = "query-clock")]
+    let parts = [
+        cfg!(feature = "reads").then_some(api::live::READS),
+        cfg!(feature = "sends").then_some(api::live::SENDS),
+        cfg!(feature = "query-motion").then_some(api::live::MOTION),
+    ];
+    #[cfg(not(feature = "query-clock"))]
+    let parts = [None; 3];
+    parts
+        .into_iter()
+        .flatten()
+        .filter(move |_| provider.query_window())
 }
 
 /// Checks the library beside the program for `--verify`.
@@ -235,6 +242,18 @@ pub(super) fn check_surfaces(app: &api::App) -> Result<(), String> {
     };
     let app = std::env::current_exe().map_err(|e| e.to_string())?;
     surfaces.check(&app.with_file_name(api::surfaces::FILE))
+}
+
+#[cfg(feature = "queries")]
+fn verify_queries(
+    bytes: &[u8],
+    worker: &std::path::Path,
+    provider: api::Provider,
+) -> Result<(), String> {
+    let (app, _plan) = api::live::decode(bytes, worker, provider)?;
+    #[cfg(all(feature = "query-clock", feature = "commands"))]
+    super::start::linked_transport(&app, &_plan)?;
+    check_surfaces(&app)
 }
 
 pub(super) fn package_for<const MOTION: bool>(
@@ -253,10 +272,7 @@ pub(super) fn package_for<const MOTION: bool>(
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if args.len() == 1 && args[0] == "--verify" {
         #[cfg(feature = "queries")]
-        let queries = || {
-            let file = path.with_file_name(api::live::FILE);
-            check_surfaces(&api::live::decode(&bytes, &file, provider)?.0)
-        };
+        let queries = || verify_queries(&bytes, &path.with_file_name(api::live::FILE), provider);
         match provider {
             #[cfg(feature = "desktop-app-code")]
             api::Provider::AppCode | api::Provider::AppCodeHttp => {

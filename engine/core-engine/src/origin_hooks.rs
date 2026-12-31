@@ -265,13 +265,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
             }
             #[cfg(any(exact_range_frames, not(exact_core_product)))]
-            if let Some(id) = name
-                .as_ref()
-                .filter(|_| node.kind == exact_scene::Kind::Field as u32)
-            {
-                geometry
-                    .fields
-                    .insert(id.clone(), [node.node, node.generation]);
+            if let Some(id) = name.as_ref() {
+                // The box that `frames` keeps for an id is also the one a range is read from.
+                if node.kind == exact_scene::Kind::Field as u32 {
+                    geometry
+                        .fields
+                        .insert(id.clone(), [node.node, node.generation]);
+                } else {
+                    geometry.fields.remove(id);
+                }
             }
             mounted.travel = travel;
             Some(mounted)
@@ -364,14 +366,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         slot(inner).or_else(|| slot(node))
     }
 
-    /// The padding edge of an element in its border box. Native widgets take their borders from the
-    /// styles, so the scene of their window has no paint to read.
+    /// The padding edge of an element in its border box. Read the style when the presenter
+    /// owns the painted snapshot or a native widget draws the border.
     fn padding_edge(
         view: &PublicationState<SELECT>,
         session: &Session<DATA, SELECT>,
         node: u32,
     ) -> [f64; 2] {
-        if cfg!(feature = "placed-boxes") {
+        if cfg!(any(feature = "placed-boxes", feature = "windows-cursor")) {
             let id = view.numbers.resolve(&session.reader(), node);
             let row = id.and_then(|id| session.core().reader_extended(id));
             let [top, _, _, left] = row.map_or([0; 4], |row| row.border.widths);
@@ -735,8 +737,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let mut stack: Vec<_> = self.view.sites.roots.iter().rev().copied().collect();
         std::iter::from_fn(move || {
             let slot = stack.pop()?;
-            let children = reader.child_order(slot);
-            stack.extend((0..children.len()).rev().filter_map(|i| children.get(i)));
+            reader.append_children(slot, &mut stack).reverse();
             Some(slot)
         })
     }

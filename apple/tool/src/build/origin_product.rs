@@ -86,7 +86,7 @@ pub(super) fn target_flags(plan: &CoreArchivePlan) -> Vec<&'static str> {
         // A local collection samples its own clock. The account door opens
         // each engine with the session clock, which also reads the languages.
         (
-            plan.piece == "account-origin" && plan.localized,
+            plan.piece == "account-origin" && plan.wall_clock,
             "exact_wall_clock",
         ),
         (
@@ -483,6 +483,7 @@ pub(super) fn command(
             "-list-selection",
             "exact_list_selection",
         ),
+        (selected.list_primary, "-list-primary", "exact_list_primary"),
     ] {
         if needed {
             directory.as_mut_os_string().push(suffix);

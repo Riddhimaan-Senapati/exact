@@ -417,10 +417,10 @@ pub fn style(name: &str) -> bool {
     )
 }
 mod host_transforms;
-pub(crate) use host_transforms::host_transform_recipients;
+pub(crate) use host_transforms::{has_context_target, host_transform_recipients};
 mod valued;
-pub(crate) use valued::requires_authored_value;
 pub use valued::{attr_valued, prop_ty, rows, PropTy};
+pub(crate) use valued::{requires_authored_value, style_rows};
 
 // Keep the literal arms that the vocabulary reads. Index them once, as for styles.
 macro_rules! indexed {
@@ -1129,6 +1129,7 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         // LLP 1081 D2: the names Exact invents are spelled `-exact-`.
         "tint-color" => "-exact-tint-color",
         "exit-animation" => "-exact-exit-animation",
+        "animation-start-time" => "-exact-animation-start-time",
         "layout-transition" => "-exact-layout-transition",
         "-exact-press-scale" | "press-scale" => ":active scale",
         "symbol-rendering" => "-exact-symbol-rendering",

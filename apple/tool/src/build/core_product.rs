@@ -456,7 +456,7 @@ impl Selected {
             resident || self.is_dynamic_core() || exact_core_plan::image_fade(plan);
         self.config.background_layers =
             resident || self.is_dynamic_core() || selection::background_layers(plan);
-        let uikit = !has_canvas && !origin && standalone_drawing(manifest, self.config.worlds);
+        let uikit = !has_canvas && !origin && standalone_drawing(manifest);
         let confirms_leave = exact_core_plan::confirms_leave(plan);
         if !uikit && confirms_leave {
             let (reason, remedy) = crate::admit::CONFIRM_LEAVE_REFUSAL;
@@ -494,10 +494,14 @@ impl Selected {
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_list_selection(plan) {
             reject_if!(!(standalone || origin) || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
             self.config.list_selection = true;
+            self.config.list_primary = plan.has_list_primary();
         }
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_geometry(plan) {
             reject_if!(!(standalone || origin) || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
             self.config.geometry_observers = true;
+        }
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_inspector_width(plan) {
+            reject_if!(!standalone || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
         }
         if let Some((_, message)) =
             choice.or_else(|| exact_apple_stamp::classify::unlinked_sidebar(plan))
@@ -757,13 +761,8 @@ impl Selected {
         }
         self.config.images = images;
         let image_shims = if images { CORE_IMAGE_SHIMS } else { "" };
-        if self.embedded {
-            // The host supplies its own session. Its images live in the primary scene.
-            *registry += image_shims;
-            return Ok(());
-        }
         // The shared text session holds the links of a fixed text.
-        if matches!(self.own, Some(Own::Core | Own::Tier2)) && !self.text_root {
+        if self.embedded || (matches!(self.own, Some(Own::Core | Own::Tier2)) && !self.text_root) {
             self.config.markdown_runs = crate::selection::markdown_labels(plan);
             self.config.control_label = crate::selection::control_label(plan);
             self.config.select_control = exact_core_link::plan_uses_select(plan);
@@ -785,6 +784,11 @@ impl Selected {
             self.config.shared_settings =
                 self.config.root_settings && publication::supports_multiple_scenes(plan);
             self.config.uikit.later_rows = exact_core_plan::lists::opens_long_pages(plan);
+            if self.embedded {
+                // The host supplies its own session. Its images live in the primary scene.
+                *registry += image_shims;
+                return Ok(());
+            }
             let mut gaps = exact_core_link::ProductGaps::default();
             self.config.development = self.development;
             let links = self.config.emit_links(
@@ -853,12 +857,7 @@ func initialPublication(_: SessionView.Type) -> FixedTextPublication { .init() }
                 || self.is_dynamic_core()
                 || archive.is_some_and(|a| a.localized)
                 || canvas.is_some_and(|c| c.localized);
-            *registry += "@MainActor private var wallClockNotifications: [Notification.Name] { [UIApplication.significantTimeChangeNotification, .NSSystemTimeZoneDidChange";
-            if localized {
-                *registry += ", NSLocale.currentLocaleDidChangeNotification";
-            }
-            *registry += "] }\n";
-            *registry += include_str!("../../../swift/WallClock.swift");
+            wall_clock::ios(registry, localized);
         }
     }
 
@@ -985,7 +984,9 @@ pub fn link_wall_clock(header: &mut String, swift: &mut String, worker: bool, or
     };
     let entry = format!("exact_{owner}_refresh_wall_clock");
     *header += &format!("bool {entry}(void *);\n");
-    *swift += &format!("let refreshSessionWallClock = {entry}\n");
+    *swift += &format!(
+        "func refreshSessionWallClock(_ session: UnsafeMutableRawPointer, _: Bool) -> Int32 {{ {entry}(session) ? 1 : -1 }}\n"
+    );
 }
 
 #[cfg(test)]

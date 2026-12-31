@@ -45,18 +45,18 @@ pub use code::bubbling_keys;
 #[cfg(not(exact_core_no_std))]
 pub use code::declares_text_export;
 pub use code::{
-    active_press_cue, binding_closed_values, binding_closed_values_with, binding_literal_value,
-    closed_string_words, closed_values, closed_words, display_toggles, external_slot,
-    fixed_template, has_press_action, literal_numbers, literal_values, optional_displays,
-    plain_list_border, result_has, result_literals, written_results,
+    active_press_cue, any_word, binding_closed_values, binding_closed_values_with,
+    binding_literal_value, closed_string_words, closed_values, closed_words, display_toggles,
+    external_slot, fixed_template, has_press_action, literal_numbers, literal_values,
+    optional_displays, plain_list_border, result_has, result_literals, written_results,
 };
 mod computed;
 pub mod paint;
 mod paint_field;
 pub use computed::{
     bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_scalar_style,
-    bind_selected_style, bind_style, colour_text, display_forms, flex_columns, forms, guard_calls,
-    guarded_forms, inherits_family, literal_value, math_px, may_return_unit, needs_guard_calls,
+    bind_selected_style, bind_style, colour_text, display_forms, family_keyword, flex_columns,
+    forms, guard_calls, guarded_forms, literal_value, math_px, may_return_unit, needs_guard_calls,
     open_line_height, open_style_supported, parse_scalar_open, parse_scalar_open_with,
     parse_scalar_open_with_numbers, solvers, themed_line_height, BoundStyle, Declaration, GridLink,
     LineHeights, Mounted, StyleLink, StyleUnit, StyleWrite, SCALAR_STYLES,
@@ -78,7 +78,7 @@ pub mod modes;
 pub use field::style_refusal;
 pub mod live_time;
 mod panels;
-pub use panels::{native_bar, tabs};
+pub use panels::{native_bar, tabs, visit_native_tab_bars};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextMethod {
@@ -175,6 +175,8 @@ pub const DIALOG_ROWS: bool = cfg!(exact_dialog_rows);
 pub const FORMAT_HOURS: bool = cfg!(exact_format_hours);
 /// Whether the host tells the first day of the week that a person chose.
 pub const FIRST_DAY: bool = cfg!(exact_first_day);
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+pub use queries::file_picker_targets;
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, binds_dialog, calls_command,
@@ -447,6 +449,15 @@ impl Decoder {
     pub const fn with_kinds(mut self, own: &'static str) -> Self {
         self.kinds = Some(own);
         self
+    }
+
+    /// A drawing keeps its general decoder but has only the app's native controls.
+    pub const fn with_kinds_from(self, _product: Self) -> Self {
+        Self {
+            #[cfg(exact_update_kinds)]
+            kinds: _product.kinds,
+            ..self
+        }
     }
 
     #[inline]
@@ -875,8 +886,10 @@ impl Links {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let apple = appkit || uikit;
+        let windows_surfaces =
+            self.windows_display() && self.property_mask & links::SURFACE_ERRORS != 0;
         let capture = support::CAPTURE_ROWS && (apple || host == AdmissionHost::AndroidCanvas)
-            || self.windows_display() && self.property_mask & links::SURFACE_ERRORS != 0;
+            || windows_surfaces;
         let canvas_styles = apple || preview || host == AdmissionHost::AndroidCanvas;
         let clipboard_writer = self.property_mask & CLIPBOARD_WRITER != 0
             && (host.supports_clipboard()
@@ -934,6 +947,9 @@ impl Links {
                 return Some(Lower::Metadata);
             }
             let selected = SELECT & self.property_mask;
+            if host == AdmissionHost::Portable && self.windows_display() && key == "style.cursor" {
+                return Some(Lower::Paint(crate::vocab::StyleId::Cursor as u16));
+            }
             let windows_fields = host == AdmissionHost::Portable && self.windows_forms();
             if host == AdmissionHost::Portable
                 && self.windows_display()
@@ -1024,6 +1040,7 @@ impl Links {
             if key == "table.surface_colors" {
                 return metadata(
                     authored
+                        || windows_surfaces
                         || apple
                         || matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::Gtk),
                 );
@@ -1114,8 +1131,7 @@ impl Links {
                     | "send.@unloadModel" | "completion.@unloadModel" => true,
                     "send.@share" | "completion.@share" => apple && cfg!(any(not(exact_core_product), exact_share_results)) || authored && !cfg!(exact_native),
                     "command.scrollIntoView" | "command.selectText" | "command.setSelectionRange" => apple || host == AdmissionHost::AndroidCanvas,
-                    "command.format" => apple || host == AdmissionHost::AndroidCanvas,
-                    "command.setRangeText" => apple,
+                    "command.format" | "command.setRangeText" => apple || host == AdmissionHost::AndroidCanvas,
                     "command.flashScrollIndicators" => apple,
                     "command.scrollBy" => apple || matches!(host, AdmissionHost::Gtk | AdmissionHost::AndroidCanvas),
                     "command.scrollBy.page" => (apple && cfg!(any(exact_page_scroll, not(exact_core_product)))) || matches!(host, AdmissionHost::Gtk | AdmissionHost::AndroidCanvas),
@@ -1124,6 +1140,7 @@ impl Links {
                     "command.showPicker" => {
                         apple
                             || host == AdmissionHost::Gtk
+                            || host == AdmissionHost::Portable && self.windows_forms()
                             || (support::PICKER_ROWS && host == AdmissionHost::AndroidCanvas)
                     }
                     "command.canOpenURL" | "command.openURL.reply" => apple && cfg!(any(not(exact_core_product), exact_url_results)),
@@ -1147,6 +1164,16 @@ impl Links {
                 .or_else(|| metadata(support::unread_key::<SELECT>(self.property_mask, key)))
                 .or_else(|| metadata(preview && self.native.is_some_and(|t| t.unpainted) && support::moves_no_box(key)))
         }
+    }
+
+    /// Whether `host` takes the name that an admission key stands for, as in `stdlib.frame` or
+    /// `style.width`. It can still refuse a value or a place.
+    #[cfg(not(exact_core_product))]
+    pub fn answers(self, host: AdmissionHost, key: &str) -> bool {
+        let prop = key.strip_prefix("prop.").and_then(vocab::PropId::from_name);
+        self.target_lookup::<{ u32::MAX }>(host)(key).is_some()
+            || prop.is_some_and(|id| support::carried(id as u16).is_some())
+            || key.strip_prefix("style.") == Some(support::BROWSER_ONLY.name())
     }
 
     pub fn admit(self, p: &Plan) -> Result<Admission, String> {

@@ -196,6 +196,35 @@ fn a_windows_display_moves_and_reads_a_scroller() {
 }
 
 #[test]
+fn only_a_windows_display_with_forms_opens_a_picker() {
+    use native_tables::NativeTables;
+    let plan = contract::compile(
+        "component App:\n  action go:\n    showPicker(\"docs\")\n  view:\n    column:\n      button \"Go\" press=go\n      input id=\"docs\" type=\"file\" aria-label=\"Documents\"\n",
+    )
+    .unwrap();
+    for (native, opens) in [
+        (
+            &const { NativeTables::DYNAMIC.with_windows_display(false) },
+            false,
+        ),
+        (
+            &const { NativeTables::DYNAMIC.with_windows_display(true) },
+            true,
+        ),
+    ] {
+        let mut links = Links {
+            native: Some(native),
+            ..DYNAMIC
+        };
+        links.property_mask |= HOST_COMMANDS;
+        let admission = links
+            .admit_on(AdmissionHost::Portable, &plan, |_, _| {})
+            .unwrap();
+        assert_eq!(!admission.missing.contains_key("command.showPicker"), opens);
+    }
+}
+
+#[test]
 fn orientationlock_requires_its_own_consumer_and_a_wired_host() {
     let plan = contract::compile(
         "component App\n  view\n    column orientationlock=\"current\"\n      text \"a\"\n",
@@ -345,6 +374,25 @@ fn seeded_desktop_audio_requires_its_own_presenter() {
 "#,
     )
     .unwrap();
+    let player = Links {
+        native: Some(
+            &const {
+                native_tables::NativeTables::DESKTOP_VIDEO
+                    .with_media_time(true)
+                    .with_media_seek(true)
+            },
+        ),
+        ..DYNAMIC
+    };
+    for handler in [
+        "play=finish",
+        "playing=clock",
+        "pause=finish",
+        "seeked=finish",
+    ] {
+        assert!(admits(player, &format!("{video} {handler}")));
+        assert!(!admits(player, &format!("{audio} {handler}")));
+    }
     let seeking = Links {
         native: Some(
             &const {
@@ -1218,5 +1266,48 @@ fn android_hover_pointer_requires_a_canvas_box() {
             missing.contains_key("handlers.pointer-source"),
             "{kind:?} {missing:?}"
         );
+    }
+}
+
+#[test]
+fn windows_hover_records() {
+    use native_tables::NativeTables;
+    let links = Links {
+        native: Some(&const { NativeTables::DYNAMIC.with_windows_display(false) }),
+        ..DYNAMIC
+    };
+    for record in ["PointerEvent", "HoverEvent"] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state on = false\n  action over(inside: bool, e: {record}):\n    on = inside\n  view:\n    box width=50 height=50 hover=over\n"
+        )).unwrap();
+        let missing = links
+            .admit_on(AdmissionHost::Portable, &plan, |_, _| {})
+            .unwrap()
+            .missing;
+        assert_eq!(
+            missing.contains_key("handlers.hover-pointer"),
+            record == "PointerEvent"
+        );
+        if record == "HoverEvent" {
+            assert!(missing.is_empty());
+        }
+        #[cfg(feature = "windows-cursor")]
+        {
+            let window = Links {
+                columns: Some(
+                    &const {
+                        ColumnLink {
+                            windows_cursor: true,
+                            ..COLUMNS
+                        }
+                    },
+                ),
+                ..links
+            };
+            let admission = window
+                .admit_on(AdmissionHost::Portable, &plan, |_, _| {})
+                .unwrap();
+            assert_eq!(admission.missing, Default::default(), "{record}");
+        }
     }
 }

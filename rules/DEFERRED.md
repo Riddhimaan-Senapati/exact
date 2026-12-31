@@ -42,7 +42,9 @@ than the beta still needs that reason answered.
   - **watchOS companion app.** `exact build ios` embeds it. The owner waivers of
     2026-12-23, for this app and for requested improvements, cover the rest of
     [LLP 1126.002 §4](../llp/1126.002-the-watch-app-and-its-live-driver.rfc.md#4-stages)
-    and its focused checks. The waiver includes live heart rate from
+    and its focused checks. Watch apps and watch widget extensions link compiled
+    app code (`app.rs`, `app.c`, `app.swift`, LLP 1279) with full library session
+    services as far as watchOS and WidgetKit permit. The waiver includes live heart rate from
     `watch-workout` to an open iPhone page using `watch-pulse`.
     Its consumers are apps that ask for a watch app, the
     watch entry of `apps/caltrain` and an authenticator app. The target for iOS `apps/hello` is +0 B (P9). The waiver
@@ -51,8 +53,8 @@ than the beta still needs that reason answered.
   work and its focused checks. The first target is Ubuntu x86-64 with `apps/notes`
   ([LLP 1231 §5](../llp/1231-linux-host-on-the-flipper-one-panel.rfc.md)).
   The owner waiver of 2026-12-23 for requested improvements covers GTK
-  `keydown` actions, explicit view stops with `tabindex=0`, and one Tab stop,
-  arrow keys and focus recovery in toolbars and grids.
+  `keydown`, `keyup` and `keycapture` actions, explicit view stops with
+  `tabindex=0`, and one Tab stop, arrow keys and focus recovery in toolbars, grids and radio groups.
   LLP 1231.000 requires authoring and installation away from the build tree. The beta release criteria
   stay unchanged. Full desktop qualification still follows LLP 1209.010 D3.
 - **Direct3D 12.** Games reach Metal, Vulkan and the web's command ring first (D9). Last commit
@@ -113,10 +115,14 @@ than the beta still needs that reason answered.
 - **Certified `.ibx.ts` native C11 leaves and Rust-to-`.ibx.ts` crate migrations.** First-party Rust
   crates stay pure Rust, and any `.ibx.ts` native leaf proposal waits until after Beta and
   `LLP 1208` S2 under a consumer-backed Spec (`LLP 1208.000` D1–D3).
-- **Live replacement of app Rust data crates** (`LLP 1029.000`, superseded by `LLP 1229`). Ordinary
-  app iteration uses Contract and TypeScript (`ibex3`); optional custom app Rust crates iterate via
-  hostless `cargo test` and incremental rebuilds, and in-process native `dylib` patching is not
-  built. Whole-instance save-carrying reload for Rust games remains on the game track (`LLP 1183.009`, `LLP 1229`).
+- **In-process live replacement of compiled app code** (`LLP 1029.000`, superseded by `LLP 1229`
+  and `LLP 1279`). App code in Rust, C, Swift, or Kotlin uses the compiled app code interface
+  (`app.rs`, `app.c`, `app.swift`, `app.kt`): `exact dev` rebuilds the library and restarts the app
+  process at the same screen state, and `exact test` loads the native library directly. In-process
+  native `dylib` patching is not built. Whole-instance save-carrying reload for Rust games remains
+  on the game track (`LLP 1183.009`, `LLP 1229`). The legacy `rust.module.package` data-crate seam
+  stays only where Canvas 2D drawing (`export_draw!`), Linux and Windows desktop live queries, or
+  secret/file-range queries not yet in `app-library/tables/capabilities.toml` still require it.
 
 ## Authoring and verification
 
@@ -252,9 +258,11 @@ than the beta still needs that reason answered.
   pending owner ratification, for the session client port. It covers one
   actor in ordinary standalone iOS and macOS development apps. The owner
   waiver of 2026-12-23 lets 1 to 32 sources share that actor, and
-  `exact test` runs it.
+  `exact test` runs it. The owner also released the Android session worker
+  for development. APK builds still refuse `dataActor`.
   In single-window iOS and macOS account development apps, the owner
-  released shared in-memory state, grant-scoped `exact:http` fetch, timers,
+  released shared in-memory state, grant-scoped requests with `exact:http`
+  and incremental reads with `exact:fetch`, timers,
   WebSockets and async iterators under the same waiver. The account host
   retires the actor on a change of login and keeps it across a token refresh.
   The Apple worker retains its realm from first use until navigation
@@ -402,6 +410,7 @@ than the beta still needs that reason answered.
   released the pointer record and its fields for `hover`, the four touch
   handlers and `contextmenu` on iOS.
   On Android the owner released the ordinary pointer record for mouse and pen crossings.
+  On Windows the owner released `PointerEvent` and `HoverEvent` after the boolean on `hover`.
 
 - **Recording one process on macOS** (LLP 1172.008.003). The owner waiver
   of 2026-12-23 releases a private process tap and aggregate device for the
@@ -423,12 +432,12 @@ than the beta still needs that reason answered.
 - **Video recording on Android, iOS, macOS and the web** (LLP 1172.008.000 §3.5). The owner waiver of
   2026-12-23 covers `startVideoRecording` and `stopVideoRecording` in an
   Android, iOS, macOS or web app, with the camera, size, frame rate and length
-  the app chooses. The owner released muting on iOS, macOS and the web and still capture
+  the app chooses. The owner released muting on all four hosts and still capture
   from a live `Viewfinder` on iOS, Android and the web. This includes
   `object-fit` and `zoom` on the web. The owner also released recording from
   the live preview on both phones and the web, including an attached frame
   analyzer during Android recording. The owner released live preview settings
-  and recording capabilities on Android and the web. Muting on Android remains outside it.
+  and recording capabilities on Android and the web.
 
 - **Mouse buttons in other apps on macOS and Windows** (LLP 1172.008.003 D1).
   The owner waiver of 2026-12-23 for requested improvements releases the
@@ -477,8 +486,9 @@ than the beta still needs that reason answered.
   `apps/apple-list/outline` on iOS and macOS.
   Under the same waiver the owner released push registration callbacks
   for Swift modules in standalone iOS apps with `notifications.push`
-  (LLP 1209.003 D2). The same waiver releases `pushmessage` for silent
-  pushes in standalone iOS apps with one window. Other hosts refuse it.
+  (LLP 1209.003 D2). Under the same waiver the owner released `pushmessage`
+  for silent pushes and replies to push buttons in standalone iOS apps
+  with one window, including HTTP sends from reply handlers. Other hosts refuse it.
   Under the same waiver the owner released `app.spotlight` for one Swift
   provider to route selected items in standalone iOS and macOS apps.
   The owner waiver of 2026-12-23 releases one unnamed `slot` for Contract
@@ -496,7 +506,7 @@ than the beta still needs that reason answered.
   the shared CPU painter. Keep the hardware measurements and W1–W4 qualification
   requirements. The beta platforms and release criteria stay unchanged. Direct3D 12
   remains deferred. The owner waiver of 2026-12-23 for requested improvements covers one Tab
-  stop, arrow keys and focus recovery in toolbars and grids (LLP 1271.002 D9).
+  stop, arrow keys and focus recovery in toolbars, grids and radio groups (LLP 1271.002 D9).
 
 - **Optional layout pan cancellation** (owner waiver, LLP 1215.003 D1). A sheet can restore its
   last settled position when a recognized layout drag is interrupted.
@@ -707,11 +717,14 @@ than the beta still needs that reason answered.
   can float above other apps (picture in picture). The owner waiver of 2026-12-23 also covers playing
   a part of a video with `startTime` and `endTime` on the web and in standalone iOS, macOS,
   Android and Windows apps, and in Linux apps, whose windows play a `video` from the app's own files or an https address. The same waiver covers these times on standalone iOS `audio`.
+  The owner released `play`, `playing`, `pause` and `seeked` on Windows video under the same waiver.
   It also covers `currentTime` on Android `audio` and `playing` with its position on each player.
   On standalone iOS `audio` it covers `waiting` and Now Playing seeks for background audio with
   `currentTime`. The same waiver covers `seeked` and a resolution limit
   based on the displayed picture for HLS video in standalone iOS and macOS apps.
   The owner waiver of 2026-12-23 covers `-exact-video-start="best"` for HLS recordings in those apps, on Android and on Linux.
+  In Linux apps it also covers a start by recent throughput and the limit of the rendition to the box.
+  It also covers `poster`, `playbackRate` and addresses from data for a `video` in Linux apps.
   The owner released automatic picture in picture for inline video in standalone iOS apps and on Android under the same waiver.
 - **Cross-platform background tasks (`@exact/background`, `background_tasks` manifest, and host adapters)**
   ([LLP 1266.003](../llp/1266.003-background-launch-and-ownership.rfc.md) D1–D5; owner waiver

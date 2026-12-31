@@ -38,6 +38,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_tab_customization)");
     println!("cargo:rustc-check-cfg=cfg(exact_compact_tabs)");
     println!("cargo:rustc-check-cfg=cfg(exact_sidebar_content)");
+    println!("cargo:rustc-check-cfg=cfg(exact_custom_sidebar)");
     println!("cargo:rustc-check-cfg=cfg(exact_title_editor)");
     println!("cargo:rustc-check-cfg=cfg(exact_title_segments)");
     println!("cargo:rustc-check-cfg=cfg(exact_title_group)");
@@ -130,6 +131,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_suggestions)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_list_selection)");
+    println!("cargo:rustc-check-cfg=cfg(exact_list_primary)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_type_select)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_first_click)");
     println!("cargo:rustc-check-cfg=cfg(exact_control_focus)");
@@ -185,6 +187,7 @@ fn main() {
     product::marked("exact_view_timelines", product::code_links::VIEW_TIMELINES);
     product::marked("exact_vertical_text", ".with_vertical_text()");
     product::marked("exact_accent_roles", product::code_links::ACCENT_ROLES);
+    product::marked("exact_bottom_bar", product::code_links::BOTTOM_BAR);
     product::marked("exact_translate_math", product::code_links::TRANSLATE_MATH);
     println!("cargo:rustc-check-cfg=cfg(exact_family_headings)");
     if family_headings() {
@@ -205,6 +208,12 @@ fn main() {
     let product = enabled("CORE_PRODUCT");
     let development = env::var_os("CARGO_FEATURE_DEVELOPMENT").is_some();
     let general = !no_std && !product;
+    println!("cargo:rustc-check-cfg=cfg(exact_lazy_keys)");
+    // Native key routes already classify the actions when the plan opens.
+    let routed = enabled("HOST_APPKIT") || enabled("KEY_ROUTES");
+    if !no_std && (!product || routed) && !(routed && enabled("NATIVE")) {
+        println!("cargo:rustc-cfg=exact_lazy_keys");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_world_motion)");
     if general || enabled("APPLE_WORLD") || enabled("ANDROID_WORLD") {
         println!("cargo:rustc-cfg=exact_world_motion");

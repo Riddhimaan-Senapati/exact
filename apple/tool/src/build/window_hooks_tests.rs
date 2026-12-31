@@ -75,6 +75,16 @@ fn placed_buttons_select_menu_commands_independently_of_shortcuts() {
 
 #[test]
 fn find_and_undo_buttons_link_only_their_own_menu_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.contract");
+    std::fs::write(&path, "component App:\n  view:\n    button \"Find\" aria-keyshortcuts=\"Physical+Mod+F Physical+Mod+Z\"\n").unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&path, "ios").unwrap()
+    else {
+        panic!()
+    };
+    assert!(crate::selection::find_button(&plan));
+    assert!(crate::selection::undo_button(&plan));
     let links = |keys: &str, reloadable| {
         let plan = contract::compile(&format!(
             "component App:\n  state keys = \"\"\n  action press:\n    keys = \"\"\n  view:\n    button \"Action\" {keys} press=press\n"
@@ -1386,6 +1396,8 @@ fn route_motion_only_links_for_a_stack_with_blocks_or_reload() {
                 let host = crate::build::canvas::Host::Standalone {
                     declares_activities: false,
                     ibex_carrier: false,
+                    app_code: false,
+                    app_direct: false,
                     app_http: false,
                     app_upload: false,
                     app_download: false,

@@ -462,7 +462,7 @@
     "web_source_worker": {
       "x-ios-impact": "metadata-only",
       "type": "string",
-      "description": "Name a worker in modules/web to opt a live Markdown reader with app-sources into same-origin workers."
+      "description": "Name a worker in modules/web to allow same-origin workers in a client shell or live Markdown reader that uses app-sources."
     },
     "web_mounted_references": {
       "type": "boolean",
@@ -2524,6 +2524,11 @@
               "x-hint": "Set host.android.targetSdkVersion to 36 or 37.",
               "description": "Android app behavior to opt into. Use 36 with @exact/local-network."
             },
+            "glesFallback": {
+              "type": "boolean",
+              "default": false,
+              "description": "In a direct APK with an embedded game, try OpenGL ES 3.1 if Vulkan cannot open a device."
+            },
             "minSdkVersion": {
               "type": "integer",
               "minimum": 29,
@@ -2792,6 +2797,29 @@
         }
       },
       "x-ios-impact": "metadata-only"
+    },
+    "code": {
+      "type": "object",
+      "description": "Build inputs for compiled app code beside app.contract: sibling source files, include folders, libraries, and compiler flags.",
+      "properties": {
+        "c": {
+          "$ref": "#/$defs/codeLanguage"
+        },
+        "cpp": {
+          "$ref": "#/$defs/codeLanguage"
+        },
+        "zig": {
+          "$ref": "#/$defs/codeLanguage"
+        },
+        "laser": {
+          "$ref": "#/$defs/codeLanguage"
+        },
+        "blood": {
+          "$ref": "#/$defs/codeLanguage"
+        }
+      },
+      "additionalProperties": false,
+      "x-ios-impact": "native-binary"
     },
     "rust": {
       "oneOf": [
@@ -3617,6 +3645,119 @@
       "properties": {
         "placement": {
           "$ref": "#/$defs/placement"
+        }
+      },
+      "additionalProperties": false
+    },
+    "codeLibrary": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "name",
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "codeHostOverride": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "includes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "libraries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/codeLibrary"
+          }
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "codeLanguage": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "includes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "libraries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/codeLibrary"
+          }
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "macos": {
+          "$ref": "#/$defs/codeHostOverride"
+        },
+        "ios": {
+          "$ref": "#/$defs/codeHostOverride"
+        },
+        "watchos": {
+          "$ref": "#/$defs/codeHostOverride"
+        },
+        "android": {
+          "$ref": "#/$defs/codeHostOverride"
+        },
+        "linux": {
+          "$ref": "#/$defs/codeHostOverride"
+        },
+        "windows": {
+          "$ref": "#/$defs/codeHostOverride"
+        },
+        "web": {
+          "$ref": "#/$defs/codeHostOverride"
         }
       },
       "additionalProperties": false

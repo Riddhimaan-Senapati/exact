@@ -242,6 +242,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             send_keys: mask & 262144 != 0,
             update_script: mask & 6 == 6,
             app_code: false,
+            app_services: Default::default(),
             app_direct: false,
             app_http: mask & 1024 != 0,
             app_upload: mask & 32 != 0,
@@ -551,6 +552,7 @@ fn resident_rust_flags_match_the_uikit_host() {
             assert!(flags.contains("exact_advisory"));
             assert!(flags.contains("exact_access_focus"));
             assert_eq!(flags.contains("exact_ios_development"), development);
+            assert_eq!(flags.contains("exact_preview_clock"), development);
             assert_eq!(flags.contains("'exact_app_calls'"), kind.calls());
             assert_eq!(
                 flags.contains("'exact_wall_clock'"),
@@ -875,6 +877,15 @@ fn share_handler_has_its_own_archive_and_device_size_flags() {
             .windows(2)
             .any(|w| w == ["--features", "share-handler"]));
         assert_eq!(args.iter().any(|arg| arg.contains("mergefunc")), shipping);
+        let (package, _, args) =
+            SessionArchive::default().recipe("private", target, "rust-share", "account_origin");
+        assert_eq!(package, "exact-apple-account-origin");
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--target-dir", "private/rust-share-account"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--features", "exact-apple-session/share-handler"]));
     }
 }
 

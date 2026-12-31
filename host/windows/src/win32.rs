@@ -29,9 +29,11 @@ mod closing;
 mod engine;
 #[cfg(feature = "global-shortcuts")]
 mod hotkey;
+#[cfg(feature = "surfaces")]
+pub(crate) mod ime;
 mod keys;
 #[cfg(feature = "authored-tests")]
-mod observations;
+pub(super) mod observations;
 #[cfg(feature = "full-screen")]
 mod screen;
 #[cfg(feature = "text-drag")]
@@ -77,6 +79,8 @@ pub use shape::{app_window, hold_shape, shaped};
 pub(crate) mod popover;
 #[cfg(feature = "shell")]
 pub mod shell;
+#[cfg(feature = "custom-sidebar")]
+pub(super) mod sidebar;
 #[cfg(feature = "system-theme")]
 mod theme;
 #[cfg(feature = "tray")]
@@ -107,6 +111,17 @@ mod transport;
 #[cfg(feature = "semantics")]
 pub(crate) mod tree;
 const INITIAL: (i32, i32) = (640, 480);
+
+#[cfg(any(feature = "custom-sidebar", feature = "titlebar"))]
+pub(crate) unsafe fn extend_frame(hwnd: HWND, (left, top): (i32, i32)) -> bool {
+    use windows_sys::Win32::{Graphics::Dwm::DwmExtendFrameIntoClientArea, UI::Controls::MARGINS};
+    let margins = MARGINS {
+        cxLeftWidth: left,
+        cyTopHeight: top,
+        ..Default::default()
+    };
+    DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0
+}
 
 #[cfg(any(feature = "appearance", feature = "titlebar"))]
 pub(crate) fn high_contrast() -> bool {
@@ -313,6 +328,8 @@ pub unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
 pub(super) type Drag = std::sync::Arc<std::sync::Mutex<Option<i32>>>;
 
 struct Port {
+    #[cfg(feature = "surfaces")]
+    ime: Box<ime::Ime>,
     #[cfg(feature = "shell")]
     kind: Option<shell::WindowKind>,
     #[cfg(feature = "resident")]
@@ -349,6 +366,8 @@ struct Port {
     frames: frames::Frames,
     #[cfg(feature = "hints")]
     hint: hints::Tooltip,
+    #[cfg(feature = "custom-sidebar")]
+    sidebar: Box<sidebar::Sidebar>,
     hwnd: HWND,
     targets: Targets,
     tx: Sender<Message>,
@@ -483,11 +502,13 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     }
     .then(crate::titlebar::Cutout::default);
     #[cfg(all(feature = "titlebar", not(feature = "warp")))]
-    if let Some(cutout) = cutout.clone() {
+    let _titlebar = if let Some(cutout) = cutout.clone() {
         let shown = targets.watch_buttons();
         let draggable = move |x, y| !shown.covers(x, y);
-        crate::titlebar::TitleBar::install(hwnd, cutout, draggable)?;
-    }
+        Some(crate::titlebar::TitleBar::install(hwnd, cutout, draggable)?)
+    } else {
+        None
+    };
     let size = client_size(hwnd)?;
     #[cfg(feature = "player")]
     if C::TEXT_EXPORT {
@@ -504,6 +525,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     #[cfg(feature = "global-shortcuts")]
     let mut app = app;
     let port = Box::new(Port {
+        #[cfg(feature = "surfaces")]
+        ime: Default::default(),
         #[cfg(feature = "shell")]
         kind: app.shell.as_ref().map(|s| s.kind),
         #[cfg(feature = "resident")]
@@ -550,6 +573,12 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         frames: frames::Frames::new(app.calls.web().cloned(), tx.clone(), targets.clone()),
         #[cfg(feature = "hints")]
         hint: Default::default(),
+        #[cfg(feature = "custom-sidebar")]
+        sidebar: Box::new(sidebar::Sidebar::new(
+            hwnd,
+            #[cfg(all(feature = "titlebar", not(feature = "warp")))]
+            _titlebar,
+        )),
         hwnd,
         targets: targets.clone(),
         tx,
@@ -563,6 +592,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         }
         port.targets.look.kept.hide(maximized);
     }
+    #[cfg(feature = "surfaces")]
+    ime::detach(hwnd);
     SetLastError(0);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*port as *const Port as isize);
     if GetLastError() != 0 {
@@ -602,6 +633,11 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     let dpi = GetDpiForWindow(hwnd);
     if !hidden && IsWindowVisible(hwnd) == 0 {
         ShowWindow(hwnd, SW_SHOWNORMAL);
+    }
+    // The private desktop never becomes the input desktop. Its thread still owns focus.
+    #[cfg(feature = "authored-tests")]
+    if !hidden {
+        SetFocus(hwnd);
     }
     let worker = thread::Builder::new()
         .stack_size(8 << 20)
@@ -647,6 +683,19 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
                 && modifiers() == Held::default()
                 && resident::escape(&port.targets.look, hwnd, msg.lParam & (1 << 30) != 0) => {}
             _ => {
+                #[cfg(all(feature = "authored-tests", feature = "forms"))]
+                if msg.hwnd == hwnd
+                    && matches!(msg.message, WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP)
+                {
+                    if let Some(sent) = port.children.forms.as_ref().and_then(|editor| {
+                        editor.test_pointer(&port, msg.message, msg.wParam, msg.lParam)
+                    }) {
+                        if let Err(e) = sent {
+                            break Err(e.to_string());
+                        }
+                        continue;
+                    }
+                }
                 #[cfg(feature = "fields")]
                 match port.field_key(&msg) {
                     Ok(true) => continue,
@@ -712,6 +761,17 @@ unsafe fn modifiers() -> Held {
     }
 }
 
+#[cfg(feature = "copy-text")]
+unsafe fn in_foreground(hwnd: HWND) -> bool {
+    GetForegroundWindow() == hwnd && holds(hwnd, GetFocus()) && IsWindowVisible(hwnd) != 0
+}
+
+/// The text editor is a child that holds the focus while its field does.
+#[cfg(feature = "copy-text")]
+unsafe fn holds(hwnd: HWND, focus: HWND) -> bool {
+    focus == hwnd || cfg!(feature = "forms") && IsChild(hwnd, focus) != 0
+}
+
 unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let sender = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Port;
     if sender.is_null() {
@@ -720,6 +780,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     #[cfg(any(
         feature = "clipboard-image",
         feature = "clipboard-read-image",
+        feature = "clipboard-read-text",
+        feature = "clipboard-rich",
         feature = "clipboard-rgba"
     ))]
     if hwnd == (*sender).hwnd
@@ -728,13 +790,26 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     {
         crate::clipboard::lost_focus(windows::Win32::Foundation::HWND(hwnd));
     }
+    #[cfg(feature = "clipboard-kinds")]
+    if hwnd == (*sender).hwnd && message == WM_ACTIVATE && wparam as u32 & 0xffff != WA_INACTIVE {
+        crate::clipboard::kinds::activated();
+    }
     #[cfg(feature = "hints")]
     if hwnd == (*sender).hwnd {
         hints::handle(&*sender, message);
     }
     #[cfg(feature = "surfaces")]
     if hwnd == (*sender).hwnd {
+        if let Some(result) = (*sender).composition(message, wparam, lparam) {
+            return result;
+        }
         (*sender).points(message);
+    }
+    #[cfg(feature = "custom-sidebar")]
+    if hwnd == (*sender).hwnd {
+        if let Some(result) = (*sender).sidebar.handle(&*sender, message, wparam, lparam) {
+            return result;
+        }
     }
     #[cfg(feature = "shell")]
     if hwnd == (*sender).hwnd {
@@ -841,12 +916,7 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         );
     }
     #[cfg(feature = "copy-text")]
-    let foreground = || {
-        let focus = GetFocus();
-        // The text editor is a child that holds the focus while its field does.
-        let focused = focus == hwnd || cfg!(feature = "forms") && IsChild(hwnd, focus) != 0;
-        GetForegroundWindow() == hwnd && focused && IsWindowVisible(hwnd) != 0
-    };
+    let foreground = || in_foreground(hwnd);
     #[cfg(feature = "controls")]
     if message == options::FAILED {
         options::report(hwnd, wparam);
@@ -890,7 +960,7 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     }
     #[cfg(feature = "copy-text")]
     match message {
-        WM_KILLFOCUS | WM_CANCELMODE | WM_CLOSE | WM_ENDSESSION => {
+        _ if copies::expires(message, wparam, |focus| holds(hwnd, focus as HWND)) => {
             let mut pending = targets.copies.lock().unwrap();
             pending.cancel();
             #[cfg(feature = "text-export")]
@@ -1003,11 +1073,19 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             post(Input::Expose);
         }
         #[cfg(feature = "authored-tests")]
+        observations::KEYBOARD => {
+            let mut event = targets.capture(Input::Tick);
+            event.request = Some(observations::keyboard(&*sender, wparam as u32, lparam));
+            if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+                PostQuitMessage(2);
+            }
+        }
+        #[cfg(feature = "authored-tests")]
         observations::HOLD => {
             // Paint what a removed field uncovered. The engine reads the request after that.
             RedrawWindow(hwnd, null(), null_mut(), RDW_UPDATENOW | RDW_ALLCHILDREN);
             let mut event = targets.capture(Input::Tick);
-            event.hold = Some(wparam);
+            event.request = Some(observations::Request::Hold(wparam));
             if let Err(TrySendError::Full(_)) = tx.try_send(event) {
                 PostQuitMessage(2);
             }

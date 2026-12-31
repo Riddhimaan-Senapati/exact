@@ -68,6 +68,27 @@ This app passes `exact check` on the web, iOS, macOS, Android and Linux.
 - On Linux, `aria-describedby` works on buttons, links, checkboxes, switches, sliders and text fields, including `textarea`. A `select` and a date, time or file input keep a description of their own, such as the current value.
 - Put help that everyone needs in visible text.
 
+### Clip a control and keep its name
+
+On the web and iOS, `clip-path="inset(...)"` hides part or all of a button and leaves its name and its place in the layout. VoiceOver on iOS can still read the button and press it.
+
+```contract
+component App:
+  state day = 10
+  action previous:
+    day = day - 1
+  view:
+    column:
+      text `Day ${day}`
+      button "Previous day" press=previous clip-path="inset(50%)"
+```
+
+- `inset(50%)` hides the whole button. A touch outside the visible part does not press it, so give people who see the screen another way to do the same thing.
+- On the web, the hidden button can still take keyboard focus. Make it visible when it has focus so people using a keyboard can see where they are.
+- On iOS, write a literal `inset()` with pixel lengths or percentages, or `none`. Put it on a `button`, or on a `text` that is not inside a button or another `text`. `exact check ios` refuses it on a link, an image or a box, and refuses rounded corners, other shapes and a computed value.
+- To change the clip on iOS while the app runs, put each literal on its own element in a branch of an `if`.
+- macOS, Android, Linux and Windows refuse `clip-path` on the button. Keep the control visible there.
+
 ### Give a button other names for Voice Control
 
 A person who uses Voice Control says "Tap" and the name of a button. A long name is hard to say, and a symbol has no visible name to read. On iOS and macOS, list the names that a person may say:
@@ -335,7 +356,7 @@ The hosts move the screen reader themselves when a screen changes:
 
 - **iOS:** opening a sheet moves VoiceOver into it. When the sheet closes, VoiceOver returns to the opener if it is still available and scrolls its row into view if needed. A banner leaves VoiceOver where it is. You can reach its controls after those of the page or dialog it covers. If folding the phone hides a pane, VoiceOver can still reach any dialog or banner that stays on screen. Put `role="status"` or `role="alert"` on the banner to announce its text once each time it opens. When you go back to a screen, VoiceOver returns to the element it was on there.
 - **Android:** TalkBack goes to the first item of a new sheet. Each screen remembers where TalkBack was and returns there when you come back.
-- **Linux:** opening a dialog moves focus to its visible `autofocus` control, else to its first control, else to the dialog itself. Closing it returns focus to the control that opened it.
+- **Linux:** opening a dialog moves focus to its visible `autofocus` control, else to its first control, else to the dialog itself. Closing it returns focus to the control that opened it. If that control is gone, disabled or `inert`, Tab goes on from where it was.
 - **Web:** the browser handles dialogs and popovers.
 
 `tabindex` works on the web and macOS. On iOS and Android, together with a `keydown` or `keyup` handler, it lets the canvases and boxes listed above take the focus. On iOS it can also make a separator adjustable. A [spinbutton](#build-a-stepper) needs it on iOS, macOS and Android. On other elements, Android accepts `tabindex` without effect.
@@ -562,13 +583,14 @@ component App:
       text (playing ? "Playing" : "Paused") testId="status"
 ```
 
-With VoiceOver on "Example sentence", "Listen" is in the Actions rotor on iOS and in the actions menu (VO-Command-Space) on macOS. With TalkBack it is under Actions in the TalkBack menu. It presses the button and leaves the screen reader on the sentence.
+With VoiceOver on "Example sentence", "Listen" is in the Actions rotor on iOS and in the actions menu (VO-Command-Space) on macOS. With TalkBack it is under Actions in the TalkBack menu. On Linux it is one of the AT-SPI actions of the element. It presses the button and leaves the screen reader on the sentence.
 
 - The action has the button's name. It goes away while the button is disabled or not shown.
 - Each id is a literal `id` of a `button` with `press` in the same component. In a list, put both in the same row.
 - Use the attribute on a `text`, a `button`, a `link`, a box with `role="group" a11y-merge=true` or an element with a widget role. Put the named button beside a merged box, not inside it: on iOS and Android, a box that holds a visible button is not a single stop. Keep the button visible for everyone else.
 - A test runs the action by its name, as in the example below. `exact press "sentence" --action "Listen"` does it in an app that you opened with `exact open`, `exact press web` in the browser, `exact press ios` in the iOS simulator, and `exact press android` in [the app in front on an Android device](platforms/android.md#press-by-testid).
-- Browsers are still adding support, so a web reader may have only the button. Linux and Windows refuse the attribute, and `exact check` names the line to change.
+- Browsers are still adding support, so a web reader may have only the button. On Windows 11, an app names the buttons in the same UI Automation property as Chromium browsers. A reader that does not know the property, and any reader on Windows 10, has only the button.
+- On Linux, the element cannot be a `summary` or have a `press` or `href` of its own, because GTK reports nothing but the click of a button. `exact check` names the line. Put the attribute on the `text` or the merged box beside the button. Linux gives the actions in no fixed order, and on a `text` they are among GTK's own, such as `clipboard.copy`.
 
 ```contract-test
 test "Listen from the sentence":
@@ -706,7 +728,7 @@ component App:
       button "Reset" id="reset" press=reset
 ```
 
-This app passes `exact check` on the web, iOS, macOS and Android.
+This app passes `exact check` on the web, iOS, macOS and Android. Linux and Windows refuse the value of an element of your own, such as `aria-valuenow`.
 
 - VoiceOver and TalkBack read "Boxes, 2 boxes". Swiping up or down on iOS and Android, and increasing or decreasing the value on macOS, sends `ArrowUp` or `ArrowDown` to the `keydown` action. A keyboard sends the same keys once the count has focus. On Android, a tap on the count gives it the focus.
 - iOS, macOS and Android need `tabindex` and `keydown` on the element, and no `press`. iOS and macOS refuse any other spinbutton. Without `aria-valuetext`, all three read `aria-valuenow`.

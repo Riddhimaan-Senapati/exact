@@ -819,12 +819,17 @@ component App:
         assert!(offset || expected.remove("style.text_underline_offset"));
         assert_eq!(lookup("style.max_text_size").is_some(), apple);
         assert!(apple || expected.remove("style.max_text_size"));
+        let start = "style.animation_start_time";
+        assert_eq!(lookup(start).is_some(), host == AdmissionHost::UIKit);
+        assert!(host == AdmissionHost::UIKit || expected.remove(start));
         for key in [
             "style.content_transition",
             "style.font_variant_caps",
             "style.symbol_variant",
             "style.symbol_effect",
             "style.symbol_scale",
+            "style.symbol_color_rendering_mode",
+            "style.symbol_variable_value_mode",
             "style.symbol_value",
             "style.allows_tightening",
         ] {

@@ -67,8 +67,10 @@ fn parts(app: &api::App, plan: &exact_plan::Plan) -> Vec<Part> {
     let secrets = secrets.then_some((api::live::SECRETS, api::live::SECRETS_REPAIR));
     let files = api::live::keeps_files(app);
     let files = files.then_some((api::live::FILES, api::live::FILES_REPAIR));
+    let sidebar = api::sidebar(app, plan).then_some((api::SIDEBAR, api::SIDEBAR_REPAIR));
     let parts = tray.into_iter().chain(reader).chain(surface).chain(context);
     parts
+        .chain(sidebar)
         .chain(links)
         .chain(turns)
         .chain(video)
@@ -77,6 +79,7 @@ fn parts(app: &api::App, plan: &exact_plan::Plan) -> Vec<Part> {
         .chain(clock)
         .chain(secrets)
         .chain(files)
+        .chain(api::live::window_parts(app, plan))
         .collect()
 }
 
@@ -509,7 +512,8 @@ pub(super) fn compile_script_with_direct(
     if sources.is_empty() {
         return Err("Linux app.ts needs declared app sources".into());
     }
-    let declarations = contract::typescript_exporting(plan, None, native)?;
+    let mut declarations = contract::typescript_exporting(plan, None, native)?;
+    map.declare_stream_reads(plan, &mut declarations);
     let env = PublicEnv::for_app(map.app_settings()?, map.api_bases().keys().cloned());
     compile(
         map.compiled_app_root(),
@@ -611,6 +615,7 @@ fn plan_needs_verification(plan: &exact_plan::Plan) -> bool {
     use exact_core_plan::{vocab::PropId, BindingKey};
     api::field_groups(plan)
         || api::keydown(plan)
+        || exact_core_plan::lists::uses_pins(plan)
         || plan.bindings.iter().any(|b| b.is_prop(PropId::TabIndex))
         || plan.reads_focus_pairs()
         || plan.reads_event_facts()
@@ -621,6 +626,14 @@ fn plan_needs_verification(plan: &exact_plan::Plan) -> bool {
         || api::reads_with_headers(plan)
         || api::reads_formats(plan)
         || exact_core_plan::uses_motion_results(plan)
+}
+
+/// Whether the running copy holds what the next one opens.
+fn keeps(app: &api::App, plan: &exact_plan::Plan) -> bool {
+    // The store of its submissions.
+    let submits =
+        app.provider(plan).query_window() && api::transport(app, plan) == api::Transport::Sends;
+    submits || plan.root_settings_required() || (app.app_code.is_some() && plan.router.is_some())
 }
 
 fn stamp(
@@ -751,7 +764,7 @@ fn stamp(
     copy_videos(root, plan, dir.path())?;
     let extended_origin = provider == api::Provider::Origin
         && (plan.router.is_some() || api::origin::field_actions(plan));
-    let keeps = plan.root_settings_required() || (app.app_code.is_some() && plan.router.is_some());
+    let keeps = keeps(app, plan);
     if signed
         || keeps
         || app.images.photos()
@@ -824,7 +837,7 @@ fn copy_videos(from: &Path, plan: &exact_plan::Plan, to: &Path) -> Result<(), St
 fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan, camera: bool) -> String {
     use exact_plan::{BindingKind, Opcode, StrId};
     let mut packages = vec!["libgtk-4-1 (>= 4.14)", "libc6 (>= 2.39)"];
-    if exact_module_schema::local::routed_reminders(plan) {
+    if exact_module_schema::local::answers_reminders(plan) {
         packages.push("xdg-desktop-portal (>= 1.20)");
     } else if camera || api::providers::reminders(plan) {
         packages.push("xdg-desktop-portal");
@@ -856,6 +869,7 @@ fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan, camera: bool) ->
     });
     if app.provider(plan).app_http()
         || secure_source
+        || app.images.secure()
         || api::videos::remote(plan)
         || app.app_code.as_ref().is_some_and(|code| code.http)
     {
@@ -919,7 +933,7 @@ fn debian(
     dependencies: &str,
     plan: &exact_plan::Plan,
 ) -> std::io::Result<PathBuf> {
-    let routed = exact_module_schema::local::routed_reminders(plan);
+    let activated = exact_module_schema::local::answers_reminders(plan);
     let temp = tempfile::tempdir_in(dir)?;
     let root = temp.path();
     let id = &app.id;
@@ -967,7 +981,7 @@ fn debian(
     };
     let recommended = recommends(&app.images, plan);
     fs::write(control.join("control"),format!("Package: {id}\nVersion: {version}\nArchitecture: amd64\nMaintainer: Exact Linux\nDepends: {dependencies}\n{recommended}Description: {name}{details}\n"))?;
-    let handler = if routed {
+    let handler = if activated {
         let services = root.join("usr/share/dbus-1/services");
         fs::create_dir_all(&services)?;
         fs::write(

@@ -26,6 +26,9 @@ pub struct Release {
     pub remote_notification: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub push_wakes: bool,
+    /// Older delegates encode only the data field of PushMessage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub push_action: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub info_keys: BTreeMap<String, Value>,
 }
@@ -69,7 +72,9 @@ impl Release {
         if self.remote_notification {
             add("UIBackgroundModes", serde_json::json!(REMOTE_NOTIFICATION));
         }
-        if self.push_wakes {
+        if self.push_action {
+            add("event", serde_json::json!([PUSH_MESSAGE, "data", "action"]));
+        } else if self.push_wakes {
             add("event", serde_json::json!(PUSH_MESSAGE));
         }
         for item in &self.info_keys {
@@ -114,6 +119,11 @@ impl Release {
         }
         if candidate.push_wakes && !self.push_wakes {
             return Err(format!("{id}: adding pushmessage requires a new binary"));
+        }
+        if candidate.push_wakes && candidate.push_action != self.push_action {
+            return Err(format!(
+                "{id}: changing the pushmessage action field requires a new binary"
+            ));
         }
         if candidate.background_audio && !self.background_audio {
             return Err(format!(
@@ -650,6 +660,7 @@ fn selected_release(
         background_audio,
         remote_notification,
         push_wakes,
+        push_action: push_wakes,
         info_keys: info_keys(&manifest, target)?,
     })
 }
@@ -764,6 +775,23 @@ fn inspect_selected(
     selected_release(app, plan, target, &id, &packages, providers, bundles)
 }
 
+/// Leave a schema whose slices were selected in the form that the app reads when it starts.
+pub fn finish_selection(id: &str, schema: &mut ModuleSchema) -> Result<(), String> {
+    // Another target's rule can name a slice that this executable leaves out.
+    let slices: BTreeSet<_> = schema.slices.iter().map(|s| &s.name).collect();
+    for target in schema.providers.iter_mut().flat_map(|p| &mut p.targets) {
+        for rule in &mut target.predicates {
+            if rule.field == crate::SLICE_PREDICATE {
+                rule.allowed_values.retain(|name| slices.contains(name));
+            }
+        }
+    }
+    // The app checks the schema again when it starts. Refuse a bad one in the build.
+    schema
+        .validate()
+        .map_err(|errors| format!("{id}: {}", errors[0]))
+}
+
 /// Keep each provider's schema, grants and reachable symbols bound to the same executable.
 /// Returns the schemas of the standard packages, in the order of the release.
 pub fn linux_providers(
@@ -786,19 +814,7 @@ pub fn linux_providers(
                 _ => reminder_provider(plan, id, schema)?,
             }
         };
-        // Another target's rule can name a slice that this executable leaves out.
-        let slices: BTreeSet<_> = schema.slices.iter().map(|s| &s.name).collect();
-        for target in schema.providers.iter_mut().flat_map(|p| &mut p.targets) {
-            for rule in &mut target.predicates {
-                if rule.field == crate::SLICE_PREDICATE {
-                    rule.allowed_values.retain(|name| slices.contains(name));
-                }
-            }
-        }
-        // The app checks the schema again when it starts. Refuse a bad one in the build.
-        schema
-            .validate()
-            .map_err(|errors| format!("{id}: {}", errors[0]))?;
+        finish_selection(id, &mut schema)?;
         standard.push(schema);
     }
     standard.sort_by(|a, b| a.package_id.cmp(&b.package_id));

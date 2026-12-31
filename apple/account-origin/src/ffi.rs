@@ -24,9 +24,21 @@ pub const SERVICE: &str = "exact.secrets";
 
 type Backend = KeychainBackend<Security>;
 
-fn account_store(app_id: &str, support: &std::path::Path) -> Result<Backend, String> {
+#[path = "ffi_share.rs"]
+mod share;
+
+fn account_store(
+    app_id: &str,
+    support: &std::path::Path,
+    shared: Option<PathBuf>,
+) -> Result<Backend, String> {
     // AppKit supplies the app's own directory. A second launch can have a different HOME.
-    if cfg!(target_os = "macos") {
+    if let Some(root) = shared {
+        if !root.is_absolute() {
+            return Err("Enable the share App Group in the app and extension profiles.".into());
+        }
+        KeychainBackend::in_directory(Security, app_id, SERVICE, &root)
+    } else if cfg!(target_os = "macos") {
         KeychainBackend::in_directory(Security, app_id, SERVICE, support)
     } else {
         KeychainBackend::for_app(Security, app_id, SERVICE)
@@ -106,9 +118,13 @@ impl Carrier for Host {
         let done = CarrierRequest(
             request.picture,
             Pending {
-                done,
+                done: Some(done),
                 #[cfg(feature = "account-actor")]
                 proxy,
+                #[cfg(feature = "account-actor")]
+                stream: request
+                    .stream
+                    .map(|channel| Stream::new(channel, &request.headers)),
             },
         );
         let done = Box::into_raw(Box::new(done)).cast();
@@ -164,6 +180,7 @@ pub unsafe extern "C" fn exact_account_origin_begin(
     record: *const c_char,
     support: *const c_char,
     app_id: *const c_char,
+    lease_root: *const c_char,
     width: f32,
     height: f32,
     font: f32,
@@ -175,6 +192,7 @@ pub unsafe extern "C" fn exact_account_origin_begin(
     let (envelope, app_id, record) = (text(envelope), text(app_id), text(record));
     let (read, support) = (record.clone(), PathBuf::from(text(support)));
     let directory = support.clone();
+    let shared = (!lease_root.is_null()).then(|| PathBuf::from(text(lease_root)));
     let prepare = move || {
         let (auth, _) = read_record(&read)?;
         #[cfg(feature = "app-sources")]
@@ -182,7 +200,7 @@ pub unsafe extern "C" fn exact_account_origin_begin(
             .map_err(|error| format!("{error}; embed app.ibc beside origin.plan and rebuild"))?;
         let envelope = std::fs::read(&envelope)
             .map_err(|error| format!("{error}; embed origin.plan and rebuild"))?;
-        let backend = account_store(&app_id, &directory)?;
+        let backend = account_store(&app_id, &directory, shared)?;
         Ok(Prepared {
             #[cfg(feature = "app-sources")]
             script: Some(script),
@@ -299,6 +317,15 @@ pub unsafe extern "C" fn exact_account_origin_login(raw: *mut c_void) -> u32 {
     }
 }
 
+/// Whether the app may need time in the background to commit a shared refresh.
+///
+/// # Safety
+/// The origin is live.
+#[no_mangle]
+pub unsafe extern "C" fn exact_account_origin_refreshing(raw: *mut c_void) -> bool {
+    product(raw).origin.refreshing()
+}
+
 /// Protected data became available: the origin reads the store again on a thread of its own
 /// and wakes the host, whose pump then reloads the door.
 ///
@@ -355,8 +382,17 @@ pub unsafe extern "C" fn exact_account_origin_authorized(
     );
 }
 
+#[cfg(feature = "account-actor")]
+mod reader;
+#[cfg(feature = "account-actor")]
+mod stream;
+#[cfg(feature = "account-actor")]
+use stream::Stream;
+
 struct Pending {
-    done: SendDone,
+    done: Option<SendDone>,
+    #[cfg(feature = "account-actor")]
+    stream: Option<Stream>,
     #[cfg(feature = "account-actor")]
     proxy: u16,
 }
@@ -384,7 +420,14 @@ pub unsafe extern "C" fn exact_account_origin_answered(
     body: *const u8,
     len: usize,
 ) {
-    let done = Box::from_raw(done.cast::<CarrierRequest<Pending>>()).1.done;
+    let pending = Box::from_raw(done.cast::<CarrierRequest<Pending>>()).1;
+    let Some(done) = pending.done else {
+        #[cfg(feature = "account-actor")]
+        if status >= 0 {
+            pending.stream.unwrap().finish();
+        }
+        return;
+    };
     let body = bytes(body, len).to_vec();
     let headers = decode_headers(bytes(headers, headers_len));
     done(match (u16::try_from(status), headers) {

@@ -72,8 +72,16 @@ fn run_probe_command(exec: &Path, cmd: &mut Command) -> std::process::ExitStatus
     wait_for_probe(exec, child)
 }
 
-fn wait_for_probe(exec: &Path, mut child: std::process::Child) -> std::process::ExitStatus {
-    let deadline = Instant::now() + Duration::from_secs(20);
+fn wait_for_probe(exec: &Path, child: std::process::Child) -> std::process::ExitStatus {
+    wait_for_exit(exec, child, Duration::from_secs(20))
+}
+
+fn wait_for_exit(
+    exec: &Path,
+    mut child: std::process::Child,
+    timeout: Duration,
+) -> std::process::ExitStatus {
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             return status;
@@ -477,7 +485,7 @@ fn build_window_fixture(
     let live = matches!(mode, WindowMode::Live);
     let ws = workspace_root();
     let product = build_app(app, &release_in(out.to_owned())).unwrap();
-    let (plan, _) = exact_macos::build::compile_app_plan(app).unwrap();
+    let (plan, _, envelope) = exact_macos::build::compile_app_or_origin(app).unwrap();
     let config = exact_macos::MacosAppConfig::load(app).unwrap();
     let selected = exact_macos::select::select_for_plan(&plan, &config, true);
     let work = out.join("work");
@@ -696,6 +704,7 @@ private let macSendSplitWidth = ";
             "WorkspaceRules",
         ),
         (calls, "Calls"),
+        (envelope.is_some(), "OriginStartup"),
         (selected.scroll, "Scroll"),
         (selected.scroll, "ScrollReports"),
         (selected.scroll, "ListPlacement"),
@@ -726,7 +735,6 @@ private let macSendSplitWidth = ";
         (selected.vectors, "Vectors"),
         (selected.custom_fonts, "Fonts"),
         (selected.clock, "Wake"),
-        (name == "ListCollected", "OriginStartup"),
         (selected.transport, "TransportHost"),
         (selected.video_controls, "VideoControls"),
         (selected.video_picture, "MacVideoPicture"),

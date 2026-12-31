@@ -84,15 +84,6 @@ pub(crate) fn emit_toolbar_links(selected: &SelectedPlan, swift: &mut String) {
         optional(!tokens, "@MainActor func makeMacSearch(_ host: SessionView, _ node: ExactSceneNode, _: Snapshot) -> MacHeaderSearch { MacHeaderSearch(host, node) }\n\
              @inline(__always) func matchesMacSearch(_: MacHeaderSearch, _: Snapshot, _: UInt32) -> Bool { true }\n\
              @inline(__always) func applySearchTokens(_: MacHeaderSearch, _: Snapshot) {}\n"),
-        optional(selected.archive_plan.bar_placement, r#"
-// Even copying the live search item for the palette can detach its field editor.
-@MainActor func macSearchPreview(_ item: NSToolbarItem) -> NSToolbarItem {
-  let preview = NSSearchToolbarItem(itemIdentifier: item.itemIdentifier)
-  preview.label = item.label
-  preview.paletteLabel = item.label
-  return preview
-}
-"#),
         include_str!("../swift/ToolbarSearchItem.swift")
     ]
         else "@inline(__always) func appSearchField(_ host: SessionView, _ id: UInt32) -> NSTextField? { nil }\n\
@@ -107,6 +98,11 @@ pub(crate) fn emit_toolbar_links(selected: &SelectedPlan, swift: &mut String) {
         include_str!("../swift/NavigationCover.swift"),
         optional(selected.clear_bars, include_str!("../swift/ClearToolbar.swift")),
         optional(selected.fullscreen_toolbar, include_str!("../swift/FullscreenToolbar.swift")),
+        optional(selected.archive_plan.bar_placement, if selected.archive_plan.toolbar_changes {
+            include_str!("../swift/ToolbarDisplay.swift")
+        } else {
+            "typealias MacToolbarDisplay = NSToolbar\n"
+        }),
         optional(selected.archive_plan.bar_placement, include_str!("../swift/WindowToolbar.swift")),
         optional(!search, "@inline(__always) func macToolbarSearch(_: SessionView, _: Snapshot, _: NSWindow, _: MacToolbarHost, _: Set<UInt32>, _: [MacToolbarHost.Action]) -> NSToolbarItem? { nil }\n"),
         if selected.navigation_scroll && !selected.origin {
@@ -211,8 +207,11 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
       guard let name = parts.next(), let group = parts.next(), let command = parts.next() else { return nil }
       let identifier = "exact.window.\(group)"
       if th.savedToolbar.identifier != identifier {
-        th.toolbar = MacSavedToolbar(identifier: identifier)
+        th.toolbar = MacSavedToolbar(identifier: identifier, flags: row.flags)
       }
+"#),
+        optional(selected.archive_plan.toolbar_changes, "      (th.savedToolbar as? MacSavedToolbar)?.reportChanges(row.header, snapshot)\n"),
+        optional(selected.archive_plan.bar_placement, r#"
       if let bar = th.toolbar as? MacSavedToolbar, bar.delegate == nil {
         while let id = parts.next() { bar.defaults.append(.init("exact.command.\(id)")) }
       }
@@ -251,7 +250,9 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
       hasMenu: snapshotContextMenuTarget(snapshot, id) != nil)
     return MacToolbarHost.Action(route: row.route, ordinal: row.ordinal, item: item)
   }
-  let backChanged = appToolbarBack(host).map { changed.contains($0.id) || removed.contains($0.id) } ?? false
+"#,
+        optional(selected.archive_plan.toolbar_changes, "  (th.savedToolbar as? MacSavedToolbar)?.reportPendingMode()\n"),
+        r#"  let backChanged = appToolbarBack(host).map { changed.contains($0.id) || removed.contains($0.id) } ?? false
   // Labels and title images can change without any change to the actions.
 "#,
         "  let titleChanged = named",
@@ -276,6 +277,8 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
   installMacToolbar(host, snapshot, win, source, source, host.routeRoots.toolbarRoutes,
     host.routeRoots.showBack, host.routeRoots.backRoute)
 "#,
+        optional(selected.dialogs && selected.archive_plan.toolbar_changes,
+            "  (source.savedToolbar as? MacSavedToolbar)?.reportPendingMode()\n"),
         optional(selected.dialogs && selected.menus, r#"  if let menus = host.menuHostStorage as? MacMenuHost {
     menus.publishCommands()
     if macMenuSubmenus || macMenuGroups { menus.syncMountedProjection() }

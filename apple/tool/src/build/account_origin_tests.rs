@@ -180,6 +180,7 @@ fn seeded_missing_auth_manifest_for_account_origin_is_refused() {
             callback: "com.example.app:/oauth".into(),
             record: "unsigned".into(),
             windows: false,
+            observes_locale: false,
         }))
     }
     assert!(!refuses_unsigned(ignoring), "the check passed the seed");
@@ -1054,11 +1055,7 @@ export async function welcome() {
         "{why}"
     );
     fs::write(&script, http.replace("exact:http", "exact:fetch")).unwrap();
-    let why = build(Options::development(true)).err().unwrap();
-    assert!(
-        why.contains("exact:fetch") && why.contains("exact:http"),
-        "{why}"
-    );
+    build(Options::development(true)).unwrap();
     fs::remove_file(script).unwrap();
     assert!(super::selected(app.path()).unwrap_err().contains("welcome"));
 }

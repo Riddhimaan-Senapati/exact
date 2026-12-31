@@ -273,6 +273,8 @@ entry!(exact_account_view_live_clock(v, now: extern "C" fn() -> f64) -> bool {
     v.verdict(remedy, |engine| engine.live_clock(Box::new(clock)), &[Verdict::Accepted])
 });
 
+entry!(exact_account_view_clock_origin(view) -> f64 { view.base });
+
 entry!(exact_account_view_deadline(v, now: f64, at: *mut f64, leeway: *mut f64) -> bool {
     let due = v.call(|engine| {
         if !engine.is_open() {
@@ -311,6 +313,36 @@ entry!(exact_account_view_wake(v, now: f64) -> bool {
 #[cfg(exact_frame_counts)]
 entry!(exact_account_view_frame_counts(v, counts: *const exact_apple_session::FrameCounts) -> bool {
     v.call(|engine| engine.attach_frame_counts((*counts).clone())).is_some()
+});
+
+#[cfg(exact_wall_clock)]
+entry!(exact_account_view_refresh_wall_clock(v, clock_changed: bool) -> i32 {
+    let mut ran = false;
+    let changed = v.call(|engine| {
+        let before = engine.next_turn_index();
+        let mut sample = Ok(false);
+        engine.measured(|core| {
+            // Pair both clock readings after measured has drained pending input.
+            sample = if clock_changed {
+                core.refresh_wall_clock()
+            } else {
+                core.refresh_place()
+            };
+            match sample {
+                Ok(true) => Verdict::Accepted,
+                Ok(false) => Verdict::Idle,
+                Err(_) => Verdict::CommitRefused,
+            }
+        });
+        // A refused sample can follow input that measured already committed.
+        ran = engine.next_turn_index() != before;
+        sample.map_err(Into::into)
+    });
+    if ran || changed == Some(true) {
+        v.prune();
+        v.post_released();
+    }
+    changed.map_or(-1, |updated| i32::from(updated || ran))
 });
 
 #[cfg(exact_page)]

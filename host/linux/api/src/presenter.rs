@@ -18,7 +18,9 @@ pub(super) fn refuse_close(plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) const KEYDOWN_REFUSAL: &str = "This Linux window does not send `keydown`. Remove the handler from its Linux entry or use an ordinary GTK window.";
+pub(super) const GAME_KEYS_REFUSAL: &str = "A Linux game sends its keys to the game and none to its page. Remove `keydown`, `keyup` and `keycapture` from its Linux entry.";
+
+pub(super) const DRAWING_KEYS_REFUSAL: &str = "A Linux app with a Rust drawing sends `keydown` only to the focused text field, and sends no `keyup` or `keycapture`. Put `keydown` on the field itself, and remove `keyup` and `keycapture` from its Linux entry.";
 
 pub(super) const TURN_REFUSAL: &str = "A Linux app with `host.linux.drawing` does not hear how the display is turned. Remove `orientationType` or `orientationAngle` from its Linux entry.";
 
@@ -38,7 +40,7 @@ pub(super) fn hears_pointer(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     events.any(|e| matches!(e, Pointerdown | Pointermove | Pointerup | Pointercancel))
 }
 
-pub(super) const SELECTION_REFUSAL: &str = "This Linux window reports no selection and cannot clear one. An app cannot do either with a Rust drawing, live activities, signed updates, server regions or a game. Without a collection, it also cannot with reminders, or with `openWindow` beside native modules or the clipboard. Remove `selectionchange` and `removeAllRanges` from its Linux entry. The person can still select and copy the text.";
+pub(super) const SELECTION_REFUSAL: &str = "This Linux window reports no selection and cannot clear one. An app cannot do either with a Rust drawing, live activities, signed updates, server regions or a game, or with `openWindow` beside native modules or the clipboard. Remove `selectionchange` and `removeAllRanges` from its Linux entry. The person can still select and copy the text.";
 
 /// Whether an action hears what is selected in a paragraph, or clears it.
 pub(super) fn text_selection(plan: &Plan) -> bool {
@@ -47,7 +49,7 @@ pub(super) fn text_selection(plan: &Plan) -> bool {
         || exact_core_plan::any_command(plan, |name, _| name == "removeAllRanges")
 }
 
-pub(super) const DECORATIONS_REFUSAL: &str = "This Linux window does not draw `decorations`. An app has none with a Rust drawing, live activities, signed updates, server regions or a game. Without a collection, it also has none with reminders, or with `openWindow` beside native modules or the clipboard. Remove `decorations` from its Linux entry.";
+pub(super) const DECORATIONS_REFUSAL: &str = "This Linux window does not draw `decorations`. An app has none with a Rust drawing, live activities, signed updates, server regions or a game, or with `openWindow` beside native modules or the clipboard. Remove `decorations` from its Linux entry.";
 
 pub(super) const STATUS_REFUSAL: &str = "This Linux window has no status item. An app has none with a Rust drawing, live activities, signed updates, server regions or a game. Remove -exact-menu=\"status\" from its Linux entry.";
 
@@ -86,6 +88,31 @@ pub const ORIENTATION_REPAIR: &str = "This presenter was built without `orientat
 pub const CONTEXT: &str = "+context";
 
 pub const CONTEXT_REPAIR: &str = "This presenter was built without context menus. Install it again with the `context-menus` Cargo feature.";
+
+/// Ends the protocol of a presenter that links the pane of an `aside`.
+pub const SIDEBAR: &str = "+sidebar";
+
+pub const SIDEBAR_REPAIR: &str = "This presenter was built without the sidebar of `aside toolbarPlacement=\"sidebar\"`. Install it again with the `custom-sidebar` Cargo feature.";
+
+/// Whether the app's window gives an `aside` a pane of its own. The window of a collection, an
+/// account, a drawing, a game or signed updates draws the `aside` in the page.
+pub fn sidebar(app: &App, plan: &Plan) -> bool {
+    let paned = match app.provider(plan).base() {
+        #[cfg(feature = "account")]
+        Provider::Account => false,
+        #[cfg(feature = "drawing-activities")]
+        Provider::DrawingActivities => false,
+        #[cfg(feature = "signed-live")]
+        Provider::Live => false,
+        #[cfg(feature = "providers")]
+        Provider::Providers => {
+            matches!(&app.payload, Some(Payload::Providers(data)) if data.collection.is_none())
+        }
+        Provider::Origin | Provider::World(_) => false,
+        _ => true,
+    };
+    paned && exact_core_link::plan_uses_custom_sidebar(plan)
+}
 
 /// Whether context menus are an optional part of the app's presenter.
 pub fn context_part(app: &App, plan: &Plan) -> bool {
@@ -236,22 +263,24 @@ pub fn reads_formats(plan: &Plan) -> bool {
     handlers.any(|h| h.event == exact_plan::EventKind::Select)
 }
 
-/// Whether the presenter that an app builds for its modules or the clipboard links the window's
-/// commands and facts. One with a collection or reminders has rules of its own.
+/// Whether the presenter that an app builds for its modules, the clipboard or reminders links the
+/// window's commands and facts. One with a collection has rules of its own.
 pub fn module_commands(app: &App, plan: &Plan) -> bool {
     #[cfg(feature = "providers")]
     if let Some(Payload::Providers(data)) = &app.payload {
-        let mut sources = plan.sources.iter().map(|s| plan.str(s.name));
-        return data.collection.is_none()
-            && !super::providers::reminders(plan)
-            && !commands(plan).open_window
-            && (interactions(plan, false).collection_commands
-                || opens_browser(plan)
-                || sources
-                    .any(|name| matches!(name, "exactPage" | "exactViewport" | "exactGeometry")));
+        return data.collection.is_none() && window_commands(plan);
     }
     let _ = (app, plan);
     false
+}
+
+#[cfg(feature = "providers")]
+pub(super) fn window_commands(plan: &Plan) -> bool {
+    let mut sources = plan.sources.iter().map(|s| plan.str(s.name));
+    !commands(plan).open_window
+        && (interactions(plan, false).collection_commands
+            || opens_browser(plan)
+            || sources.any(|name| matches!(name, "exactPage" | "exactViewport" | "exactGeometry")))
 }
 
 /// Whether an element answers a secondary click. Only some presenters link the code for it.
@@ -437,6 +466,8 @@ impl Provider {
     pub(super) fn supports_motion(self) -> bool {
         match self {
             Self::Motion | Self::MotionWindow(_) => true,
+            #[cfg(feature = "query-motion")]
+            Self::QueryCommands => true,
             #[cfg(feature = "app-code")]
             Self::AppCode | Self::AppCodeHttp => true,
             #[cfg(all(feature = "script", feature = "app-code"))]
@@ -566,6 +597,14 @@ impl Provider {
             Self::TimedQueries | Self::QueryCommands => true,
             _ => false,
         }
+    }
+
+    /// Whether this is the window with commands of an app with Rust queries.
+    pub fn query_window(self) -> bool {
+        #[cfg(feature = "query-clock")]
+        return self == Self::QueryCommands;
+        #[cfg(not(feature = "query-clock"))]
+        false
     }
 
     pub(super) fn context_menus(self) -> bool {
@@ -828,7 +867,7 @@ impl App {
             #[cfg(feature = "signed-live")]
             Some(Payload::Live(_)) => return Provider::Live,
             #[cfg(feature = "queries")]
-            Some(Payload::Queries(_)) => return live::provider(plan),
+            Some(Payload::Queries(_)) => return live::provider(self, plan),
             #[cfg(feature = "script")]
             Some(Payload::Script(module)) => {
                 #[cfg(feature = "app-code")]

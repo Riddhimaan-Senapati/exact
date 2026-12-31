@@ -298,7 +298,7 @@ impl CoreSession {
     pub fn any_parent(&self, node: &TextNode, mut accepts: impl FnMut(&TextNode) -> bool) -> bool {
         let mut parent = node.layout.and_then(|l| l.parent);
         while let Some(id) = parent.take() {
-            if self.scene.reader.prior_row(id, |row| {
+            if self.scene.reader.with_row(id, |row| {
                 parent = row.layout.and_then(|l| l.parent);
                 accepts(row)
             }) == Some(true)
@@ -631,6 +631,10 @@ impl Turn<'_> {
         value: style_ir::literal::Literal<'_>,
     ) -> Option<style_ir::StyleValue> {
         self.baked?.get(declaration, property, written, value)
+    }
+    /// Whether a write was refused. Such a turn refuses every later write and cannot publish.
+    pub fn refused(&self) -> bool {
+        self.fault.is_some()
     }
     pub fn table_work(&self) -> &table_work::TableWork {
         &self.session.table

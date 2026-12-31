@@ -28,6 +28,8 @@ pub(super) struct Configuration {
     pub(super) delivery_check: bool,
     pub(super) update_refusals: bool,
     pub(super) update_script: bool,
+    pub(super) app_code: bool,
+    pub(super) app_direct: bool,
     pub(super) app_http: bool,
     pub(super) app_upload: bool,
     pub(super) app_download: bool,
@@ -131,7 +133,7 @@ impl Configuration {
         let hover_look = resident || exact_core_plan::hover_looks(plan);
         let hover = hover_look || crate::selection::listens(plan, Hover);
         let image_load = super::images::plan_uses_image_load(plan);
-        let press_detail = resident || plan.reads_mouse_record();
+        let press_detail = resident || plan.needs_press_detail();
         let box_transforms = resident || exact_core_link::plan_uses_box_lists(plan);
         let access_focus = crate::selection::accessibility_focus(plan);
         let pointer_events = resident || exact_core_plan::pointer_events(plan);
@@ -206,6 +208,8 @@ impl Configuration {
             delivery_check: false,
             update_refusals: exact_core_plan::host_facts::reads_delivery_refusal(plan),
             update_script: false,
+            app_code: false,
+            app_direct: false,
             app_http: false,
             app_upload: false,
             app_download: false,
@@ -234,13 +238,13 @@ impl Configuration {
                 ..
             }
         );
-        // The resident session sets its clock itself.
-        config.wall_clock &= matches!(host, Host::Standalone { .. });
         config
     }
 
     pub(super) fn rust_flags(mut self, host: Host, development: bool) -> String {
         if let Host::Standalone {
+            app_code,
+            app_direct,
             app_http,
             app_upload,
             app_download,
@@ -248,6 +252,7 @@ impl Configuration {
             ..
         } = host
         {
+            (self.app_code, self.app_direct) = (app_code, app_direct);
             (self.app_http, self.app_upload) = (app_http, app_upload);
             (self.app_download, self.app_secrets) = (app_download, app_secrets);
         }
@@ -274,6 +279,8 @@ pub(super) enum Host {
     Standalone {
         declares_activities: bool,
         ibex_carrier: bool,
+        app_code: bool,
+        app_direct: bool,
         app_http: bool,
         app_upload: bool,
         app_download: bool,
@@ -651,4 +658,4 @@ pub(super) fn header() -> String {
 
 #[cfg(test)]
 #[path = "canvas_tests.rs"]
-mod tests;
+pub(super) mod tests;

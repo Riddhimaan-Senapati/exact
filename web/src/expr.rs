@@ -154,7 +154,7 @@ pub(crate) struct Scope {
     shift: u32,
 }
 
-/// A printed value: its script, whether it is a number, string or bool,
+/// A printed value: its script, whether it is a number, string, bool or null,
 /// whether it is an option, a failure record, and its value when the build
 /// knows it.
 #[derive(Clone, Default)]
@@ -196,6 +196,8 @@ struct Entry {
     scalar_text: bool,
     bool_val: bool,
     lazy_derive: Option<(u32, Option<exact_plan::ArmsId>)>,
+    // A root list already held for the lifetime of a callback's enclosing derive.
+    callback_list: Option<(char, u32)>,
 }
 
 #[derive(Clone, Default)]

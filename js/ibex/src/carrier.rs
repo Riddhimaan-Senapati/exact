@@ -140,7 +140,7 @@ impl JsHttpTransport for Unsent {}
 
 struct Unkept;
 
-impl crate::capsec_secrets::SecretStore for Unkept {
+impl exact_service_secrets::SecretStore for Unkept {
     fn read(&self, _: &str) -> Result<Option<String>, String> {
         Err("a check reads no secret".into())
     }
@@ -186,14 +186,8 @@ impl IbexAppCarrier {
         verify_ibc_bytes(&ibc_bytes).map_err(|e| e.to_string())?;
         let mut sources = BTreeMap::new();
         let mut shapes = PlanShapes::new(&plan);
-        for row in &plan.sources {
+        for row in plan.app_sources() {
             let name = plan.str(row.name);
-            if exact_plan::host_owned_source(name)
-                || plan.module_named(name).is_some()
-                || plan.fetch_named(name).is_some()
-            {
-                continue;
-            }
             let start = row.params.start as usize;
             let end = start + row.params.len as usize;
             let params: Vec<_> = plan
@@ -248,7 +242,8 @@ impl IbexAppCarrier {
     }
 
     /// A call can read the streams of the app's modules. The host answers the requests that
-    /// [`LocalRequest`] describes.
+    /// [`LocalRequest`] describes. It also shows each value of the async iterator that a function
+    /// returns, which [`LocalCall::take_value`] gives.
     pub fn with_local_streams(self) -> Self {
         Self {
             streams: true,
@@ -364,7 +359,7 @@ impl IbexAppCarrier {
     /// its bytecode carries. Without a store, a module that carries those lines is refused.
     pub fn with_secret_store(
         mut self,
-        store: std::sync::Arc<dyn crate::capsec_secrets::SecretStore>,
+        store: std::sync::Arc<dyn exact_service_secrets::SecretStore>,
     ) -> Result<Self, String> {
         self.services.secrets = Some(crate::capsec_secrets::bind(store));
         self.install_services(None)?;

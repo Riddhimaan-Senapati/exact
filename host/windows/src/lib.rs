@@ -62,6 +62,10 @@ mod artwork;
 mod choose;
 #[cfg(all(windows, feature = "clipboard-write"))]
 pub mod clipboard;
+#[cfg(all(windows, feature = "clipboard-read-image"))]
+use clipboard::data as clipboard_data;
+#[cfg(all(test, not(windows)))]
+mod clipboard_data;
 #[cfg(all(feature = "clipboard-read-image", any(windows, test)))]
 mod paste;
 #[cfg(feature = "artwork")]
@@ -96,6 +100,8 @@ pub use playlist::PlaylistNames;
 mod backdrop;
 #[cfg(feature = "canvas-capture")]
 mod canvas_capture;
+#[cfg(feature = "reminders")]
+pub mod reminders;
 #[cfg(feature = "modules")]
 pub mod shape;
 #[cfg(feature = "surfaces")]
@@ -107,6 +113,11 @@ pub use turns::{dispatch, dispatch_composed, dispatch_layers, dispatch_reusing};
 use turns::{dispatch_frame, position};
 #[cfg(all(feature = "titlebar", any(windows, test)))]
 mod caption;
+#[cfg(any(
+    all(windows, feature = "custom-sidebar"),
+    all(test, feature = "titlebar")
+))]
+mod divider;
 #[cfg(all(windows, feature = "titlebar"))]
 pub mod titlebar;
 #[cfg(windows)]
@@ -176,6 +187,8 @@ pub use reads::Host;
 pub use sources::Sources;
 #[cfg(feature = "surfaces")]
 pub use sources::SurfaceLibrary;
+#[cfg(all(feature = "authored-tests", any(windows, test)))]
+mod authored;
 #[cfg(feature = "web-pictures")]
 mod detail;
 #[cfg(all(test, feature = "web-pictures"))]
@@ -295,7 +308,19 @@ const fn forms<C: Sources>() -> bool {
     }
 }
 
+#[cfg(feature = "pointers")]
+const fn cursor_columns(base: Links) -> exact_core_plan::ColumnLink {
+    exact_core_plan::ColumnLink {
+        windows_cursor: true,
+        ..*base.columns.unwrap()
+    }
+}
+
 const LINKS: Links = Links {
+    #[cfg(feature = "pointers")]
+    columns: Some(&cursor_columns(exact_core_link::dynamic(
+        StyleColumn::Neutral,
+    ))),
     data: None,
     fetches: None,
     ..exact_core_link::dynamic(StyleColumn::Neutral)
@@ -525,12 +550,16 @@ impl Program {
                     native: Some(
                         &const { DESKTOP.native.unwrap().with_windows_display(forms::<C>()) },
                     ),
+                    #[cfg(feature = "pointers")]
+                    columns: Some(&const { cursor_columns(DESKTOP) }),
                     ..DESKTOP
                 }
             };
             #[cfg(not(any(feature = "artwork", feature = "surfaces")))]
             let window = Links {
                 native: links.native,
+                #[cfg(feature = "pointers")]
+                columns: links.columns,
                 ..match pictures {
                     true => exact_core_link::dynamic_images(StyleColumn::Neutral),
                     false => exact_core_link::dynamic(StyleColumn::Neutral),
@@ -582,7 +611,7 @@ impl Program {
         #[cfg(feature = "player")]
         let mut audio = _calls.media().is_some();
         #[cfg(feature = "player")]
-        let mut video = C::VIDEO && audio && !pictures;
+        let mut video = C::VIDEO && audio;
         #[cfg(feature = "text-export")]
         let links = if C::TEXT_EXPORT
             && exact_core_plan::any_command(&plan, |name, n| name == "saveFile" && n == 4)
@@ -643,6 +672,9 @@ impl Program {
         }
         if !cfg!(feature = "shell") && exact_core_plan::lists::uses_strip(&plan) {
             return Err("This display does not scroll sideways. Build exact-windows with --features shell, or omit virtualized=true from the list with display=\"flex\".".into());
+        }
+        if !cfg!(feature = "shell") && exact_core_plan::lists::has_scroll_from_end(&plan) {
+            return Err("This display does not scroll sideways. Build exact-windows with --features shell, or remove scroll-start from the scroll.".into());
         }
         let mut caption = false;
         for node in plan.nodes.iter() {
@@ -718,12 +750,18 @@ impl Program {
         let linked = _calls.modules();
         #[cfg(not(feature = "modules"))]
         let linked = false;
-        if !linked && !plan.modules.is_empty() {
+        if !linked
+            && plan
+                .modules
+                .iter()
+                .any(|row| !exact_core_plan::clipboard_module(&plan, &row))
+        {
             return Err("Windows preview cannot load native modules".into());
         }
         let mut command = None;
         exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
-            ("focus" | "setLocale", 1)
+            ("focus" | "haptic" | "setLocale", 1)
+            | ("setMode", 2)
             | ("preventDefault" | "stopPropagation", 0)
             | ("scrollIntoView", 4)
             | ("scrollBy", 2 | 3) => false,
@@ -738,7 +776,7 @@ impl Program {
             ("setRangeText", 2 | 4 | 5) if C::INPUTS != 0 => false,
             #[cfg(feature = "forms")]
             ("setSelectionRange", 3 | 4) | ("setRangeText", 2 | 4 | 5) if C::FORMS => false,
-            ("copyText", 1) if writer => false,
+            (name, 1) if writer && exact_core_plan::clipboard_command(&plan, name) => false,
             #[cfg(feature = "outside")]
             ("showFile", 2) if C::OUTSIDE && C::FILE_VIEWER => false,
             #[cfg(feature = "outside")]
@@ -751,6 +789,8 @@ impl Program {
             ("postMessage", 3) | ("navigate" | "traverseHistory", 2) | ("stopLoading", 1) => false,
             #[cfg(feature = "surfaces")]
             ("postMessage", 2) if !plan.surfaces.is_empty() => false,
+            #[cfg(feature = "controls")]
+            ("showPicker", 1) => false,
             #[cfg(feature = "canvas-capture")]
             ("captureScreenshot", 3) if !plan.surfaces.is_empty() => false,
             #[cfg(feature = "motion")]
@@ -857,6 +897,8 @@ pub enum Input {
     FieldFocus(bool),
     #[cfg(feature = "fields")]
     FieldTab(bool),
+    #[cfg(feature = "custom-sidebar")]
+    SidebarWidth(u32),
     Expose,
     Tick,
     Close,
@@ -865,6 +907,8 @@ pub enum Input {
 /// A window gives messages the identity of the targets visible at receipt.
 #[derive(Clone, Default)]
 pub struct Targets {
+    #[cfg(all(windows, feature = "surfaces"))]
+    canvas: Arc<std::sync::Mutex<Option<surfaces::composition::Target>>>,
     #[cfg(feature = "semantics")]
     tree: tree::Slot,
     #[cfg(feature = "button-access")]
@@ -912,6 +956,8 @@ pub struct Targets {
 }
 
 pub struct Message {
+    #[cfg(all(windows, feature = "surfaces"))]
+    composition: Option<Box<(Arc<()>, surfaces::composition::Update)>>,
     #[cfg(feature = "semantics")]
     element: Option<tree::Request>,
     #[cfg(all(windows, feature = "text-drag"))]
@@ -943,9 +989,8 @@ pub struct Message {
     /// The menu of a button that the system closed, and the row that the person picked in it.
     #[cfg(all(windows, feature = "tray"))]
     popover: Option<win32::popover::Closed>,
-    /// The number of a test driver's request to keep the window still.
     #[cfg(all(windows, feature = "authored-tests"))]
-    hold: Option<usize>,
+    request: Option<win32::observations::Request>,
     window: Targets,
     version: u64,
     #[cfg(feature = "motion")]
@@ -1105,7 +1150,10 @@ impl<C: Sources> Display<C> {
             labels
         });
         #[cfg(all(windows, feature = "uniform"))]
-        let prepare = uniform::measure;
+        let prepare = {
+            let fonts = calls.fonts().cloned();
+            move |engine: &mut _| uniform::measure(engine, fonts)
+        };
         #[cfg(not(all(windows, feature = "uniform")))]
         let prepare = |_: &mut _| ();
         // The first requests of the page can depend on the turn of the display, and on the

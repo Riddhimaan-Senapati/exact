@@ -1456,6 +1456,19 @@ fn only_ios_accepts_a_speech_audio_session() {
     for host in ["macos", "android", "web"] {
         check(host, Some("Omit `audioSession`"));
     }
+    let (_, status) = section
+        .split_once("subscribe to `speechSynthesisAudioStatus()`")
+        .unwrap();
+    let (_, example) = status.split_once("```contract\n").unwrap();
+    let (card, _) = example.split_once("```").unwrap();
+    fs::write(&entry, card).unwrap();
+    check("ios", None);
+    for host in ["macos", "android", "web"] {
+        check(
+            host,
+            Some("Remove `speechSynthesisAudioStatus` from `local/speech-synthesis`"),
+        );
+    }
     fs::write(&entry, page.replace("ambient", "recording")).unwrap();
     check("ios", Some("recording"));
     fs::write(&entry, "component Cards:\n  view:\n    text \"Tea\"\n").unwrap();
@@ -1466,7 +1479,7 @@ async function listen() {
 }"#;
     fs::write(&ts, call).unwrap();
     check("ios", None);
-    check("web", Some("pass `null` in TypeScript"));
+    check("web", Some("Omit `audioSession` in Contract or TypeScript"));
     fs::write(&ts, call.replace(r#""voicePrompt""#, "null")).unwrap();
     check("web", None);
 }
