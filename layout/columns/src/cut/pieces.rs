@@ -9,16 +9,6 @@ struct EmptyPiece {
     overlap_shift: Option<U>,
 }
 
-impl ChildCut {
-    fn start_edge(self, frag: &Fragment) -> U {
-        if self.open.is_none() {
-            frag.border.top + frag.padding.top
-        } else {
-            Z
-        }
-    }
-}
-
 impl Pieces<'_, '_> {
     /// A float or positioned box, whose place is not in flow order.
     fn beside(&self, c: &PlacedChild) -> bool {
@@ -427,8 +417,8 @@ impl Pieces<'_, '_> {
         Ok(piece.end.max(piece.start + decoration))
     }
 
-    /// The remaining maximum can shorten a forced run, but both the
-    /// overflowing content and the end decoration still need to fit.
+    /// A capped run needs the larger of the end decoration and
+    /// the distance to the furthest child edge.
     fn measured_run_end(
         &self,
         frag: &Fragment,
@@ -529,7 +519,11 @@ impl Pieces<'_, '_> {
             return Ok(piece.end);
         }
         if self.purpose.measuring() {
-            let start_edge = cut.start_edge(frag);
+            let start_edge = if open.is_none() {
+                frag.border.top + frag.padding.top
+            } else {
+                Z
+            };
             let end_edge = frag.border.bottom + frag.padding.bottom;
             let keeps = end_edge > Z && self.stop_at.is_some_and(|at| at.owner == frag.node);
             // End padding traps the margin inside the remaining border

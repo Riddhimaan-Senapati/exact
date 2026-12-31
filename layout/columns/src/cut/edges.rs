@@ -236,10 +236,8 @@ impl Cutter<'_, '_> {
             }
             _ => (bottom(frag, top), false),
         };
-        let end = continuing
-            .and_then(|b| b.remaining_max)
-            .map_or(end, |rest| end.min(self.start + rest));
-        let (content_end, end) = if continuing.is_some_and(|b| b.remaining_max.is_some()) {
+        let (content_end, end) = if let Some(rest) = continuing.and_then(|b| b.remaining_max) {
+            let end = end.min(self.start + rest);
             self.resumed_child_end(frag, top)?
                 .map_or((content_end, end), |(child, placed)| {
                     (child, end.min(placed))

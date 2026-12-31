@@ -230,8 +230,9 @@ pub(super) fn overflowing_child_offset(
 }
 
 impl Cutter<'_, '_> {
-    /// A negative margin can lift the final child above the start padding.
-    /// The previous sibling sets no minimum after its forced break.
+    /// When the unbroken content height is zero, a negative margin
+    /// can lift the final child above the start padding. The previous
+    /// sibling sets no minimum after its forced break.
     pub(super) fn resumed_child_end(
         &self,
         frag: &Fragment,
