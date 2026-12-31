@@ -144,14 +144,15 @@ fn seeded_a_list_that_the_player_cannot_use_sends_an_error() {
 }
 
 /// The pictures of `numbers.mp4` with a tone, in a folder that goes with the value.
-fn with_tone(sound: &str) -> (tempfile::TempDir, String) {
+fn with_tone(sound: &str, seconds: u32) -> (tempfile::TempDir, String) {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("tone.mov").to_str().unwrap().to_owned();
     let make = format!(
         "qtmux name=mux ! filesink location={file} \
          filesrc location={NUMBERS} ! qtdemux ! h264parse ! queue ! mux. \
-         audiotestsrc freq=600 samplesperbuffer=480 num-buffers=400 ! audio/x-raw,rate=48000,channels=1 \
-         ! audioconvert ! {sound} ! queue ! mux."
+         audiotestsrc freq=600 samplesperbuffer=480 num-buffers={} ! audio/x-raw,rate=48000,channels=1 \
+         ! audioconvert ! {sound} ! queue ! mux.",
+        seconds * 100
     );
     let pipe = gst::parse::launch(&make).unwrap();
     pipe.set_state(gst::State::Playing).unwrap();
@@ -201,7 +202,7 @@ fn seeded_the_sound_goes_on_across_the_cuts() {
 }
 
 fn sounds_through(encoder: &str) {
-    let (_folder, file) = with_tone(encoder);
+    let (_folder, file) = with_tone(encoder, 4);
     let (sink, heard) = microphone();
     let mut guide = Guide::default();
     guide.sound = Some(sink);
@@ -225,6 +226,17 @@ fn sounds_through(encoder: &str) {
     let silent = (0..waves.len() / 48).filter(|ms| silent(&waves[ms * 48..][..48]));
     let silent: Vec<_> = silent.filter(|ms| *ms > 21).collect();
     assert!(silent.is_empty(), "{encoder}: silent at {silent:?} ms");
+}
+
+/// The pictures of the file end at 4 seconds.
+#[test]
+fn seeded_a_cut_with_sound_alone_ends_too() {
+    gst::init().unwrap();
+    let (_folder, file) = with_tone("audio/x-raw,format=S16LE", 6);
+    let facts = cuts("3.5:3.8,4.5:4.8,5:5.5");
+    let mut window = Window::guided(&file, Guide::default(), facts, |_, _| false);
+    window.until("the last end", |w| w.heard(Pause) > 0 && w.heard(Ended) > 2);
+    assert_eq!(ends(&window), [3.8, 4.8, 5.5]);
 }
 
 #[cfg(all(feature = "reads", feature = "context-menus"))]

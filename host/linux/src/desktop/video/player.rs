@@ -359,24 +359,41 @@ impl Run {
                 self.runs();
             }
             Turn::Arrived(at) => {
-                if let Some((_, span)) = self.queued.pop_front_if(|(queued, _)| *queued == at) {
-                    self.seek = Some(at);
-                    match self.wanted() {
-                        Some(next) => {
-                            self.enter(next);
-                            match next == span {
-                                true => self.guard(),
-                                false => self.jump(next.start),
-                            }
-                        }
-                        None => self.rest(),
-                    }
+                if self.queued.front().is_some_and(|(queued, _)| *queued == at) {
+                    self.reach();
                 }
             }
             Turn::Bus(message) if self.owns(&message) => self.heard(&message),
             Turn::Bus(_) => {}
             Turn::End => {}
         }
+    }
+
+    /// The player has come to the segment that is queued behind this one.
+    fn reach(&mut self) {
+        let Some((seek, span)) = self.queued.pop_front() else {
+            return;
+        };
+        self.seek = Some(seek);
+        match self.wanted() {
+            Some(next) => {
+                self.enter(next);
+                match next == span {
+                    true => self.guard(),
+                    false => self.jump(next.start),
+                }
+            }
+            None => self.rest(),
+        }
+    }
+
+    /// Whether the time has stood still, as it does where no picture follows.
+    fn stands(&mut self) -> bool {
+        let at = self.position();
+        if at != self.still.0 {
+            self.still = (at, Instant::now());
+        }
+        self.still.1.elapsed() > STILL
     }
 
     /// Keeps the first segment back, because the app wants another part while the video opens.
@@ -491,13 +508,9 @@ impl Run {
         }
         if self.queued.is_empty() && self.done == self.seek {
             let next = self.wanted();
-            let at = self.position();
-            if at != self.still.0 {
-                self.still = (at, Instant::now());
-            }
-            let left = match self.still.1.elapsed() > STILL {
+            let left = match self.stands() {
                 true => 0.,
-                false => (self.span.end - 2. * ROUNDING - at) / self.facts.rate,
+                false => (self.span.end - 2. * ROUNDING - self.still.0) / self.facts.rate,
             };
             let left = left - if next.is_some() { LEAD } else { 0. };
             if left > 0. {
@@ -511,6 +524,10 @@ impl Run {
                     return None;
                 }
             }
+        }
+        // A cut behind the last picture of the file brings none that could tell of it.
+        if !self.cuts.is_empty() && !self.queued.is_empty() && self.stands() {
+            self.reach();
         }
         Some(wait)
     }
