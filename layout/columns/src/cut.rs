@@ -1078,8 +1078,8 @@ pub fn balance_floor(
     if cutter.nested {
         return Err(refuse("a nested multi-column container in a balanced row"));
     }
-    // Use the same trial height for each remaining limit so the order
-    // of siblings cannot change the space available for end decoration.
+    // Each capped end uses the same trial height, including the
+    // minimum height set by later siblings.
     let trial = cutter.tallest;
     Ok(cutter.capped_ends.into_iter().fold(trial, |height, edge| {
         let remaining = match edge.previous {

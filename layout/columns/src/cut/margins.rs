@@ -48,6 +48,25 @@ pub(super) fn with_end_strut(own: U, block: &Fragment) -> U {
     own.max(strut.positive) + own.min(strut.negative)
 }
 
+/// When the final child spends its maximum, an automatic enclosing
+/// block without its own end edge follows the child's placed end.
+/// Open boxes run from the innermost break to the row.
+pub(super) fn nested_max(ctx: &StepContext<'_>, block: &Fragment, open: &[OpenBox]) -> Option<U> {
+    let style = ctx.tree.style(block.node);
+    if block.border.bottom + block.padding.bottom > Z
+        || !style.size[1].is_auto()
+        || !style.min_size[1].is_auto()
+        || style.aspect_ratio.is_some()
+    {
+        return None;
+    }
+    let index = open.iter().position(|b| b.node == block.node)?;
+    if open[index].remaining_max.is_some() {
+        return None;
+    }
+    open[..index].iter().rev().find_map(|b| b.remaining_max)
+}
+
 pub(super) fn run_height(
     ctx: &StepContext<'_>,
     frag: &Fragment,
@@ -70,7 +89,17 @@ pub(super) fn run_height(
                 None if row.is_some() => own,
                 _ => with_end_strut(own, &child),
             };
-            margin.min(limit - bottom(&child, c.offset.y)).max(Z)
+            // A margin follows the capped border, even when the
+            // measured run must also fit content overflowing that border.
+            let cap = row.filter(|_| margin > Z).and_then(|(from, _)| {
+                let at = from.after?;
+                let limit = nested_max(ctx, &child, &from.open)?;
+                (at.forced_sibling() && at.in_last_child(ctx, child.node)).then_some(limit)
+            });
+            let overflow = cap.map_or(Z, |m| (child.size.height - m).max(Z));
+            (margin - overflow)
+                .min(limit - bottom(&child, c.offset.y))
+                .max(Z)
         } else {
             Z
         };
@@ -377,6 +406,23 @@ impl Cutter<'_, '_> {
         }))
     }
 
+    fn has_capped_end(&self, mut node: NodeKey) -> bool {
+        while let Some(parent) = box_parent(self.ctx.tree, node) {
+            if parent == self.ctx.node {
+                break;
+            }
+            let style = self.ctx.tree.style(parent);
+            if !style.size[1].is_auto() {
+                break;
+            }
+            if !style.max_size[1].is_auto() {
+                return true;
+            }
+            node = parent;
+        }
+        false
+    }
+
     pub(super) fn attached_space(
         &mut self,
         block: &Fragment,
@@ -397,12 +443,7 @@ impl Cutter<'_, '_> {
                 && top == self.start
                 && self.run_start > top
                 && overlap.is_some_and(|amount| amount > Z)
-                && box_parent(self.ctx.tree, block.node).is_some_and(|parent| {
-                    let style = self.ctx.tree.style(parent);
-                    self.row.last == Some(parent)
-                        && style.size[1].is_auto()
-                        && !style.max_size[1].is_auto()
-                })
+                && self.has_capped_end(block.node)
             {
                 return edge.space;
             }

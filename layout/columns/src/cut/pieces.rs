@@ -380,7 +380,8 @@ impl Pieces<'_, '_> {
                     }))
                 && automatic_max(ctx, frag)? == Some(frag.size.height);
             let lifted = nested
-                && (piece.start < piece.end - frag.size.height
+                && (margins::nested_max(ctx, frag, self.open).is_some()
+                    || piece.start < piece.end - frag.size.height
                     || self.open.iter().any(|b| {
                         b.node == child.node && b.remaining_max == Some(child.size.height)
                     }));
@@ -1247,7 +1248,8 @@ impl Pieces<'_, '_> {
                 self.break_margin = margin;
             }
         }
-        let capped_end = if continues
+        let capped_end = if !self.purpose.measuring()
+            && continues
             && style.size[1].is_auto()
             && maximum.is_none()
             && !self.after.is_some_and(Break::leaves_tail)
@@ -1379,7 +1381,7 @@ impl Pieces<'_, '_> {
             self.used = if continues { used + size.height } else { Z };
         }
         let measured = self.stop_at.is_some_and(|at| {
-            if !self.purpose.measuring() || self.depth != 0 || !continues {
+            if !self.purpose.measuring() || !continues {
                 return false;
             }
             if at.leaves_tail() {

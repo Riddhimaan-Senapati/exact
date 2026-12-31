@@ -625,3 +625,53 @@ fn a_continuing_block_keeps_the_full_height_of_an_oversized_child() {
         [(0, 2 * w, 0, 20 * 64, 5 * 64)]
     );
 }
+
+#[test]
+fn plain_enclosing_blocks_preserve_the_remaining_maximum_at_a_forced_break() {
+    for (outside, inside, whole, margin) in [
+        (1, 0, false, 0.),
+        (0, 1, true, 0.),
+        (2, 2, true, 0.),
+        (1, 0, true, 3.),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        let mut parent = root;
+        for _ in 0..outside {
+            let mut enclosing = block(None);
+            if parent == root {
+                enclosing.margin[2] = LengthValue::Px(margin);
+            }
+            parent = tree.insert(Some(parent), enclosing);
+        }
+        let outer = tree.insert(Some(parent), capped_block(6., 5., false));
+        let mut inner = tree.insert(Some(outer), block(None));
+        for _ in 0..inside {
+            inner = tree.insert(Some(inner), block(None));
+        }
+        tree.insert(Some(inner), force_after(block(Some(8.)), -6.));
+        let last = tree.insert(
+            Some(inner),
+            if whole {
+                contained(6.)
+            } else {
+                block(Some(6.))
+            },
+        );
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 8 * 64);
+        let pieces = [(0, 0, 0, w, 8 * 64), (1, w, 0, w, 3 * 64)];
+        assert_eq!(geometry(&job, id, outer), pieces);
+        if parent != root {
+            assert_eq!(geometry(&job, id, parent), pieces);
+        }
+        assert_eq!(
+            geometry(&job, id, inner),
+            [(0, 0, 0, w, 8 * 64), (1, w, 0, w, 6 * 64)]
+        );
+        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 6 * 64)]);
+    }
+}
