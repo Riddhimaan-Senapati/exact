@@ -139,6 +139,8 @@ mod windows {
             hand.click("1", "Check").await;
             hand.click("1", "Update now").await;
             hand.shows("Evening").await;
+            // The window takes no input until it has drawn the update.
+            hand.eventually(|window| window.is_sensitive()).await;
             types(&hand, "c ", "ab ").await;
             hand.0.close();
         };
