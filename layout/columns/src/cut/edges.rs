@@ -357,8 +357,8 @@ impl Cutter<'_, '_> {
             });
         }
         if content_end <= self.end && self.end < ceiling {
-            let fit = self.margin_break_fit(frag, end - ceiling);
-            self.push_division_with_fit(frag.node, self.end, fit, avoid);
+            let (pos, fit) = self.margin_break(frag, ceiling..end);
+            self.push_division_with_fit(frag.node, pos, fit, avoid);
         } else if (resumed_split || fresh_gap)
             && self.start < ceiling
             && content_end <= self.end

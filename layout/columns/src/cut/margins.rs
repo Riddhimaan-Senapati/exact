@@ -607,21 +607,30 @@ impl Cutter<'_, '_> {
         after
     }
 
-    /// A break in the last child's margin truncates it at the column
-    /// boundary. The end decoration still needs room there. Keep the
-    /// earlier break before the child and measure the shortage to the edge.
-    pub(super) fn margin_break_fit(&self, block: &Fragment, edge: U) -> U {
-        let Some(at) = self.after.filter(|b| !b.forced && b.ordinal == u32::MAX) else {
-            return self.end;
+    /// The next column's origin and the extent that must fit here.
+    pub(super) fn margin_break(&self, block: &Fragment, decoration: std::ops::Range<U>) -> (U, U) {
+        let cut = (self.end, self.end);
+        let Some(at) = self.after.filter(|b| b.ordinal == u32::MAX) else {
+            return cut;
         };
+        let edge = decoration.end - decoration.start;
         let style = self.ctx.tree.style(block.node);
-        if edge == Z
-            || !self.row.kind.balances()
-            || !style.min_size[1].is_auto()
-            || style.aspect_ratio.is_some()
-        {
-            return self.end;
+        if edge == Z || !style.min_size[1].is_auto() || style.aspect_ratio.is_some() {
+            return cut;
         }
+        if at.forced {
+            // A trailing static position moved to this column. At a
+            // later soft break the rest of the margin is discarded.
+            if style.size[1].is_auto() && edges::absolute_tail(self.ctx, at.owner) {
+                return (decoration.start, self.end);
+            }
+            return cut;
+        }
+        if !self.row.kind.balances() {
+            return cut;
+        }
+        // Keep the earlier break before a moving child and measure
+        // the shortage to the end of the decoration.
         let moves = self.candidates.last().is_some_and(|candidate| {
             candidate
                 .at
@@ -629,9 +638,9 @@ impl Cutter<'_, '_> {
                 .is_some_and(|i| resume::adjoining_leaf(self.ctx, block, i) == Some(at.owner))
         });
         if moves {
-            self.end + edge
+            (self.end, self.end + edge)
         } else {
-            self.end
+            cut
         }
     }
 
