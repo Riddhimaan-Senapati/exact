@@ -26,6 +26,8 @@ pub struct MotionStyle {
     /// `None` when the node declares none.
     pub transition: Option<String>,
     pub animation: Option<String>,
+    /// When the animation starts, as [`exact_core_plan::paint::session_ms`].
+    pub start: Option<u32>,
     pub exit: Option<String>,
     pub timeline: Option<Box<TimelineStyle>>,
 }
@@ -181,6 +183,7 @@ pub(super) fn read<const DATA: bool, const SELECT: u32>(
         origin: [ox, oy, ow, oh],
         transition: text(transition),
         animation: text(animation),
+        start: paint.and_then(|p| p.animation_start),
         exit: text(exit),
         timeline,
     };

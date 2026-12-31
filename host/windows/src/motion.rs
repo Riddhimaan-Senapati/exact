@@ -205,6 +205,15 @@ impl<C: Sources> crate::Display<C> {
         }
     }
 
+    /// The session clock reads `now` milliseconds, for animations that start at a time of it.
+    pub fn join_session(&mut self, now: f64) {
+        if let Some(player) = &mut self.view.motion {
+            if player.motion.join_session(now - (player.clock)()) {
+                player.change = Some(player.at);
+            }
+        }
+    }
+
     /// Follow the person's wish for less motion. A `hidden` window plays none either, so that
     /// an action that waits for the end of a motion runs.
     pub fn reduce_motion(&mut self, reduced: bool, hidden: bool) -> Result<(), String> {

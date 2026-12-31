@@ -3,7 +3,7 @@
 use super::motion_ends::{tracks, Ends};
 use super::{Calls, Host, Http};
 use crate::paint::{Effect, Pose};
-use exact_core_plan::paint::Calculation;
+use exact_core_plan::paint::{since_start, Calculation};
 use exact_core_plan::{
     binding_closed_values, literal_value, node_bindings,
     presentation::{planar_degrees, transition_text},
@@ -49,6 +49,12 @@ pub struct Motion {
     #[cfg(feature = "motion-ends")]
     exits: Option<Box<exits::Exits>>,
     engine: Engine,
+    /// The time of the last [`Self::advance`], and how far the session clock is ahead of it, in
+    /// milliseconds.
+    now: f64,
+    session: f64,
+    /// The start that the animations of each box play from, if the app names one.
+    starts: HashMap<u64, u32>,
     revision: u64,
     /// Only for a page with visibility declarations or keyframes.
     hidden: Option<Box<BTreeSet<u32>>>,
@@ -176,6 +182,9 @@ impl Motion {
         }
         Ok(Some(Self {
             engine: Engine::new(),
+            now: 0.,
+            session: 0.,
+            starts: HashMap::new(),
             revision: 0,
             #[cfg(feature = "motion-ends")]
             exits: plan
@@ -198,6 +207,7 @@ impl Motion {
 
     pub fn advance(&mut self, now_ms: f64) -> Result<(), String> {
         (self.engine.advance(now_ms / 1000.)).map_err(|why| format!("motion: {why:?}"))?;
+        self.now = now_ms;
         #[cfg(feature = "motion-ends")]
         if let Some(ends) = &mut self.ends {
             // What ended by now ended before the targets of a new revision.
@@ -208,6 +218,13 @@ impl Motion {
             ends.retire(|key| tracks(engine, key, &SLOTS, lists.get(&key)));
         }
         Ok(())
+    }
+
+    /// The session clock is `ahead` of the times that [`Self::advance`] takes, in milliseconds.
+    /// Returns whether an animation has to take its place on it with the next [`Self::follow`].
+    pub fn join_session(&mut self, ahead: f64) -> bool {
+        self.session = ahead;
+        !std::mem::take(&mut self.starts).is_empty()
     }
 
     /// When a frame can differ from the last sample, in milliseconds. This is the time of that
@@ -404,7 +421,22 @@ impl Motion {
             if at_once {
                 crate::end_at_once(&mut animations);
             }
-            (self.engine.set_animations(key, &animations)).map_err(refused)?;
+            match paint.animation_start {
+                Some(start) if !at_once => {
+                    let now = self.engine.sample_time();
+                    let elapsed = since_start(self.now + self.session, start) / 1000.;
+                    let restart = self.starts.insert(key, start) != Some(start);
+                    self.engine
+                        .set_animations_at(key, &animations, now - elapsed, elapsed, restart)
+                }
+                named => {
+                    if named.is_none() {
+                        self.starts.remove(&key);
+                    }
+                    self.engine.set_animations(key, &animations)
+                }
+            }
+            .map_err(refused)?;
             let [width, height] = size.map(f64::from);
             self.engine.set_translate_box(key, Some((width, height)));
             let own = || host.companion.node(id).map_or(1., |meta| meta.opacity);
@@ -532,6 +564,7 @@ impl Motion {
                     continue;
                 }
                 self.engine.remove(key(id, generation));
+                self.starts.remove(&key(id, generation));
                 self.lists.remove(&key(id, generation));
                 #[cfg(feature = "motion-ends")]
                 if let Some(ends) = &mut self.ends {

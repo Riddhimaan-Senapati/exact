@@ -7,6 +7,8 @@ use gtk4::{graphene::Point, PickFlags};
 mod drags;
 #[path = "motion_ends.rs"]
 mod ends;
+#[path = "motion_start.rs"]
+mod start;
 #[path = "visibility.rs"]
 mod visibility;
 
@@ -201,7 +203,7 @@ fn a_calculated_translate_adds_nothing_to_the_records_of_a_box() {
     let style = size_of::<exact_core_engine::MotionStyle>();
     assert_eq!(
         [style, size_of::<Motion>(), size_of::<Moved>()],
-        [152, 280, 976]
+        [160, 288, 984]
     );
 }
 

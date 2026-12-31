@@ -6,7 +6,7 @@ use exact_plan::{Opcode, Plan, Stdlib, StrId};
 use exact_schema::{NodeType, PropId, StyleId};
 
 /// The styles that this host draws and the bitmap painter does not.
-const DRAWN: [StyleId; 26] = {
+const DRAWN: [StyleId; 27] = {
     use StyleId::*;
     [
         Translate,
@@ -19,6 +19,7 @@ const DRAWN: [StyleId; 26] = {
         RotateAxis,
         Transition,
         Animation,
+        AnimationStartTime,
         FontWeight,
         FontStyle,
         FontFamily,

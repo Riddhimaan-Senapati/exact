@@ -80,25 +80,28 @@ impl Engine {
         node: u64,
         animations: &Animations,
     ) -> Result<(), EngineError> {
-        self.install_animations::<false>(node, animations, 0., false)
+        self.install_animations::<false>(node, animations, [0.; 2], false)
     }
 
-    /// Join a session clock. Only a play held in the same take keeps its pose.
+    /// Play from `start` on the engine's clock. A play that is paused now holds the local time
+    /// `elapsed`, because the engine can rest at an earlier time. Without a `restart`, one that was
+    /// paused before keeps its pose.
     pub fn set_animations_at(
         &mut self,
         node: u64,
         animations: &Animations,
+        start: f64,
         elapsed: f64,
         restart: bool,
     ) -> Result<(), EngineError> {
-        self.install_animations::<true>(node, animations, elapsed, restart)
+        self.install_animations::<true>(node, animations, [start, elapsed], restart)
     }
 
     fn install_animations<const TIMED: bool>(
         &mut self,
         node: u64,
         animations: &Animations,
-        elapsed: f64,
+        [start, elapsed]: [f64; 2],
         restart: bool,
     ) -> Result<(), EngineError> {
         animations
@@ -117,7 +120,7 @@ impl Engine {
             return Ok(());
         }
         let on_clock = self.animation_clock(node).is_some();
-        let start = if TIMED { now - elapsed } else { now };
+        let start = if TIMED { start } else { now };
         let timing = |prior: &AnimationPlay, paused: bool| {
             if TIMED && (restart || !paused || prior.hold.is_none()) {
                 (start, paused.then_some(elapsed), None)

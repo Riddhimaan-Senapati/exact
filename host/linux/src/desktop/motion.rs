@@ -16,6 +16,9 @@ use crate::host::motion_ends::{tracks, Ends, Track};
 
 #[cfg(feature = "uniform")]
 mod drawn;
+mod start;
+use start::Start;
+pub(super) use start::{zero, Clock};
 
 /// The values a box is styled with, and how it comes to them.
 #[derive(Clone, PartialEq)]
@@ -35,6 +38,7 @@ pub(super) struct Motion {
     transitions: Transitions,
     skip: bool,
     animations: Animations,
+    start: Option<Box<Start>>,
     exit: Animations,
     follows: Option<Follow>,
     /// The element around one with an exit, also one without a widget. The exit does not
@@ -122,6 +126,7 @@ impl Motion {
             transitions: Transitions::NONE,
             skip: false,
             animations: Animations::NONE,
+            start: None,
             exit: Animations::NONE,
             follows: None,
             around: None,
@@ -170,6 +175,7 @@ impl Motion {
         companion: &TerminalCompanion,
         node: u32,
         skip: bool,
+        zero: Clock,
     ) -> Result<Box<Self>, String> {
         let timeline = style.timeline.as_deref();
         let follows = timeline.and_then(|t| Follow::read(scene, companion, node, t));
@@ -209,6 +215,7 @@ impl Motion {
             transitions,
             skip,
             animations,
+            start: style.start.map(|at| Box::new(Start { at, zero })),
             around: None,
             exit,
             follows,
@@ -314,6 +321,7 @@ pub(super) struct Moved {
     size: (i32, i32),
     calculation: Calculation,
     animations: Animations,
+    start: Option<Box<Start>>,
     follows: Option<Follow>,
     paint: exact_scene::Paint,
     shown: [Value; 6],
@@ -652,12 +660,17 @@ pub(super) fn turned(at: gsk::Transform, matrix: Affine) -> gsk::Transform {
 struct State {
     engine: Engine,
     boxes: HashMap<u64, Moved>,
+    /// The start that the animations of each box play from, if the app names one.
+    starts: HashMap<u64, u32>,
     /// The dragged elements that an animation follows.
     sources: std::collections::HashSet<u64>,
     menus: Vec<Veiled>,
     still: bool,
     /// Only for an app with an action that awaits a motion.
     ends: Option<Box<(Sender<Action>, Ends)>>,
+    /// A test steps the clock itself.
+    #[cfg(test)]
+    now: Option<Clock>,
 }
 
 /// What the box plays now.
@@ -667,20 +680,6 @@ fn played(engine: &Engine, boxes: &HashMap<u64, Moved>, key: u64) -> Vec<Track> 
 }
 
 impl State {
-    /// With animations off, a list that ends is over at once, and an endless one never starts. A
-    /// list that follows a drag still does: the finger moves it, not the clock.
-    fn animate(&mut self, key: u64) {
-        let moved = &self.boxes[&key];
-        let (mut list, follows) = (moved.animations.clone(), moved.follows);
-        if self.still && follows.is_none() {
-            crate::end_at_once(&mut list);
-        }
-        // `exact check` admits only the lists that the engine reads.
-        let _ = self.engine.set_animations(key, &list);
-        let bound = follows.map(|f| (f.timeline, f.range));
-        self.engine.set_animation_timeline(key, bound);
-    }
-
     fn drag(&mut self, source: u64, [x, y]: [f64; 2]) {
         let (property, value) = (Slot::Translate, Value::new(x, y));
         let _ = self.engine.observe(Change {
@@ -841,7 +840,12 @@ impl State {
 
     /// Take out the boxes whose exit is over, and what is inside them.
     fn release(&mut self, over: impl Fn(&Engine, u64, &Moved) -> bool) -> Vec<Moved> {
-        let State { engine, boxes, .. } = self;
+        let State {
+            engine,
+            boxes,
+            starts,
+            ..
+        } = self;
         let gone: Vec<_> = boxes
             .iter()
             .filter(|(key, m)| over(engine, **key, m))
@@ -853,6 +857,7 @@ impl State {
         let out = boxes.extract_if(|_, moved| moved.within(&gone));
         out.map(|(key, moved)| {
             engine.remove(key);
+            starts.remove(&key);
             moved
         })
         .collect()
@@ -899,10 +904,13 @@ pub(super) fn player(window: &Window, ends: Option<Sender<Action>>) -> Rc<Player
         state: RefCell::new(State {
             engine,
             boxes: HashMap::new(),
+            starts: HashMap::new(),
             sources: Default::default(),
             menus: Vec::new(),
             still,
             ends: ends.map(|input| Box::new((input, Ends::default()))),
+            #[cfg(test)]
+            now: None,
         }),
         tick: Cell::default(),
         wake: Cell::default(),
@@ -1157,6 +1165,7 @@ impl Player {
                 size,
                 calculation: motion.calculation,
                 animations: motion.animations.clone(),
+                start: motion.start.clone(),
                 exit: motion.exit.clone(),
                 follows: motion.follows,
                 around: motion.around.clone(),
@@ -1393,6 +1402,7 @@ impl Play for Rc<Player> {
         let State {
             engine,
             boxes,
+            starts,
             sources,
             ends,
             ..
@@ -1405,6 +1415,7 @@ impl Play for Rc<Player> {
                 || moved.widget.root().is_some() && moved.within(&leaving);
             if !kept {
                 engine.remove(*key);
+                starts.remove(key);
                 if let Some(ends) = ends {
                     ends.1.cut(*key);
                 }

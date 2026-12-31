@@ -1275,3 +1275,56 @@ fn seeded_larger_letters_can_reach_into_the_clip() {
     app.act("toggle", &[]).unwrap();
     assert!(app.frame().pixels.iter().any(|&b| b != 0));
 }
+
+/// Notes at 1 s (LLP 1055.003). At 1.5 s the third one starts again and the fourth appears.
+#[test]
+fn seeded_a_note_starts_at_its_time_of_the_session() {
+    let source = r##"keyframes pass:
+  from translate="0px 0px"
+  to translate="40px 0px"
+component App
+  state shown = false
+  state paused = false
+  task start mount
+    after(1500, show)
+  task hold when shown
+    after(500, pause)
+  task resume when paused
+    after(300, play)
+  action show
+    shown = true
+  action pause
+    paused = true
+  action play
+    paused = false
+  view
+    column
+      box width=10 height=10 background-color="black" animation="pass 2s linear both" -exact-animation-start-time=1000
+      box width=10 height=10 background-color="black" animation=(paused ? "pass 2s linear both paused" : "pass 2s linear both") -exact-animation-start-time=1000
+      box width=10 height=10 background-color="black" animation="pass 2s linear both" -exact-animation-start-time=(shown ? 1500 : 1000)
+      if shown
+        box width=10 height=10 background-color="black" animation="pass 2s linear both" -exact-animation-start-time=1000
+"##;
+    let places = |step: Duration, count: u32| {
+        let mut frames = open(source);
+        for _ in 0..count {
+            frames.advance(step).unwrap();
+        }
+        let frame = frames.frame();
+        [5, 15, 25, 35].map(|y| (0..64).find(|&x| pixel(&frame, x, y) == [0, 0, 0, 255]))
+    };
+    for (steps, note, held, again, late) in [
+        (45, 0, 0, 0, None),
+        (50, 0, 0, 0, None),
+        (75, 10, 10, 0, Some(10)),
+        (100, 20, 20, 10, Some(20)),
+        // The app paused the second one at 2 s and plays it again at 2.3 s.
+        (110, 24, 20, 14, Some(24)),
+        (125, 30, 30, 20, Some(30)),
+        (160, 40, 40, 34, Some(40)),
+    ] {
+        let expected = [Some(note), Some(held), Some(again), late];
+        assert_eq!(places(STEP, steps), expected, "{steps} steps");
+        assert_eq!(places(STEP * steps, 1), expected, "one step for {steps}");
+    }
+}

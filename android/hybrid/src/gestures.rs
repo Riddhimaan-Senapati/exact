@@ -303,9 +303,11 @@ impl HybridGestureSession {
         #[cfg(any(test, exact_android_animation_start))]
         if let Some((start, age)) = start {
             let restart = self.starts.get(&node) != Some(&start);
+            let elapsed = f64::from(age) / 1000.;
+            let start = self.engine.sample_time() - elapsed;
             if self
                 .engine
-                .set_animations_at(node, list, f64::from(age) / 1000., restart)
+                .set_animations_at(node, list, start, elapsed, restart)
                 .is_err()
             {
                 return false;
