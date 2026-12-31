@@ -119,7 +119,7 @@ component App:",
 }
 
 #[test]
-fn kept_secrets_need_the_client_in_both_kinds_of_build() {
+fn kept_secrets_need_the_client_in_each_kind_of_build() {
     let check = |more: Value, release: bool| {
         let dir = app(APP, KEEPER, more);
         let mut args = vec!["check".to_owned(), "linux".into()];
@@ -127,7 +127,9 @@ fn kept_secrets_need_the_client_in_both_kinds_of_build() {
         let found = crate::run(&args, dir.path()).findings;
         found.into_iter().map(|d| d.message).collect::<Vec<_>>()
     };
-    for release in [false, true] {
+    // Another system refuses a release build before it reads the app.
+    let releases = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    for release in [false, true].into_iter().filter(|r| !r || releases) {
         assert_eq!(check(json!({}), release), Vec::<String>::new());
         let refused = check(json!({ "dataActor": null }), release);
         let remedy = "name the sources that use the secret in `dataActor`";

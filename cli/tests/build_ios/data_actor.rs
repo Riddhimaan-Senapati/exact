@@ -238,8 +238,10 @@ fn seeded_data_actor_admission() {
     refused(dir, "ios", "duplicate");
     manifest(actor.clone());
     refused(dir, "android", "standalone");
-    for linux in [&["check", "linux"][..], &["check", "linux", "--release"]] {
-        assert!(findings(dir, linux).is_empty(), "{linux:?}");
+    assert_eq!(findings(dir, &["check", "linux"]), [""; 0]);
+    // Another system refuses a release build before it reads the app.
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert_eq!(findings(dir, &["check", "linux", "--release"]), [""; 0]);
     }
     let web = findings(dir, &["check", "web"]);
     assert!(!web.iter().any(|s| s.contains("dataActor")), "{web:?}");
