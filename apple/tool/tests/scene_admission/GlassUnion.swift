@@ -1,0 +1,99 @@
+import UIKit
+
+/// Presses through the modes of `glass-union.contract`. Each step waits until the scene shows its
+/// state, then checks which glass surrounds which buttons.
+@available(iOS 26, *)
+final class GlassUnionProbe {
+  private(set) var step = 0
+  private(set) var failure: String?
+  private weak var pages: UIVisualEffectView?
+
+  private static func surfaces(_ view: UIView) -> [UIVisualEffectView] {
+    let own = (view as? UIVisualEffectView).flatMap { $0.effect is UIGlassEffect ? $0 : nil }
+    return (own.map { [$0] } ?? []) + view.subviews.flatMap(surfaces)
+  }
+
+  /// Whether the probe has ended.
+  func advance(_ session: SessionView, _ window: UIWindow, _ control: (String) -> UIControl?)
+    -> Bool
+  {
+    let names = ["Previous", "Next", "More", "First", "Last"]
+    let found = names.map(control)
+    guard let prev = found[0], let more = found[2], let first = found[3], let last = found[4]
+    else { return false }
+    let next = found[1]
+    // What each step shows: whether Previous is enabled, whether Next is there, the direction and
+    // whether the pair has a name. Then the button that it presses.
+    let steps: [(Bool, Bool, Bool, Bool, UIControl?)] = [
+      (false, true, false, true, next), (true, true, false, true, prev),
+      (false, true, false, true, more), (false, false, false, true, more),
+      (false, true, true, true, more), (false, true, true, false, more),
+      (false, true, true, true, more), (false, true, false, true, nil),
+    ]
+    let (enabled, both, vertical, named, target) = steps[step]
+    func frame(_ view: UIView) -> CGRect {
+      view.convert(view.bounds, to: window)
+    }
+    guard prev.isEnabled == enabled, (next != nil) == both,
+      (abs(frame(prev).midY - frame(more).midY) > 1) == vertical
+    else { return false }
+    window.layoutIfNeeded()
+    let all = GlassUnionProbe.surfaces(session)
+    func around(_ button: UIControl) -> [UIVisualEffectView] {
+      all.filter { button.isDescendant(of: $0) }
+    }
+    func fail(_ why: String) -> Bool {
+      failure = "step \(step): \(why)"
+      return true
+    }
+    let members = [prev, next].compactMap { $0 }
+    let shared = around(prev).first
+    // The scene can show a mode before the pair has joined or left.
+    if (shared != nil) != named {
+      waits += 1
+      return waits < 120 ? false : fail("Previous has \(around(prev).count) shared glass views")
+    }
+    waits = 0
+    if let shared {
+      guard members.allSatisfy({ around($0) == [shared] }),
+        members.allSatisfy({ GlassUnionProbe.surfaces($0).isEmpty })
+      else { return fail("the pair does not have exactly one glass") }
+      guard members.allSatisfy({ ($0 as? UIButton)?.configuration?.baseForegroundColor == .label })
+      else { return fail("a title is not in the ink of a glass button") }
+      let union = members.map(frame).reduce(CGRect.null) { $0.union($1) }
+      let shape = frame(shared)
+      guard abs(shape.minX - union.minX) < 1, abs(shape.maxX - union.maxX) < 1,
+        abs(shape.minY - union.minY) < 1, abs(shape.maxY - union.maxY) < 1
+      else { return fail("the glass covers \(shape) and the buttons \(union)") }
+      guard pages == nil || pages === shared else { return fail("the pair got a new glass") }
+      pages = shared
+    }
+    guard around(more).isEmpty, let other = around(first).first, other !== shared,
+      around(last) == [other]
+    else { return fail("a button outside the pair joined it") }
+    for button in members + [more] {
+      let rect = frame(button)
+      guard button.isAccessibilityElement, button.accessibilityTraits.contains(.button),
+        button.accessibilityTraits.contains(.notEnabled) == !button.isEnabled
+      else { return fail("VoiceOver lost a button") }
+      let hit = window.hitTest(CGPoint(x: rect.midX, y: rect.midY), with: nil)
+      guard button.isEnabled ? hit === button : !(hit is UIControl) || hit === button else {
+        return fail("a touch reached \(String(describing: hit))")
+      }
+    }
+    guard let target else {
+      step += 1
+      return true
+    }
+    target.isHighlighted = true
+    guard (members + [more]).filter(\.isHighlighted) == [target] else {
+      return fail("a press highlighted another button")
+    }
+    target.isHighlighted = false
+    step += 1
+    if !named { pages = nil }
+    target.sendActions(for: .touchUpInside)
+    return false
+  }
+  private var waits = 0
+}

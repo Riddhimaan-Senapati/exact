@@ -74,6 +74,33 @@ fn stock_materials_link_for_loaded_plans_not_per_app_hello() {
     }
 }
 
+#[test]
+fn only_an_app_with_a_glass_union_links_the_shared_glass() {
+    let app = root().join("apps/hello");
+    let own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+    for (source, linked) in [
+        (
+            include_str!("../../tests/scene_admission/glass-union.contract"),
+            true,
+        ),
+        (
+            include_str!("../../tests/scene_admission/glass-pair.contract"),
+            false,
+        ),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let mut sources = vec![];
+        swift_link::select_opt_in_hosts(&plan, &app, false, false, false, &mut sources, &own)
+            .unwrap();
+        assert_eq!(
+            sources
+                .iter()
+                .any(|p| p.ends_with("glass/GlassUnions.swift")),
+            linked
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn recipe(
     directory: &str,

@@ -239,7 +239,7 @@ extension SessionView {
       }
     }
     func containerID(_ id: UInt32) -> Int64? {
-      guard let parent = placement(id)?.0 else { return nil }
+      guard let parent = placement(id).map({ glassUnionContainer($0.0) }) else { return nil }
       return parent === self ? -1 : Int64(parent.tag)
     }
     var containers = orderMaterialMounts(self, revision, &oldChildren, &moving)
@@ -982,6 +982,7 @@ extension SessionView {
 private func orderMaterialMounts(
   _: some UIView, _: Revision, _: inout [UInt32: [UInt32]], _: inout Bool
 ) -> Set<Int64> { [] }
+@inline(__always) private func glassUnionContainer<T: UIView>(_ view: T) -> T { view }
 private func noteGlassContainerMove<T>(_: T, _: UInt32, _: inout Bool) {}
 private func noteMountMove(_: some UIView, _: UInt32, _: Int64, _: inout Bool) {}
 private func movingMountRoots(_: some UIView, _ ids: [UInt32], _: Bool, _: Bool) -> [UInt32] {

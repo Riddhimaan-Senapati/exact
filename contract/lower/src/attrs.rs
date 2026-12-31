@@ -1122,6 +1122,11 @@ impl Lowerer<'_> {
                         .get_or_insert(a.span);
                     }
                 }
+                if prop == PropId::GlassUnion {
+                    if let Some(sites) = &mut self.sites {
+                        sites.glass_unions.get_or_insert(a.span);
+                    }
+                }
                 if prop == PropId::ListRotor {
                     if let Some(sites) = &mut self.sites {
                         sites.list_rotors.get_or_insert(a.span);

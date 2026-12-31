@@ -405,6 +405,7 @@ pub(super) fn populate_all_sides_for_node(
         sides.scroll_edges.insert(key, (ScrollEdge::new(node, 1, 0, 0, 0), String::new()));
         sides.sparse.slider_limits.insert(key, (SliderLimits::new(node, 2., 4.), String::new()));
         sides.sparse.list_rotors.insert(key, (ListRotor::new(node), "Missed".into()));
+        sides.sparse.glass_unions.insert(key, (GlassUnion::new(node), "Pages".into()));
         sides.sparse.keyboard_contexts.insert(key, (KeyboardContext::new(node), "word".into()));
         sides.sparse.suggestions.insert(key, (Suggestion::new(node), "とうきょう".into()));
         sides

@@ -1168,6 +1168,34 @@ fn embedded_keyboard_context_links_the_reader_and_override() {
 }
 
 #[test]
+fn only_an_embedded_app_with_a_glass_union_links_its_reader() {
+    let source = include_str!("../../tests/scene_admission/glass-union.contract");
+    let plain = source
+        .replace(" -exact-glass-union=pages", "")
+        .replace(" -exact-glass-union=\"pages\"", "");
+    for (source, selected) in [(source, true), (plain.as_str(), false)] {
+        let plan = contract::compile(source).unwrap();
+        let bindings = host_without("").emit(&plan).unwrap();
+        assert_eq!(
+            bindings.required_cfgs.contains(&"exact_glass_unions"),
+            selected
+        );
+        assert_eq!(
+            bindings.header.contains("exact_snapshot_glass_union"),
+            selected
+        );
+        assert_eq!(bindings.swift.contains("func glassUnionName("), selected);
+        assert_eq!(
+            bindings
+                .required_sources
+                .iter()
+                .any(|path| path.ends_with("glass/GlassUnions.swift")),
+            selected
+        );
+    }
+}
+
+#[test]
 fn embedded_list_rotors_link_both_sides_of_the_reader() {
     let plan =
         contract::compile(include_str!("../../../../apps/apple-list/a-rotor.contract")).unwrap();
