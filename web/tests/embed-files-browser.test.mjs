@@ -281,14 +281,14 @@ test('an app in a frame draws with its font there', async () => {
       await page.evaluate(async ([address, shadow]) => {
         const {mount} = await import(address);
         window.apps = [document, frame.contentDocument].map(doc => mount(doc.body.appendChild(doc.createElement('section')), {shadow}));
-      }, [new URL(encodeURI(FIRST) + 'index.js', store.url).href, shadow]);
+      }, [new URL(encodeURI(SECOND) + 'index.js', store.url).href, shadow]);
       const inside = page.frameLocator('iframe').getByTestId('fixed');
-      await draws(page.locator('section').getByTestId('fixed'), 80);
-      await draws(inside, 80);
+      await draws(page.locator('section').getByTestId('fixed'), 48);
+      await draws(inside, 48);
       expect(await sheets()).toEqual([1, 1]);
       await page.evaluate(() => apps[0].destroy());
       expect(await sheets()).toEqual([0, 1]);
-      await draws(inside, 80);
+      await draws(inside, 48);
       await page.evaluate(() => apps[1].destroy());
       expect(await sheets()).toEqual([0, 0]);
       await page.evaluate(() => [document, frame.contentDocument].forEach(doc => doc.querySelector('section').remove()));
