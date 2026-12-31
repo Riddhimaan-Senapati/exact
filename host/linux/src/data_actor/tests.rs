@@ -2,7 +2,9 @@
 use super::*;
 use crate::event_streams::socket::tests::{accept, listen};
 use exact_js_ibex_compile::{compile_bundle, BundleInput};
-use exact_secrets::OAuthMemoryStore;
+use exact_secrets::{
+    CredentialLease, Flight, LeasedBackend, OAuthMemoryStore, SecretError, TypedBackend,
+};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
@@ -141,7 +143,17 @@ impl Page {
 
 /// A request as the server has it, without its body.
 fn request(server: &TcpListener) -> (TcpStream, String) {
-    let (stream, _) = server.accept().unwrap();
+    server.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + WAIT;
+    let stream = loop {
+        match server.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock),
+        }
+        assert!(Instant::now() < deadline, "no request came");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
     let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
     let first = lines.next().unwrap();
@@ -244,7 +256,6 @@ fn two_calls_share_one_request() {
     page.asks("again", "sent 0");
     answer(&mut stream, "token").unwrap();
     page.until("line", "token for 1");
-    server.set_nonblocking(true).unwrap();
     assert!(server.accept().is_err(), "a second request");
 }
 
@@ -278,6 +289,56 @@ fn a_reset_and_the_end_of_the_window_cancel_the_request() {
     let (mut last, _) = request(&server);
     drop(page);
     ends(&mut last);
+}
+
+/// Shows the text so far of an answer that `exact:fetch` reads in parts.
+const PARTS: &str = r#"
+it.live = () => {
+  const reader = fetch("http://ADDRESS/chat").then(reply => reply.body.getReader());
+  let text = "";
+  return {
+    async next() {
+      const part = await (await reader).read();
+      if (part.done) return { done: true };
+      text += new TextDecoder().decode(part.value);
+      return { value: text };
+    },
+    async return() { await (await reader).cancel(); return { done: true }; },
+  };
+};"#;
+
+#[test]
+fn a_reply_shows_as_it_arrives_until_nobody_reads_it() {
+    let (server, address) = listen();
+    let grants = [format!("net.fetch http://{address}")];
+    let (imports, fetch) = include_str!("../../../../js/ts-build/src/exact-fetch.mjs")
+        .split_once("export ")
+        .unwrap();
+    let script = format!("{imports}---{fetch}{}", PARTS.replace("ADDRESS", &address));
+    let mut page = Page::open(module(&script, &grants, &[]));
+    // The server says that ten bytes come, and sends five.
+    let part = |page: &mut Page| {
+        page.press("open");
+        let (mut stream, _) = request(&server);
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n";
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(b"first").unwrap();
+        page.until("line", "first");
+        stream
+    };
+    let mut whole = part(&mut page);
+    whole.write_all(b" last").unwrap();
+    page.until("line", "first last");
+    page.press("hide");
+    let mut left = part(&mut page);
+    page.press("hide");
+    ends(&mut left);
+    let mut reset = part(&mut page);
+    page.press("reset");
+    ends(&mut reset);
+    let mut closed = part(&mut page);
+    drop(page);
+    ends(&mut closed);
 }
 
 const TALK: &str = r#"let socket, heard = "";
@@ -355,7 +416,10 @@ fn a_reset_and_the_end_of_the_window_close_the_socket() {
     // Nothing of the old connection.
     page.until("line", "open v1|");
     drop(page);
+    // The program can exit now, so the close frame has left.
+    new.stream.set_nonblocking(true).unwrap();
     assert_eq!(new.receive(), (8, b"\x03\xe8".into()));
+    new.stream.set_nonblocking(false).unwrap();
     new.ends();
 }
 
@@ -401,4 +465,64 @@ it.more = async () => {
     let mut second = window();
     second.asks("again", "had 7");
     second.asks("again", "had none");
+}
+
+/// Takes each write and cannot say that it lasts.
+struct Unsure(OAuthMemoryStore);
+struct UnsureLease<L>(L);
+
+impl TypedBackend for Unsure {
+    fn read_typed(&self, name: &str) -> Result<Option<String>, SecretError> {
+        self.0.read_typed(name)
+    }
+    fn write_typed(&self, name: &str, value: Option<&str>) -> Result<(), SecretError> {
+        self.0.write_typed(name, value)
+    }
+}
+
+impl LeasedBackend for Unsure {
+    fn lease(&self) -> Result<impl CredentialLease + '_, SecretError> {
+        self.0.lease().map(UnsureLease)
+    }
+    fn try_lease(&self) -> Result<impl CredentialLease + '_, SecretError> {
+        self.0.try_lease().map(UnsureLease)
+    }
+    fn try_flight(&self, name: &str) -> Result<Flight, SecretError> {
+        self.0.try_flight(name)
+    }
+}
+
+impl<L: CredentialLease> CredentialLease for UnsureLease<L> {
+    fn read_credential(&self, name: &str) -> Result<Option<String>, SecretError> {
+        self.0.read_credential(name)
+    }
+    fn write_credential(&self, name: &str, value: Option<&str>) -> Result<(), SecretError> {
+        self.0.write_credential(name, value)
+    }
+    fn write_credential_if(
+        &self,
+        name: &str,
+        value: Option<&str>,
+        permit: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, SecretError> {
+        self.0.write_credential_if(name, value, permit)
+    }
+    fn confirm_durability(&self) -> Result<(), SecretError> {
+        Err(SecretError::DurabilityUnknown("no answer".into()))
+    }
+}
+
+#[test]
+fn a_secret_that_may_not_last_or_has_no_keyring_is_an_error() {
+    let script = r#"import { write } from "exact:secrets";---
+it.reply = async () => {
+  try { await write("session.refresh", "token-1"); return "kept"; } catch (e) { return e.code; }
+};"#;
+    let module = module(script, &[], &["session.refresh"]);
+    let unsure = Kept::new(|| Ok(Unsure(OAuthMemoryStore::new())));
+    let none = Kept::<OAuthMemoryStore>::new(|| Err(SecretError::Unavailable("none".into())));
+    let stores: [Arc<dyn SecretStore>; 2] = [Arc::new(unsure), Arc::new(none)];
+    for store in stores {
+        Page::keeping(module.clone(), Some(store)).asks("ask", "SecretUnavailable");
+    }
 }

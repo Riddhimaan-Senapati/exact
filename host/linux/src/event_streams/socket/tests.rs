@@ -473,6 +473,53 @@ fn closing_during_connect_retires_the_reader_without_waiting_for_the_system() {
     assert!(start.elapsed() < GOODBYE);
 }
 
+/// The app can close a connection between the system's answer and the first byte.
+#[test]
+fn closing_as_the_system_connects_reports_the_end() {
+    let hit = (0..1000).any(|_| {
+        let (server, address) = listen();
+        let request = Request {
+            url: format!("wss://{address}/"),
+            headers: Vec::new(),
+            connect: WAIT,
+            idle: WAIT,
+            wait: Duration::ZERO,
+            longest: LONGEST,
+            binary: false,
+        };
+        let (tell, told) = mpsc::channel();
+        let tell = move |event| tell.send(event).ok();
+        let socket = Socket::open(request, Arc::new(tell), |_| {}).unwrap();
+        let _peer = server.accept().unwrap();
+        // The reader takes `connected` some time before it sets `wire`.
+        let deadline = Instant::now() + WAIT;
+        let mut connected = false;
+        let between = loop {
+            let mut state = socket.line.state();
+            connected |= state.connected.is_some();
+            if state.wire.is_some() {
+                break false;
+            }
+            if connected && state.connected.is_none() {
+                state.close = Some((1000, String::new()));
+                state.closing = true;
+                break true;
+            }
+            drop(state);
+            assert!(Instant::now() < deadline);
+        };
+        if between {
+            let end = told.recv_timeout(WAIT);
+            assert!(
+                matches!(end, Ok(Told::End(Why::Failed(_)))),
+                "no end was reported"
+            );
+        }
+        between
+    });
+    assert!(hit, "never closed in between");
+}
+
 #[test]
 fn an_opening_write_obeys_the_deadline_even_when_the_peer_stops_reading() {
     let (server, address) = listen();

@@ -3,6 +3,7 @@
 //! [`Scope`] and a new channel for its answers, so nothing of the old one can arrive.
 use crate::answer::{Answer, Mailbox};
 use crate::app_files::AppFiles;
+use crate::event_streams::socket::GOODBYE;
 use crate::worker::Worker;
 use crate::{Calls, Host, Http};
 use exact_core_engine::{Capability, CoreEngine};
@@ -83,7 +84,8 @@ enum Job {
     Pull(ActorTicket, bool),
     Socket(u64, SocketEvent),
     Fetched(FetchReply),
-    End,
+    /// Close the sockets, drop this and stop.
+    End(mpsc::Sender<()>),
 }
 
 enum Event {
@@ -149,7 +151,10 @@ pub struct Actor {
 impl Drop for Actor {
     fn drop(&mut self) {
         self.scope.end();
-        let _ = self.jobs.send(Job::End);
+        let (closing, closed) = mpsc::channel();
+        let _ = self.jobs.send(Job::End(closing));
+        // The program can exit next, which would cut the sockets off.
+        let _ = closed.recv_timeout(GOODBYE);
     }
 }
 

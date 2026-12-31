@@ -648,7 +648,9 @@ export async function session() {
 }"#;
     let error = compile(stream, &[]).unwrap_err();
     assert!(
-        error.contains("exact:fetch") && error.contains("dataActor"),
+        ["exact:fetch", "dataActor", "Linux", "Apple"]
+            .iter()
+            .all(|part| error.contains(part)),
         "{error}"
     );
     let bytes = compile(stream, &actor).unwrap();

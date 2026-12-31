@@ -22,7 +22,7 @@ mod wire;
 const LONGEST: usize = 65_536;
 const LONGEST_HEAD: usize = 16_384;
 /// How long a connection that ends waits for its close frame to leave.
-const GOODBYE: Duration = Duration::from_secs(1);
+pub(crate) const GOODBYE: Duration = Duration::from_secs(1);
 /// How long the server has to answer a close frame.
 const ANSWER: Duration = Duration::from_secs(10);
 
@@ -300,6 +300,19 @@ pub(super) fn stream(
     Socket::open(request, Arc::new(tell), interrupt)
 }
 
+/// Drop `sockets`, and give their close frames time to leave.
+#[cfg(feature = "data-actor")]
+pub(crate) fn leave(sockets: Vec<Socket>) {
+    let deadline = Instant::now() + GOODBYE;
+    let lines: Vec<_> = sockets.iter().map(|socket| socket.line.clone()).collect();
+    drop(sockets);
+    for line in lines {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let writing = |state: &mut State| state.writing;
+        drop(line.changed.wait_timeout_while(line.state(), left, writing));
+    }
+}
+
 impl Socket {
     pub(crate) fn open(
         request: Request,
@@ -438,7 +451,8 @@ impl Reader {
         {
             let mut state = self.line.state();
             if state.close.is_some() {
-                return Err(STOPPED);
+                // As when it closes earlier. The app hears of the end, unless it dropped the socket.
+                return Err(io::Error::from(ErrorKind::Interrupted).into());
             }
             state.wire = Some(wire.clone());
         }

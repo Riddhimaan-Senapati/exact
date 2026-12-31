@@ -3,7 +3,7 @@ use super::{Actor, Event, Job, Scope};
 use crate::answer::Mailbox;
 use crate::app_files::AppFiles;
 use crate::app_http::Sender;
-use crate::event_streams::socket::{Message, Request, Socket, Told, Why};
+use crate::event_streams::socket::{leave, Message, Request, Socket, Told, Why};
 use exact_js_api::{ActorIdentity, EngineConfig, ExecutionMode};
 use exact_js_ibex::actor::sockets::{SocketEvent, SocketMessage, SocketRequest, MESSAGE_LIMIT};
 use exact_js_ibex::actor::{http::Fetch, ActorRead, ActorTicket};
@@ -115,7 +115,11 @@ impl Work {
                 None => asked.recv().ok(),
             };
             match job {
-                Some(Job::End) => break,
+                Some(Job::End(closing)) => {
+                    leave(std::mem::take(&mut self.sockets).into_values().collect());
+                    drop(closing);
+                    break;
+                }
                 Some(Job::Reset(scope, answers)) => {
                     self.vm.retire();
                     self.calls.clear();
