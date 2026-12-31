@@ -94,6 +94,35 @@ pub(super) fn run_height(
     Ok(end)
 }
 
+impl Pieces<'_, '_> {
+    /// End decoration stops the last child's negative margin from
+    /// collapsing through the break. Earlier pieces count toward the
+    /// minimum height, even when this piece keeps the end edge.
+    pub(super) fn margin_before_break(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        room: U,
+        cut: ChildCut,
+        keep_edge: bool,
+    ) -> Result<U, LayoutRefusal> {
+        let edge = frag.padding.bottom + frag.border.bottom;
+        if edge == Z {
+            return Ok(Z);
+        }
+        let Some(c) = children.iter().rfind(|c| in_flow(self.ctx, c.fragment)) else {
+            return Ok(Z);
+        };
+        let child = self.ctx.arena.borrow(c.fragment);
+        let own = end_margin(self.ctx, frag, child.node)?;
+        let extent = room.max(c.offset.y + child.size.height);
+        let kept = if keep_edge { edge } else { Z };
+        let decoration = cut.remaining_edges(frag).max(kept);
+        let margin = with_end_strut(own, &child);
+        Ok((margin + kept).min(Z).max(decoration.min(room) - extent))
+    }
+}
+
 impl ChildCut {
     pub(super) fn remaining_edges(self, frag: &Fragment) -> U {
         self.open.map_or_else(

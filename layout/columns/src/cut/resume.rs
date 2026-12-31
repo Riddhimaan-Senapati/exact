@@ -11,6 +11,77 @@ pub(super) fn last_in_flow_box(ctx: &StepContext<'_>, frag: &Fragment, i: usize)
 }
 
 impl Break {
+    pub(super) fn forced_sibling(self) -> bool {
+        self.forced && self.ordinal != u32::MAX
+    }
+
+    pub(super) fn leaves_tail(self) -> bool {
+        self.forced && self.ordinal == u32::MAX
+    }
+
+    /// A break in a final descendant leaves no sibling to position from
+    /// the enclosing block's unbroken end.
+    pub(super) fn in_last_child(self, ctx: &StepContext<'_>, ancestor: NodeKey) -> bool {
+        let mut node = self.owner;
+        while node != ctx.node {
+            let Some(mut parent) = ctx.tree.parent(node) else {
+                return false;
+            };
+            while ctx.tree.style(parent).display == Display::Contents {
+                let Some(next) = ctx.tree.parent(parent) else {
+                    return false;
+                };
+                parent = next;
+            }
+            // A forced break inside a child moves a trailing float
+            // with it. A soft sibling break can separate them.
+            let soft_sibling = !self.forced && self.ordinal != u32::MAX;
+            let last = last_matching_child(ctx.tree, parent, |s| {
+                !positioned(s) && (soft_sibling || s.float == FloatSide::None)
+            });
+            if last != Some(node) {
+                return false;
+            }
+            if parent == ancestor {
+                return true;
+            }
+            node = parent;
+        }
+        false
+    }
+
+    pub(super) fn boundary(self, ctx: &StepContext<'_>, frag: &Fragment) -> Option<Boundary> {
+        if self.owner == frag.node {
+            if self.ordinal != u32::MAX {
+                return Some(Boundary::Before(self.ordinal as usize));
+            }
+            if self.forced {
+                let end = edges::last_in_flow_index(ctx, frag).map_or(0, |i| i + 1);
+                return Some(Boundary::Before(end));
+            }
+            // A cut in a block's trailing space follows all its children,
+            // including an empty one whose offset equals the cut.
+            return (frag.lines.is_none() && ctx.tree.style(frag.node).display == Display::Block)
+                .then_some(Boundary::Before(frag.children.len()));
+        }
+        let mut node = self.owner;
+        while node != ctx.node {
+            let mut parent = ctx.tree.parent(node)?;
+            while ctx.tree.style(parent).display == Display::Contents {
+                parent = ctx.tree.parent(parent)?;
+            }
+            if parent == frag.node {
+                return frag
+                    .children
+                    .iter()
+                    .position(|c| ctx.arena.borrow(c.fragment).node == node)
+                    .map(Boundary::Inside);
+            }
+            node = parent;
+        }
+        None
+    }
+
     /// A forced break preserves the next child's start margin. Even
     /// after the block spends its maximum, the run reaches the leaf's end.
     pub(super) fn run_overflow(self, ctx: &StepContext<'_>, block: &Fragment) -> Option<U> {
