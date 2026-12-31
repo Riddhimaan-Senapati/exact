@@ -49,7 +49,7 @@ function mediaTurns(el, st) {
   const player = new EventTarget(), stage = document.createElement('div'), waiting = new Map();
   const types = ['play', 'playing', 'pause', 'ended', 'timeupdate', 'durationchange', 'loadedmetadata', 'emptied', 'seeking', 'seeked', 'error', 'ratechange'];
   // The seconds that the next element runs before its cut.
-  const lead = 0.3;
+  const lead = 0.5;
   let now, look, timer, tick, quiet, joining, joins, alone;
   let muted = el.hasAttribute('muted'), volume = 1, rate = 1, pitch = true;
   stage.style.cssText = 'display:grid;isolation:isolate;width:100%;height:100%;object-fit:inherit;object-position:inherit';

@@ -140,7 +140,10 @@ async function open(engine, init) {
   return {page, press, pressAt, log, shows, time};
 }
 
-/** Whether frames follow each other to within one frame, except from each `last` to its `first`. */
+/** What a pass showed from its first cut on. A later pass opens on the last frame of the one before. */
+const opened = frames => frames.slice(frames.findIndex(frame => frame < 30));
+
+/** Whether each `last` frame comes before its `first`, to within one frame. */
 function joined(frames, joins) {
   return joins.every(([last, first]) => {
     const at = frames.findIndex(frame => frame > last + 1);
@@ -159,6 +162,7 @@ for (const engine of engines) {
       await press('Play');
       await page.waitForFunction(() => /pause ended$/.test(document.querySelector('[data-testid=log]').textContent) && shown().paused);
       const pass = await page.evaluate(() => ({frames, seeks, audible: [...audible]}));
+      pass.frames = opened(pass.frames);
       seen.push(pass);
       if (!passes) await log('playing 1 ended 3 ended pause ended');
       // The second pass begins with a move to the start.
@@ -280,8 +284,7 @@ test('chromium: the screen goes from one cut to the next with no other picture b
       }
       return numbers;
     }, [shots, x, y]);
-    // A later pass opens on the last frame of the one before.
-    const pass = numbers.slice(numbers.findIndex(number => number < 30)).filter((number, i, all) => number !== all[i - 1]);
+    const pass = opened(numbers).filter((number, i, all) => number !== all[i - 1]);
     seen.push(pass);
     if (joined(pass, [[29, 60], [89, 105]]) && pass.every(number => number < 31 || number > 58 && number < 91 || number > 103 && number < 120)) break;
   }
