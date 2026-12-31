@@ -542,6 +542,8 @@ On Linux, requests use a pooled `libsoup-3.0` client (loaded dynamically only wh
 
 When an app declares a `watch` entry or `widgets` with a `refresh` source exported by `app.rs`, Exact links the compiled app code library into the watch app and into the iPhone, Apple Watch, and Mac widget extensions. The watch app and widget extensions get the full library session — including `http`, tables, and concurrent calls — without artificial Exact limits.
 
+If the app has a `watchos.ts`, the watch entry takes all its app sources from that file and none from `app.rs`. Widgets on the watch still take their `refresh` sources from `app.rs`. To answer the watch entry from `app.rs`, leave `watchos.ts` out. See [An Apple Watch app](../../@main/contract/reference/APP-JSON.md#an-apple-watch-app).
+
 WidgetKit enforces its own operating-system limits on every widget extension:
 
 - **Reload budget:** WidgetKit caps timeline reloads per widget (typically 40–70 reloads per day under normal use) and ignores further reload requests until the budget replenishes ([Keeping a widget up to date](https://developer.apple.com/documentation/widgetkit/keeping-a-widget-up-to-date)).
@@ -560,10 +562,10 @@ Everywhere else, `app.rs` runs on the person's own device, also when its answers
 
 - **Collections:** Declare `collection` beside `app.rs` on macOS, iOS, Android, Linux, and `exact test`. Rust sources read collection rows and answer mutations that Contract writes back through the engine, without requiring `app.ts`.
 - **Canvases and drawings:** Combine `app.rs` with 2D `export_draw!` crates, Rust 3D `worlds`, `surfaces`, `@exact/shader` on the web, and `host.linux.drawing` on Linux.
-- **Signed updates:** Use `delivery.json` (and `host.linux.updates` on Linux) beside `app.rs`. Updates replace Contract screens and `app.ts` over the air while keeping the installed compiled library. Exact pins the compiled source text, exported types, grants, and dependencies by digest (`delivery_digest`, LLP 1172.014 E7) and refuses any update whose digest differs — even a changed comment refuses an update to installed apps, because changed code may behave differently. To publish updates for an installed version, publish them from the commit that version was built from.
+- **Signed updates:** Use `delivery.json` (and `host.linux.updates` on Linux) beside `app.rs`. Updates replace Contract screens and `app.ts` over the air while keeping the installed compiled library. Exact pins the compiled source text, exported types, grants, and dependencies by digest and refuses any update whose digest differs — even a changed comment refuses an update to installed apps, because changed code may behave differently. To publish updates for an installed version, publish them from the commit that version was built from.
 - **Background tasks and live activities:** Declare `background_tasks` and live activity `press` handlers answered directly by `app.rs` on iOS without linking a JavaScript engine. Compiled handlers run through the single windowless runner with arguments, reply bytes, the active plan (including delivered updates when `delivery.json` is present), all app services the app uses (timers, secrets, files, and `net.fetch` HTTP), iOS's task budget, and cancellation when `expirationHandler` runs or authorization is lost.
 - **Modules:** Combine `app.rs` with native `modules/`, `rust.module.package` query crates, web `modules: ["app-sources"]`, and `host.macos.store` (`store.rs`). Each source belongs to one owner.
-- **Data actors:** Use `dataActor` in `app.ts` beside `app.rs` (including direct `exact:app` and `exact:table` calls) on macOS, iOS, the web, and `exact test`.
+- **Data actors:** Use `dataActor` in `app.ts` beside `app.rs` (including direct `exact:app` and `exact:table` calls) in development builds for macOS and iOS, on the web, and in `exact test`. Release builds for macOS and iOS refuse `dataActor`.
 - **Build-time web pages:** Mix `render=build` routes backed by pure `app.rs` sources with `render=client` routes backed by impure `app.rs` sources in the same web app.
 
 ### Publishing to app stores
@@ -572,8 +574,9 @@ Everywhere else, `app.rs` runs on the person's own device, also when its answers
 - **Google Play:** `toolchain/mobile_worker.py android` and `exact build android --release --profile play --store-input ...` package a 16 KiB-aligned `libexact_app_code.so` and unstripped `.dbg` symbol metadata in the `.aab` and `symbols.zip` for every ABI declared in `host.android.abis` (`arm64-v8a`, `armeabi-v7a`).
 - **Mac App Store:** `exact build macos --release --profile app-store` statically links compiled app code (no nested `AppCode.dylib`), extracts compiled library DWARF into `.dSYM.zip`, and applies the App Sandbox with `com.apple.security.network.client` only when `net.fetch` is granted (without `network.server`).
 
-### Platform and packaging limits
+### Current limits
 
 - Prebuilt host packs (`--host-pack`) on Apple hosts and Windows cannot link compiled app code; omit `--host-pack` to build from source.
-- Features a host does not offer at all remain unavailable on that host (for example, collections on static web and Windows, `dataActor` on Android, Linux, and Windows, and 2D `export_draw!` canvases on macOS).
+- Features a host does not offer at all remain unavailable on that host (for example, collections on static web and Windows, `dataActor` on Android and Windows, and 2D `export_draw!` canvases on macOS).
+- Linux refuses `dataActor` in an app with `app.rs`. Remove `dataActor`, or move the functions of `app.rs` to `app.ts`, delete `app.rs` and [keep a client on Linux](typescript.md#keep-a-client-on-linux).
 - `exact dev` cannot run an app on a physical iPhone (use the Simulator, or build for the phone). `exact dev android` runs from an installed Exact toolchain without a source checkout.
