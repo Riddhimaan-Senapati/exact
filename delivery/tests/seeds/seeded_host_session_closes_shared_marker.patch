@@ -1,6 +1,6 @@
 --- a/delivery/src/host.rs
 +++ b/delivery/src/host.rs
-@@ -692,5 +692,11 @@
+@@ -695,5 +695,11 @@
              "healthy": self.healthy,
          })
          .to_string()

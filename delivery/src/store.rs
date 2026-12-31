@@ -27,6 +27,12 @@ mod collection;
 #[path = "store_tests.rs"]
 mod tests;
 
+#[derive(PartialEq)]
+pub(crate) enum StoreScope {
+    Fixed,
+    Bundled,
+}
+
 pub(crate) enum BinarySelection {
     Current,
     Changed { _recovery_pin: Option<record::Lock> },
@@ -65,7 +71,13 @@ impl Delivery {
         embedded: EmbeddedBundle,
         bootstrap: TrustState,
     ) -> Result<Self> {
-        let (store, _, _) = Self::open_locked(root.as_ref(), envelope, embedded, bootstrap)?;
+        let (store, _, _) = Self::open_locked(
+            root.as_ref(),
+            envelope,
+            embedded,
+            bootstrap,
+            StoreScope::Fixed,
+        )?;
         Ok(store)
     }
 
@@ -96,8 +108,13 @@ impl Delivery {
         schema_version: u32,
         prior: PriorTermination,
     ) -> Result<(Self, Launch)> {
-        let (mut store, lock, boot) =
-            Self::open_locked(root.as_ref(), envelope, embedded, bootstrap)?;
+        let (mut store, lock, boot) = Self::open_locked(
+            root.as_ref(),
+            envelope,
+            embedded,
+            bootstrap,
+            StoreScope::Fixed,
+        )?;
         let launch = store.begin_launch_locked(lock, boot, schema_version, prior)?;
         Ok((store, launch))
     }
@@ -107,6 +124,7 @@ impl Delivery {
         envelope: BinaryEnvelope,
         embedded: EmbeddedBundle,
         bootstrap: TrustState,
+        scope: StoreScope,
     ) -> Result<(Self, record::Lock, BootRecord)> {
         if !embedded.schema.reads(envelope.min_schema_version)
             || !embedded.schema.reads(embedded.schema.writes)
@@ -123,7 +141,7 @@ impl Delivery {
         let binary = sha256_bytes(&serde_json::to_vec(&(&envelope, bootstrap.root_version))?);
         fs::create_dir_all(root)?;
         let root = root.canonicalize()?;
-        let store = Self {
+        let mut store = Self {
             root,
             owner,
             binary,
@@ -138,9 +156,8 @@ impl Delivery {
             #[cfg(test)]
             hooks: tests::Hooks::default(),
         };
-        store.check_embedded_path()?;
-        let lock = store.transaction()?;
-        let boot = match record::read_boot(&store.root, owner)? {
+        let (lock, saved) = store.open_stream(scope)?;
+        let boot = match saved {
             Some(mut boot) => {
                 let root_rises = boot.root_floor < store.bootstrap.root_version;
                 if root_rises || boot.bootstrap_time_floor < store.bootstrap.time_floor {
@@ -173,6 +190,34 @@ impl Delivery {
             }
         };
         Ok((store, lock, boot))
+    }
+
+    fn open_stream(&mut self, scope: StoreScope) -> Result<(record::Lock, Option<BootRecord>)> {
+        if scope == StoreScope::Bundled {
+            let name = format!("stream-{}", hex(self.owner));
+            let root = Directory::open(&self.root)?;
+            if root.child(&name)?.is_none() {
+                self.check_embedded_path()?;
+                let lock = self.transaction()?;
+                match record::read_boot(&self.root, self.owner) {
+                    Err(Error::StoreOwner) => {}
+                    result => return Ok((lock, result?)),
+                }
+                // Keep the original stream in place. A damaged boot owner alone
+                // must never give the current stream fresh trust floors.
+                let (checkpoint, _) = record::Checkpoint::read::<TrustCheckpoint>(
+                    &self.root.join("trust.json"),
+                    record::TRUST_BYTES,
+                )?
+                .ok_or(Error::MissingTrust)?;
+                record::read_boot(&self.root, checkpoint.owner)?.ok_or(Error::LaunchRecord)?;
+                root.ensure(&name)?;
+            }
+            self.root.push(name);
+        }
+        self.check_embedded_path()?;
+        let lock = self.transaction()?;
+        Ok((lock, record::read_boot(&self.root, self.owner)?))
     }
 
     fn embedded_boot(&self) -> BootRecord {

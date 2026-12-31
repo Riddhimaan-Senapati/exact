@@ -102,6 +102,48 @@ mod host_session {
     }
 
     #[test]
+    fn a_mismatched_boot_record_cannot_restart_the_bundled_stream() {
+        let app = Fixture::new();
+        drop(launch(&app));
+        let mut other = Fixture::new();
+        other.root.domain = "another.app".into();
+        drop(launch(&other));
+        std::fs::write(app.dir.path().join("record.json"), other.record()).unwrap();
+        assert!(matches!(
+            try_launch(&app, PriorTermination::Unknown),
+            Err(Error::StoreOwner)
+        ));
+    }
+
+    #[test]
+    fn a_bundled_upgrade_can_receive_updates_on_a_new_stream_and_return_to_the_old_one() {
+        let mut app = Fixture::new();
+        let first = app.root.clone();
+        let mut session = launch(&app);
+        let id = stage(&mut session, &app, 9, b"first");
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+        let original = (app.record(), app.trust());
+
+        app.root.domain = "another.app".into();
+        let mut next = launch(&app);
+        assert_eq!(asset(&next), PLAN);
+        let id = stage(&mut next, &app, 1, b"second");
+        next.activate(id, || Some(NOW)).unwrap();
+        drop(next);
+        assert_eq!(asset(&launch(&app)), b"second");
+
+        app.root.channel = "preview".into();
+        assert_eq!(asset(&launch(&app)), PLAN);
+        app.root.channel = first.channel.clone();
+        assert_eq!(asset(&launch(&app)), b"second");
+        assert_eq!((app.record(), app.trust()), original);
+
+        app.root = first;
+        assert_eq!(asset(&launch(&app)), b"first");
+    }
+
+    #[test]
     fn launch_accepts_an_expired_embedded_root_offline() {
         let fixture = Fixture::new();
         let json = serde_json::to_vec(&bootstrap_value(&fixture)).unwrap();
