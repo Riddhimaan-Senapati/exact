@@ -450,6 +450,7 @@ fn command_button(plan: &Plan, letter: &str, allow_shift: bool) -> bool {
 /// A computed shortcut can name a system command after launch.
 fn takes_command(plan: &Plan, node: &NodesRow, letters: &[&str], allow_shift: bool) -> bool {
     let matches = |chord: &str| {
+        let chord = chord.strip_prefix("Physical+").unwrap_or(chord);
         let parts: Vec<_> = chord.split('+').map(str::to_ascii_lowercase).collect();
         let command = |part: &String| matches!(part.as_str(), "meta" | "command" | "cmd");
         parts.split_last().is_some_and(|(key, held)| {
@@ -987,7 +988,9 @@ pub(crate) fn style_refusals_for_product(
         }
     }
     let leaf = exact_core_plan::leaf_test(plan);
-    let hidden = mounts.hidden_content(&leaf);
+    let passive = mounts.hidden_content(&leaf);
+    let projected = mounts.apple_visibility(true);
+    let hidden = |id| passive(id) || projected(id);
     let anchored = exact_apple_stamp::popovers::anchored(mounts, crate::admit::inactive_site);
     let gaps_lines = &exact_core_plan::gaps_lines(plan);
     classify::uikit_style_nodes(plan, vectors)
@@ -1212,6 +1215,15 @@ pub fn symbol_value(plan: &Plan) -> bool {
         .any(|b| b.is_style(StyleId::SymbolValue))
 }
 
+pub fn symbol_modes(plan: &Plan) -> bool {
+    selects_style(plan, |style| {
+        matches!(
+            style,
+            StyleId::SymbolVariableValueMode | StyleId::SymbolColorRenderingMode
+        )
+    })
+}
+
 pub fn symbol_scale(plan: &Plan) -> bool {
     selects_style(plan, |style| style == StyleId::SymbolScale)
 }
@@ -1297,6 +1309,28 @@ pub fn appearance_effects(plan: &Plan) -> bool {
 }
 
 pub use exact_core_plan::route_sheets;
+
+/// Both Apple hosts index column preferences by the scene's one-based route.
+pub fn inspector_widths(plan: &Plan) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    if !plan.route_inspector_widths.is_empty() && attached_inspectors(plan) {
+        out.push_str("func inspectorWidth(_ host: SessionView, _ route: UInt32) -> (width: CGFloat, min: CGFloat, max: CGFloat)? {\n  switch route {\n");
+        for r in &plan.route_inspector_widths {
+            writeln!(
+                out,
+                "  case {}: return ({}, {}, {})",
+                r.route.0 + 1,
+                r.width,
+                r.min_pane,
+                r.max_pane
+            )
+            .unwrap();
+        }
+        out.push_str("  default: return nil\n  }\n}\n");
+    }
+    out
+}
 
 /// An inspector attaches beside a page of a split. Without one it is only a sheet.
 pub fn attached_inspectors(plan: &Plan) -> bool {

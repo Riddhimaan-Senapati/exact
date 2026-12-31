@@ -1,4 +1,4 @@
-use super::{live_files, run, Files};
+use super::{live_files, live_rust::LIVE_APP, run, Files};
 
 #[test]
 fn linux_runs_live_rust_queries_beside_local_modules_and_the_clipboard() {
@@ -76,6 +76,39 @@ component App:
         assert_ne!(code, 0, "{reason}");
         assert!(message.contains(reason), "{reason}: {message}");
     }
+}
+
+#[test]
+fn linux_runs_requests_and_motion_beside_live_rust_queries() {
+    let source = r#"source people() -> string:
+  url "https://team.example/people"
+source greet(name: string) -> string:
+  method "POST"
+  url "https://team.example/greet"
+  body json
+component App:
+  state away = false
+  resource count = articles(1) as shape number
+  resource names = people() as shape string else empty()
+  mutation greeted as shape string
+  action leave:
+    away = true
+    send greeted = greet("Ada")
+  action come:
+    away = false
+  view:
+    column:
+      button count.toString() press=leave
+      text names opacity=(away ? 0 : 1) transition="opacity 1s linear"
+      image "https://team.example/ada.png" width=32 height=32 alt="Ada"
+      column width=240 height=60 gesture="swipe(both, knee=64)" swipeleft=leave swiperight=come:
+        text "Swipe"
+"#;
+    let (out, _) = run(
+        "exact check linux",
+        &live_files(source.as_bytes(), LIVE_APP),
+    );
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
 }
 
 #[test]
@@ -687,7 +720,7 @@ component Notes:
 }
 
 #[test]
-fn linux_opens_an_address_except_in_an_app_with_a_collection_or_reminders() {
+fn linux_opens_an_address_except_in_an_app_with_a_collection() {
     let source = r#"COLLECTION
 component App:
   action help:
@@ -709,15 +742,19 @@ component App:
         let (out, _) = run("exact check linux", files);
         (source, out)
     };
-    let (_, plain) = check("", r#"text "Ask""#);
-    assert_eq!(plain.exit_code, 0, "{:?}", plain.findings);
+    let reminder = "use cancelLocal from \"@exact/notifications\"";
+    let cancel = "button \"Clear\" press=clear";
+    for (head, last) in [("", r#"text "Ask""#), (reminder, cancel)] {
+        let (_, out) = check(head, last);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    }
     let notes = "type Note = { id: string, title: string }\ncollection notes: Note key id origin";
     let list = r#"list virtualized=true height=96 estimated-item-height=48:
         for n in notes:
           text n.title"#;
-    let reminder = "use cancelLocal from \"@exact/notifications\"";
-    let cancel = "button \"Clear\" press=clear";
-    for (head, last) in [(notes, list), (reminder, cancel)] {
+    let both = format!("{reminder}\n{notes}");
+    let clear_and_list = format!("{cancel}\n      {list}");
+    for (head, last) in [(notes, list), (&*both, &*clear_and_list)] {
         let (source, out) = check(head, last);
         let [found] = &out.findings[..] else {
             panic!("{:?}", out.findings)

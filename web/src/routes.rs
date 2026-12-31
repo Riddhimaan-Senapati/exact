@@ -1107,7 +1107,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let sweep = !options.deferred_local && crate::mutation::order_route_gates(plan, &mut source)?;
     let esm = crate::app_data::esm::enabled(plan);
     let esm_sweep = esm && crate::mutation::repeat_page_gates(plan);
-    let source = select_template(&source, "client", plan.facts.app_module.client.is_some());
+    let client = plan.facts.app_module.client.is_some();
+    let source = select_template(&source, "client", client);
     let source = select_template(&source, "esm-sweep", esm_sweep);
     let source = select_template(&source, "esm-batch", esm && !esm_sweep);
     let source = select_template(&source, "gate-sweep", sweep);
@@ -1139,7 +1140,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "asks", asks);
     let drop = plan.facts.route_options.restored.as_deref();
     let restored = drop.is_some();
-    let source = select_template(&source, "stays", asks || restored);
+    let source = select_template(&source, "stays", asks || restored || client);
     let source = select_template(&source, "asked", options.data_module && shell);
     let fresh = plan.facts.route_options.fresh.is_some();
     let source = select_template(&source, "fresh", fresh);
@@ -1149,6 +1150,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "local-fence", (guarded || fresh) && ops.reset);
     let source = select_template(&source, "auth-fence", guarded || fresh);
     let source = select_template(&source, "modal", split::has_presentation(plan));
+    let source = select_template(&source, "stacked", split::stacked_sheets(plan));
     let source = select_template(&source, "sheets", split::declared_sheets(plan));
     let source = select_template(&source, "tab-contexts", tab_contexts(plan));
     let source = select_template(&source, "reset", crate::app_data::client::resets(plan));

@@ -51,7 +51,7 @@
      }
  }
  
-@@ -256,6 +258,6 @@
+@@ -262,6 +264,6 @@
  
  impl Seek for Asset {
      fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {

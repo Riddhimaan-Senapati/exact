@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -680,9 +680,6 @@
+@@ -715,9 +715,6 @@
              Default::default(),
          )
          .map_err(Error::Trust)?;

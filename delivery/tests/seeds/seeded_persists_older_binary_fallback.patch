@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -788,9 +788,7 @@
+@@ -823,9 +823,7 @@
              .active
              .map(|release| self.release_receipt(release))
              .transpose()?;

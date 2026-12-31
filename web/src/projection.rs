@@ -52,6 +52,8 @@ pub(crate) const SUBMIT_FORM_STYLE: &str = "display:contents";
 #[derive(Default)]
 pub(crate) struct Page {
     pub html: String,
+    /// The elements in `html` that have a key.
+    pub(crate) keyed: usize,
     pub root_mode: String,
     pub host_head: String,
     /// The script `past-page.js`, before anything that the document requests.
@@ -92,7 +94,7 @@ pub(crate) struct Page {
     /// The page holds a script that needs nothing from the app (`run_fixed`).
     pub(crate) fixed_script: bool,
     pub(crate) press_haptic: bool,
-    pub(crate) file_symbol: bool,
+    pub(crate) file_symbol: Option<props::artwork::Retry>,
     pub(crate) command_key: bool,
     pub(crate) window_baked: bool,
     /// At least one published component or list row still needs its instance key.
@@ -160,9 +162,11 @@ impl Page {
             });
     }
 
-    pub(crate) fn retry_masks(&self) -> bool {
-        (self.inline_press || !self.activation.is_empty())
-            && (self.file_symbol || self.boot.rows.file_mask)
+    pub(crate) fn retry_masks(&self) -> Option<props::artwork::Retry> {
+        if !self.inline_press && self.activation.is_empty() {
+            return None;
+        }
+        self.file_symbol.max(self.boot.rows.file_mask)
     }
 
     pub(crate) fn shift_activation_view(&mut self, prefix: usize) {
@@ -488,6 +492,7 @@ pub(crate) fn project_plan<'p>(
             }
             crate::control::activate(plan, &mut page).map_err(unsupported)?;
             crate::markup::row::finish(context.census, &mut page);
+            crate::mutation::listen_before_start(plan, &mut page);
         }
     } else if literal_mode.is_none() {
         page.activation = page
@@ -509,7 +514,7 @@ pub(crate) fn project_plan<'p>(
     if active && live {
         submit::document(plan, &mut page, context.census, runner);
     }
-    page.cold.late = page.boot.startup.is_some();
+    page.cold.late = page.boot.startup.is_some() || page.boot.paused;
     let pressed = optional(page.cold.queued, || {
         crate::control::large_presses::pressed(plan)
     });

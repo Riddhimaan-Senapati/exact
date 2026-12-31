@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -197,5 +197,4 @@
+@@ -212,5 +212,4 @@
      fn open_stream(&mut self) -> Result<(record::Lock, Option<BootRecord>)> {
 -        self.check_embedded_path()?;
          if self.bundle.is_some() {

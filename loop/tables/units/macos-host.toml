@@ -26,6 +26,7 @@ readings_ms = [2345, 2375, 2596, 2665, 2692]
 gate = true
 package = "exact-macos"
 paths = [
+    "modules/packages/notifications/swift/MacReminderTap.swift",
     "modules/packages/vision/tests/corners.png",
     "modules/packages/vision/tests/visitor/app.ts",
     "modules/schema/src/local/install/fit-actions/row.contract",
@@ -158,6 +159,7 @@ paths = [
     "apple/tool/tests/accessibility/title-first.contract",
     "apple/tool/tests/accessibility/title-fit.contract",
     "apple/tool/tests/accessibility/turned.contract",
+    "apple/tool/tests/accessibility/visibility.contract",
     "apple/tool/tests/accessibility/wrapped-title.contract",
     "apple/tool/tests/appearance/glyph-inks.contract",
     "apple/tool/tests/carrier/server.rs",
@@ -226,6 +228,7 @@ paths = [
     "apple/image-pipeline/SymbolVariant.swift",
     "apple/image-pipeline/SymbolVariantStub.swift",
     "apple/image-pipeline/SymbolPaint.swift",
+    "apple/image-pipeline/SymbolModes.swift",
     "apple/image-pipeline/SymbolScale.swift",
     "apple/image-pipeline/SymbolValue.swift",
     "apple/swift/ImageLoad.swift",
@@ -281,6 +284,7 @@ paths = [
     "apple/url-result/URLPolicy.swift",
     "apple/tool/src/build/core_archive.rs",
     "apple/tool/src/build/core_product.rs",
+    "apple/tool/src/build/wall_clock.rs",
     "apple/tool/src/build/reader.rs",
     "apple/tool/src/build/scene_headers.rs",
     "apple/tool/src/build/motion.rs",

@@ -619,6 +619,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     let mut opt_outs = StyleOptOuts::new(mounts, if uikit { UIKit } else { host });
     opt_outs.preview = preview;
     let leaf = |id: NodesId| is_leaf(id.0 as usize);
+    let apple_visibility = opt_outs.mounts.apple_visibility(uikit);
     let hidden_content = opt_outs.mounts.hidden_content(&leaf);
     let filters =
         filters.filter(|_| (styled || controls()) && matches!(host, UIKit | AndroidCanvas));
@@ -662,6 +663,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
         reports,
         surfaces,
         no_images,
+        windows_hover: host == AdmissionHost::Portable && links.windows_display(),
+        #[cfg(feature = "windows-cursor")]
+        windows_pointer: links.columns.is_some_and(|c| c.windows_cursor),
         has_submit,
         has_error,
         has_drag_start,
@@ -1112,6 +1116,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                             | StyleId::SymbolPalette
                             | StyleId::SymbolEffect
                             | StyleId::SymbolScale
+                            | StyleId::SymbolColorRenderingMode
+                            | StyleId::SymbolVariableValueMode
                             | StyleId::SymbolValue
                     )
                 )
@@ -1238,7 +1244,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
             }
             if SELECT & links.property_mask & HIDDEN_TEXT != 0
                 && visibility::declaration(&b)
-                && !links.carries_visibility()
+                && (!links.carries_visibility()
+                    || links.columns.is_some_and(ColumnLink::projects_visibility)
+                        && !apple_visibility(node_id))
                 && !hidden_content(node_id)
             {
                 mark(

@@ -388,7 +388,7 @@ dev_host=0
 # (LLP 1172.008.002 D1). The engine that shapes all text cannot draw pills, so its apps keep a
 # host of their own.
 if [ "$all_features$profile$installed$has_tier2$drawn$export_kit" = 1host-dev00 ]; then
-    dev_host=1 child_order=1 gestures=1 viewport_scheme=1 has_inputs=1 has_keyboard=1
+    dev_host=1 child_order=1 gestures=1 viewport_scheme=1 has_inputs=1 has_keyboard=1 has_field_toolbar=1
     [ "$sound_session" != 0 ] || sound_session=ambient
     for feature in $plan_variables; do
         case $feature in
@@ -501,6 +501,7 @@ if [ "$has_text_decoration" = 1 ]; then
 fi
 # Scene rows that the app and its link tool are both built with.
 scene_cfg=""
+if [ "$has_key_routes" = 1 ]; then scene_cfg="$scene_cfg --cfg exact_key_routes"; fi
 if [ "$has_hover_look" = 1 ]; then scene_cfg="$scene_cfg --cfg exact_hover_look"; fi
 if [ "$has_text_language" = 1 ]; then
     has_font_typography=1
@@ -608,7 +609,6 @@ for option in \
     "$has_interest:--cfg exact_interest" \
     "$has_invokers:--cfg exact_invokers" \
     "$has_focus_groups:--cfg exact_focus_groups" \
-    "$has_key_routes:--cfg exact_key_routes" \
     "$has_reminder_clicks:--cfg exact_reminder_clicks" \
     "$has_key_shortcuts:--cfg exact_android_shortcuts" \
     "$has_access_actions:--cfg exact_access_actions" \
@@ -922,6 +922,7 @@ if [ "$has_colour_roles" != "1" ]; then
 fi
 link_cfg="$link_cfg$scene_cfg"
 selection="${has_images}-${has_vectors}-${has_tier2}-${has_fonts}-${has_font_typography}-${has_scene_admission}-${has_colour_roles}-${has_text_language}-${has_scroll_clip}-${has_text_line_ink}-${has_hover_look}-${has_placement}"
+if [ "$has_key_routes" = 1 ]; then selection="$selection-keys"; fi
 if [ "$has_open_url" = 1 ]; then
     link_cfg="$link_cfg --cfg exact_android_open_url"
     selection="$selection-url"

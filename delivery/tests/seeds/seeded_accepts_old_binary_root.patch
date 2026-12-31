@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -161,20 +161,6 @@
+@@ -176,20 +176,6 @@
          let (lock, saved) = store.open_stream()?;
          let boot = match saved {
              Some(mut boot) => {

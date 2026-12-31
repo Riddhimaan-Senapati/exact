@@ -97,6 +97,12 @@ impl SourceMap {
             errors.push(error);
         }
         if let Some(error) = sites
+            .inspector_width
+            .and_then(|span| crate::module_targets::inspector_width_refusal(target, span))
+        {
+            errors.push(error);
+        }
+        if let Some(error) = sites
             .form_width
             .and_then(|span| crate::module_targets::form_width_refusal(target, span))
         {
@@ -164,6 +170,11 @@ impl SourceMap {
         {
             errors.push(error);
         }
+        errors.extend(
+            sites
+                .bottom_bar
+                .and_then(|span| crate::module_targets::bottom_bar_refusal(target, span)),
+        );
         errors.extend(
             sites
                 .scroller_style
@@ -324,15 +335,16 @@ impl SourceMap {
                 format!("`{target}` cannot draw inline atoms. Remove `atoms` and `atomFaces` to show the source, or target web, iOS, macOS or Android."),
             ));
         }
-        if let Some((span, name, font)) = sites
-            .decoration_font
-            .as_ref()
-            .filter(|_| !matches!(target, "web" | "ios" | "macos" | "android" | "linux"))
-        {
+        if let Some((span, name, font)) = sites.decoration_font.as_ref().filter(|_| {
+            !matches!(
+                target,
+                "web" | "ios" | "macos" | "android" | "linux" | "windows"
+            )
+        }) {
             errors.push(refusal(
                 "lower-decoration-style",
                 *span,
-                format!("`{target}` cannot draw the `{font}` of `decoration {name}` in a field. Remove `decorations` to keep the plain field, or target web, iOS, macOS, Android or Linux."),
+                format!("`{target}` cannot draw the `{font}` of `decoration {name}` in a field. Remove `decorations` to keep the plain field, or target web, iOS, macOS, Android, Linux or Windows."),
             ));
         }
         for (tag, uses) in &sites.svg_filters {
