@@ -21,19 +21,22 @@ Use fictional details. Anyone with access to this demo can sign in with any emai
 
 ## Try a demo order
 
-1. Open [Hoodies](http://localhost:4399/shop?c=hoodies). Filter by size or sort by price, then copy the URL to share the selection.
-2. Pick the Challenger Eco-Fleece Hoodie. Choose Eco True Navy and open the photo. Double-click or pinch to zoom.
-3. Save the style with the heart, select size S and add one to your bag.
+1. Open [Hoodies](http://localhost:4399/shop?c=hoodies). Sort by price, or open **Filter** to narrow by size and color, then copy the URL to share the selection.
+2. Pick the Challenger Eco-Fleece Hoodie. Choose Eco True Navy, or swipe the photos, and the stage takes the color of the garment. Open the photo and press **+**, pinch or double-tap to zoom.
+3. Save the style with the heart, select size S and add one to your bag. The plus on any card does the same from a sheet.
 4. Apply `FLEECE10`. The $74 hoodie comes to $72.60 with the discount and standard shipping. Standard shipping is free when the discounted subtotal reaches $75.
-5. Choose **Check out**, **Use demo details** and **Place order**. Open your account to find the order and saved style.
+5. Choose **Check out**, **Use demo details** and **Place order**. Open your account to find the order and saved style, or choose **Buy it again**.
 
 Try size 3XL on the same hoodie to see a sold-out size and a restock request. Try a second browser to see stock change after an order. Colors of the same style and size draw from the same inventory.
 
 ## How it works
 
-- [`app.contract`](app.contract) declares routes, API calls, the bag and checkout. [`components.contract`](components.contract) holds the storefront and shared views. [`app.forma`](app.forma) defines the colors and bear mark.
+- [`app.contract`](app.contract) declares the routes and API calls. It holds the state and provides it to the screens in [`screens`](screens). [`shell.contract`](shell.contract) puts each screen under the native bar of an app or between the header and footer of the site.
+- [`app.forma`](app.forma) defines the colors and icons. [`styles.contract`](styles.contract) defines the type, controls and motion.
+- [`native.contract`](native.contract) and [`line.contract`](line.contract) have a file for each platform that draws something its own way: glass, symbol effects and rolling totals on Apple platforms, and swipe to delete there and on Android.
 - [`catalog.contract`](catalog.contract) gives [`catalog.json`](catalog.json) a type and defines the search, price and stock calculations. The server reads the same data and recalculates totals before accepting an order.
-- [`modules/zoom-image`](modules/zoom-image) implements the photo viewer on the web, Apple platforms and Android. A native build needs the module’s source and an API origin reachable from the device. Running `bun server.ts` without a site starts just the local API.
+- On iOS 18 and later and on Android, a product opens from its card, and the photo viewer from the product. The viewer is a `scroll` with [`-exact-max-zoom`](../../docs/site/pages/interactions.md#zoom-a-photo), the platform’s own photo zoom.
+- A native build needs an API origin reachable from the device. Running `bun server.ts` without a site starts just the local API.
 - [`server.ts`](server.ts) checks the combined quantity across colors inside the transaction that decrements stock and writes the order. The account page shows the 50 most recent orders.
 
 ## Tests
@@ -50,4 +53,4 @@ For the paginated storefront benchmark with recorded replies, see [Shop](../shop
 
 ## Credits
 
-Adapted from the [Softwear template](https://github.com/expo/exact-templates/tree/1294565f08fc4eb0d97982fa488d839a4850ec40/softwear). The retailer listing photos are for this demonstration only. The template’s [photo manifests](https://github.com/expo/exact-templates/tree/1294565f08fc4eb0d97982fa488d839a4850ec40/softwear/app/photos) record their sources. Alternative Apparel is a trademark of its owner. This demo has no affiliation with the brand.
+Headings are set in Extra and text in Explain Sans, both under the SIL Open Font License in [`assets/fonts`](assets/fonts). Adapted from the [Softwear template](https://github.com/expo/exact-templates/tree/1294565f08fc4eb0d97982fa488d839a4850ec40/softwear). The retailer listing photos are for this demonstration only. The template’s [photo manifests](https://github.com/expo/exact-templates/tree/1294565f08fc4eb0d97982fa488d839a4850ec40/softwear/app/photos) record their sources. Alternative Apparel is a trademark of its owner. This demo has no affiliation with the brand.

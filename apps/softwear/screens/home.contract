@@ -1,0 +1,141 @@
+use {
+  hasTag,
+  shopUrl,
+  productUrl,
+  categories,
+  shades,
+  looks,
+  photoOf,
+  productOf,
+  catalog,
+} from "../catalog.contract"
+use { Wrap, Display, Title, Press, Pill, Ghost, Rail, Print } from "../styles.contract"
+use { Drifts } from "../native.contract" by platform
+use { Photo, ProductCard, Shelf, JoinBlock } from "../components.contract"
+
+component Home:
+  inject:
+    recent: string[12]
+  view:
+    head title="Softwear · The Eco-Fleece collection"
+    Hero()
+    column class=Wrap gap=72 padding-top=48 padding-bottom=40:
+      Categories()
+      Shelf(
+        title="Bestsellers",
+        products=catalog.filter(p => hasTag(p, "bestseller")),
+        id="bestsellers"
+      ):
+        link href="/shop" color="muted" testId="best-all":
+          text "See everything"
+      Shades()
+      Fleece()
+      section aria-label="New this season" display="flex" flex-direction="column" gap=18:
+        text "New this season" role="heading" aria-level=2 class=Title
+        column display="grid" grid-template-columns="repeat(auto-fill, minmax(min(47%, 13rem), 1fr))" gap="28px 16px":
+          for p in catalog.filter(p => hasTag(p, "new")) key=p.slug:
+            ProductCard(p=p)
+      Shelf(
+        title="Recently viewed",
+        products=recent.map(s => productOf(catalog, s)).flat(),
+        id="recent"
+      )
+      JoinBlock(prefix="home")
+
+// A pile of photos. The field behind it takes the colour of the garment on top.
+component Hero:
+  state open = 0
+  action turn(i: number):
+    open = i
+  view:
+    section aria-labelledby="hero-title" background-color=(looks().at(open)?.hex ?? "") color="onband" transition="background-color 600ms ease" overflow="hidden":
+      row class=Wrap flex-wrap="wrap" align-items="center" gap="40px 48px" padding-top=48 padding-bottom=56:
+        column flex="1 1 20rem" gap=20 min-width=0:
+          text "Soft goods for every day." id="hero-title"
+            role="heading"
+            aria-level=1
+            class=Display
+            font-size="clamp(3rem, 7vw, 5.5rem)"
+          text "Hoodies, tees and joggers from Alternative Apparel, garment-washed so the first wear feels like the fiftieth." font-size="1.125rem"
+            max-width="30rem"
+            line-height=1.5
+          row gap=12 flex-wrap="wrap" padding-top=4:
+            link href=shopUrl("hoodies") class=Pill background-color="onband" color="onphoto" testId="hero-hoodies":
+              text "Shop hoodies"
+            link href="/shop" class=Ghost color="onband" border="1px solid var(--onband)" testId="hero-all":
+              text "Shop everything"
+        column flex="1 1 18rem" gap=28 align-items="center" min-width=0:
+          view position="relative" width="min(70vw, 21rem)" aspect-ratio="4 / 5":
+            for look, i in looks() key=look.key:
+              view class=Print aria-hidden=true z-index=(open == i ? 4 : 1) rotate=(open == i ? "0deg" : i == 0 ? "-8deg" : i == 1 ? "7deg" : i == 2 ? "-4deg" : "11deg") scale=(open == i ? 1 : 0.94):
+                Photo(file=photoOf(catalog, look.slug, look.color))
+            for look, i in looks() key=look.key:
+              if i == open:
+                link href=productUrl(look.slug, look.color)
+                  aria-label=`Shop ${look.name}`
+                  position="absolute"
+                  inset=0
+                  z-index=6
+                  border-radius=28
+                  testId=`hero-${look.key}`
+          column gap=10 align-items="center":
+            text (looks().at(open)?.name ?? "") font-family="Extra, system-ui" font-size="1.5rem"
+            text (looks().at(open)?.line ?? "") text-align="center"
+            row role="radiogroup" aria-label="Look" gap=4:
+              for look, i in looks() key=look.key:
+                button role="radio" aria-checked=(i == open) aria-label=look.name press=turn(i) appearance="none" class=Press display="flex" align-items="center" justify-content="center" width=44 height=44 testId=`look-${look.key}`:
+                  view width=(i == open ? 28 : 12)
+                    height=12
+                    border-radius=999
+                    background-color="onband"
+                    opacity=(i == open ? 1 : 0.55)
+                    transition="opacity 320ms ease-out"
+                    -exact-layout-transition="320ms ease-out"
+
+component Categories:
+  view:
+    section aria-label="Shop by category" display="flex" flex-direction="column" gap=18:
+      text "Find your thing" role="heading" aria-level=2 class=Title
+      row class=Rail:
+        for c in categories() key=c.key:
+          link href=shopUrl(c.key) class=Press display="flex" flex-direction="column" gap=10 width="9.5rem" flex-shrink=0 scroll-snap-align="start" color="ink" text-decoration="none" testId=`cat-${c.key}`:
+            view aspect-ratio="1" border-radius=24 overflow="hidden":
+              Photo(file=c.cover)
+            text c.label font-weight=600 padding="0 4px"
+
+// Buttons, because the build renders a page for each link it finds, and a colour goes with every category.
+component Shades:
+  inject:
+    openShade: action(string)
+  view:
+    section aria-label="Shop by colour" display="flex" flex-direction="column" gap=18:
+      text "Start with a colour" role="heading" aria-level=2 class=Title
+      row class=Rail gap=12:
+        for s in shades() key=s.key:
+          button press=openShade(s.key) appearance="none" class=Press display="flex" flex-direction="column" align-items="center" gap=10 flex-shrink=0 scroll-snap-align="start" color="ink" testId=`shade-${s.key}`:
+            view width="5.5rem"
+              height="7rem"
+              border-radius=999
+              background-color=s.hex
+              border="1px solid var(--swatchline)"
+              box-sizing="border-box"
+            text s.label font-weight=500
+
+component Fleece:
+  view:
+    section aria-labelledby="fleece-title":
+      row flex-wrap="wrap" align-items="stretch" background-color="card" border-radius=32 overflow="hidden":
+        column flex="1 1 20rem" gap=18 min-width=0 padding="40px 32px" justify-content="center":
+          text "Eco-Fleece, worn in from day one" id="fleece-title"
+            role="heading"
+            aria-level=2
+            class=Title
+          text "Recycled polyester and cotton, brushed soft and garment-washed so it never has a stiff first week. Free shipping from $75, and 30 days to change your mind." line-height=1.6
+          row gap=12 flex-wrap="wrap":
+            link href=path("story") class=Pill testId="story-link":
+              text "Read the story"
+            link href=shopUrl("sweatshirts") class=Ghost:
+              text "Shop sweatshirts"
+        view flex="1 1 20rem" min-width=0 height="26rem" overflow="hidden":
+          view class=Drifts width="100%" height="100%":
+            Photo(file=photoOf(catalog, "champ-eco-fleece-colorblocked-sweatshirt", ""))

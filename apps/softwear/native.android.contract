@@ -1,0 +1,22 @@
+style Drifts:
+  scale=1
+
+style Rolls:
+  font-variant-numeric="tabular-nums"
+
+style Swaps:
+  opacity=1
+
+style Floats:
+  background-color="raised" border-radius=999 box-shadow="0 10px 30px var(--shade)"
+
+style Sheet:
+  background-color="raised"
+
+// A sheet scrolls when its content outgrows it.
+component SheetBody:
+  slot
+  view:
+    scroll width="100%" height="100%":
+      column width="100%" box-sizing="border-box" padding=24 gap=22:
+        children

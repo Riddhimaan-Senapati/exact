@@ -1,0 +1,299 @@
+use {
+  Product,
+  Stock,
+  money,
+  shots,
+  shotOf,
+  shotId,
+  ownPhoto,
+  colorOr,
+  hexOf,
+  showsWhole,
+  countOf,
+  hasStock,
+  sizeOr,
+  soldOut,
+  countFrom,
+  goesWith,
+  inCategories,
+  catLabel,
+  productOf,
+  nameOf,
+  catalog,
+} from "../catalog.contract"
+use { Wrap, Display, Press, Pill, Ghost, Field, Arrives } from "../styles.contract"
+use { Floats } from "../native.contract" by platform
+use { Photo, Swatch, Heart, Stepper, Shelf, Notice } from "../components.contract"
+
+component ProductPage(slug: string, entry: string):
+  view:
+    if nameOf(catalog, slug) == "":
+      head title="Not Found" status=404
+      Notice(symbol="symbol:alert", title="No such product", message="Its link may be out of date."):
+        link href="/shop" class=Pill testId="missing-shop":
+          text "Shop everything"
+    else:
+      for p in productOf(catalog, slug) key=p.slug:
+        head title=`${p.name} · Softwear` description=p.description
+        column class=Wrap gap=72 padding-top=20 padding-bottom=96:
+          row flex-wrap="wrap" gap="28px 56px" align-items="flex-start":
+            column flex="1.2 1 21rem" min-width=0 gap=14:
+              Gallery(p=p, entry=entry)
+            column flex="1 1 20rem" min-width=0 gap=26:
+              Buy(p=p)
+              Facts(p=p)
+          Shelf(title="Goes with it", products=goesWith(catalog, [p.slug]), id="pairs")
+          Shelf(
+            title=`More ${catLabel(p.category).toLowerCase()}`,
+            products=inCategories(catalog, [p.category], [p.slug]),
+            id="related"
+          )
+
+// The photos swipe, and the swatches and the photos follow each other. The stage takes the picked garment's colour.
+component Gallery(p: Product, entry: string):
+  inject:
+    picked: string
+    pickColor: action(string)
+  action settled(e: SnapEvent):
+    let at = e.snapTargetInline?.id ?? ""
+    let name = shots(p).find(c => shotId(entry, c.name) == at)?.name ?? ""
+    if name != "" && name != shotOf(p, colorOr(p, picked)):
+      pickColor(name)
+  view:
+    view id=`zoom-photo-${p.slug}` position="relative" aspect-ratio="4 / 5" border-radius=28 overflow="hidden" background-color="photo" testId="gallery":
+      scroll aria-label="Photos" width="100%" height="100%" overflow-x="scroll" overflow-y="hidden" scroll-snap-type="x mandatory" scrollbar-width="none" scrollsnapchange=settled testId="shots":
+        row height="100%":
+          for c in shots(p) key=c.name:
+            view id=shotId(entry, c.name) width="100%" height="100%" flex-shrink=0 scroll-snap-align="start" scroll-snap-stop="always":
+              Photo(file=c.photo, alt=`${p.name} in ${c.name}`, whole=showsWhole(p.category))
+      view position="absolute"
+        inset=0
+        pointer-events="none"
+        background-color=hexOf(p, colorOr(p, picked))
+        opacity=0.1
+        transition="background-color 480ms ease"
+        aria-hidden=true
+      link href=path("photo", p.slug) aria-label="See the photo larger" class=Press position="absolute" left=14 bottom=14 display="flex" align-items="center" justify-content="center" width=48 height=48 border-radius=999 background-color="raised" color="ink" font-size="1.25rem" testId="zoom-open":
+        image "symbol:icon.expand"
+      view position="absolute" top=14 right=14:
+        Heart(slug=p.slug, name=p.name, id="save")
+      if shots(p).length > 1:
+        row position="absolute" right=20 bottom=32 gap=6 aria-hidden=true:
+          for c in shots(p) key=c.name:
+            view width=(shotOf(p, colorOr(p, picked)) == c.name ? 22 : 8)
+              height=8
+              border-radius=999
+              background-color="onphoto"
+              opacity=(shotOf(p, colorOr(p, picked)) == c.name ? 1 : 0.35)
+              transition="opacity 260ms ease-out"
+              -exact-layout-transition="260ms ease-out"
+    text (ownPhoto(p, colorOr(p, picked)) != "" || p.photo == "" ? `Shown in ${colorOr(p, picked)}` : `${colorOr(p, picked)} · pictured in a sample colour`) font-size="0.875rem"
+      color="muted"
+      text-align="center"
+      testId="shown-color"
+
+component Buy(p: Product):
+  inject:
+    qty: string
+    editQty: action(string)
+    stepQty: action(number)
+    addToBag: action(Product)
+    pickedSize: string
+    stock: Stock
+  view:
+    column gap=10:
+      text p.name role="heading"
+        aria-level=1
+        class=Display
+        font-size="clamp(2.25rem, 4vw, 3.25rem)"
+        testId="product-name"
+      row gap=10 align-items="baseline" flex-wrap="wrap":
+        text money(p.priceCents) font-size="1.375rem" font-weight=600 testId="product-price"
+        if p.compareCents > 0:
+          text money(p.compareCents) color="muted" text-decoration="line-through"
+          text `Save ${round((1 - p.priceCents / p.compareCents) * 100)}%` color="brand"
+            font-weight=600
+    text p.description line-height=1.6
+    Colours(p=p)
+    Sizes(p=p)
+    row gap=12 align-items="center" flex-wrap="wrap":
+      Stepper(value=qty, n=countFrom(qty), name="", edit=editQty, step=stepQty)
+      button press=addToBag(p) appearance="none" class=Pill flex="1 1 12rem" min-height=54 padding="13px 16px" white-space="nowrap" font-size="1.0625rem" testId="add-to-bag":
+        text (sizeOr(p, pickedSize, stock) == "" ? "Choose a size" : `Add to bag · ${money(p.priceCents * countFrom(qty))}`)
+
+component Colours(p: Product):
+  inject:
+    picked: string
+    showColor: action(Product, string)
+  view:
+    column gap=10:
+      text `Colour: ${colorOr(p, picked)}` font-weight=600
+      row role="radiogroup" aria-label="Colour" gap=4 flex-wrap="wrap" margin-left=-4:
+        for c, i in p.colors key=c.name:
+          button role="radio" aria-checked=(colorOr(p, picked) == c.name) aria-label=c.name press=showColor(p, c.name) appearance="none" class=Press display="flex" align-items="center" justify-content="center" box-sizing="border-box" padding=0 width=48 height=48 flex-shrink=0 border-radius=999 border=(colorOr(p, picked) == c.name ? "2px solid var(--ink)" : "2px solid transparent") testId=`color-${i}`:
+            Swatch(hex=c.hex, size=36)
+
+component Sizes(p: Product):
+  inject:
+    pickedSize: string
+    pickSize: action(string)
+    needSize: bool
+    stock: Stock
+    stockFailed: bool
+    retryStock: action
+  derive ready = hasStock(p, stock)
+  derive size = sizeOr(p, pickedSize, stock)
+  view:
+    column gap=10:
+      row align-items="center" justify-content="space-between" gap=12:
+        text (size == "" ? "Size" : `Size: ${size}`) font-weight=600 testId="size-label"
+        link href=path("story") + "#sizing" min-height=44 display="flex" align-items="center" color="muted" testId="size-guide":
+          text "Size guide"
+      row role="radiogroup" aria-label="Size" gap=8 flex-wrap="wrap":
+        for s in p.sizes key=s:
+          button role="radio" aria-checked=(size == s) disabled=(ready && countOf(stock, s) <= 0) press=pickSize(s) aria-label=(ready && countOf(stock, s) <= 0 ? `${s}, sold out` : ready && countOf(stock, s) <= 3 ? `${s}, only ${countOf(stock, s)} left` : s) appearance="none" class=Press min-width=56 min-height=48 box-sizing="border-box" padding="10px 14px" border-radius=16 background-color=(size == s ? "ink" : "card") color=(size == s ? "page" : "ink") text-decoration=(ready && countOf(stock, s) <= 0 ? "line-through" : "none") font-weight=600 testId=`size-${s}`:
+            text s
+      if stockFailed:
+        button "Couldn’t load sizes. Retry" press=retryStock
+          appearance="none"
+          class=Ghost
+          testId="stock-retry"
+      if needSize && size == "":
+        text "Pick a size first." class=Arrives color="error" font-weight=600 testId="size-hint"
+      if ready && size != "" && countOf(stock, size) <= 3:
+        text `Only ${countOf(stock, size)} left in ${size}` color="brand"
+          font-weight=600
+          testId="stock-note"
+      elif soldOut(p, stock).length > 0:
+        text `Sold out in ${soldOut(p, stock).join(", ")}` color="muted" testId="stock-note"
+      elif stockFailed:
+        text "Stock isn't available right now; we'll check when you order." color="muted"
+          testId="stock-note"
+
+component Facts(p: Product):
+  inject:
+    member: string
+    stock: Stock
+    notifyDraft: string
+    editNotify: action(string)
+    notifyMe: action(string)
+    notifyBusy: bool
+    notifyError: string
+    notifiedSlug: string
+  view:
+    if soldOut(p, stock).length > 0:
+      if notifiedSlug == p.slug:
+        row class=Arrives gap=8 align-items="center" color="muted" testId="notify-note":
+          image "symbol:checkmark" aria-hidden=true
+          text "We'll email you when it's back in stock."
+      else:
+        text `Waiting for ${soldOut(p, stock).join(" or ")}?` font-weight=600
+        row gap=8 align-items="center" flex-wrap="wrap":
+          input value=(notifyDraft == "" ? member : notifyDraft)
+            input=editNotify
+            submit=notifyMe(p.slug)
+            type="email"
+            placeholder="you@example.com"
+            aria-label="Email for a restock note"
+            autocomplete="email"
+            inputmode="email"
+            class=Field
+            flex="1 1 10rem"
+            min-width=0
+            testId="notify-email"
+          button press=notifyMe(p.slug) disabled=((notifyDraft.trim() == "" && member == "") || notifyBusy) appearance="none" class=Ghost testId="notify":
+            text "Tell me when it's back"
+        if notifyError != "" && !notifyBusy:
+          text notifyError color="error" testId="notify-error"
+    column border-top="1px solid var(--line)":
+      Fact(title="Fabric and fit", open=true):
+        text p.fabric line-height=1.5
+        if p.weight != "":
+          text p.weight line-height=1.5
+        text p.fit line-height=1.5
+      Fact(title="Details"):
+        for d in p.details key=d:
+          text d line-height=1.5
+        if p.style != "":
+          text `Style ${p.style}`
+      Fact(title="Shipping and returns"):
+        text "Standard shipping is $6, or free from $75. Two-day express is $14. Anything unworn comes back within 30 days." line-height=1.5
+        text "This is a demo store: no payment is taken and nothing ships." line-height=1.5
+
+component Fact(title: string, open: bool = false):
+  slot
+  state shown = open
+  action flip:
+    shown = !shown
+  view:
+    column border-bottom="1px solid var(--line)":
+      button press=flip aria-expanded=shown appearance="none" display="flex" align-items="center" justify-content="space-between" color="ink" min-height=56 padding="14px 0" font-weight=600 text-align="left":
+        text title
+        view rotate=(shown ? "90deg" : "0deg") transition="rotate 220ms ease-out" aria-hidden=true:
+          image "symbol:forward-chevron"
+      if shown:
+        column class=Arrives gap=8 padding-bottom=20 color="muted":
+          children
+
+// In an app the price and the button stay in reach while the page scrolls.
+component BuyBar(slug: string):
+  inject:
+    inApp: bool
+    pickedSize: string
+    stock: Stock
+    addToBag: action(Product)
+  view:
+    if inApp:
+      for p in productOf(catalog, slug) key=p.slug:
+        row class=Floats position="absolute" z-index=20 left="max(16px, env(-exact-safe-area-corners-inset-left))" right="max(16px, env(-exact-safe-area-corners-inset-right))" bottom=12 align-items="center" gap=12 padding="8px 8px 8px 20px":
+          column flex=1 min-width=0:
+            text p.name font-weight=600
+              white-space="nowrap"
+              overflow="hidden"
+              text-overflow="ellipsis"
+            text money(p.priceCents) font-variant-numeric="tabular-nums"
+          button press=addToBag(p) appearance="none" class=Pill testId="dock-add":
+            text (sizeOr(p, pickedSize, stock) == "" ? "Choose a size" : "Add to bag")
+
+// One photo in the platform's own zoom: pinch or double-tap. A browser also gets a button, for a mouse or a keyboard.
+// The strip below changes the colour.
+component Lightbox(slug: string):
+  inject:
+    inApp: bool
+    picked: string
+    pickColor: action(string)
+    back: action
+  state large = false
+  action enlarge:
+    large = !large
+    scrollIntoView(`large-${slug}`, block="center", inline="center")
+  view:
+    for p in productOf(catalog, slug) key=p.slug:
+      header appearance="none" display="flex" align-items="center" justify-content="space-between" gap=12 padding-top=8 padding-bottom=8 padding-left="max(20px, env(-exact-safe-area-corners-inset-left))" padding-right="max(8px, env(-exact-safe-area-corners-inset-right))":
+        text `${p.name} in ${shotOf(p, colorOr(p, picked))}` role="heading"
+          aria-level=2
+          flex=1
+          min-width=0
+          font-size="1.0625rem"
+          font-weight=600
+          white-space="nowrap"
+          overflow="hidden"
+          text-overflow="ellipsis"
+        if !inApp:
+          button press=enlarge aria-label=(large ? "Zoom out" : "Zoom in") appearance="none" class=Press color="onphoto" min-width=48 min-height=48 font-size="1.25rem" testId="zoom-large":
+            image (large ? "symbol:minus" : "symbol:add")
+        button id="back" press=back aria-label="Close" appearance="none" class=Press color="onphoto" min-width=48 min-height=48 font-size="1.25rem" testId="zoom-close":
+          image "symbol:close"
+      for c in shots(p).filter(c => c.name == shotOf(p, colorOr(p, picked))) key=c.name:
+        scroll flex=1 min-height=0 width="100%" -exact-max-zoom=4 aria-label="Photo. Pinch or double-tap to zoom." testId="zoom":
+          image c.photo id=`large-${slug}`
+            alt=`${p.name} in ${c.name}`
+            display="block"
+            width=(large ? "250%" : "100%")
+            height=(large ? "250%" : "100%")
+            object-fit="contain"
+      row role="radiogroup" aria-label="Colour" justify-content="center" gap=10 min-height=84 padding-top=10 padding-bottom="calc(env(safe-area-inset-bottom) + 14px)":
+        if shots(p).length > 1:
+          for c in shots(p) key=c.name:
+            button role="radio" aria-checked=(shotOf(p, colorOr(p, picked)) == c.name) aria-label=c.name press=pickColor(c.name) appearance="none" class=Press width=52 height=64 padding=0 box-sizing="border-box" border-radius=14 overflow="hidden" border=(shotOf(p, colorOr(p, picked)) == c.name ? "2px solid var(--onphoto)" : "2px solid transparent"):
+              image c.thumbnail alt="" display="block" width="100%" height="100%" object-fit="cover"

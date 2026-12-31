@@ -1,0 +1,179 @@
+use { Account, Order, money, plural, productOf, catalog } from "../catalog.contract"
+use { Wrap, Headline, Title, Display, Press, Pill, Ghost, Chip, Field, Panel } from "../styles.contract"
+use { ProductCard, Shelf, JoinBlock, Thumb } from "../components.contract"
+
+component AccountPage:
+  inject:
+    member: string
+    account: Account
+    saved: string[46]
+    recent: string[12]
+  view:
+    head title="Account · Softwear"
+    column class=Wrap gap=48 padding-top=28 padding-bottom=56 max-width="60rem":
+      if member == "":
+        SignIn()
+      else:
+        Membership()
+        Orders()
+      column gap=18:
+        text "Saved styles" role="heading" aria-level=2 class=Title testId="saved-title"
+        if saved.length == 0:
+          text "Tap the heart on a style to keep it here." color="muted"
+        else:
+          column display="grid" grid-template-columns="repeat(auto-fill, minmax(min(47%, 12rem), 1fr))" gap="28px 16px":
+            for p in saved.map(s => productOf(catalog, s)).flat() key=p.slug:
+              ProductCard(p=p)
+      Shelf(
+        title="Recently viewed",
+        products=recent.filter(s => !saved.includes(s)).map(s => productOf(catalog, s)).flat(),
+        id="account-recent"
+      )
+      if member == "" || !account.subscribed:
+        JoinBlock(prefix="account")
+      Settings()
+
+component SignIn:
+  inject:
+    signinDraft: string
+    editSignin: action(string)
+    signIn: action
+    signingIn: bool
+    signinError: string
+  view:
+    column gap=16 max-width="34rem":
+      text "Sign in" role="heading" aria-level=1 class=Headline
+      text "Your orders, your member code and 10% off. No password: this demo store signs you in with an email alone." color="muted"
+        line-height=1.5
+      row gap=8 flex-wrap="wrap":
+        input value=signinDraft
+          input=editSignin
+          submit=signIn
+          type="email"
+          placeholder="you@example.com"
+          aria-label="Email"
+          autocomplete="email"
+          inputmode="email"
+          class=Field
+          flex="1 1 14rem"
+          min-width=0
+          testId="signin-email"
+        button press=signIn disabled=(signinDraft.trim() == "" || signingIn) appearance="none" class=Pill testId="signin":
+          text "Continue"
+      if signinError != "" && !signingIn:
+        text signinError color="error" testId="signin-error"
+
+component Membership:
+  inject:
+    member: string
+    account: Account
+    accountFailed: bool
+    retryAccount: action
+    promo: string
+    applyCode: action(string)
+  view:
+    column gap=16:
+      column background-color="brand" background-image="linear-gradient(135deg, #b5522f 0%, #8c3a1f 100%)" color="onband" border-radius=28 padding=28 gap=28 max-width="30rem" width="100%" box-sizing="border-box" box-shadow="0 14px 40px var(--shade)":
+        row justify-content="space-between" align-items="center":
+          text "Softwear" font-family="Extra, system-ui" font-size="1.5rem"
+          image "symbol:icon.mark" font-size="2rem" aria-hidden=true
+        column gap=4:
+          text account.code class=Display font-size="2.25rem" testId="account-code"
+          text "10% off any order, as often as you like."
+        text member role="heading"
+          aria-level=1
+          font-size="1.125rem"
+          font-weight=600
+          overflow-wrap="break-word"
+          testId="member"
+      if accountFailed:
+        button "Couldn’t load your profile. Retry" press=retryAccount
+          appearance="none"
+          class=Ghost
+          align-self="flex-start"
+          testId="profile-retry"
+      row gap=16 flex-wrap="wrap" align-items="center":
+        if account.code != "" && promo != account.code:
+          button press=applyCode(account.code) appearance="none" class=Pill testId="account-code-apply":
+            text "Apply to your bag"
+        elif account.code != "":
+          text "Applied to your bag." aria-live="polite"
+            color="brand"
+            font-weight=600
+            testId="account-code-applied"
+        text (account.subscribed ? "You're on it: new colours reach you first." : "You're not on the mailing list yet.") color="muted"
+          testId="account-list"
+
+component Orders:
+  inject:
+    orders: Order[50]
+    ordersReady: bool
+    ordersPending: bool
+    ordersFailed: bool
+    retryAccount: action
+  view:
+    column gap=18:
+      text "Orders" role="heading" aria-level=2 class=Title
+      if ordersFailed:
+        button "Couldn’t load orders. Retry" press=retryAccount
+          appearance="none"
+          class=Ghost
+          align-self="flex-start"
+          testId="orders-retry"
+      elif !ordersReady || orders.length == 0:
+        text (ordersPending ? "Loading your orders…" : "No orders yet.") color="muted"
+          testId="no-orders"
+      else:
+        column gap=10:
+          for o in orders key=o.id:
+            link href=path("order", o.id) aria-label=`Order ${o.id}, ${o.status}, ${money(o.totalCents)}` class=Press display="flex" align-items="center" gap=16 padding=14 background-color="card" border-radius=22 color="ink" text-decoration="none" testId=`order-${o.id}`:
+              for l in o.lines.slice(0, 1) key=l.slug:
+                Thumb(slug=l.slug, color=l.color, width=52)
+              column gap=2 flex=1 min-width=0:
+                text o.id font-weight=600
+                text `${plural(sum(o.lines.map(l => l.qty)), "item", "items")} · ${o.status}` color="muted"
+              text money(o.totalCents) font-variant-numeric="tabular-nums" font-weight=600
+              image "symbol:forward-chevron" color="muted" aria-hidden=true
+
+component Settings:
+  inject:
+    member: string
+    nameValue: string
+    nameEdited: bool
+    editName: action(string)
+    saveName: action
+    renaming: bool
+    nameError: string
+    signOut: action
+    scheme: string
+    chooseScheme: action(string)
+  view:
+    column gap=20 class=Panel:
+      if member != "":
+        column gap=10:
+          text "Name" font-weight=600
+          row gap=8 flex-wrap="wrap":
+            input value=nameValue
+              input=editName
+              submit=saveName
+              placeholder="Your name"
+              aria-label="Your name"
+              autocomplete="name"
+              autocapitalize="words"
+              class=Field
+              flex="1 1 14rem"
+              min-width=0
+              testId="name"
+            button press=saveName disabled=(!nameEdited || renaming) appearance="none" class=Ghost testId="save-name":
+              text "Save"
+          if nameError != "" && !renaming:
+            text nameError color="error" testId="name-error"
+      column gap=10:
+        text "Appearance" font-weight=600
+        row role="radiogroup" aria-label="Appearance" gap=4 padding=4 border-radius=999 background-color="page" max-width="26rem":
+          for s in ["system", "light", "dark"] key=s:
+            button role="radio" aria-checked=(scheme == s) press=chooseScheme(s) appearance="none" class=Chip background-color=(scheme == s ? "ink" : "transparent") color=(scheme == s ? "page" : "ink") flex="1 1 5rem" min-width=0 text-align="center" testId=`scheme-${s}`:
+              text (s == "system" ? "System" : s == "light" ? "Light" : "Dark")
+      if member != "":
+        button press=signOut appearance="none" class=Ghost align-self="flex-start" testId="signout":
+          text "Sign out"

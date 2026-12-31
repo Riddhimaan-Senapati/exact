@@ -40,7 +40,5 @@
     "API_BASE_URL"
   ],
   "lang": "en",
-  "packages": [
-    "local/zoom-image"
-  ]
+  "web_mounted_references": true
 }

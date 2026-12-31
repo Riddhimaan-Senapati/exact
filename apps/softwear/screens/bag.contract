@@ -1,0 +1,115 @@
+use {
+  BagLine,
+  money,
+  plural,
+  keyOf,
+  shippingFor,
+  goesWith,
+  catalog,
+} from "../catalog.contract"
+use { Wrap, Headline, Pill, Ghost, Field, Panel } from "../styles.contract"
+use { Line } from "../line.contract" by platform
+use { Sum, Shelf, Notice } from "../components.contract"
+
+component Bag:
+  inject:
+    inApp: bool
+    bagLines: BagLine[50]
+    bagCount: number
+  derive more = goesWith(catalog, bagLines.map(l => l.slug))
+  view:
+    head title="Your bag · Softwear"
+    column class=Wrap gap=40 padding-top=28 padding-bottom=56:
+      if !inApp:
+        text (bagLines.length == 0 ? "Your bag" : `Your bag · ${plural(bagCount, "item", "items")}`) role="heading"
+          aria-level=1
+          class=Headline
+          testId="bag-title"
+      if bagLines.length == 0:
+        Notice(
+          symbol="symbol:bag",
+          title="Nothing in here yet",
+          message="What you add is kept on this device until you check out."
+        ):
+          link href="/shop" class=Pill testId="bag-shop":
+            text "Shop everything"
+      else:
+        row flex-wrap="wrap" gap=40 align-items="flex-start":
+          column role="list" flex="2 1 22rem" min-width=0 gap=4 testId="bag-lines":
+            for l, i in bagLines key=keyOf(l):
+              Line(l=l, i=i)
+          Summary()
+        Shelf(title="Goes with it", products=more, id="bag-pairs")
+
+component Summary:
+  inject:
+    subtotal: number
+    discount: number
+    afterDiscount: number
+    promo: string
+    promoDraft: string
+    promoNote: string
+    promoFailed: bool
+    editPromo: action(string)
+    applyPromo: action
+    retryPromo: action
+    clearPromo: action
+    bagShort: number
+    bagReady: bool
+    bagFailed: bool
+    retryBag: action
+    openCheckout: action
+  derive ship = shippingFor("standard", afterDiscount)
+  view:
+    column class=Panel flex="1 1 18rem" gap=18 testId="summary":
+      column gap=10:
+        text (ship == 0 ? "Shipping is on us." : `${money(7500 - afterDiscount)} away from free shipping`) font-weight=600
+          testId="free-shipping-hint"
+        view role="progressbar" aria-label="Progress to free shipping" aria-valuemin=0 aria-valuemax=100 aria-valuenow=min(100, round(afterDiscount / 75)) height=8 border-radius=999 background-color="line" overflow="hidden":
+          view height="100%"
+            width=`${min(100, round(afterDiscount / 75))}%`
+            border-radius=999
+            background-color="brand"
+            -exact-layout-transition="480ms cubic-bezier(0.2, 0.8, 0.2, 1)"
+      row gap=8 align-items="center":
+        input value=promoDraft
+          input=editPromo
+          submit=applyPromo
+          placeholder="Promo code"
+          aria-label="Promo code"
+          autocapitalize="characters"
+          class=Field
+          flex=1
+          min-width=0
+          testId="promo"
+        button press=applyPromo disabled=(promoDraft.trim() == "") appearance="none" class=Ghost testId="apply-promo":
+          text "Apply"
+      if promoNote != "":
+        row gap=8 align-items="center" flex-wrap="wrap":
+          text promoNote color=(discount > 0 ? "brand" : "muted")
+            flex="1 1 10rem"
+            min-width=0
+            testId="promo-note"
+          if promoFailed:
+            button "Retry" press=retryPromo appearance="none" class=Ghost testId="promo-retry"
+          button "Clear" press=clearPromo
+            appearance="none"
+            color="muted"
+            min-height=44
+            testId="clear-promo"
+      column gap=8:
+        Sum(label="Subtotal", value=money(subtotal), id="subtotal")
+        if discount > 0:
+          Sum(label=`Discount (${promo})`, value=`−${money(discount)}`, tone="brand", id="discount")
+        Sum(label="Shipping", value=(ship == 0 ? "Free" : money(ship)), id="shipping")
+        Sum(label="Total", value=money(afterDiscount + ship), strong=true, id="total")
+      if bagFailed:
+        button "Couldn’t check stock. Retry" press=retryBag
+          appearance="none"
+          class=Ghost
+          testId="bag-retry"
+      button press=openCheckout disabled=(bagShort > 0 || !bagReady) appearance="none" class=Pill min-height=54 font-size="1.0625rem" testId="checkout":
+        text "Check out"
+      if bagShort > 0:
+        text (bagShort == 1 ? "One line asks for more than we have: change it to check out." : `${bagShort} lines ask for more than we have: change them to check out.`) color="error"
+          testId="bag-short"

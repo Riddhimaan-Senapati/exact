@@ -1,0 +1,149 @@
+use { plural, shopUrl } from "./catalog.contract"
+use { Wrap, IconLink, Press, Arrives, Pops } from "./styles.contract"
+
+// Every screen: the native bar and its toast in an app, and the site's header and footer in a browser.
+// A browser keeps the pages beneath the top one as empty shells.
+component Screen(id: string, title: string, section: string = "", root: bool = false, docked: bool = false, source: string = "", @bar?: view, @dock?: view):
+  slot
+  inject:
+    inApp: bool
+    topId: string
+    book: bool
+    toast: string
+  view:
+    column navigationKey=id navigationScroll=`doc-${id}` navigationSource=source position="absolute" inset=0 display="flex" flex-direction="column":
+      if inApp || id == topId:
+        header display=(inApp ? "flex" : "none") align-items="center" padding="8px 16px":
+          text title role="heading" aria-level=(root ? 1 : 2)
+          @bar
+        scroll id=`doc-${id}` flex=1 min-height=0 display="flex" flex-direction="column":
+          if !inApp:
+            SiteHeader(section=section)
+          main flex=1 display="flex" flex-direction="column":
+            children
+            if !inApp && toast != "":
+              // The page scrolls as a document, so this slot of no height sticks to the window's bottom.
+              view position="sticky" bottom=20 height=0 overflow="visible" z-index=30:
+                view position="absolute" bottom=0 left=16 right=16:
+                  Toast()
+          if !inApp:
+            SiteFooter()
+        @dock
+        if inApp && id == topId && toast != "":
+          view position="absolute" left=(book ? "env(viewport-segment-left 1 0)" : "max(16px, env(-exact-safe-area-corners-inset-left))") right="max(16px, env(-exact-safe-area-corners-inset-right))" bottom=(docked ? 92 : 12) z-index=30 pointer-events="none":
+            Toast()
+
+component SiteHeader(section: string):
+  inject:
+    wide: bool
+    bagCount: number
+    member: string
+  view:
+    view background-color="band" color="onband" testId="demo-notice":
+      text "Exact demo store. No charges, no shipments." class=Wrap
+        font-size="0.8125rem"
+        font-weight=500
+        text-align="center"
+        padding-top=7
+        padding-bottom=7
+    header appearance="none" position=(wide ? "sticky" : "static") top=0 z-index=20 background-color="page" border-bottom="1px solid var(--line)":
+      row class=Wrap flex-wrap="wrap" align-items="center" gap="4px 24px" padding-top=10 padding-bottom=10:
+        link href="/" aria-label="Softwear home" class=Press color="ink" text-decoration="none" display="flex" align-items="center" gap=8 min-height=44 min-width=0 max-width="100%" testId="home":
+          image "symbol:icon.mark" font-size="1.75rem" color="brand" aria-hidden=true testId="mark"
+          text "Softwear" font-family="Extra, system-ui"
+            font-size="1.625rem"
+            letter-spacing="-0.02em"
+        row flex=(wide ? "0 0 auto" : "1 1 auto") justify-content="flex-end" align-items="center" order=(wide ? 3 : 2) font-size="1.25rem":
+          link href="/search" aria-label="Search" aria-current=(section == "search" ? "page" : "false") class=IconLink testId="nav-search":
+            image "symbol:search"
+          link href="/account" aria-label=(member == "" ? "Account" : "Account, signed in") aria-current=(section == "account" ? "page" : "false") class=IconLink testId="nav-account":
+            image (member == "" ? "symbol:person" : "symbol:person-fill")
+          link href="/bag" aria-label=`Bag, ${plural(bagCount, "item", "items")}` aria-current=(section == "bag" ? "page" : "false") class=IconLink position="relative" testId="nav-bag":
+            image "symbol:bag"
+            for n in (bagCount > 0 ? [bagCount] : []) key=n:
+              text `${n}` class=Pops
+                font-size="0.75rem"
+                font-weight=700
+                min-width="1.25rem"
+                min-height="1.25rem"
+                line-height=1.4
+                text-align="center"
+                border-radius=999
+                background-color="brand"
+                color="onbrand"
+                testId="bag-count"
+        nav aria-label="Sections" display="flex" overflow-x="auto" scrollbar-width="none" gap=22 order=(wide ? 2 : 3) flex=(wide ? "1 1 32rem" : "1 1 100%") justify-content=(wide ? "center" : "flex-start"):
+          NavLink(href="/shop", label="Shop", on=(section == "shop"), id="nav-shop")
+          NavLink(href=shopUrl("hoodies"), label="Hoodies", id="nav-hoodies")
+          NavLink(href=shopUrl("sweatshirts"), label="Sweatshirts", id="nav-sweatshirts")
+          NavLink(href=shopUrl("tees"), label="Tees", id="nav-tees")
+          NavLink(href=shopUrl("pants"), label="Pants", id="nav-pants")
+          NavLink(href=shopUrl("kids"), label="Kids", id="nav-kids")
+          NavLink(href=shopUrl("sale"), label="Sale", id="nav-sale")
+          NavLink(href="/story", label="Story", on=(section == "story"), id="nav-story")
+
+component NavLink(href: string, label: string, id: string, on: bool = false):
+  view:
+    link href=href aria-current=(on ? "page" : "false") color=(on ? "brand" : "ink") text-decoration="none" font-weight=500 padding="8px 0" white-space="nowrap" flex-shrink=0 transition="color 160ms ease-out" testId=id:
+      :hover:
+        color="brand"
+      text label
+
+component SiteFooter:
+  view:
+    footer background-color="band" color="onband" padding-top=56 padding-bottom=40 margin-top=72:
+      row class=Wrap flex-wrap="wrap" gap="40px 32px":
+        column flex="2 1 280px" gap=12 min-width=0:
+          text "Softwear" font-family="Extra, system-ui"
+            font-size="2.5rem"
+            letter-spacing="-0.02em"
+            line-height=1.1
+          text "An Exact demo store featuring Alternative Apparel styles. It has no affiliation with Alternative Apparel." color="onbandmuted"
+            line-height=1.5
+            max-width="26rem"
+        nav aria-label="Shop" display="flex" flex-direction="column" gap=4 flex="1 1 140px":
+          text "Shop" font-weight=700 padding-bottom=4
+          FootLink(href=shopUrl("hoodies"), label="Hoodies")
+          FootLink(href=shopUrl("sweatshirts"), label="Sweatshirts")
+          FootLink(href=shopUrl("tees"), label="Tees")
+          FootLink(href=shopUrl("pants"), label="Pants")
+          FootLink(href=shopUrl("kids"), label="Kids")
+        nav aria-label="Help" display="flex" flex-direction="column" gap=4 flex="1 1 140px":
+          text "Help" font-weight=700 padding-bottom=4
+          FootLink(href="/story#shipping", label="Shipping and returns")
+          FootLink(href="/story#sizing", label="Size guide")
+          FootLink(href="/story#fabric", label="Fabric and care")
+          FootLink(href="/story#about", label="About this store")
+      text "© 2026 Softwear. No payment is taken and nothing ships." class=Wrap
+        padding-top=40
+        font-size="0.8125rem"
+        color="onbandmuted"
+
+component FootLink(href: string, label: string):
+  view:
+    link href=href color="onbandmuted" text-decoration="none" padding="5px 0":
+      :hover:
+        color="onband"
+      text label
+
+// What just happened, and the one thing to do about it.
+component Toast:
+  inject:
+    toast: string
+    undoLine: string
+    undoRemove: action
+    hideToast: action
+  view:
+    row role="status" aria-live="polite" class=Arrives pointer-events="auto" flex-wrap="wrap" margin-left="auto" margin-right="auto" max-width="30rem" gap="4px 10px" align-items="center" padding="8px 8px 8px 18px" border-radius=26 background-color="band" color="onband" box-shadow="0 10px 30px var(--shade)" testId="toast":
+      text toast flex="1 1 9rem"
+        min-width=0
+        font-size="min(-exact-subheadline, 22px)"
+        font-weight=500
+      if undoLine != "":
+        button press=undoRemove appearance="none" class=Press color="onband" font-weight=700 min-height=44 padding="8px 10px" testId="toast-undo":
+          text "Undo" font-size="min(-exact-subheadline, 22px)"
+      else:
+        link href="/bag" class=Press font-weight=700 color="onband" text-decoration="none" padding="10px" white-space="nowrap" testId="toast-bag":
+          text "View bag" font-size="min(-exact-subheadline, 22px)"
+      button press=hideToast aria-label="Dismiss" appearance="none" color="onband" min-width=44 min-height=44 testId="toast-close":
+        image "symbol:close" font-size="min(-exact-subheadline, 22px)"

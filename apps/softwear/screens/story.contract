@@ -1,0 +1,82 @@
+use { part, photoOf, catalog } from "../catalog.contract"
+use { Wrap, Display, Subtitle, Pill } from "../styles.contract"
+use { Drifts } from "../native.contract" by platform
+use { Photo } from "../components.contract"
+
+component Story:
+  view:
+    head title="Our story · Softwear"
+      description="Why we sell Alternative Apparel direct, what Eco-Fleece is, and how our sizes run."
+    column class=Wrap gap=48 padding-top=40 padding-bottom=56 max-width="60rem":
+      text "The softest basics we could find, sold the simple way" role="heading"
+        aria-level=1
+        class=Display
+        font-size="clamp(2.5rem, 6vw, 4.5rem)"
+      view height="26rem" border-radius=32 overflow="hidden":
+        view class=Drifts width="100%" height="100%":
+          Photo(file=photoOf(catalog, "rocky-eco-fleece-zip-hoodie", ""))
+      text "Alternative Apparel made the hoodie people reach for first: brushed Eco-Fleece, washed so it arrives already broken in, cut so it drapes instead of hangs. When the brand stopped selling to the public, we kept buying it by the case. Softwear is that case, opened." line-height=1.6
+        font-size="1.25rem"
+        max-width="42rem"
+      Chapter(
+        title="What Eco-Fleece is",
+        id="fabric",
+        body="A 6.5 oz blend of recycled polyester, organic and conventional cotton, and a little rayon for drape. It is yarn-dyed and fabric-washed with low-impact dyes, which is why the colours look lived in on the first day and stay that way."
+      )
+      Chapter(
+        title="How our sizes run",
+        id="sizing",
+        body="Unisex styles are cut straight; take your usual size for a relaxed fit or one down for a closer one. Women's styles run true to size. Kids' sizes are youth sizes, by age. Beanies are one size; socks come in S/M and L/XL."
+      ):
+        SizeTable(
+          caption="Unisex and women's styles: the garment laid flat, in inches",
+          heads=["Size", "Chest", "Body length", "Sleeve"],
+          rows=["XS|18|26|33", "S|19|27|34", "M|20½|28|35", "L|22|29|36", "XL|24|30|37", "2XL|26|31|38", "3XL|28|32|39"],
+          id="size-table"
+        )
+        SizeTable(
+          caption="Kids' styles, by age",
+          heads=["Size", "Age", "Chest", "Body length"],
+          rows=["YXS|4 to 5|13|18", "YS|6 to 7|14|20", "YM|8 to 9|15|22", "YL|10 to 12|16|24", "YXL|14 to 16|17|26"],
+          id="kids-size-table"
+        )
+      Chapter(
+        title="Shipping and returns",
+        id="shipping",
+        body="Standard shipping is $6, or free from $75. Two-day express is $14. Anything unworn comes back within 30 days for a full refund. This is a demo store: no payment is taken and nothing ships."
+      )
+      Chapter(
+        title="About this store",
+        id="about",
+        body="Softwear is a demonstration of an online store built with Exact: one source for the website and the iOS and Android apps. Alternative Apparel is a trademark of its owner; this store is not affiliated with it."
+      )
+      link href="/shop" class=Pill align-self="flex-start" testId="story-shop":
+        text "Shop everything"
+
+component Chapter(title: string, id: string, body: string):
+  slot
+  view:
+    column gap=14 id=id max-width="42rem":
+      text title role="heading" aria-level=2 class=Subtitle font-size="1.75rem"
+      text body line-height=1.6 color="muted"
+      children
+
+component SizeTable(caption: string, heads: string[4], rows: string[8], id: string):
+  view:
+    view overflow-x="auto":
+      table width="100%" font-variant-numeric="tabular-nums" testId=id:
+        caption text-align="left" padding-bottom=8 color="muted":
+          text caption
+        thead:
+          tr:
+            for h, i in heads key=h:
+              th scope="col" text-align=(i == 0 ? "left" : "right") padding="10px 0" border-bottom="1px solid var(--line)":
+                text h
+        tbody:
+          for r in rows key=part(r, 0):
+            tr:
+              th scope="row" text-align="left" padding="10px 0" border-bottom="1px solid var(--line)" font-weight=600:
+                text part(r, 0)
+              for n in [1, 2, 3] key=n:
+                td text-align="right" padding="10px 0" border-bottom="1px solid var(--line)" color="muted":
+                  text part(r, n)

@@ -23,15 +23,35 @@ Restarting the server clears the in-memory accounts, orders and stock.
 
 ## Follow an order
 
-1. Choose **Shop hoodies**. Set a size and sort by price. Copy the address
-   into a new tab to open the same filters.
-2. Open the Challenger Eco-Fleece Hoodie, choose Eco True Navy and tap the
-   photo to zoom. Save the style with the heart.
+1. Choose **Shop hoodies**. Sort by price, or open **Filter** to pick a size
+   and a color. Copy the address into a new tab to open the same filters.
+2. Open the Challenger Eco-Fleece Hoodie and choose Eco True Navy. Open the
+   photo and press **+**, pinch or double-tap to zoom. Save the style with the heart.
 3. Choose size S and add one hoodie to your bag. Apply `FLEECE10` to take
    $7.40 off the $74 price. Standard shipping adds $6.
 4. Choose **Check out**, **Use demo details** and **Place order**. The order
    page shows the $72.60 total. Open your account to find the receipt and
    your saved style.
+
+## Look at the native parts
+
+One source draws the site and the iOS, Android and macOS apps. These parts
+come from the platform:
+
+- A product grows out of its card on iOS 18 and later and on Android, because
+  [`shell.contract`](../../@main/apps/softwear/shell.contract) names the card
+  in [`navigationSource`](navigation.md).
+- The photo viewer in
+  [`screens/product.contract`](../../@main/apps/softwear/screens/product.contract)
+  is one `scroll` with
+  [`-exact-max-zoom=4`](interactions.md#zoom-a-photo).
+- Filters and quick add are `dialog` elements: sheets on a phone and cards
+  over the page in a browser.
+- [`line.ios.contract`](../../@main/apps/softwear/line.ios.contract) adds
+  swipe to delete, and
+  [`native.ios.contract`](../../@main/apps/softwear/native.ios.contract) adds
+  glass, symbol effects and totals whose digits roll. The site reads the
+  files without a platform in their names.
 
 ## Trace the data
 

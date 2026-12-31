@@ -1,0 +1,219 @@
+use {
+  BagLine,
+  Order,
+  money,
+  keyOf,
+  nameOf,
+  lineTotal,
+  shippingFor,
+  shipLabel,
+  catalog,
+} from "../catalog.contract"
+use { Wrap, Headline, Subtitle, Press, Pill, Ghost, Field, Panel, Pops } from "../styles.contract"
+use { Item, Sum, Notice } from "../components.contract"
+
+component Checkout:
+  inject:
+    inApp: bool
+    bagLines: BagLine[50]
+    subtotal: number
+    discount: number
+    afterDiscount: number
+    shippingCents: number
+    total: number
+    promo: string
+    coEmail: string
+    coName: string
+    coAddress: string
+    coCity: string
+    coZip: string
+    coShip: string
+    editCoEmail: action(string)
+    editCoName: action(string)
+    editCoAddress: action(string)
+    editCoCity: action(string)
+    editCoZip: action(string)
+    setShip: action(string)
+    fillDemo: action
+    placeOrder: action
+    placing: bool
+    placeError: string
+    checkoutHint: string
+    bagFailed: bool
+    retryBag: action
+  view:
+    head title="Checkout · Softwear"
+    column class=Wrap gap=28 padding-top=28 padding-bottom=56:
+      if !inApp:
+        text "Checkout" role="heading" aria-level=1 class=Headline
+      row gap=12 flex-wrap="wrap" align-items="center" class=Panel padding="16px 16px 16px 24px":
+        text "Try a demo order with fictional details. Nothing will ship." flex="1 1 16rem"
+        button "Use demo details" press=fillDemo
+          disabled=placing
+          appearance="none"
+          class=Ghost
+          testId="demo-details"
+      row flex-wrap="wrap" gap=40 align-items="flex-start":
+        column flex="2 1 20rem" min-width=0 gap=32:
+          column gap=10:
+            text "Contact" role="heading" aria-level=2 class=Subtitle
+            input value=coEmail
+              input=editCoEmail
+              type="email"
+              placeholder="Email for the receipt"
+              aria-label="Email"
+              autocomplete="email"
+              inputmode="email"
+              class=Field
+              testId="co-email"
+          column gap=10:
+            text "Ships to" role="heading" aria-level=2 class=Subtitle
+            input value=coName
+              input=editCoName
+              placeholder="Full name"
+              aria-label="Full name"
+              autocomplete="name"
+              autocapitalize="words"
+              class=Field
+              testId="co-name"
+            input value=coAddress
+              input=editCoAddress
+              placeholder="Street address"
+              aria-label="Street address"
+              autocomplete="street-address"
+              class=Field
+              testId="co-address"
+            row gap=10 flex-wrap="wrap":
+              input value=coCity
+                input=editCoCity
+                placeholder="City"
+                aria-label="City"
+                autocomplete="address-level2"
+                class=Field
+                flex="2 1 10rem"
+                min-width=0
+                overflow="hidden"
+                testId="co-city"
+              input value=coZip
+                input=editCoZip
+                placeholder="ZIP"
+                aria-label="ZIP code"
+                autocomplete="postal-code"
+                inputmode="numeric"
+                class=Field
+                flex="1 1 6rem"
+                min-width=0
+                overflow="hidden"
+                testId="co-zip"
+          column gap=10:
+            text "Shipping" role="heading" aria-level=2 class=Subtitle
+            column role="radiogroup" aria-label="Shipping" gap=8:
+              for m in ["standard", "express"] key=m:
+                button role="radio" aria-checked=(coShip == m) press=setShip(m) appearance="none" class=Press display="flex" flex-wrap="wrap" align-items="center" gap=12 padding="16px 18px" border-radius=18 border=(coShip == m ? "2px solid var(--ink)" : "2px solid var(--line)") background-color=(coShip == m ? "raised" : "page") color="ink" testId=`ship-${m}`:
+                  view width=20
+                    height=20
+                    border-radius=999
+                    box-sizing="border-box"
+                    border=(coShip == m ? "6px solid var(--brand)" : "2px solid var(--line)")
+                    flex-shrink=0
+                    aria-hidden=true
+                  text shipLabel(m) font-weight=600 flex=1 text-align="left"
+                  text (shippingFor(m, afterDiscount) == 0 ? "Free" : money(shippingFor(m, afterDiscount))) font-variant-numeric="tabular-nums"
+        column class=Panel flex="1 1 18rem" gap=18:
+          text "Your order" role="heading" aria-level=2 class=Subtitle
+          column role="list" gap=12:
+            for l in bagLines key=keyOf(l):
+              Item(
+                slug=l.slug,
+                name=nameOf(catalog, l.slug),
+                color=l.color,
+                note=`${l.color} · ${l.size} · ×${l.qty}`,
+                total=money(lineTotal(catalog, l))
+              )
+          column gap=8:
+            Sum(label="Subtotal", value=money(subtotal))
+            if discount > 0:
+              Sum(label=`Discount (${promo})`, value=`−${money(discount)}`, tone="brand")
+            Sum(label="Shipping", value=(shippingCents == 0 ? "Free" : money(shippingCents)))
+            Sum(label="Total", value=money(total), strong=true, id="co-total")
+          button press=placeOrder disabled=(checkoutHint != "" || placing) appearance="none" class=Pill min-height=54 font-size="1.0625rem" testId="place-order":
+            text (placing ? "Placing…" : "Place order")
+          if bagFailed:
+            button "Check stock again" press=retryBag
+              appearance="none"
+              class=Ghost
+              testId="checkout-retry"
+          if checkoutHint != "":
+            text checkoutHint color="muted" testId="co-hint"
+          if bagLines.length == 0:
+            link href="/shop" font-weight=600 color="ink" testId="co-shop":
+              text "Shop everything"
+          if placeError != "" && !placing:
+            row gap=8 align-items="baseline" flex-wrap="wrap":
+              text placeError color="error" flex="1 1 10rem" testId="co-error"
+              link href="/bag" font-weight=600 color="ink" testId="co-edit-bag":
+                text "Edit bag"
+
+component Receipt(id: string):
+  inject:
+    order: Order
+    orderPending: bool
+    orderFailed: bool
+    orderError: string
+    retryOrder: action
+    member: string
+    buyAgain: action(Order)
+  view:
+    head title=`Order ${id} · Softwear`
+    column class=Wrap gap=24 padding-top=40 padding-bottom=56 max-width="44rem":
+      if orderFailed && !orderPending:
+        Notice(symbol="symbol:alert", title="Couldn't load your order", message=orderError):
+          button press=retryOrder appearance="none" class=Ghost testId="order-retry":
+            text "Try again"
+      elif order.found && order.id == id:
+        view class=Pops width=72 height=72 border-radius=999 background-color="brand" color="onbrand" display="flex" align-items="center" justify-content="center" font-size="2rem" aria-hidden=true:
+          image "symbol:checkmark"
+        text `Your order is in, ${order.name}.` role="heading"
+          aria-level=1
+          class=Headline
+          testId="order-title"
+        text `Order ${order.id}. A receipt would go to ${order.email}. Nothing ships.` color="muted"
+          line-height=1.5
+          testId="order-id"
+        if member != "" && member == order.email:
+          text `You're signed in as ${member}. This order is kept in your account.` color="muted"
+            line-height=1.5
+            testId="order-signed-in"
+        column class=Panel gap=18:
+          column role="list" gap=12:
+            for l in order.lines key=`${l.slug}|${l.color}|${l.size}`:
+              Item(
+                slug=l.slug,
+                name=l.name,
+                color=l.color,
+                note=`${l.color} · ${l.size} · ×${l.qty}`,
+                total=money(l.priceCents * l.qty)
+              )
+          column gap=8 border-top="1px solid var(--line)" padding-top=18:
+            Sum(label="Subtotal", value=money(order.subtotalCents))
+            if order.discountCents > 0:
+              Sum(label="Discount", value=`−${money(order.discountCents)}`, tone="brand")
+            Sum(
+              label=shipLabel(order.shipping),
+              value=(order.shippingCents == 0 ? "Free" : money(order.shippingCents))
+            )
+            Sum(label="Total", value=money(order.totalCents), strong=true, id="order-total")
+        row gap=12 flex-wrap="wrap":
+          link href="/shop" class=Pill testId="order-shop":
+            text "Keep shopping"
+          button press=buyAgain(order) appearance="none" class=Ghost testId="buy-again":
+            text "Buy it again"
+          link href="/account" class=Ghost testId="order-account":
+            text "Your orders"
+      elif orderPending:
+        progress aria-label="Loading" testId="order-loading"
+      else:
+        head title="Not Found" status=404
+        Notice(symbol="symbol:alert", title="No such order", message="Its link may be out of date."):
+          link href="/account" class=Pill testId="order-missing-account":
+            text "Your account"

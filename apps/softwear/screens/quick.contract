@@ -1,0 +1,30 @@
+use { Stock, Product, money, colorOr, sizeOr, productOf, catalog } from "../catalog.contract"
+use { Subtitle, Pill } from "../styles.contract"
+use { Sheet, SheetBody } from "../native.contract" by platform
+use { Thumb } from "../components.contract"
+use { Colours, Sizes } from "./product.contract"
+
+// A size and a colour, without leaving the page.
+component QuickAdd:
+  inject:
+    quickSlug: string
+    endQuick: action
+    picked: string
+    pickedSize: string
+    stock: Stock
+    addToBag: action(Product)
+  view:
+    dialog id="quick" class=Sheet close=endQuick aria-label="Quick add" testId="quick":
+      for p in productOf(catalog, quickSlug) key=p.slug:
+        SheetBody():
+          row gap=16 align-items="center":
+            Thumb(slug=p.slug, color=colorOr(p, picked), width=88)
+            column flex=1 min-width=0 gap=4:
+              text p.name role="heading" aria-level=2 class=Subtitle
+              text money(p.priceCents) font-weight=600
+          Colours(p=p)
+          Sizes(p=p)
+          button press=addToBag(p) appearance="none" class=Pill min-height=54 testId="quick-add":
+            text (sizeOr(p, pickedSize, stock) == "" ? "Choose a size" : `Add to bag · ${money(p.priceCents)}`)
+          button commandfor="quick" command="close" appearance="none" color="muted" min-height=44 testId="quick-close":
+            text "Not now"

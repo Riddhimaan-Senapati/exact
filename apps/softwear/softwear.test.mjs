@@ -76,8 +76,12 @@ test('the mobile collection opens a zoomable photo of the selected colour', asyn
     const photo = id('zoom').locator('img');
     await photo.evaluate((image) => image.decode());
     expect(await photo.getAttribute('src')).toContain(slug + '--eco-true-navy');
-    await photo.dblclick();
-    await id('zoom').locator('.stage.zoomed').waitFor();
+    const width = await photo.evaluate((image) => image.getBoundingClientRect().width);
+    await tap('zoom-large');
+    await page.waitForFunction(
+      ([image, width]) => image.getBoundingClientRect().width > width * 1.5,
+      [await photo.elementHandle(), width],
+    );
     await tap('zoom-close');
     expect(await id('shown-color').textContent()).toBe('Shown in Eco True Navy');
     await tap('save');
@@ -200,6 +204,24 @@ test('a reload keeps the discounted bag and clears the checkout details', async 
       expect(await id('co-' + field).inputValue()).toBe('');
     }
     expect(await id('place-order').isDisabled()).toBe(true);
+  });
+}, 30_000);
+
+test('quick add fills the bag from the shop, and a removed line can be put back', async () => {
+  await visit('/shop?c=hoodies&k=navy', 390, async (page, id, tap) => {
+    await tap('quick-' + slug);
+    await tap('size-S');
+    await tap('quick-add');
+    await id('quick').waitFor({ state: 'hidden' });
+    expect(new URL(page.url()).pathname).toBe('/shop');
+    await tap('toast-bag');
+    await id('subtotal').filter({ hasText: '$74.00' }).waitFor();
+    await tap('later-0');
+    await id('bag-shop').waitFor();
+    await tap('toast-undo');
+    await id('line-0').waitFor();
+    await tap('nav-account');
+    await id('card-' + slug).first().waitFor();
   });
 }, 30_000);
 

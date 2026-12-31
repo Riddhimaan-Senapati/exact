@@ -1,0 +1,10 @@
+use { BagLine } from "./catalog.contract"
+use { LineBody } from "./components.contract"
+
+component Line(l: BagLine, i: number):
+  view:
+    row role="listitem" gap=16 padding="16px 0" align-items="flex-start" border-bottom="1px solid var(--line)" -exact-layout-transition="320ms cubic-bezier(0.2, 0.8, 0.2, 1)" -exact-exit-animation="leave 180ms ease-in both" testId=`line-${i}`:
+      LineBody(l=l, i=i)
+
+keyframes leave:
+  to opacity=0 translate="-24px 0"

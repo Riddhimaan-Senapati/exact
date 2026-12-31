@@ -1,0 +1,114 @@
+use { Product, plural, shopWith, categories, catLabel, shades, shadeLabel } from "../catalog.contract"
+use { Wrap, Headline, Subtitle, Press, Pill, Chip, Picker } from "../styles.contract"
+use { Sheet, SheetBody } from "../native.contract" by platform
+use { Notice, ProductCard, Swatch } from "../components.contract"
+
+component Shop:
+  inject:
+    inApp: bool
+    cat: string
+    gender: string
+    sort: string
+    size: string
+    shade: string
+    shopShown: Product[46]
+    setSort: action(string)
+  view:
+    head title=`${catLabel(cat)} · Softwear`
+      description="Every hoodie, sweatshirt, tee and jogger in the catalog, by category, fit, colour and price."
+    column class=Wrap gap=20 padding-top=28 padding-bottom=56:
+      if !inApp:
+        text catLabel(cat) role="heading" aria-level=1 class=Headline testId="shop-title"
+      row role="group" aria-label="Categories" overflow-x="auto" scrollbar-width="none" gap=8 padding-bottom=4:
+        CategoryChip(key="", label="All", id="all")
+        for c in categories() key=c.key:
+          CategoryChip(key=c.key, label=c.label, id=c.key)
+        CategoryChip(key="sale", label="Sale", id="sale")
+      row flex-wrap="wrap" align-items="center" gap=8:
+        text plural(shopShown.length, "style", "styles") color="muted"
+          flex="1 1 auto"
+          testId="shop-count"
+        button commandfor="filters" command="show-modal" appearance="none" class=Chip background-color="card" color="ink" gap=8 testId="open-filters":
+          image "symbol:filter" aria-hidden=true
+          text (gender == "" && size == "" && shade == "" ? "Filter" : `Filter · ${[gender, size, shadeLabel(shade)].filter(v => v != "").length}`)
+        select value=sort change=setSort aria-label="Sort" class=Picker background-color="card" color="ink" testId="sort":
+          option "Featured" value=""
+          option "Price: low to high" value="price-asc"
+          option "Price: high to low" value="price-desc"
+          option "New first" value="new"
+      if shopShown.length == 0:
+        Notice(
+          symbol="symbol:search",
+          title="Nothing in that mix",
+          message="Try another category, or clear the filters."
+        ):
+          link href=shopWith(cat, "", sort, "", "") class=Pill testId="shop-clear":
+            text "Clear the filters"
+      else:
+        column display="grid" grid-template-columns="repeat(auto-fill, minmax(min(47%, 14rem), 1fr))" gap="32px 16px" testId="shop-grid":
+          for p in shopShown key=p.slug:
+            column min-width=0 -exact-layout-transition="360ms cubic-bezier(0.2, 0.8, 0.2, 1)":
+              ProductCard(p=p, shade=shade)
+    Filters()
+
+component CategoryChip(key: string, label: string, id: string):
+  inject:
+    cat: string
+    gender: string
+    sort: string
+    size: string
+    shade: string
+  view:
+    link href=shopWith(key, gender, sort, size, shade) class=Chip aria-current=(cat == key ? "page" : "false") background-color=(cat == key ? "ink" : "card") color=(cat == key ? "page" : key == "sale" ? "brand" : "ink") testId=`chip-${id}`:
+      text label
+
+component Filters:
+  inject:
+    gender: string
+    size: string
+    shade: string
+    shopShown: Product[46]
+    setGender: action(string)
+    setSize: action(string)
+    setShade: action(string)
+    clearFilters: action
+  view:
+    dialog id="filters" class=Sheet aria-labelledby="filters-title" testId="filters":
+      SheetBody():
+        row align-items="center" justify-content="space-between":
+          text "Filter" id="filters-title" role="heading" aria-level=2 class=Subtitle
+          button press=clearFilters disabled=(gender == "" && size == "" && shade == "") appearance="none" color="brand" font-weight=600 min-height=44 testId="clear-filters":
+            text "Clear"
+        Choices(
+          label="For",
+          options=["women", "men", "kids"],
+          names=["Women", "Men", "Kids"],
+          picked=gender,
+          pick=setGender,
+          id="gender"
+        )
+        Choices(
+          label="Size",
+          options=["XS", "S", "M", "L", "XL", "2XL", "3XL", "YXS", "YS", "YM", "YL", "YXL", "S/M", "L/XL", "One Size"],
+          names=[],
+          picked=size,
+          pick=setSize,
+          id="size"
+        )
+        column gap=10:
+          text "Colour" font-weight=600
+          row role="group" aria-label="Colour" flex-wrap="wrap" gap=6:
+            for s in shades() key=s.key:
+              button press=setShade(shade == s.key ? "" : s.key) aria-pressed=(shade == s.key) aria-label=s.label appearance="none" class=Press display="flex" align-items="center" justify-content="center" box-sizing="border-box" width=48 height=48 border-radius=999 border=(shade == s.key ? "2px solid var(--ink)" : "2px solid transparent") testId=`filter-${s.key}`:
+                Swatch(hex=s.hex, size=36)
+        button commandfor="filters" command="close" appearance="none" class=Pill testId="close-filters":
+          text `Show ${plural(shopShown.length, "style", "styles")}`
+
+component Choices(label: string, options: string[16], names: string[16], picked: string, pick: action(string), id: string):
+  view:
+    column gap=10:
+      text label font-weight=600
+      row role="group" aria-label=label flex-wrap="wrap" gap=8:
+        for o, i in options key=o:
+          button press=pick(picked == o ? "" : o) aria-pressed=(picked == o) appearance="none" class=Chip background-color=(picked == o ? "ink" : "card") color=(picked == o ? "page" : "ink") testId=`${id}-${o}`:
+            text (names.at(i) ?? o)

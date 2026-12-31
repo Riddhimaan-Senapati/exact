@@ -1,0 +1,52 @@
+use { Product, plural, shades, categories, shopUrl } from "../catalog.contract"
+use { Wrap, Headline, Press, Pill, Chip, Field } from "../styles.contract"
+use { Notice, ProductCard, Photo } from "../components.contract"
+
+component Search:
+  inject:
+    inApp: bool
+    query: string
+    needle: string
+    results: Product[46]
+    search: action(string)
+  derive shade = shades().find(s => s.key == needle)?.key ?? ""
+  view:
+    head title=(query == "" ? "Search · Softwear" : `${query} · Search · Softwear`)
+    column class=Wrap gap=24 padding-top=28 padding-bottom=56:
+      if !inApp:
+        text "Search" role="heading" aria-level=1 class=Headline
+        input type="search"
+          value=query
+          input=search
+          placeholder="Hoodies, joggers, navy…"
+          aria-label="Search the catalog"
+          autofocus=true
+          class=Field
+          min-height=56
+          font-size="1.125rem"
+          testId="search"
+      if needle == "":
+        row gap=8 flex-wrap="wrap":
+          for s in ["Eco-Fleece", "Hoodie", "Joggers", "Kids", "Slub", "Tank"] key=s:
+            link href=`/search?q=${encodeURIComponent(s)}` class=Chip background-color="card" color="ink" testId=`popular-${s}`:
+              text s
+        column display="grid" grid-template-columns="repeat(auto-fill, minmax(min(47%, 14rem), 1fr))" gap=12:
+          for c in categories() key=c.key:
+            link href=shopUrl(c.key) class=Press display="flex" align-items="center" gap=14 background-color="card" border-radius=20 overflow="hidden" color="ink" text-decoration="none":
+              view width=72 height=84 flex-shrink=0:
+                Photo(file=c.cover)
+              text c.label font-weight=600 min-width=0
+      elif results.length == 0:
+        Notice(
+          symbol="symbol:search",
+          title=`Nothing for “${query.trim()}”`,
+          message="Try a fabric, a colour or a style name."
+        ):
+          link href="/shop" class=Pill testId="search-shop":
+            text "Shop everything"
+      else:
+        text plural(results.length, "match", "matches") color="muted" testId="result-count"
+        column display="grid" grid-template-columns="repeat(auto-fill, minmax(min(47%, 14rem), 1fr))" gap="32px 16px":
+          for p in results key=p.slug:
+            column min-width=0 -exact-layout-transition="360ms cubic-bezier(0.2, 0.8, 0.2, 1)":
+              ProductCard(p=p, shade=shade)

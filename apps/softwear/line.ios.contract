@@ -1,0 +1,10 @@
+use { BagLine, keyOf } from "./catalog.contract"
+use { LineBody } from "./components.contract"
+
+// Swipe to delete.
+component Line(l: BagLine, i: number):
+  inject:
+    removeLine: action(string)
+  view:
+    row role="listitem" delete=removeLine(keyOf(l)) gap=16 padding="16px 0" align-items="flex-start" border-bottom="1px solid var(--line)" testId=`line-${i}`:
+      LineBody(l=l, i=i)

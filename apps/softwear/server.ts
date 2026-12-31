@@ -1,5 +1,4 @@
 import { Database } from 'bun:sqlite';
-import { readdirSync } from 'node:fs';
 import CATALOG from './catalog.json';
 import { resolve } from 'node:path';
 import { staticPublication, webContentType } from '../../web/serve/serve.mjs';
@@ -7,15 +6,6 @@ import { staticPublication, webContentType } from '../../web/serve/serve.mjs';
 // Each instance owns its stock and orders. A test can run a store on an ephemeral port.
 export function startStore(port = 0, database = ':memory:', site?: string) {
   const publication = site ? staticPublication(resolve(site)) : null;
-  // The zoom module takes the same catalog path on every host. Web publishes
-  // the images under fingerprinted names, which the regular image view resolves.
-  const photos = new Map<string, string>();
-  if (site) {
-    for (const file of readdirSync(resolve(site, 'assets/p'))) {
-      const path = '/assets/p/' + file;
-      photos.set(path.replace(/\.[a-f0-9]{12}\.jpg$/, '.jpg'), path);
-    }
-  }
   const db = new Database(database);
   db.run(
     'CREATE TABLE IF NOT EXISTS stock (slug TEXT NOT NULL, size TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (slug, size))',
@@ -167,7 +157,7 @@ export function startStore(port = 0, database = ':memory:', site?: string) {
       if (port && hostname === '127.0.0.1' && process.env.API_BASE_URL === 'http://localhost:' + port) {
         return Response.redirect(process.env.API_BASE_URL + pathname + search, 307);
       }
-      const { status, found, redirect } = await publication((photos.get(pathname) ?? pathname) + search);
+      const { status, found, redirect } = await publication(pathname + search);
       if (redirect) return new Response(null, { status, headers: { location: redirect } });
       if (!found) return new Response(null, { status });
       const headers = new Headers({
