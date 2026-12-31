@@ -737,6 +737,9 @@ fn main() {
     if !optional::named("focus_look") {
         omit(&mut table, &["tables"], "focus_look");
     }
+    if !optional::named("apple_backdrop") {
+        omit(&mut table, &["tables"], "apple_backdrop");
+    }
     if !optional::named("shared_labels") {
         omit(&mut table, &["tables"], "shared_labels");
     }

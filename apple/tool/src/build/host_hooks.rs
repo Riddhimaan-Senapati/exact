@@ -664,6 +664,7 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
         }
         if self.alerts {
             if self.apple_backdrop {
+                crate::build::emit_backdrop_colours(false, !self.plain_backdrops, out);
                 out.push_str(include_str!("../../../backdrop/DialogBackdrop.swift"));
                 out.push_str("@MainActor private func dialogStyle(_ snapshot: Snapshot, _ dialog: UInt32) -> UIUserInterfaceStyle {\n");
                 if self.colour_scopes {
@@ -681,6 +682,21 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
                     );
                 }
                 out.push_str("  return .unspecified\n}\n");
+                out.push_str("@MainActor private func dialogTint(_ snapshot: Snapshot, _ dialog: UInt32, _ host: SessionView) -> UIColor? {\n");
+                if self.colour_scopes {
+                    out.push_str(
+                        "  var at = Int64(dialog)
+  while let node = UInt32(exactly: at) {
+    if let scope: ExactSceneColourScope = snapshot.row(node, .colourscope) {
+      if scope.accent == SceneScopeAccent.rgba.rawValue { return host.dynamicColor(scope.light, scope.dark) }
+      if scope.accent == SceneScopeAccent.auto.rawValue { break }
+    }
+    at = snapshot.parent(node)
+  }
+",
+                    );
+                }
+                out.push_str("  return nil\n}\n");
             }
             if self.alert_default {
                 out.push_str(include_str!("../../../controls/AlertReturn.swift"));

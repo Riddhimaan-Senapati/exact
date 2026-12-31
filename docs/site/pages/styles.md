@@ -857,6 +857,14 @@ component App:
 
 The backdrop follows the dialog’s colour scheme. Switching to dark changes the tint from 40% to 60% black while the field keeps focus and its draft. Set `color-scheme="dark"` on the dialog to keep the darker tint in both schemes.
 
+To match a system colour, replace the `background-color` line above with a platform colour or a token that names one.
+
+```text
+background-color="-exact-platform-color(ios systemTealColor, macos controlAccentColor, light-dark(#30b0c7, #40c8e0))"
+```
+
+The iOS panel uses the system teal. The macOS panel preview follows the system accent. Both update while the dialog stays open. The final pair supplies the colour on other hosts and when a named asset is missing. These colours are opaque. Use a translucent pair as in the first example to keep the page visible.
+
 On native hosts, open the dialog with `showModal()` or `command="show-modal"`.
 
 - iOS draws the backdrop when the dialog has a visible background colour and no sheet detents or explicit grabber.

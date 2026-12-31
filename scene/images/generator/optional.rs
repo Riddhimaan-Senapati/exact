@@ -98,6 +98,7 @@ pub(super) fn keeps(row: &Value) -> bool {
         "text_size_limit",
         "text_line_ink",
         "inset_clip",
+        "apple_backdrop",
         "shared_labels",
         "route_motion",
         "box_edges",
