@@ -1367,6 +1367,9 @@ impl Cutter<'_, '_> {
         };
         let forced =
             shared.is_some() || before == ColumnBreak::Force || after == ColumnBreak::Force;
+        if !float {
+            self.check_lifted_sibling(parent, previous, &next, forced)?;
+        }
         let mut leading = (next.top - self.run_start).min(Z);
         // A forced break before trailing floats also consumes the
         // last in-flow child's break at the enclosing block's edge.

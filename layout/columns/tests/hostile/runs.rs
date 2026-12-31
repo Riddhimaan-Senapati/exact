@@ -974,3 +974,64 @@ fn a_cut_inside_the_margin_after_a_static_position_leaves_only_the_end_edge() {
         }
     }
 }
+
+#[test]
+fn a_lifted_sibling_needs_a_separate_resume_position_in_a_padded_block() {
+    let refusal =
+        LayoutRefusal::UnsupportedFragmentation("a box that starts beside the rest of a cut one");
+    for (after, before) in [(false, false), (true, false), (false, true)] {
+        for whole in [false, true] {
+            let check = |end: f32, start: f32| {
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+                let mut parent = block(None);
+                parent.padding[0] = LengthValue::Px(2.);
+                parent.padding[2] = LengthValue::Px(10.);
+                let parent = tree.insert(Some(root), parent);
+                let mut first = block(Some(5.));
+                first.margin[2] = LengthValue::Px(end);
+                if after {
+                    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+                }
+                let first = tree.insert(Some(parent), first);
+                let mut last = if whole {
+                    contained(4.)
+                } else {
+                    block(Some(4.))
+                };
+                last.margin[0] = LengthValue::Px(start);
+                if before {
+                    last.column_style_mut().breaks[0] = ColumnBreak::Force;
+                }
+                let last = tree.insert(Some(parent), last);
+                let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+                run(&mut job, root).0.map(|id| {
+                    (
+                        job.arena().get(id).size.height.raw(),
+                        [parent, first, last].map(|node| geometry(&job, id, node)),
+                    )
+                })
+            };
+            let w = 200 * 64;
+            let fits = |height, first, offset| {
+                Ok((
+                    height * 64,
+                    [
+                        vec![(0, 0, 0, w, first * 64), (1, w, 0, w, height * 64)],
+                        vec![(0, 0, 2 * 64, w, 5 * 64)],
+                        vec![(0, w, offset * 64, w, 4 * 64)],
+                    ],
+                ))
+            };
+            assert_eq!(check(0., 0.), fits(14, 14, 0));
+            if after || before {
+                assert_eq!(check(-12., 2.), fits(16, 12, 2));
+                assert_eq!(check(-12., 0.), Err(refusal));
+                assert_eq!(check(-12., -2.), Err(refusal));
+            } else {
+                assert_eq!(check(-2., 0.), Err(refusal));
+                assert_eq!(check(0., -2.), Err(refusal));
+            }
+        }
+    }
+}

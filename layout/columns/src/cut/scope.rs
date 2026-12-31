@@ -841,6 +841,61 @@ impl Pieces<'_, '_> {
 }
 
 impl Cutter<'_, '_> {
+    /// An overlapping sibling can resume at the column top while the
+    /// first piece still includes its end decoration (CSS Break 3 §5.2).
+    /// One break position cannot represent both distances.
+    pub(super) fn check_lifted_sibling(
+        &self,
+        parent: &Fragment,
+        previous: Previous,
+        next: &Sibling,
+        forced: bool,
+    ) -> Result<(), LayoutRefusal> {
+        let Some((share, _)) = self.balance_limits else {
+            return Ok(());
+        };
+        let ctx = self.ctx;
+        let edge = parent.padding.bottom + parent.border.bottom;
+        if next.top >= previous.fit
+            || edge == Z
+            || parent.node == ctx.node
+            || !ctx.tree.style(parent.node).max_size[1].is_auto()
+        {
+            return Ok(());
+        }
+        let preceding = ctx.arena.borrow(previous.id);
+        let following = ctx.arena.borrow(next.fragment);
+        let style = ctx.tree.style(preceding.node);
+        if style.float != FloatSide::None {
+            return Ok(());
+        }
+        let negative_end = margins::end_margin(ctx, parent, preceding.node)? < Z;
+        let start = following_margin(ctx, parent, next.fragment)?.full;
+        let unresolved = if forced {
+            // A forced break discards the preceding end margin. A positive
+            // start margin gives the second piece its own offset.
+            negative_end
+                && previous.fit > self.run_start
+                && preceding.size.height > Z
+                && edge > preceding.size.height
+                && (start == Z || start < Z && start + following.size.height <= edge)
+        } else {
+            // At the first trial the edge can fill a column while the
+            // preceding box still has content on the far side of the cut.
+            let trial = share.max(crate::PIXEL);
+            edge >= trial
+                && previous.fit > self.start + trial
+                && !style.column_style().avoid_inside
+                && !ctx.tree.style(following.node).column_style().avoid_inside
+                && (start <= Z || next.top < self.run_start)
+                && (negative_end || start < Z && !monolithic(ctx.tree, preceding.node))
+        };
+        if unresolved {
+            return Err(refuse("a box that starts beside the rest of a cut one"));
+        }
+        Ok(())
+    }
+
     /// When the end decoration fills the initial share, a leaf can
     /// continue beside the whole child that overlaps it. If both fit
     /// under a maximum no taller than the decoration, neither needs
