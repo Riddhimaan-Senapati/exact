@@ -8,7 +8,7 @@ mod disclosure;
 #[cfg(feature = "documents-host")]
 pub mod documents;
 #[cfg(any(feature = "script", all(feature = "providers", feature = "origin")))]
-mod script;
+pub mod script;
 #[cfg(feature = "documents")]
 pub use documents::run as run_documents;
 #[cfg(feature = "script")]

@@ -1,4 +1,5 @@
 //! Linux builds stamp a host or link the app's providers (LLP 1231.000).
+mod actor;
 mod drawing;
 mod live;
 mod providers;
@@ -348,6 +349,11 @@ fn described(
     let root = map.compiled_app_root();
     let app_code = stage::check_app_code(root, exact_library_build::Host::Linux, plan, false)?;
     let used_code = app_code.as_ref().filter(|c| c.used);
+    let actor = actor::sources(root, plan)?;
+    if !actor.is_empty() {
+        let bytes = actor::compile(map, plan, &actor, release.is_some())?;
+        return Ok((api::script::prepared(root, plan, dev, bytes, None)?, None));
+    }
     let drawing = drawing::setting(root)?;
     if api::providers::reminders(plan) {
         providers::check_settings(plan, drawing.is_some())?;
@@ -879,7 +885,7 @@ fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan, camera: bool) ->
     if matches!(app.payload, Some(api::Payload::Account(_))) {
         packages.extend(["libsecret-1-0", "desktop-file-utils", "libglib2.0-bin"]);
     }
-    if api::live::keeps_secrets(app) {
+    if api::live::keeps_secrets(app) || app.provider(plan) == api::Provider::ScriptActor {
         packages.push("libsecret-1-0");
     }
     if api::live::drawing(app).is_some() {

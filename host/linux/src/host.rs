@@ -753,6 +753,8 @@ impl<
                 }
             }
             let called = !calls.is_empty();
+            #[cfg(feature = "data-actor")]
+            let called = self.run_actor(&mut calls, streams && turn == 0) || called;
             #[cfg(feature = "event-streams")]
             let called = self.run_streams() || called;
             #[cfg(all(feature = "clipboard", feature = "clipboard-read"))]

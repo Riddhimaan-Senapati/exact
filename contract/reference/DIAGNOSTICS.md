@@ -10483,6 +10483,7 @@ Use … with scheduleLocal in the same app.
 `…` slice `…` is not supported on `…`: …
 iOS cannot run the `…` launch module or read `moduleConfig.…`. Move `…` from `launch` to `host.macos.launch` in app.json, which iOS does not read.
 … cannot load `exact:secrets`. Remove the import from this target's entry.
+linux loads `exact:secrets` only in an app with `dataActor`. Remove the import from this target's entry, or name the sources that use the secret in `dataActor` in app.json.
 … is not supported on `…`: …
 ```
 
@@ -11141,6 +11142,7 @@ Read the full message for this ID in the compiler output for your program.
 ### `app-manifest`
 
 ```text
+/dataActor: Only an iOS or macOS app whose collection belongs to an account can use dataActor beside a collection. Remove dataActor or the collection.
 /dataActor: Declare `…` as an app source in Contract and export it from app.ts.
 /dataActor: Remove dataActor from app.json, or move its sources to app.ts; a data actor cannot use app.rs.
 /dataActor: Remove dataActor or use runtime rendering. A session actor cannot run during render=build.

@@ -1,3 +1,4 @@
+mod actor;
 mod notebook;
 mod reminders;
 
@@ -133,6 +134,7 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
         Script,
         MotionWindow(Window::Script),
         ScriptHttp,
+        ScriptActor,
         AppCode,
         AppCodeHttp,
         ScriptAppCode,
@@ -879,6 +881,7 @@ pub(super) fn open(
         ScriptHttp | DataTransfer(DataWindow::ScriptHttp) => {
             api::script::decode_sending::<false>(&bytes, provider).map(drop)
         }
+        ScriptActor => api::script::decode_actor(&bytes).map(drop),
         AppCode | AppCodeHttp => api::app_code::decode_window::<true>(&bytes, provider).map(drop),
         ScriptAppCode => {
             api::app_code::decode_script_window::<true>(&bytes, provider, false).map(drop)
@@ -964,6 +967,7 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
     let twice = "export const twice = (s: string): number => 2 * s.length;";
     let ask = "  mutation reply as shape string\n  action go:\n    send reply = ask()\n";
     let sends = "import { fetch } from \"exact:http\";\nexport const grants = \"net.fetch https://a.test\";\nexport const ask = (): string => String(fetch(\"https://a.test/\", {}).status);";
+    let keeps = "import { fetch } from \"exact:http\";\nexport const grants = \"net.fetch https://a.test\";\nexport const ask = async (): Promise<string> => String((await fetch(\"https://a.test/\", {})).status);";
     let trip = "host/linux/trials/gtk/departure";
     let tracked = read(&format!("{trip}/app.contract"));
     let queried = tracked
@@ -1078,6 +1082,7 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ),
         ("exact-linux-script", app(count), "", twice),
         ("exact-linux-script-http", app(ask), "", sends),
+        ("exact-linux-script-actor", app(ask), "", keeps),
         (
             "exact-linux-origin-script",
             with_script(origin),
@@ -1135,6 +1140,9 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
                     "exact-linux-provider" => MODULE,
                     "exact-linux-picture-cache" => {
                         r#"{"app":{"id":"org.example.probe","name":"Probe"},"host":{"linux":{"pictureCache":{"account":"userId","sources":["thumb"]}}}}"#
+                    }
+                    "exact-linux-script-actor" => {
+                        r#"{"app":{"id":"org.example.probe","name":"Probe"},"dataActor":{"scope":"session-reset","sources":["ask"]}}"#
                     }
                     _ => NAMED,
                 },
@@ -1295,6 +1303,9 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ("exact-linux-script", "context menu"),
         ("exact-linux-script", "text command"),
         ("exact-linux-script", "translation"),
+        ("exact-linux-script-actor", "context menu"),
+        ("exact-linux-script-actor", "swipe and a text command"),
+        ("exact-linux-script-actor", "translation"),
         ("exact-linux-script-http", "context menu"),
         ("exact-linux-script-http", "sidebar"),
         ("exact-linux-script-http", "text command"),
@@ -1338,6 +1349,7 @@ fn seeded_the_debian_package_has_the_rust_providers() {
         surfaces: None,
         app_code: None,
         streams: String::new(),
+        data_actor: Vec::new(),
         drag_reads: String::new(),
         regions: None,
         workspace: None,

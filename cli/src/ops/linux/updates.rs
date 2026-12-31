@@ -18,6 +18,9 @@ pub(super) enum Setting {
 pub(super) fn setting(root: &Path, plan: &exact_plan::Plan) -> Result<Option<Setting>, String> {
     let manifest = contract::Manifest::read(root)?;
     let setting = manifest.json.pointer("/host/linux/updates");
+    if setting.is_some() && !manifest.data_actor().is_empty() {
+        return Err(actor::refusal("`host.linux.updates`"));
+    }
     if setting.is_some() && api::providers::reminders(plan) {
         return Err(
             "To use scheduleLocal, cancelLocal or setAppBadge on Linux, omit host.linux.updates from app.json."

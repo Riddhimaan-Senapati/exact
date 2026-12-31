@@ -185,9 +185,12 @@ impl Wire {
         let mut sealed = Vec::new();
         let ended = self.receive_plain(&mut sealed, deadline)? == 0;
         let result = Self::decrypt(&mut tls.lock().unwrap(), &sealed, into);
-        let flushed = self.flush(tls, deadline);
+        if self.flush(tls, deadline).is_err() {
+            // What the server sent can still arrive. A record may have left in part, so none can
+            // follow it.
+            self.shutdown(Shutdown::Write);
+        }
         let closed = result?;
-        flushed?;
         Ok(ended || closed)
     }
 

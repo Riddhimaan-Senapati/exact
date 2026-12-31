@@ -237,8 +237,9 @@ fn seeded_data_actor_admission() {
     manifest(json!({"scope":"session-reset","sources":["count","count"]}));
     refused(dir, "ios", "duplicate");
     manifest(actor.clone());
-    for host in ["android", "linux"] {
-        refused(dir, host, "standalone");
+    refused(dir, "android", "standalone");
+    for linux in [&["check", "linux"][..], &["check", "linux", "--release"]] {
+        assert!(findings(dir, linux).is_empty(), "{linux:?}");
     }
     let web = findings(dir, &["check", "web"]);
     assert!(!web.iter().any(|s| s.contains("dataActor")), "{web:?}");
