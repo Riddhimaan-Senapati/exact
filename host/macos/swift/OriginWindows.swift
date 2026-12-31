@@ -6,9 +6,26 @@
       return
     }
   }
+  // Closing the last window queues its teardown after the current take returns.
+  if let app = NSApp.delegate as? ExactMacAppDelegate, !app.retiringSessions.isEmpty {
+    DispatchQueue.main.async { [weak host] in host?.bootIfNeeded() }
+    return
+  }
   let startup = MacOriginWindows()
   host.originStartupStorage = startup
   startup.begin(in: host)
+}
+
+@MainActor func findAppWindowByTarget(_: UnsafeMutableRawPointer?, _ targetId: String) -> UInt64 {
+  Array(targetId.utf8).withUnsafeBufferPointer { bytes in
+    for case let window as ExactWindow in NSApp.windows {
+      guard let view = window.sessionView, !view.retired, let raw = view.session else { continue }
+      if exact_origin_view_matches_target(raw, bytes.baseAddress, bytes.count) {
+        return view.sessionId
+      }
+    }
+    return 0
+  }
 }
 
 /// A returning window can arrive before the writer answers the first window.

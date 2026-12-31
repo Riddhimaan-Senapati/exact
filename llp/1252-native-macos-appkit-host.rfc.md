@@ -479,8 +479,12 @@ launch normally. Reserve session 1 for the primary even if it arrives last.
 Open each returning session at the app’s start URL before applying its record.
 For a local collection, each window reads and writes its record through its
 own collection view. Apply it after the store opens and before the first frame.
+For `reuse=true`, compare the requested identity with each live window’s
+current route, including routes restored from an archive. If the last window
+has closed, let its queued teardown release the store before opening it again.
 `mail::restore_windows::local_notes_windows` closes the primary, edits two
 notes and reopens both unnamed windows from their archives in reverse order.
+It requests the restored note again and delivers a late archive during close.
 After quit review approves, the worker takes the record in
 input order before the delegate replies. A cancelled quit or the next edit
 invalidates that copy.

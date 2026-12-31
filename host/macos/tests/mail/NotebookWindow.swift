@@ -32,7 +32,7 @@ extension ExactMacAppDelegate {
       applicationWillFinishLaunching(
         Notification(name: NSApplication.willFinishLaunchingNotification))
       var windows: [Int: ExactWindow] = [:]
-      for id in [3, 2] {
+      func restore(_ id: Int) {
         let coder = try! NSKeyedUnarchiver(forReadingFrom: Data(contentsOf: file(id)))
         let name = coder.decodeObject(of: NSString.self, forKey: "id")! as String
         MacWindowRecord.restoreWindow(withIdentifier: .init(name), state: coder) { win, error in
@@ -40,6 +40,8 @@ extension ExactMacAppDelegate {
           windows[id] = win as? ExactWindow
         }
       }
+      restore(3)
+      restore(2)
       applicationDidFinishLaunching(
         Notification(name: NSApplication.didFinishLaunchingNotification))
       precondition(registry.liveCount == 2 && sessionView == nil)
@@ -57,6 +59,21 @@ extension ExactMacAppDelegate {
       let fresh = wait("fresh window") { registry.findWindow(sessionId: 4, targetId: nil) }
       checkRows(fresh)
       precondition(value(fresh) == "Selected  open")
+      press(fresh, "show")
+      precondition(registry.liveCount == 3, "duplicated the restored note")
+      // A late restoration callback can precede the last window's queued teardown.
+      fresh.close()
+      windows[2]!.close()
+      windows[3]!.close()
+      precondition(registry.liveCount == 0)
+      precondition(!retiringSessions.isEmpty)
+      restore(2)
+      checkRows(windows[2]!)
+      let library = windows[2]!
+      let expected = try! String(contentsOf: file(12), encoding: .utf8)
+      precondition(value(library) == expected)
+      press(library, "show")
+      precondition(registry.liveCount == 2, "reused a closed note")
       return
     }
     startIfNeeded()

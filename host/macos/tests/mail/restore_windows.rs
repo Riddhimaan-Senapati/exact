@@ -57,6 +57,8 @@ fn local_notes_windows() {
 component Notebook:
   state collapsed = false restore
   state libraryName = "Notes" persist
+  action showNote:
+    openWindow(path("note"), reuse=true)
   action another:
     openWindow(path("note"), reuse=false)
   action collapse:
@@ -69,6 +71,7 @@ component Notebook:
             r#"    column gap=8:
       link "New" href="/" target="_blank" testId="new"
       button "Another" press=another testId="another"
+      button "Show note" press=showNote testId="show"
       button "Collapse" press=collapse testId="collapse"
       button "A" press=typeDraft("A") testId="a"
       button "B" press=typeDraft("B") testId="b"

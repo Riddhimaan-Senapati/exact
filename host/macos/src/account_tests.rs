@@ -1421,6 +1421,7 @@ fn a_local_macos_collection_shares_its_writer_only_for_unnamed_windows() {
             let (header, swift) = emit_links(&selected);
             assert_eq!(selected.archive_plan.account_windows, several);
             assert_eq!(header.contains("exact_origin_view_join"), several);
+            assert_eq!(header.contains("exact_origin_view_matches_target"), several);
             assert_eq!(swift.contains("MacOriginWindows"), several);
             assert_eq!(
                 swift.contains("exact_origin_view_take_window_intent"),

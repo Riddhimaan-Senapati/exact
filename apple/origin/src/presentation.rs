@@ -474,6 +474,12 @@ mod windows {
 
     entry!(exact_origin_view_epoch(s) -> u64 { s.started.epoch() });
 
+    entry!(exact_origin_view_matches_target(s, bytes: *const u8, len: usize) -> bool {
+        read(bytes, len).is_ok_and(|target| {
+            s.started.engine.0.engine().window_target_id(Some(true)).as_deref() == Some(target)
+        })
+    });
+
     entry!(exact_origin_view_url(s, len: *mut usize) -> *const u8 {
         s.output = s.started.engine.0.engine().url().into_bytes();
         *len = s.output.len();

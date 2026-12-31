@@ -259,14 +259,18 @@ struct MacPickerFocus {
         "createMacExactApp(_ planData: Data) -> UnsafeMutableRawPointer?" =>
             "withDecodedPlanBytes(planData) { exact_app_create($0.baseAddress, $0.count) }", "nil";
         "destroyMacExactApp(_ app: UnsafeMutableRawPointer)" => "exact_app_destroy(app)";
-        "findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) -> UInt64" => [r#"{
+    }
+    let local = selected.multi_window && selected.origin && selected.account.is_none();
+    if !local {
+        hooks! { swift, windows;
+            "findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) -> UInt64" => [r#"{
   guard let app else { return 0 }
   return Array(targetId.utf8).withUnsafeBufferPointer {
     exact_app_find_window_by_target(app, $0.baseAddress, $0.count)
   }
 }"#], "0";
+        }
     }
-    let local = selected.multi_window && selected.origin && selected.account.is_none();
     let intent = if windows {
         swift_sources!(header; selected.window_name => ["void *exact_app_for_window(void *, const uint8_t *, size_t);\n"]);
         swift_sources! { swift;
@@ -341,6 +345,7 @@ struct MacPickerFocus {
                 "void *exact_origin_view_join(void *, uint64_t, float, float, float, ExactStyledMeasure);\n\
                  const uint8_t *exact_origin_view_url(void *, size_t *);\n\
                  uint64_t exact_origin_view_epoch(void *);\n\
+                 bool exact_origin_view_matches_target(void *, const uint8_t *, size_t);\n\
                  uint32_t exact_origin_view_take_window_intent(void *, const uint8_t **, size_t *, const uint8_t **, size_t *, bool *, uint64_t *);\n",
             );
             swift.push_str("let exact_session_url = exact_origin_view_url\n");

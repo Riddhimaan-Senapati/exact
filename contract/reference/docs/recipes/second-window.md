@@ -84,8 +84,8 @@ What to know:
   On the Mac, AppKit can restore the main window and every unnamed window,
   however it opened. For example, open the same library twice with
   `link "New" href="/" target="_blank"`. Select A and collapse the sidebar in
-  one window, then select B in the other. If macOS reopens both windows
-  after a quit, only the window showing A has its sidebar collapsed.
+  one window, then select B in the other. When AppKit returns both saved
+  records, only the window showing A has its sidebar collapsed.
   A launch link takes precedence in its window. Mac windows share the rows
   of a local collection. Each can restore its own selected key. On iOS and
   iPadOS a local collection has one window. With Exact's sign-in, the
