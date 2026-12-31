@@ -25,9 +25,20 @@ pub(super) fn defer_writes(
     ordered: bool,
     transactional: bool,
 ) -> bool {
+    // The sole write can check its input in place when only the end
+    // of the branch or action follows it.
+    let Some(first) = ops.iter().position(|i| i.op == Opcode::StoreSlot) else {
+        return false;
+    };
+    if ops[first + 1..]
+        .iter()
+        .all(|i| matches!(i.op, Opcode::Jump | Opcode::DropLocal | Opcode::Return))
+    {
+        return false;
+    }
     let mut reads = false;
     let mut checked = false;
-    for i in ops.iter().rev() {
+    for i in ops[first..].iter().rev() {
         match i.op {
             Opcode::LoadSlot | Opcode::LoadDerive | Opcode::LoadLocal => reads = true,
             Opcode::StoreSlot => {
@@ -39,13 +50,15 @@ pub(super) fn defer_writes(
                 {
                     return true;
                 }
-                let site = finite_writes::Site::Store(code, i.pc);
-                checked |= finite_writes::store_checked(plan, slot.ty, site);
+                if ordered && !checked {
+                    let site = finite_writes::Site::Store(code, i.pc);
+                    checked = finite_writes::store_checked(plan, slot.ty, site);
+                }
             }
             _ => {}
         }
     }
-    ordered && checked && ops.iter().any(|i| super::printer::can_refuse(plan, i))
+    checked && ops.iter().any(|i| super::printer::can_refuse(plan, i))
 }
 
 pub(crate) fn capture_thunk(plan: &Plan, derive: &exact_plan::DerivesRow) -> bool {
