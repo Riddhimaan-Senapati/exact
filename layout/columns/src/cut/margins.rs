@@ -167,7 +167,9 @@ pub(crate) fn inset_overhang(
     let margin = with_end_strut(end_margin(ctx, parent, child.node)?, &child);
     // A forced sibling break uses the rest of the column. A break
     // before a trailing static position can leave room for padding.
-    let room = if parent.padding.bottom + parent.border.bottom > Z {
+    let last_child = edges::last_in_flow(ctx, source)
+        .is_some_and(|c| ctx.arena.borrow(c.fragment).node == child.node);
+    let room = if last_child && parent.padding.bottom + parent.border.bottom > Z {
         available - bottom(&child, last.offset.y)
     } else {
         Z

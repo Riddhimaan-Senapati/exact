@@ -1124,3 +1124,43 @@ fn forced_whole_child_beside_a_split_leaf_is_refused() {
         );
     }
 }
+
+#[test]
+fn an_exhausted_block_keeps_its_end_edges_before_forced_breaks() {
+    for margin in [-6., 0.] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut padded = block(None);
+        padded.padding[0] = LengthValue::Px(4.);
+        padded.padding[2] = LengthValue::Px(1.);
+        padded.border.bottom = LayoutUnit::from_raw(64);
+        padded.max_size[1] = LengthValue::Px(0.);
+        let parent = tree.insert(Some(root), padded);
+        let mut first = block(Some(3.));
+        first.margin[2] = LengthValue::Px(margin);
+        insert_forced_blocks(&mut tree, parent, [first.clone(), first]);
+        let whole = tree.insert(Some(parent), contained(3.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let row = job.arena().get(id);
+        assert_eq!(row.size.height.raw(), 7 * 64);
+        let ends: Vec<_> = row
+            .children
+            .iter()
+            .map(|c| {
+                let f = job.arena().get(c.fragment);
+                assert_eq!(f.node, parent);
+                (
+                    f.size.height.raw(),
+                    f.padding.bottom.raw(),
+                    f.border.bottom.raw(),
+                )
+            })
+            .collect();
+        assert_eq!(ends, [(6 * 64, 64, 64), (0, 0, 0), (0, 0, 0)]);
+        assert_eq!(
+            geometry(&job, id, whole),
+            [(0, 400 * 64, 0, 200 * 64, 3 * 64)]
+        );
+    }
+}

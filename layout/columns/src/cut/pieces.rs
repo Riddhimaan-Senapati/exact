@@ -1427,8 +1427,13 @@ impl Pieces<'_, '_> {
             && self
                 .stop_at
                 .is_some_and(|at| at.forced || at.ordinal == u32::MAX);
-        let ends_here = spent_here || capped || matches!(tail, Some((BlockEnd::Placed, _)));
-        if empty_tail
+        // A child can continue past the block's maximum. Its overflow
+        // does not give the next piece another end border or padding.
+        let ends_here = maximum.is_some() && remaining_max == Some(Z)
+            || capped
+            || matches!(tail, Some((BlockEnd::Placed, _)));
+        if maximum == Some(Z)
+            || empty_tail
             || band.map_or(continues && !ends_here, |b| {
                 b.exhausted || (continues && piece_bottom < b.border_end)
             })
