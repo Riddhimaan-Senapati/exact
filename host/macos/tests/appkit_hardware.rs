@@ -735,7 +735,6 @@ private let macSendSplitWidth = ";
         (selected.vectors, "Vectors"),
         (selected.custom_fonts, "Fonts"),
         (selected.clock, "Wake"),
-        (name == "ListCollected", "OriginStartup"),
         (selected.transport, "TransportHost"),
         (selected.video_controls, "VideoControls"),
         (selected.video_picture, "MacVideoPicture"),
