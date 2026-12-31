@@ -389,7 +389,11 @@ final class List: UIScrollView {
       let page = UIViewController()
       page.view.tag = 20
       let primary = UINavigationController(rootViewController: home)
-      let detail = UINavigationController(rootViewController: page)
+      final class Detail: UINavigationController {
+        var sheet: UIViewController?
+        override var presentedViewController: UIViewController? { sheet }
+      }
+      let detail = Detail(rootViewController: page)
       host.entryByNode[20] = ExactSceneEntry(visit: scene.visit)
       painter.apply(host, scene, [2, 3], [])
       precondition(fill.sublayers?.count == 1)
@@ -403,9 +407,61 @@ final class List: UIScrollView {
       precondition(host.views[5]!.isHidden && !host.views[6]!.isHidden)
       let first = host.views[2]!
       let second = host.views[3]!
-      let plate = first.subviews.first
+      var plate = first.subviews.first
       precondition(plate != nil && first.accessibilityTraits.contains(.selected))
       precondition(count.isHighlighted && count.highlightedTextColor != nil)
+      first.accessibilityLabel = "Birds"
+      second.accessibilityLabel = "Trees"
+      first.isAccessibilityElement = true
+      second.isAccessibilityElement = true
+      home.view.accessibilityElements = [first, second]
+      let heading = UILabel()
+      heading.text = "Deck"
+      let cards = UIButton()
+      cards.isAccessibilityElement = true
+      cards.accessibilityLabel = "Cards"
+      let notes = UITextField()
+      notes.isAccessibilityElement = true
+      page.view.accessibilityElements = [heading, cards, notes]
+      func rotor(_ nav: UINavigationController) -> UIAccessibilityCustomRotor? {
+        nav.view.accessibilityCustomRotors?.first { $0.name == "Sidebar and detail" }
+      }
+      func jump(_ rotor: UIAccessibilityCustomRotor?, _ start: UIView, back: Bool = false)
+        -> AnyObject?
+      {
+        let query = UIAccessibilityCustomRotorSearchPredicate()
+        query.currentItem = UIAccessibilityCustomRotorItemResult(
+          targetElement: start, targetRange: nil)
+        query.searchDirection = back ? .previous : .next
+        return rotor?.itemSearchBlock(query)?.targetElement
+      }
+      let retained = rotor(primary)
+      precondition(jump(retained, first) === cards, "selected row to detail")
+      precondition(jump(rotor(detail), cards, back: true) === first)
+      cards.isEnabled = false
+      precondition(jump(retained, first) === notes)
+      cards.isEnabled = true
+      scene.path = "/two"
+      refreshSidebar(host, primary, detail, force: true)
+      precondition(jump(retained, first) == nil)
+      precondition(jump(rotor(primary), second) === cards)
+      precondition(jump(rotor(detail), cards, back: true) === second)
+      precondition(first.accessibilityLabel == "Birds" && cards.accessibilityLabel == "Cards")
+      precondition(home.view.accessibilityElements as? [UIView] == [first, second])
+      precondition(page.view.accessibilityElements as? [UIView] == [heading, cards, notes])
+      detail.sheet = UIViewController()
+      precondition(rotor(primary) == nil && rotor(detail) == nil && jump(retained, second) == nil)
+      detail.sheet = nil
+      precondition(jump(rotor(detail), cards, back: true) === second)
+      page.view.accessibilityElements = []
+      precondition(rotor(primary) == nil && rotor(detail) == nil)
+      page.view.accessibilityElements = [cards]
+      refreshSidebar(host, primary, nil, force: false)
+      precondition(rotor(primary) == nil && rotor(detail) == nil && jump(retained, second) == nil)
+      scene.path = "/one"
+      refreshSidebar(host, primary, detail, force: false)
+      precondition(jump(rotor(primary), first) === cards)
+      plate = first.subviews.first
       let reads = scene.reads
       painter.apply(host, scene, [9], [10])
       precondition(reads > 0 && scene.reads == reads)
