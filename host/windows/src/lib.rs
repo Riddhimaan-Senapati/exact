@@ -338,6 +338,8 @@ const LINKS: Links = Links {
 };
 
 const fn window_tables<C: Sources>(tables: NativeTables) -> NativeTables {
+    #[cfg(feature = "share")]
+    let tables = tables.with_share_panel();
     tables
         .with_windows_display(forms::<C>())
         .with_uniform_renderer(cfg!(feature = "uniform"))
@@ -825,6 +827,8 @@ impl Program {
             (name, 1) if writer && exact_core_plan::clipboard_command(&plan, name) => false,
             #[cfg(feature = "outside")]
             ("showFile", 2) if C::OUTSIDE && C::FILE_VIEWER => false,
+            #[cfg(feature = "share")]
+            ("share", 4 | 5) if C::OUTSIDE => false,
             #[cfg(feature = "outside")]
             ("openURL" | "setScheme", 1) | ("blur", 0) if C::OUTSIDE => false,
             #[cfg(feature = "player")]
@@ -989,6 +993,8 @@ pub struct Targets {
     cursor: Arc<std::sync::atomic::AtomicU8>,
     #[cfg(all(windows, feature = "copy-text"))]
     copies: Arc<std::sync::Mutex<win32::copies::Pending>>,
+    #[cfg(all(windows, feature = "share"))]
+    share: Arc<win32::share::Panel>,
     #[cfg(all(windows, feature = "controls"))]
     options: Arc<std::sync::Mutex<win32::options::Pending>>,
     #[cfg(all(windows, feature = "hints"))]
@@ -1218,6 +1224,18 @@ impl<C: Sources> Display<C> {
         };
         #[cfg(not(all(windows, feature = "uniform")))]
         let prepare = |_: &mut _| ();
+        #[cfg(feature = "share")]
+        let prepare = {
+            let share = exact_core_plan::share_required(program.app.plan());
+            let files = calls.preview_files();
+            let files = files.is_some_and(|(_, grants)| !grants.is_empty());
+            move |engine: &mut _| {
+                prepare(engine);
+                if share {
+                    display::host::can_share(engine, files);
+                }
+            }
+        };
         // The first requests of the page can depend on the turn of the display, and on the
         // person's wish for less motion.
         #[cfg(all(windows, feature = "appearance"))]
@@ -1468,5 +1486,7 @@ impl<C: Sources> Display<C> {
     }
 }
 
+#[cfg(all(feature = "share", any(windows, test)))]
+mod share;
 #[cfg(all(feature = "outside", any(windows, test)))]
 mod shown_file;

@@ -297,6 +297,11 @@ const POINTER: &[EventKind] = &[
 /// The `scrollIntoView` that names a row by its key.
 const KEYED: (&str, u64) = ("scrollIntoView", 7);
 
+/// The arguments of a `share` with `preview=`.
+#[cfg(feature = "share")]
+const PREVIEWED: u64 = 6;
+
+/// `share` is not here, because the ready-made programs lack it and their protocol says so.
 const COMMANDS: &[(&str, u64)] = &[
     ("motion", 1),
     ("focus", 0),
@@ -1121,6 +1126,17 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                 None,
             );
         }
+        #[cfg(feature = "share")]
+        if name == "share" {
+            outside = true;
+            if arity == PREVIEWED {
+                report.refuse(
+                    "The share panel of Windows shows no other picture. Remove `preview=` from `share`.".into(),
+                    None,
+                );
+            }
+            return false;
+        }
         #[cfg(not(feature = "preview"))]
         if name == "showFile" {
             report.refuse(
@@ -1395,14 +1411,20 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     let page = page || !plan.modules.is_empty();
     let translated = plan.locales.len() > 1 && (!plan.texts.is_empty() || plan.format.is_some());
     // An app with the uniform renderer has a program of its own, built as the standard one.
+    #[cfg(feature = "share")]
+    let outside = outside || exact_core_plan::share_results_required(plan);
     let plain = framed && !page && !saved && !outside && !translated;
     let plain = plain && !app.window.keep_running && !app.uniform;
     if plain && supported(bare.admit_selected::<false>(plan)).is_ok() {
         return Ok(Runner::Plain);
     }
     const DESKTOP: exact_core_plan::Links = exact_core_link::dynamic_desktop(StyleColumn::Neutral);
-    const NATIVE: exact_core_plan::native_tables::NativeTables =
-        DESKTOP.native.unwrap().with_windows_display(true);
+    const NATIVE: exact_core_plan::native_tables::NativeTables = {
+        let tables = DESKTOP.native.unwrap().with_windows_display(true);
+        #[cfg(feature = "share")]
+        let tables = tables.with_share_panel();
+        tables
+    };
     let native = match app.uniform {
         true => &const { NATIVE.with_uniform_renderer(true) },
         false => &const { NATIVE },

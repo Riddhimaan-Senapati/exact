@@ -224,6 +224,15 @@ impl App {
                 "Set a dotted app.id in app.json so showFile reads only this app's folder.".into(),
             );
         }
+        #[cfg(feature = "share")]
+        if exact_core_plan::share_required(plan)
+            && self.preview_reads().next().is_some()
+            && !valid_id(&self.id)
+        {
+            return Err(
+                "Set a dotted app.id in app.json so share reads only this app's folder.".into(),
+            );
+        }
         if self.id == UNNAMED && keeps(self, plan) {
             return Err("Set app.id in app.json, so that what this app saves is its own.".into());
         }

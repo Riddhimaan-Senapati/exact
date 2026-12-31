@@ -108,6 +108,8 @@ pub(super) mod playback;
 mod preview;
 #[cfg(feature = "text-export")]
 pub(crate) mod save;
+#[cfg(feature = "share")]
+pub(crate) mod share;
 #[cfg(feature = "player")]
 mod transport;
 #[cfg(feature = "semantics")]
@@ -866,6 +868,10 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         if let Some(result) = shell::handle(&*sender, message, wparam, lparam) {
             return result;
         }
+    }
+    #[cfg(feature = "share")]
+    if hwnd == (*sender).hwnd && share::handle(&*sender, message, wparam) {
+        return 0;
     }
     #[cfg(feature = "text-drag")]
     if hwnd == (*sender).hwnd {
