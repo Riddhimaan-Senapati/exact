@@ -25,7 +25,7 @@ pub(super) fn refusal(
         Some(PLACE)
     } else if plan.reads_paste_files(handler) {
         Some(FILES)
-    } else if exact_core_plan::paste_items_required(plan) {
+    } else if plan.reads_paste_items(handler) {
         Some(ITEMS)
     } else {
         None

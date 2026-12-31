@@ -229,8 +229,10 @@ pub(crate) fn html_fragment(data: &[u8]) -> Option<&str> {
         std::str::from_utf8(&header[start..end]).ok()?.parse().ok()
     };
     let part = data.get(offset(b"StartFragment:")?..offset(b"EndFragment:")?)?;
-    let html = std::str::from_utf8(part).ok()?;
-    (!html.is_empty() && html.len() <= 1 << 20).then_some(html)
+    if part.is_empty() || part.len() > 1 << 20 {
+        return None;
+    }
+    std::str::from_utf8(part).ok()
 }
 
 #[cfg(any(feature = "clipboard-rich", test))]

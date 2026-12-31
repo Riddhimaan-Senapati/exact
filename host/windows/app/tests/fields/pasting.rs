@@ -118,6 +118,69 @@ fn text_typed_before_the_answer_survives_a_refused_paste() {
 }
 
 #[test]
+fn enter_submits_after_a_refused_paste() {
+    let source = |own: &str| {
+        format!(
+            r#"component App:
+  state draft = "ab"
+  state log = ""
+  action type(value: string):
+    draft = value
+  action send:
+    log = `${{log}}${{draft}} `
+    draft = ""
+  action pasted(e: ClipboardEvent):
+    preventDefault()
+    {own}
+  view:
+    column width=300:
+      input value=draft input=type submit=send paste=pasted testId="field" aria-label="Field" width=200 height=40
+      text log testId="log"
+"#
+        )
+    };
+    for (own, first) in [("log = \"\"", "ab"), ("draft = \"own\"", "own")] {
+        let mut window = Window::open(&source(own));
+        window.click("field");
+        // Enter comes before the answer to the paste.
+        let paste = window.paste_at(2..2, "xyz");
+        let field = window.active().face.field;
+        let at = window.draft().submit();
+        let early = window.display.targets().submit(field, 1, at);
+        window.deliver(paste);
+        window.deliver(early);
+        window.answer();
+        window.answer();
+        let log = |window: &Window| {
+            window
+                .display
+                .host
+                .text("log")
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        assert_eq!(log(&window), first, "once");
+        // Enter comes after it, in a field that holds what the app wrote.
+        let sent = window.append("c");
+        window.give(sent);
+        window.answer();
+        let paste = window.paste_at(1..1, "xyz");
+        window.deliver(paste);
+        window.answer();
+        let second = window.text("field");
+        window.enter();
+        window.answer();
+        window.answer();
+        let expected = match own.starts_with("log") {
+            true => second,
+            false => format!("{first} {second}"),
+        };
+        assert_eq!(log(&window), expected);
+    }
+}
+
+#[test]
 fn a_paste_that_the_field_has_no_room_for_is_still_heard() {
     let mut window = page("", "input maxlength=2");
     let field = window.active().face.field;
@@ -218,6 +281,24 @@ fn blur_with_an_id_leaves_only_that_field() {
         ("blur()", "title", None, "title"),
         (
             "focus(\"title\")\n    blur(\"draft\")",
+            "draft",
+            Some("title"),
+            "draft",
+        ),
+        (
+            "focus(\"missing\")\n    blur(\"draft\")",
+            "draft",
+            None,
+            "draft",
+        ),
+        (
+            "focus(\"title\")\n    focus(\"missing\")\n    blur(\"title\")",
+            "draft",
+            None,
+            "draft",
+        ),
+        (
+            "blur(\"draft\")\n    focus(\"title\")",
             "draft",
             Some("title"),
             "draft",

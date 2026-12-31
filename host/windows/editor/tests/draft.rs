@@ -388,3 +388,48 @@ fn a_paste_that_the_app_takes_is_an_ordinary_edit() {
     assert!(ledger.take(&sent));
     assert_eq!(ledger.text(), "new!");
 }
+
+#[test]
+fn enter_after_a_refused_paste_names_an_edit_that_the_app_has() {
+    for late in [false, true] {
+        let mut ledger = Ledger::new(Some("ab"));
+        let mut editor = Editor::open(&ledger);
+        let typed = editor.append("c");
+        assert!(ledger.take(&typed));
+        let sent = editor.paste(3..3, "xyz");
+        if !late {
+            assert_eq!(editor.0.submit(), sent.revision);
+        }
+        ledger.refuse(&sent);
+        let written = editor.0.receive(&ledger.publish(), 100).unwrap();
+        assert_eq!(written.submit, !late, "Enter goes again");
+        assert_eq!(editor.0.submit(), ledger.applied());
+        // The clear that follows does not submit a second time.
+        ledger.observe(Some(""));
+        assert!(!editor.0.receive(&ledger.publish(), 100).unwrap().submit);
+        let next = editor.append("d");
+        assert!(ledger.take(&next));
+        assert_eq!(editor.0.submit(), ledger.applied());
+    }
+}
+
+#[test]
+fn only_a_refused_paste_alone_leaves_the_field_its_place() {
+    let paste = || {
+        let ledger = Ledger::new(Some("ab"));
+        let mut editor = Editor::open(&ledger);
+        let sent = editor.paste(1..2, "xyz");
+        (ledger, editor, sent)
+    };
+    let (mut ledger, editor, sent) = paste();
+    assert!(!editor.0.restores(&ledger.publish()));
+    ledger.refuse(&sent);
+    assert!(editor.0.restores(&ledger.publish()));
+    // The app writes its own text, or the person types on.
+    ledger.observe(Some("own"));
+    assert!(!editor.0.restores(&ledger.publish()));
+    let (mut ledger, mut editor, sent) = paste();
+    editor.append("c");
+    ledger.refuse(&sent);
+    assert!(!editor.0.restores(&ledger.publish()));
+}

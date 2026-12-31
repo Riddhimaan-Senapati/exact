@@ -554,8 +554,9 @@ impl Editor {
                 top: None,
             });
             // Text that the app wrote since is shown from its start.
-            let written = kept.draft.serial() != open.active.borrow().published.serial;
-            let top = kept.top.filter(|_| !written);
+            let published = &open.active.borrow().published;
+            let stays = kept.draft.serial() == published.serial || kept.draft.restores(published);
+            let top = kept.top.filter(|_| stays);
             (kept.draft.text(), kept.parked.take(), top)
         };
         if face.secure {

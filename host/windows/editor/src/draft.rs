@@ -52,6 +52,8 @@ pub struct Draft {
     field: Field,
     text: Vec<u16>,
     revision: u64,
+    /// The last edit that the app took. A refused paste leaves `revision` above it.
+    applied: u64,
     serial: u64,
     waiting: Vec<Splice>,
     /// Before the newest paste, until the person changes the text again.
@@ -81,6 +83,7 @@ impl Draft {
             field,
             text: published.text.encode_utf16().collect(),
             revision: published.applied,
+            applied: published.applied,
             serial: published.serial,
             waiting: Vec::new(),
             before: None,
@@ -94,13 +97,35 @@ impl Draft {
 
     /// Send the text. The answer is the edit that the app must have taken first.
     pub fn submit(&mut self) -> u64 {
-        self.submitted = Some(self.revision);
-        self.revision
+        let last = if self.waits() {
+            self.revision
+        } else {
+            self.applied
+        };
+        self.submitted = Some(last);
+        last
     }
 
     /// The last app write this draft has taken.
     pub fn serial(&self) -> u64 {
         self.serial
+    }
+
+    /// Whether the app's answer only keeps out the newest paste. The field then keeps its place.
+    pub fn restores(&self, published: &Published) -> bool {
+        let refused = |paste| published.refused.contains(&paste);
+        self.before.as_ref().is_some_and(|before| {
+            refused(before.paste)
+                && before
+                    .text
+                    .iter()
+                    .copied()
+                    .eq(published.text.encode_utf16())
+                && self
+                    .waiting
+                    .iter()
+                    .all(|s| s.revision <= published.applied || s.paste.is_some_and(refused))
+        })
     }
 
     /// Whether the app has yet to take an edit.
@@ -212,23 +237,21 @@ impl Draft {
     ///
     /// Hold the newest answer during a composition and give it when that ends.
     pub fn receive(&mut self, published: &Published, limit: usize) -> Option<Written> {
+        self.applied = published.applied;
         self.waiting.retain(|s| s.revision > published.applied);
         self.submitted = self.submitted.filter(|&at| at > published.applied);
         if published.serial <= self.serial {
             return None;
         }
         self.serial = published.serial;
+        let restores = self.restores(published);
+        let restored = self.before.take().filter(|_| restores);
         for &paste in &published.refused {
             self.forget(paste);
         }
         let text = &mut self.text;
         text.clear();
         text.extend(published.text.encode_utf16());
-        let restored = self.before.take().filter(|before| {
-            published.refused.contains(&before.paste)
-                && self.waiting.is_empty()
-                && before.text == *text
-        });
         let limit = limit.max(text.len());
         let mut caret = text.len();
         // Text typed after Enter belongs to the next submit.

@@ -140,6 +140,14 @@ fn text_fields_hear_a_paste_and_nothing_else_does() {
 }
 
 #[test]
+fn only_the_field_that_reads_items_is_refused() {
+    let page = plan("component App:\n  state held = \"\"\n  action text(e: ClipboardEvent):\n    held = e.text\n  action items(e: ClipboardEvent):\n    held = `${e.items.length}`\n  view:\n    column:\n      input paste=text aria-label=\"A\"\n      input paste=items aria-label=\"B\"\n");
+    let refusals = admit(&page, &App::default()).err().unwrap();
+    let sites: Vec<_> = refusals.iter().flat_map(|r| &r.sites).collect();
+    assert_eq!(sites.len(), 1, "{sites:?}");
+}
+
+#[test]
 fn blur_can_name_the_field_that_it_leaves() {
     let page = plan("component App:\n  action leave:\n    blur(\"draft\")\n  view:\n    column:\n      input id=\"draft\" aria-label=\"Draft\"\n      button \"Done\" press=leave\n");
     assert_eq!(admit(&page, &App::default()).unwrap(), Runner::Standard);

@@ -19,6 +19,9 @@ pub(super) enum Aim {
     /// The same once its field has the focus, by node and generation.
     #[cfg(feature = "native-fields")]
     Focused(u32, u32, EditorCommand),
+    /// Take the focus from this element, if it is there once the commands before now have run.
+    #[cfg(feature = "native-fields")]
+    Blur(String),
     #[cfg(feature = "range-text")]
     Replace(String, Box<crate::TextReplacement>),
     #[cfg(feature = "list-seek")]
@@ -571,9 +574,10 @@ impl<
             }
             #[cfg(any(feature = "pages", feature = "reader"))]
             ("stopLoading", Some(id)) => self.asks.push((id.into(), asks::Ask::Stop)),
-            // It says nothing to a focus that is elsewhere, or that this action moves elsewhere.
             #[cfg(feature = "native-fields")]
-            ("blur", Some(id)) if !self.focus_is_going_to(id) => (),
+            ("blur", Some(id)) if self.native_aim.is_none() => {
+                self.aimed.push(Aim::Blur(id.to_owned()));
+            }
             ("blur", _) => {
                 self.blur = self.editor.as_ref().map(|e| e.field);
                 self.stale |= self.blur.is_some();
@@ -616,23 +620,6 @@ impl<
                     .push(Aim::Element(Aimed::Reveal(align), target.to_string()));
             }
             _ => {}
-        }
-    }
-
-    /// Whether the focus is on the element with this `id` once the commands before now have run.
-    #[cfg(feature = "native-fields")]
-    fn focus_is_going_to(&self, id: &str) -> bool {
-        let taken = self.aimed.iter().rev().find_map(|aim| match aim {
-            Aim::Element(Aimed::Focus, name)
-            | Aim::Field(name, EditorCommand::Replace(_) | EditorCommand::Format(_)) => Some(name),
-            _ => None,
-        });
-        match taken {
-            Some(name) => name == id,
-            None => self.focus.is_some_and(|node| {
-                let meta = self.companion.node(node);
-                meta.is_some_and(|m| m.id.as_deref() == Some(id))
-            }),
         }
     }
 
@@ -723,6 +710,14 @@ impl<
                 #[cfg(feature = "native-fields")]
                 Aim::Focused(..) => {
                     self.aimed.push(aim);
+                    continue;
+                }
+                #[cfg(feature = "native-fields")]
+                Aim::Blur(id) => {
+                    let meta = self.focus.and_then(|node| self.companion.node(node));
+                    if meta.is_some_and(|m| m.id.as_deref() == Some(&*id)) {
+                        self.set_focus(None);
+                    }
                     continue;
                 }
                 #[cfg(feature = "range-text")]
