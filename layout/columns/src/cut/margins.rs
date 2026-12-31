@@ -266,6 +266,47 @@ pub(super) struct ResumedEnd {
 }
 
 impl Cutter<'_, '_> {
+    pub(super) fn end_at_margin(
+        &mut self,
+        frag: &Fragment,
+        top: U,
+        previous: Previous,
+        mut content_end: U,
+        measuring: bool,
+    ) -> Result<U, LayoutRefusal> {
+        let ctx = self.ctx;
+        // Only the margin can move this soft break inside a whole
+        // child. A maximum can shorten the block independently.
+        let edge = frag.padding.bottom + frag.border.bottom;
+        let ceiling = bottom(frag, top) - edge;
+        // A negative margin can leave only the padding above a
+        // forced break. The padding must still fit in one column.
+        if measuring
+            && frag.node != ctx.node
+            && edge > self.tallest
+            && ceiling == top
+            && edge_break(ctx, previous.id, 1) == ColumnBreak::Force
+        {
+            self.tallest = edge;
+        }
+        if top == self.start
+            && edge > Z
+            && self.end <= ceiling
+            && ceiling < content_end
+            && self.candidates.is_empty()
+            && ctx.tree.style(frag.node).size[1].is_auto()
+            && edges::starts_with_whole(ctx, frag)
+            && edge_break(ctx, previous.id, 1) != ColumnBreak::Force
+        {
+            let child = ctx.arena.borrow(previous.id);
+            if lifted_end(ctx, frag, &child, content_end)? == ceiling {
+                content_end = ceiling;
+            }
+        }
+
+        Ok(content_end)
+    }
+
     pub(super) fn resumed_child_end(
         &self,
         frag: &Fragment,

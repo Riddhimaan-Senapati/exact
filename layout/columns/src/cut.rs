@@ -1040,34 +1040,8 @@ impl<'a, 'b> Cutter<'a, 'b> {
         }
         if let Some(previous) = previous {
             self.trailing_break(frag, top, previous, tail != TailPath::Overflowing, limit)?;
-            // Only the margin can move this soft break inside a whole
-            // child. A maximum can shorten the block independently.
-            let edge = frag.padding.bottom + frag.border.bottom;
-            let ceiling = bottom(frag, top) - edge;
-            // A negative margin can leave only the padding above a
-            // forced break. The padding must still fit in one column.
-            if attached.is_some()
-                && frag.node != ctx.node
-                && edge > self.tallest
-                && ceiling == top
-                && edge_break(ctx, previous.id, 1) == ColumnBreak::Force
-            {
-                self.tallest = edge;
-            }
-            if top == self.start
-                && edge > Z
-                && self.end <= ceiling
-                && ceiling < content_end
-                && self.candidates.is_empty()
-                && ctx.tree.style(frag.node).size[1].is_auto()
-                && edges::starts_with_whole(ctx, frag)
-                && edge_break(ctx, previous.id, 1) != ColumnBreak::Force
-            {
-                let child = ctx.arena.borrow(previous.id);
-                if margins::lifted_end(ctx, frag, &child, content_end)? == ceiling {
-                    content_end = ceiling;
-                }
-            }
+            content_end =
+                self.end_at_margin(frag, top, previous, content_end, attached.is_some())?;
         }
         self.block_end(frag, top, content_end, avoid)
     }
