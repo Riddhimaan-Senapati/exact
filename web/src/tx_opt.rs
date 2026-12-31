@@ -162,7 +162,7 @@ fn mutation_decoder(plan: &Plan, mutation: usize) -> Result<String, String> {
         .into());
     }
     let app = sends_app(plan, mutation).then_some("app");
-    let marks = Marks::sent(plan, mutation);
+    let marks = Marks::sent(plan, mutation)?;
     let decode = decode_app(plan, row.ty, plan.str(row.name), app, marks)?;
     let takes = choose(decode.contains("$fields("), "(v,app)", "v");
     Ok(format!("{takes}=>{decode}"))

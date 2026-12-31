@@ -873,7 +873,7 @@ fn write_js_value(
             out.check_collection_budget(len, min_elem_bytes(Some(inner)))?;
             let r_arr = vm.push_root(val);
             #[cfg(exact_skipped_lists)]
-            let (header, mut kept) = (out.out.len(), len as u32);
+            let (header, mut kept) = (out.out.len(), skipped::received(inner, len));
             if let Err(e) = out
                 .push(6)
                 .and_then(|()| out.extend(&(len as u32).to_le_bytes()))
@@ -916,8 +916,7 @@ fn write_js_value(
                 }
             }
             #[cfg(exact_skipped_lists)]
-            if let Some(list) = inner.skipped() {
-                list.received(len);
+            if inner.skipped().is_some() {
                 out.out[header + 1..][..4].copy_from_slice(&kept.to_le_bytes());
             }
             vm.pop_roots(r_arr);

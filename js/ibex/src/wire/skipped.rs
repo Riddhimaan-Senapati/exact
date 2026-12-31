@@ -20,6 +20,15 @@ impl Place {
     }
 }
 
+/// Report the length of a marked list before its items are read, because a fault in one of them
+/// ends the reading.
+pub(super) fn received(item: &Shape, len: usize) -> u32 {
+    if let Some(list) = item.skipped() {
+        list.received(len);
+    }
+    len as u32
+}
+
 /// Whether the list leaves out the item that failed. Then nothing that it wrote stays.
 pub(super) fn leave_out(
     vm: &mut Vm,

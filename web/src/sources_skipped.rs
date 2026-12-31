@@ -1,5 +1,7 @@
 //! Lists that leave out the items that do not match (LLP 1016.005).
 use crate::plan::Plan;
+use crate::resource::Checked;
+use exact_plan::{TypeKind, TypesId};
 
 /// Whether a reply leaves out what does not match its marked lists (LLP 1016.005 D4).
 #[derive(Clone, Copy)]
@@ -18,10 +20,11 @@ impl<'a> Marks<'a> {
         }
     }
 
-    /// The replies to the sends of a mutation.
-    pub(crate) fn sent(plan: &'a Plan, mutation: usize) -> Self {
+    /// The replies to the sends of a mutation. One decoder reads them all, so their sources must
+    /// be marked alike.
+    pub(crate) fn sent(plan: &'a Plan, mutation: usize) -> Checked<Self> {
         if !plan.has_skipped_lists() {
-            return Self::Strict;
+            return Ok(Self::Strict);
         }
         let code = plan.code_bytes();
         let mut names = exact_plan::bytecode::instructions(&code)
@@ -29,11 +32,21 @@ impl<'a> Marks<'a> {
             .filter(|op| op.op == exact_plan::Opcode::Send && op.args[0] as usize == mutation)
             .map(|op| plan.str(exact_plan::StrId(op.args[1] as u32)));
         let Some(first) = names.next() else {
-            return Self::Strict;
+            return Ok(Self::Strict);
         };
-        match names.any(|name| matches!(Self::of(plan, name), Self::Strict)) {
-            true => Self::Strict,
-            false => Self::of(plan, first),
+        let marks = Self::of(plan, first);
+        let inside = holds_mark(plan, plan.mutations[mutation].ty);
+        let same = |name| {
+            let other = Self::of(plan, name);
+            marks.answer(plan).is_some() == other.answer(plan).is_some()
+                && (matches!(marks, Self::Strict) == matches!(other, Self::Strict) || !inside)
+        };
+        match names.find(|name| !same(name)) {
+            None => Ok(marks),
+            Some(other) => Err(format!(
+                "mutation `{}` sends to `{first}` and `{other}`, and `skip invalid` applies to only one of their answers. Declare a mutation for each.",
+                plan.str(plan.mutations[mutation].name)
+            )),
         }
     }
 
@@ -45,9 +58,18 @@ impl<'a> Marks<'a> {
     }
 }
 
-/// Leave out the items that do not match, unless they passed a limit. An answer can hold a list
-/// many times, so the warning waits for the end of the turn.
-pub(super) const HELPER: &str = "const $left=new Map();function $skip(list,decode,name){if(!$left.size)queueMicrotask($told);const kept=[],n=list.length,seen=$left.get(name)||[0,0,''];for(let i=0;i<n;i++)try{kept.push(decode(list[i]))}catch(e){if(/ValueTooLarge$|exceeds the declared maximum \\d+$/.test(e.message))throw e;if(!seen[1]++)seen[2]='item '+i+': '+e.message}seen[0]+=n;$left.set(name,seen);return kept}function $told(){for(const[name,[n,out,first]]of $left)if(out)console.warn(name+' left out '+out+' of '+n+' items. The first was '+first+'.'+(out===n?' The declared type is probably wrong.':''));$left.clear()}";
+/// Whether a field inside this type is a marked list.
+fn holds_mark(plan: &Plan, ty: TypesId) -> bool {
+    let row = plan.type_(ty);
+    row.elem.is_some_and(|elem| holds_mark(plan, elem))
+        || row.kind == TypeKind::Record
+            && (row.fields.iter())
+                .any(|id| plan.skips_field(id) || holds_mark(plan, plan.field(id).ty))
+}
+
+/// Leave out the items that do not match, unless they passed a limit or the app threw. An answer
+/// can hold a list many times, so the warning waits for the end of the turn.
+pub(super) const HELPER: &str = "let $threw=false;const $left=new Map();function $own(v,n){try{return v[n]}catch(e){$threw=true;throw e}}function $skip(list,decode,name){$threw=false;if(!$left.size)queueMicrotask($told);const kept=[],n=list.length,seen=$left.get(name)||[0,0,''];for(let i=0;i<n;i++){const v=list[i];try{kept.push(decode(v))}catch(e){if($threw||/ValueTooLarge$|exceeds the declared maximum \\d+$/.test(e.message))throw e;if(!seen[1]++)seen[2]='item '+i+': '+e.message}}seen[0]+=n;$left.set(name,seen);return kept}function $told(){for(const[name,[n,out,first]]of $left)if(out)console.warn(name+' left out '+out+' of '+n+' items. The first was '+first+'.'+(out===n?' The declared type is probably wrong.':''));$left.clear()}";
 
 #[cfg(test)]
 #[path = "sources_skipped_tests.rs"]

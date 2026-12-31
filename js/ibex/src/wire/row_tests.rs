@@ -266,6 +266,7 @@ fn a_group_that_is_left_out_takes_its_rows_with_it() {
         export const bad = () => page({{ rows, n: "1" }});
         export const mixed = () => page({{ rows, n: "1" }}, {{ rows: other, n: 2 }}, {{ rows, n: 3 }});
         export const both = () => page({{ rows, n: 1 }}, {{ rows: other, n: 2 }});
+        export const thrown = () => page({{ rows, n: "1" }}, {{ get rows() {{ throw new Error("app"); }} }});
     "#
     ));
     for (name, copied, left_out) in [
@@ -285,4 +286,13 @@ fn a_group_that_is_left_out_takes_its_rows_with_it() {
         assert_eq!(realm.copied("groups", name, &shape), copied, "{name}");
         assert_eq!(shape.take_skipped().len(), left_out, "{name}");
     }
+    // A warning counts the items received, also when the answer fails after it left one out.
+    let val = realm.call("thrown");
+    let thrown = realm
+        .rows
+        .encode(&mut realm.vm, "groups", val, &shape, 1 << 20);
+    assert!(matches!(thrown, Err(ReplyDecodeErr::Fault(_))));
+    let lines = shape.take_skipped();
+    let start = "Page.groups left out 1 of 2 items. The first was item 0: ";
+    assert!(lines[0].starts_with(start), "{lines:?}");
 }

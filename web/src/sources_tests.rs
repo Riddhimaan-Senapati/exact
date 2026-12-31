@@ -275,7 +275,7 @@ component App:
           if (fields.size !== 2) throw Error('field tables: ' + fields.size);
         }}"#,
         super::helpers(&plan),
-        super::APP_FIELDS,
+        super::app_fields(&plan),
     ));
 }
 
@@ -315,7 +315,7 @@ component App:
         if(error!=='field `first`: field `label` is missing'||n!==2)throw Error(error);
         "#,
         super::helpers(&plan),
-        super::APP_FIELDS,
+        super::app_fields(&plan),
     ));
 }
 
@@ -418,7 +418,7 @@ component App:
         refuses({{id:1n}},'field `id`: expected a string, got a bigint');
         refuses(()=>1,'expected an object, got a function');"#,
         super::helpers(&plan),
-        super::engine_words(&plan, super::APP_FIELDS.into()),
+        super::app_fields(&plan),
     );
     crate::tests::run_js(&script);
 }
