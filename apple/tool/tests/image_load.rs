@@ -1043,6 +1043,8 @@ func scrollBundledImage(_ raw: UnsafeRawPointer, _ key: UnsafeRawPointer) {
     for forbidden in [
         "scaledSymbol",
         "symbolScale",
+        "symbolModes",
+        "SymbolDrawingSupport",
         "variableSymbol",
         "variableButtonSymbol",
         "updateAssetPriority",

@@ -142,6 +142,7 @@ extension SessionView {
     if let paint = symbolPaint(style, tint, source, self),
       let configured = symbol.applyingSymbolConfiguration(paint)
     {
+      if symbolIsTemplate(style) { return (configured, tint, false) }
       return (configured, nil, true)
     }
     return (symbol, tint, false)
@@ -346,6 +347,7 @@ private func variableButtonSymbol<T>(_ name: String, _ style: T?) -> UIImage? { 
 private func symbolPaint<T>(_ style: T?, _ tint: UIColor?, _: String, _: AnyObject?) -> UIImage
   .SymbolConfiguration?
 { nil }
+@inline(__always) private func symbolIsTemplate<T>(_: T?) -> Bool { false }
 private func symbolForeground<T>(_ style: T?) -> UIColor? { nil }
 
 @MainActor private func tabShowsImage(_: some UIView, _: UInt32) -> Bool { false }

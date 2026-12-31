@@ -795,6 +795,8 @@ fn image_sources() -> String {
 #[cfg(target_os = "macos")]
 #[test]
 fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
+    let alert = include_str!("../swift/AlertIcon.swift");
+    let reports = include_str!("../swift/ImageReports.swift");
     let source = image_sources()
         + exact_scene_images::SYMBOL_INK_SWIFT
         + include_str!("../../../apple/image-pipeline/SymbolPaint.swift")
@@ -803,6 +805,8 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
         + include_str!("../../../apple/image-pipeline/SymbolScale.swift")
         + "final class SessionView: NSView {}\n"
         + include_str!("../../../apple/image-pipeline/ImageArrival.swift")
+        + &alert[alert.find("private func macAlertSymbol(").unwrap()..]
+        + &reports[reports.find("func macImageTint(").unwrap()..]
         + include_str!("ImageEdges.swift");
     run_swift(&source, Some(exact_scene_images::C_HEADER));
 }

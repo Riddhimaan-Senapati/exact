@@ -70,7 +70,12 @@ extension ImageLoadMain {
   }
 
   @MainActor static func checkSymbolModes() {
-    guard #available(iOS 26, macOS 26, *) else { return }
+    guard #available(iOS 26, macOS 26, *) else {
+      var style = ExactSceneImageStyle()
+      style.symbol_rendering = 2 << 5 | 2 << 7
+      precondition(symbolPaint(style, .red, "heart", nil) == nil)
+      return
+    }
     let frame = CGRect(x: 0, y: 0, width: 64, height: 64)
     let host = SessionView(frame: frame)
     let snap = host.snapshot!
@@ -86,12 +91,36 @@ extension ImageLoadMain {
       snap.styles[1] = ExactSceneImageStyle(
         tint: 1, light: 0xff00_00ff, dark: 0x00ff_00ff, symbol_rendering: flags,
         palette_count: (level.bitPattern + 1) << 2)
+      if name == "flame.fill" {
+        snap.styles[1]?.tint = 0
+        snap.styles[1]?.symbol_ink = (1...255).map { UInt32($0) }.first {
+          nativeSymbolInk($0) == .systemOrange
+        }!
+      }
       host.imageFace(1)
       check(host.views[1] === view && view.frame == frame, "mode replaced or moved the image")
       check(view.accessibilityLabel == "Progress", "mode lost the label")
       return renderer.image { view.layer.render(in: $0.cgContext) }.pngData()!
     }
     let draw: UInt32 = 2 << 5
+    let first = SceneButton(type: .system)
+    let second = SceneButton(type: .system)
+    func update(_ button: SceneButton, _ name: String, _ value: Float) {
+      snap.setSource(1, kind: 2, source: name)
+      snap.styles[1] = ExactSceneImageStyle(
+        tint: 1, light: 0xff00_00ff, dark: 0xff00_00ff, symbol_rendering: draw,
+        palette_count: (value.bitPattern + 1) << 2)
+      var ids: [UInt32] = [100, 1]
+      check(host.buttonSymbolUpdate(snap, &ids, button), "button lost the level")
+      check(!button.symbolPainted && button.symbolTint != nil, "draw took over button ink")
+    }
+    update(first, "heart", 0)
+    let probe = SymbolDrawingSupport.check("heart", host)
+    update(second, "wifi", 0.5)
+    update(first, "heart", 1)
+    check(
+      SymbolDrawingSupport.check("heart", host) === probe,
+      "a level change repeated the draw probe")
     let frames = [Float(0), 1, 0.5].map { pixels("heart", $0, draw) }
     precondition(Set(frames).count == 3, "draw ignored progress")
     precondition(pixels("heart", 0.5, 1 << 5) != frames.last!, "mode kept the drawn heart")

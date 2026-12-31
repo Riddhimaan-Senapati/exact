@@ -191,16 +191,28 @@ extension MacImageLoader {
   }
 
   @MainActor static func checkSymbolModes() {
-    guard #available(iOS 26, macOS 26, *) else { return }
+    guard #available(iOS 26, macOS 26, *) else {
+      var style = ExactSceneImageStyle()
+      style.symbol_rendering = 2 << 5 | 2 << 7
+      precondition(symbolPaint(style, .red, "heart", nil) == nil)
+      return
+    }
     let frame = CGRect(x: 0, y: 0, width: 64, height: 64)
     let loader = MacImageLoader()
     let view = SceneImageView(nodeId: 7, frame: frame)
-    func pixels(_ name: String, _ level: Float, _ flags: UInt32) -> Data {
+    func pixels(_ name: String, _ level: Float, _ flags: UInt32, _ tint: NSColor? = .red) -> Data {
       var style = ExactSceneImageStyle()
       style.symbol_rendering = flags
-      view.symbolPaintConfiguration = symbolPaint(style, .red, "sf/" + name, view)
+      if name == "flame.fill" {
+        style.symbol_ink = (1...255).map { UInt32($0) }.first {
+          nativeSymbolInk($0) == .systemOrange
+        }!
+      }
+      let tint = macImageTint(style, view.appearance?.name == .darkAqua) ?? tint
+      if name == "flame.fill" { precondition(tint == .systemOrange) }
+      view.symbolPaintConfiguration = symbolPaint(style, tint, "sf/" + name, view)
       view.configure(
-        source: "sf/" + name, kind: 2, fit: 2, tint: .red, label: "Progress",
+        source: "sf/" + name, kind: 2, fit: 2, tint: tint, label: "Progress",
         symbolPointSize: 48, symbolValue: level.bitPattern + 1, scale: 2, loader: loader,
         onNatural: nil)
       view.layout()
@@ -208,6 +220,14 @@ extension MacImageLoader {
       return view.currentImage!.dataProvider!.data! as Data
     }
     let draw: UInt32 = 2 << 5
+    let alert = NSAlert()
+    var icon = ExactSceneImageStyle()
+    icon.symbol_rendering = draw
+    let icons = [Float(0), 0.5, 1].map { level in
+      icon.palette_count = (level.bitPattern + 1) << 2
+      return macAlertSymbol("sf/heart", .regular, 64, icon, .red, alert)!.tiffRepresentation!
+    }
+    precondition(Set(icons).count == 3, "alert ignored draw progress")
     let frames = [Float(0), 1, 0.5].map { pixels("heart", $0, draw) }
     precondition(Set(frames).count == 3, "draw ignored progress")
     precondition(pixels("heart", 0.5, 1 << 5) != frames.last!, "mode kept the drawn heart")
@@ -217,6 +237,10 @@ extension MacImageLoader {
     for appearance in [NSAppearance.Name.aqua, .darkAqua] {
       view.appearance = NSAppearance(named: appearance)
       precondition(view.effectiveAppearance.name == appearance)
+      for ink: NSColor? in [nil, .red] {
+        let plain = pixels("cloud.sun.fill", 0.5, 0, ink)
+        precondition(pixels("cloud.sun.fill", 0.5, 1 << 7, ink) == plain, "flat lost template ink")
+      }
       let flat = pixels("flame.fill", 0.5, 1 << 7)
       precondition(pixels("flame.fill", 0.5, 2 << 7) != flat, "gradient stayed flat")
       precondition(pixels("flame.fill", 0.5, 1 << 7) == flat, "flat kept the gradient")
