@@ -477,8 +477,10 @@ callbacks identifies a session. Return each window during restoration and
 mount its session after launch URLs arrive. When no saved window can reopen,
 launch normally. Reserve session 1 for the primary even if it arrives last.
 Open each returning session at the app’s start URL before applying its record.
-For a local collection, the primary window reads and writes the record through
-the collection view. Apply it after the store opens and before the first frame.
+For a local collection, each window reads and writes its record through its
+own collection view. Apply it after the store opens and before the first frame.
+`mail::restore_windows::local_notes_windows` closes the primary, edits two
+notes and reopens both unnamed windows from their archives in reverse order.
 After quit review approves, the worker takes the record in
 input order before the delegate replies. A cancelled quit or the next edit
 invalidates that copy.
