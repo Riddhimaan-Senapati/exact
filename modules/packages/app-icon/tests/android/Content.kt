@@ -23,7 +23,7 @@ class Intent(val action: String? = null) {
         only = other.only
     }
 
-    val extras = mutableMapOf<String, String>()
+    val extras = mutableMapOf<String, Any>()
     var flags = 0
     var target: String? = null
     var only: String? = null
@@ -31,4 +31,5 @@ class Intent(val action: String? = null) {
     fun setPackage(name: String?) = apply { only = name }
     fun setClassName(context: Context, name: String) = apply { target = name }
     fun addFlags(more: Int) = apply { flags = flags or more }
+    fun putExtra(name: String, value: Boolean) = apply { extras[name] = value }
 }

@@ -66,7 +66,7 @@ fun main() {
         check(finished) { "an activity without a window stays open" }
         val app = started.single()
         same(app.target, "exact.android.ExactActivity")
-        same(app.action to app.extras.toMap(), "main" to mapOf("navigate" to "/orders/7"))
+        same(app.action to app.extras.toMap(), "main" to mapOf("navigate" to "/orders/7", "exact.android.fromIcon" to true))
         same(app.flags to app.only, 0x10200000 to null)
     }.packageManager.shown
     same(start {}, setOf(OWN))

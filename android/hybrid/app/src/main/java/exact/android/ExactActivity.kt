@@ -99,6 +99,7 @@ open class ExactActivity : SourcePictureActivity() {
     private var backCallbackRegistered: Boolean = false
     private var backCallbackGen: Int = 0
     private var activityPaused: Boolean = false
+    private lateinit var iconBack: IconBack
     private var bootStartMs: Long = 0L
     private var reportedFullyDrawn: Boolean = false
     internal lateinit var windowInsets: ExactWindowInsets
@@ -154,6 +155,7 @@ open class ExactActivity : SourcePictureActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        iconBack = IconBack(this)
         if (UNIFORM) scene.uniform.prepare(codeCacheDir)
         val appHost = application as? ExactAppHost
         if (OWNS_APP && appHost == null) {
@@ -912,6 +914,7 @@ open class ExactActivity : SourcePictureActivity() {
     private fun syncBackCallback() {
         if (Build.VERSION.SDK_INT < 33) return
         val shouldIntercept = !activityPaused && scene.predictiveBackEnabled()
+        iconBack.sync(first = !activityPaused && !shouldIntercept)
         if (shouldIntercept && !backCallbackRegistered) {
             val gen = ++backCallbackGen
             val cb = createBackCallback(gen)
@@ -997,7 +1000,7 @@ open class ExactActivity : SourcePictureActivity() {
         if (::dialogHost.isInitialized && dialogHost.hasOpenDialog()) return
         if (TEXT_SELECTION && scene.endSelection(canvasView)) return
         if (!shouldInterceptBack(scene.predictiveBackEnabled())) {
-            super.onBackPressed()
+            if (!iconBack.press()) super.onBackPressed()
             return
         }
         dispatchInvokedBack()
