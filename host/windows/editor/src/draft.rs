@@ -23,6 +23,8 @@ pub struct Published {
     pub applied: u64,
     /// How many times the app has written the field itself.
     pub serial: u64,
+    /// The edits of the pastes that the app kept out, until the editor has seen them.
+    pub refused: Vec<u64>,
 }
 
 /// A change measured from the end, where it still applies after the text
@@ -34,6 +36,15 @@ struct Splice {
     removed: usize,
     inserted: String,
     marked: bool,
+    /// The edit that first held this paste, if the app hears about it.
+    paste: Option<u64>,
+}
+
+/// The text and the selection that a paste replaced.
+struct Before {
+    paste: u64,
+    text: Vec<u16>,
+    selection: Range<usize>,
 }
 
 /// The editor's record of the changes the app has not taken yet.
@@ -43,6 +54,8 @@ pub struct Draft {
     revision: u64,
     serial: u64,
     waiting: Vec<Splice>,
+    /// Before the newest paste, until the person changes the text again.
+    before: Option<Before>,
     /// The edit that Enter sent, until the app has taken it.
     submitted: Option<u64>,
 }
@@ -58,6 +71,8 @@ pub struct Written {
     /// The app wrote the field before it saw the text that Enter sent. Submit
     /// again after `sent`.
     pub submit: bool,
+    /// The selection before a paste, when the app kept that paste out and nothing else changed.
+    pub restored: Option<Range<usize>>,
 }
 
 impl Draft {
@@ -68,6 +83,7 @@ impl Draft {
             revision: published.applied,
             serial: published.serial,
             waiting: Vec::new(),
+            before: None,
             submitted: None,
         }
     }
@@ -106,8 +122,23 @@ impl Draft {
         self.splice(edit.replaced, edit.inserted, edit.composing)
     }
 
+    /// Record a paste that the app hears about and can keep out.
+    pub fn paste(&mut self, edit: Edit) -> Sent {
+        let (text, selection) = (self.text.clone(), edit.replaced.clone());
+        let sent = self.record(edit);
+        let paste = sent.revision;
+        self.waiting.last_mut().expect("the paste").paste = Some(paste);
+        self.before = Some(Before {
+            paste,
+            text,
+            selection,
+        });
+        sent
+    }
+
     fn splice(&mut self, replaced: Range<usize>, inserted: String, marked: bool) -> Sent {
         self.revision += 1;
+        self.before = None;
         let suffix = self.text.len() - replaced.end;
         let removed = replaced.len();
         self.text.splice(replaced, inserted.encode_utf16());
@@ -117,6 +148,7 @@ impl Draft {
             removed,
             inserted,
             marked,
+            paste: None,
         });
         self.sent()
     }
@@ -130,6 +162,31 @@ impl Draft {
         }
     }
 
+    /// Leave out a paste that the app refused. The later changes were made around its text, and
+    /// one that removed some of it removes only the rest now.
+    fn forget(&mut self, paste: u64) {
+        let Some(at) = self.waiting.iter().position(|s| s.paste == Some(paste)) else {
+            return;
+        };
+        let gone = self.waiting.remove(at);
+        // Where the pasted text stands, from the end.
+        let (mut from, mut len) = (gone.suffix, units(&gone.inserted));
+        for next in &mut self.waiting[at..] {
+            let (low, high) = (next.suffix, next.suffix + next.removed);
+            if high <= from {
+                from = from - next.removed + units(&next.inserted);
+            } else if low >= from + len {
+                next.suffix = low - len + gone.removed;
+            } else {
+                let inside = high.min(from + len) - low.max(from);
+                next.suffix = low.min(from);
+                next.removed -= inside;
+                from = next.suffix + units(&next.inserted);
+                len -= inside;
+            }
+        }
+    }
+
     /// Take the engine's answer. Some means the app wrote the field.
     ///
     /// Hold the newest answer during a composition and give it when that ends.
@@ -140,9 +197,17 @@ impl Draft {
             return None;
         }
         self.serial = published.serial;
+        for &paste in &published.refused {
+            self.forget(paste);
+        }
         let text = &mut self.text;
         text.clear();
         text.extend(published.text.encode_utf16());
+        let restored = self.before.take().filter(|before| {
+            published.refused.contains(&before.paste)
+                && self.waiting.is_empty()
+                && before.text == *text
+        });
         let limit = limit.max(text.len());
         let mut caret = text.len();
         // Text typed after Enter belongs to the next submit.
@@ -155,6 +220,7 @@ impl Draft {
             if !previous.marked
                 || previous.suffix != next.suffix
                 || (!next.marked && next.removed == 0)
+                || next.paste.is_some()
             {
                 return false;
             }
@@ -192,8 +258,13 @@ impl Draft {
             caret,
             sent: (!self.waiting.is_empty()).then(|| self.sent()),
             submit,
+            restored: restored.map(|before| before.selection),
         })
     }
+}
+
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
 }
 
 /// Step back from the middle of a surrogate pair.
@@ -209,6 +280,7 @@ pub struct Ledger {
     text: String,
     /// The value the app last gave, if its page binds or states one.
     given: Option<String>,
+    refused: Vec<u64>,
 }
 
 impl Ledger {
@@ -218,6 +290,7 @@ impl Ledger {
             serial: 0,
             text: given.unwrap_or_default().into(),
             given: given.map(str::to_owned),
+            refused: Vec::new(),
         }
     }
 
@@ -236,6 +309,8 @@ impl Ledger {
         if current {
             self.applied = sent.revision;
             self.text.clone_from(&sent.text);
+            // The editor had seen every answer when it made this edit.
+            self.refused.clear();
         }
         current
     }
@@ -259,6 +334,15 @@ impl Ledger {
         self.serial += 1;
     }
 
+    /// Keep out the paste that `sent` holds. The editor makes the later edits again without it.
+    pub fn refuse(&mut self, sent: &Sent) {
+        if sent.serial == self.serial {
+            self.refused.clear();
+        }
+        self.refused.push(sent.revision);
+        self.serial += 1;
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -273,6 +357,7 @@ impl Ledger {
             text: self.text.clone(),
             applied: self.applied,
             serial: self.serial,
+            refused: self.refused.clone(),
         }
     }
 }

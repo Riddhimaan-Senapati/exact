@@ -1,0 +1,28 @@
+//! Which fields hear `paste`, and what of it Windows brings.
+use exact_plan::{HandlersRow, NodesId, Plan};
+
+const PLACE: &str =
+    "Windows sends `paste` only from a `textarea` or a text `input`. Move it there. Password, search and `multiple` inputs keep the paste of Windows.";
+
+const FILES: &str =
+    "Windows brings no files with `paste` yet. Read `e.text` or `e.html`, let the person choose files with `input type=\"file\"`, or paste a picture with `readImage` from `@exact/clipboard`. An action that hands on the whole record reads its files too.";
+
+const ITEMS: &str =
+    "Windows cannot read the `items` of a paste, which only the app that copied them has. Read the public text with `e.text`.";
+
+/// Why Windows cannot run this `paste` action.
+pub(super) fn refusal(
+    plan: &Plan,
+    node: Option<NodesId>,
+    handler: &HandlersRow,
+) -> Option<&'static str> {
+    if !node.is_some_and(|id| exact_core_plan::hears_paste(plan, &plan.node(id))) {
+        Some(PLACE)
+    } else if plan.reads_paste_files(handler) {
+        Some(FILES)
+    } else if exact_core_plan::paste_items_required(plan) {
+        Some(ITEMS)
+    } else {
+        None
+    }
+}

@@ -8,6 +8,9 @@ use exact_windows::{
 use exact_windows_editor::draft::{Draft, Sent};
 use exact_windows_editor::{AfterReplacement, Document};
 
+#[path = "fields/pasting.rs"]
+mod pasting;
+
 struct Page;
 
 impl Calls for Page {
