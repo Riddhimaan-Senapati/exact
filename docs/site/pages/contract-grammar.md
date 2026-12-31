@@ -2147,7 +2147,7 @@ component Card:
     input value=number input=typed paste=pasted inputmode="numeric" aria-label="Card number"
 ```
 
-On Windows, `paste` runs for Ctrl+V, Shift+Insert and **Paste** in the menu of the field, when the clipboard holds text. `e.html` is the formatted text, or `none` if there is none or it is over 1 MiB. `exact check windows` refuses an action that reads `e.files` or `e.items`. To paste a picture there, call [`readImage`](../../@main/modules/PACKAGES.md#paste-a-picture) from a button. The text can show for a moment before `preventDefault()` takes it out again.
+On Windows, `paste` runs for Ctrl+V, Shift+Insert and **Paste** in the menu of the field, when the clipboard holds text. `e.html` is the formatted text, or `none` if there is none or it is over 1 MiB. `exact check windows` refuses `paste` on a `color` input and an action that reads `e.files` or `e.items`. To paste a picture there, call [`readImage`](../../@main/modules/PACKAGES.md#paste-a-picture) from a button. The text can show for a moment before `preventDefault()` takes it out again.
 
 A [bound list](interactions.md#long-and-grouped-lists) runs `paste` on Command-V while it has the focus, even without rows. It receives text, not files. `e.items` holds the `ClipboardItem` records that the same session last wrote with `writeItems`, or nothing once something else is on the clipboard. The web refuses `e.items`.
 

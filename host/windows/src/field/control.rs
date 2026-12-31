@@ -909,21 +909,46 @@ impl Control {
 
     #[cfg(feature = "forms")]
     unsafe fn paste(&self, window: &dyn FieldHost, html: bool) -> Result<()> {
-        let result = self.transfer_with(window, WM_PASTE, |store| {
+        self.paste_with(window, || clipboard::copied(self.hwnd, html))
+    }
+
+    #[cfg(feature = "forms")]
+    unsafe fn paste_with(
+        &self,
+        window: &dyn FieldHost,
+        read: impl FnOnce() -> Result<Option<super::Copied>>,
+    ) -> Result<()> {
+        self.transfer_with(window, WM_PASTE, |store| {
             store.stop_group();
             // An earlier edit goes out alone, so that the next one is the paste.
             self.flush(window)?;
-            let Some(copied) = clipboard::copied(self.hwnd, html)? else {
+            let place = self.active.borrow().clone().zip(store.edit_target());
+            let Some(copied) = read()? else {
                 return Ok(None);
             };
+            // The app that copied can hold up the read. If the focus or the text changed
+            // meanwhile, nothing is pasted and the action does not run.
+            if !place.is_some_and(|(active, target)| self.stands(&active, store, &target)) {
+                return Ok(None);
+            }
             let mut text = copied.text.clone();
             if !self.multiline {
                 text.retain(|c| c != '\n');
             }
             window.pasting(copied);
             Ok((!text.is_empty()).then_some(text))
-        });
-        result.and(window.pasted(self.id))
+        })?;
+        window.pasted(self.id)
+    }
+
+    /// Whether the field still has the focus and this place for a paste.
+    unsafe fn stands(&self, active: &Rc<Active>, store: &Store, target: &EditTarget) -> bool {
+        let current = self.store();
+        let current: &Store = &current;
+        GetFocus() == self.hwnd
+            && self.still_active(active)
+            && std::ptr::eq(current, store)
+            && store.edit_target().as_ref() == Some(target)
     }
 
     pub unsafe fn transfer_with(
@@ -964,11 +989,7 @@ impl Control {
                 return Ok(());
             }
         };
-        if GetFocus() != self.hwnd
-            || !self.still_active(&active)
-            || !std::ptr::eq(self.store().as_ref(), store.as_ref())
-            || store.edit_target() != Some(target)
-        {
+        if !self.stands(&active, &store, &target) {
             return Ok(());
         }
         if let Some(private) = &self.private {

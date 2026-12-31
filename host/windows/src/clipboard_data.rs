@@ -142,6 +142,10 @@ mod tests {
             assert_eq!(read(start, end), None, "{start}..{end}");
         }
         assert_eq!(html_fragment("<b>é</b>".as_bytes()), None);
+        assert_eq!(html_fragment(b""), None);
+        // The body can look like a header.
+        let body = "Version:0.9\r\n<b>StartFragment:0\r\nEndFragment:7\r\n</b>";
+        assert_eq!(html_fragment(body.as_bytes()), None);
         // Half of a letter, and a whole page.
         let split = "StartFragment:036\r\nEndFragment:037\r\né";
         assert_eq!(html_fragment(split.as_bytes()), None);
@@ -216,11 +220,13 @@ pub(crate) fn decode(data: &[u16], multiline: bool, limit: usize) -> Result<Stri
 /// <https://learn.microsoft.com/windows/win32/dataxchg/html-clipboard-format>
 #[cfg(any(all(windows, feature = "forms"), test))]
 pub(crate) fn html_fragment(data: &[u8]) -> Option<&str> {
+    // The header ends where the markup starts.
+    let header = data.split(|b| *b == b'<').next()?;
     let offset = |key: &[u8]| -> Option<usize> {
-        let start = data.windows(key.len()).position(|part| part == key)? + key.len();
-        let digits = data[start..].iter().take_while(|b| b.is_ascii_digit());
+        let start = header.windows(key.len()).position(|part| part == key)? + key.len();
+        let digits = header[start..].iter().take_while(|b| b.is_ascii_digit());
         let end = start + digits.count();
-        std::str::from_utf8(&data[start..end]).ok()?.parse().ok()
+        std::str::from_utf8(&header[start..end]).ok()?.parse().ok()
     };
     let part = data.get(offset(b"StartFragment:")?..offset(b"EndFragment:")?)?;
     let html = std::str::from_utf8(part).ok()?;

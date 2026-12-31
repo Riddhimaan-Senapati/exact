@@ -124,6 +124,7 @@ fn text_fields_hear_a_paste_and_nothing_else_does() {
         "input type=\"password\"",
         "input type=\"search\"",
         "input type=\"email\" multiple=true",
+        "input type=\"color\" value=\"#ff0000\"",
         "column tabindex=0 width=40 height=40",
     ] {
         let why = refused(&page(other, "held = e.text"));

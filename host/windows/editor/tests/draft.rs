@@ -275,6 +275,88 @@ fn deleting_into_a_refused_paste_spares_the_text_beside_it() {
 }
 
 #[test]
+fn later_edits_leave_what_a_refused_paste_replaced() {
+    // "12" goes in place of "cd", so the person sees "ab12ef".
+    let edits: &[(&[(std::ops::Range<usize>, &str)], &str)] = &[
+        (&[(1..4, "")], "acdef"),
+        (&[(1..3, "")], "acdef"),
+        (&[(1..3, "?")], "a?cdef"),
+        (&[(2..5, "")], "abcdf"),
+        (&[(3..5, "?")], "abcd?f"),
+        (&[(2..4, "?")], "abcd?ef"),
+        (&[(2..3, ""), (1..2, "")], "acdef"),
+        (&[(3..4, ""), (2..3, ""), (1..2, "")], "acdef"),
+        (&[(2..4, ""), (2..3, "")], "abcdf"),
+        // Typed inside the paste, then taken out again or kept.
+        (&[(3..3, "?"), (3..4, "")], "abcdef"),
+        (&[(3..3, "?"), (2..3, "")], "abcd?ef"),
+        (&[(3..3, "?"), (4..5, ""), (4..4, "!")], "abcd?!ef"),
+        (&[(1..4, "?"), (0..1, ""), (2..3, "")], "?cde"),
+        // An edit from one side to the other takes what stood between.
+        (&[(1..5, "?")], "a?f"),
+        (&[(1..5, "?"), (0..1, ""), (1..2, "!")], "?!"),
+    ];
+    for (edits, expected) in edits {
+        let mut ledger = Ledger::new(Some("abcdef"));
+        let mut editor = Editor::open(&ledger);
+        let paste = editor.paste(2..4, "12");
+        for (range, text) in *edits {
+            editor.0.edit(range.clone(), text);
+        }
+        ledger.refuse(&paste);
+        let sent = editor.receive(&ledger.publish()).unwrap();
+        assert_eq!(sent.text, *expected, "{edits:?}");
+    }
+}
+
+#[test]
+fn any_two_edits_after_a_refused_paste_keep_what_they_did_to_the_rest() {
+    let without = |text: &str, gone: [char; 2]| text.replace(gone, "");
+    for (low, high, second, third) in (0..=6).flat_map(|low| {
+        (low..=6).flat_map(move |high| {
+            (0..=7).flat_map(move |at| (at..=7).map(move |end| (low, high, at, end)))
+        })
+    }) {
+        let mut ledger = Ledger::new(Some("abcdef"));
+        let mut editor = Editor::open(&ledger);
+        let paste = editor.paste(2..4, "12");
+        editor.0.edit(low..high, "?");
+        let units = editor.0.text().len();
+        editor.0.edit(second.min(units)..third.min(units), "!");
+        let shown = editor.0.text();
+        ledger.refuse(&paste);
+        let sent = editor.receive(&ledger.publish()).unwrap().text;
+        let edits = [low..high, second..third];
+        let rest = without(&sent, ['c', 'd']);
+        assert_eq!(rest, without(&shown, ['1', '2']), "{edits:?}");
+        assert!(sent.contains("cd") || sent.len() == rest.len(), "{edits:?}");
+    }
+}
+
+#[test]
+fn refusals_do_not_pile_up_when_the_action_writes_the_field() {
+    let mut ledger = Ledger::new(Some(""));
+    let mut editor = Editor::open(&ledger);
+    for own in ["42", "4242", "424242"] {
+        let sent = editor.paste(0..0, "4 2");
+        ledger.observe(Some(own));
+        ledger.refuse(&sent);
+        editor.receive(&ledger.publish());
+        assert_eq!(editor.0.text(), own);
+        assert_eq!(ledger.publish().refused, [sent.revision]);
+    }
+    // The editor has seen neither answer yet, so both stay.
+    let first = editor.paste(0..0, "1");
+    let second = editor.paste(1..1, "2");
+    ledger.refuse(&first);
+    ledger.refuse(&second);
+    let refused = ledger.publish().refused;
+    assert_eq!(refused, [first.revision, second.revision]);
+    assert!(editor.receive(&ledger.publish()).is_none());
+    assert_eq!(editor.0.text(), "424242");
+}
+
+#[test]
 fn a_paste_can_be_refused_after_the_editor_moved_it_onto_a_new_text() {
     let mut ledger = Ledger::new(Some("old"));
     let mut editor = Editor::open(&ledger);

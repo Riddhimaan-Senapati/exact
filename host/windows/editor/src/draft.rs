@@ -163,26 +163,47 @@ impl Draft {
     }
 
     /// Leave out a paste that the app refused. The later changes were made around its text, and
-    /// one that removed some of it removes only the rest now.
+    /// each keeps what it did to the rest. What the paste replaced is there again, and only a
+    /// change that took text on both sides of it takes it too.
     fn forget(&mut self, paste: u64) {
         let Some(at) = self.waiting.iter().position(|s| s.paste == Some(paste)) else {
             return;
         };
         let gone = self.waiting.remove(at);
-        // Where the pasted text stands, from the end.
-        let (mut from, mut len) = (gone.suffix, units(&gone.inserted));
+        // Where the pasted text stands, from the end. False marks what was typed inside it.
+        let mut from = gone.suffix;
+        let mut pasted = vec![true; units(&gone.inserted)];
+        let mut restored = gone.removed;
         for next in &mut self.waiting[at..] {
             let (low, high) = (next.suffix, next.suffix + next.removed);
+            let inserted = units(&next.inserted);
             if high <= from {
-                from = from - next.removed + units(&next.inserted);
-            } else if low >= from + len {
-                next.suffix = low - len + gone.removed;
+                from = low + inserted + (from - high);
+                continue;
+            }
+            let to = from + pasted.len();
+            let inside = low.clamp(from, to) - from..high.min(to) - from;
+            let count = |part: &[bool]| part.iter().filter(|p| **p).count();
+            let (below, cut) = (
+                count(&pasted[..inside.start]),
+                count(&pasted[inside.clone()]),
+            );
+            next.suffix -= below;
+            next.removed -= cut;
+            if low >= to || high > to {
+                // The restored text stands after this change, or inside what it took.
+                if low >= from && cut == inside.len() {
+                    next.suffix += restored;
+                } else {
+                    next.removed += restored;
+                    restored = 0;
+                }
+                pasted.truncate(inside.start);
+            } else if low <= from {
+                pasted.drain(inside);
+                from = low + inserted;
             } else {
-                let inside = high.min(from + len) - low.max(from);
-                next.suffix = low.min(from);
-                next.removed -= inside;
-                from = next.suffix + units(&next.inserted);
-                len -= inside;
+                pasted.splice(inside, std::iter::repeat_n(false, inserted));
             }
         }
     }
@@ -280,7 +301,8 @@ pub struct Ledger {
     text: String,
     /// The value the app last gave, if its page binds or states one.
     given: Option<String>,
-    refused: Vec<u64>,
+    /// The edits of refused pastes, each with the serial of its refusal.
+    refused: Vec<(u64, u64)>,
 }
 
 impl Ledger {
@@ -336,11 +358,10 @@ impl Ledger {
 
     /// Keep out the paste that `sent` holds. The editor makes the later edits again without it.
     pub fn refuse(&mut self, sent: &Sent) {
-        if sent.serial == self.serial {
-            self.refused.clear();
-        }
-        self.refused.push(sent.revision);
+        // The editor had seen the answers up to `sent.serial` when it made this edit.
+        self.refused.retain(|(serial, _)| *serial > sent.serial);
         self.serial += 1;
+        self.refused.push((self.serial, sent.revision));
     }
 
     pub fn text(&self) -> &str {
@@ -357,7 +378,7 @@ impl Ledger {
             text: self.text.clone(),
             applied: self.applied,
             serial: self.serial,
-            refused: self.refused.clone(),
+            refused: self.refused.iter().map(|(_, edit)| *edit).collect(),
         }
     }
 }

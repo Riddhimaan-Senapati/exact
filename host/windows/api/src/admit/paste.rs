@@ -16,7 +16,12 @@ pub(super) fn refusal(
     node: Option<NodesId>,
     handler: &HandlersRow,
 ) -> Option<&'static str> {
-    if !node.is_some_and(|id| exact_core_plan::hears_paste(plan, &plan.node(id))) {
+    // A `color` input is a button here.
+    let hears = |id| {
+        let node = plan.node(id);
+        exact_core_plan::hears_paste(plan, &node) && !exact_core_plan::color_input(plan, &node)
+    };
+    if !node.is_some_and(hears) {
         Some(PLACE)
     } else if plan.reads_paste_files(handler) {
         Some(FILES)
