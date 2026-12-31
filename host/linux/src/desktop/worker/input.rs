@@ -115,6 +115,36 @@ pub(in crate::desktop) struct Jump {
     pub completion: std::sync::Arc<std::sync::OnceLock<Option<Target>>>,
 }
 
+/// Send the arrow keys of [`Action::Spin`], each with its release.
+pub(super) fn spin(host: &mut impl Backend, target: Target, to: f64) -> Result<(), String> {
+    let focus = Some((target.node, target.generation));
+    exact_core_engine::spin_to(to, |key| {
+        if let Some(key) = key {
+            let stroke = keydown::Stroke {
+                code: 0,
+                name: key.into(),
+                held: crate::Held::NONE,
+                repeat: false,
+                locks: 0,
+            };
+            let (answer, _) = futures_channel::oneshot::channel();
+            host.input(Action::Key(target.visit, focus, stroke.clone(), answer))?;
+            host.input(Action::Release(keydown::Down {
+                focus,
+                dialog: None,
+                stroke,
+            }))?;
+        }
+        let surface = host.surface();
+        let item = surface.view.snapshot.item(target.node);
+        let live = item.is_some_and(|i| {
+            i.node.generation == target.generation && i.node.flags & flag::DISABLED == 0
+        }) && !surface.inert(target.node);
+        // A frame can wait for the display, so the view may be behind.
+        Ok(surface.engine.spin_value(target.node).filter(|_| live))
+    })
+}
+
 impl Action {
     pub(super) fn activates(&self) -> bool {
         #[cfg(feature = "commands")]
@@ -232,6 +262,8 @@ pub(in crate::desktop) enum Action {
     Scrolled(Target, Option<[f32; 2]>),
     Window(Target, [exact_engine_api::ScrollPosition; 2]),
     Press(Target),
+    /// Assistive technology asks for this value of the app's own spinbutton.
+    Spin(Target, f64),
     Click(Target, exact_engine_api::MouseRelease),
     RowPress(Target, Snapshot),
     #[cfg(all(feature = "commands", feature = "origin"))]

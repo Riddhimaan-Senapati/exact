@@ -805,3 +805,49 @@ fn an_element_offers_the_buttons_that_it_names() {
         "a button that left"
     );
 }
+
+#[test]
+fn an_own_spinbutton_has_a_value_that_a_client_can_set() {
+    let mut display = open(
+        r##"component App:
+  state boxes = 2
+  state most = 9
+  action adjust(key: string):
+    if key == "ArrowUp":
+      boxes = min(most, boxes + 1)
+    elif key == "ArrowDown":
+      boxes = max(0, boxes - 1)
+  action cut:
+    most = 5
+  view:
+    column:
+      column role="spinbutton" tabindex=0 keydown=adjust aria-label="Boxes" aria-valuenow=boxes aria-valuemin=0 aria-valuemax=most aria-valuetext=(boxes == 1 ? "1 box" : `${boxes} boxes`):
+        text `${boxes}`
+      row role="spinbutton" tabindex=0 keydown=adjust aria-label="Bare" aria-valuenow=boxes:
+        text "Plain"
+      button press=cut:
+        text "Cut"
+"##,
+    );
+    let watch = read(&mut display);
+    let shown = |watch: &Watch, name: &str| {
+        let tree = watch.tree();
+        let e = named(&tree, name);
+        assert_eq!(e.kind, Kind::Spin);
+        (e.value.clone().unwrap(), e.range.unwrap())
+    };
+    let boxes = |now: f64, most: f64, text: &str| (text.to_string(), [now, 0., most, 1., 1.]);
+    assert_eq!(shown(&watch, "Boxes"), boxes(2., 9., "2 boxes"));
+    let endless = [2., f64::NEG_INFINITY, f64::INFINITY, 1., 1.];
+    assert_eq!(shown(&watch, "Bare"), ("2".into(), endless));
+
+    act(&mut display, &watch, "Boxes", Action::Spin(4.));
+    assert_eq!(shown(&watch, "Boxes"), boxes(4., 9., "4 boxes"));
+    act(&mut display, &watch, "Cut", Action::Press);
+    assert_eq!(shown(&watch, "Boxes"), boxes(4., 5., "4 boxes"));
+    // Past the end, the app stops at its own limit.
+    act(&mut display, &watch, "Bare", Action::Spin(8.));
+    assert_eq!(shown(&watch, "Boxes"), boxes(5., 5., "5 boxes"));
+    act(&mut display, &watch, "Boxes", Action::Spin(1.));
+    assert_eq!(shown(&watch, "Boxes"), boxes(1., 5., "1 box"));
+}

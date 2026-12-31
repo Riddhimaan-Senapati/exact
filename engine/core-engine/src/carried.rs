@@ -54,6 +54,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         owned_text(&self.properties(node)?, PropId::SharedElement)
     }
 
+    /// The value that the app gives its own spinbutton now, before a display has shown it.
+    #[cfg(not(exact_core_no_std))]
+    pub fn spin_value(&self, node: u32) -> Option<f64> {
+        SpinFacts::read(&*self.properties(node)?.carried()?)?.now
+    }
+
     /// The carried columns of the node a host numbers `node`: each property ordinal and
     /// its value written as the kernel's property value of that kind is.
     #[doc(hidden)]
@@ -114,7 +120,7 @@ pub(super) fn number(set: &dyn Set, key: PropId) -> Option<f64> {
 /// (LLP 1172.015 E2). A place is 0 where the author wrote none. A total can be 0, and is -1
 /// where the author does not know it.
 #[cfg(any(exact_access_sets, not(exact_core_no_std)))]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WidgetFacts {
     pub position: i32,
     pub size: Option<i32>,
@@ -125,6 +131,71 @@ pub struct WidgetFacts {
     pub multiselectable: Option<bool>,
     pub read_only: Option<bool>,
     pub role_description: Option<String>,
+    /// Only for a window whose host has no native scene.
+    #[cfg(not(exact_core_no_std))]
+    pub spin: Option<Box<SpinFacts>>,
+}
+
+/// The value of a spinbutton that the app draws itself. ARIA gives it no limits where the author
+/// writes none (https://www.w3.org/TR/wai-aria-1.2/#spinbutton).
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpinFacts {
+    pub now: Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub text: Option<String>,
+}
+
+#[cfg(not(exact_core_no_std))]
+impl SpinFacts {
+    pub(super) fn read(set: &dyn Set) -> Option<Self> {
+        let number = |key| {
+            let text = column_text(set, key)?;
+            let number = text.with_str(|s| s.trim().parse::<f64>().ok());
+            number.filter(|n| n.is_finite())
+        };
+        let facts = Self {
+            now: number(PropId::AccessibilityValueNow),
+            min: number(PropId::AccessibilityValueMin),
+            max: number(PropId::AccessibilityValueMax),
+            text: column_text(set, PropId::AccessibilityValueText)
+                .and_then(|text| text.try_string().ok())
+                .filter(|text| !text.is_empty()),
+        };
+        (facts != Self::default()).then_some(facts)
+    }
+
+    /// What a screen reader says as the value.
+    pub fn words(&self) -> String {
+        let number = || self.now.map(|n| n.to_string());
+        self.text.clone().or_else(number).unwrap_or_default()
+    }
+}
+
+/// Assistive technology asks for a value, and the app takes only the arrow keys. `turn` presses one,
+/// if any, and answers the value after it. This presses until the value is at `to` or past it, or
+/// the app does not move it closer at once.
+#[cfg(not(exact_core_no_std))]
+pub fn spin_to(
+    to: f64,
+    mut turn: impl FnMut(Option<&'static str>) -> Result<Option<f64>, String>,
+) -> Result<(), String> {
+    /// A request far away must not hold the window.
+    const MOST: usize = 100;
+    let Some(mut now) = turn(None)?.filter(|&now| now != to) else {
+        return Ok(());
+    };
+    let up = to > now;
+    let before = |a: f64, b: f64| if up { a < b } else { a > b };
+    for _ in 0..MOST {
+        let next = turn(Some(if up { "ArrowUp" } else { "ArrowDown" }))?;
+        match next.filter(|&next| before(now, next) && before(next, to)) {
+            Some(next) => now = next,
+            None => break,
+        }
+    }
+    Ok(())
 }
 
 #[cfg(any(exact_access_sets, not(exact_core_no_std)))]
@@ -154,6 +225,8 @@ impl WidgetFacts {
             role_description: column_text(set, PropId::AccessibilityRoleDescription)
                 .and_then(|text| text.try_string().ok())
                 .filter(|text| !text.trim().is_empty()),
+            #[cfg(not(exact_core_no_std))]
+            spin: None,
         };
         (facts != Self::default()).then_some(facts)
     }
@@ -1275,6 +1348,8 @@ mod cursor_tests;
 mod material_tests;
 #[cfg(test)]
 mod meter_tests;
+#[cfg(all(test, not(exact_core_no_std)))]
+mod spin_tests;
 
 /// Apple hosts that show a title and speak a description keep them in the same
 /// row, separated by a NUL. A description alone starts with the separator.
