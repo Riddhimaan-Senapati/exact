@@ -1,7 +1,7 @@
 use super::margins::{collapsed_end_margin, end_margin, with_end_strut, SiblingCut};
 use super::*;
 
-fn sole_child_at_start(ctx: &StepContext<'_>, frag: &Fragment) -> Option<FragmentId> {
+pub(super) fn sole_child_at_start(ctx: &StepContext<'_>, frag: &Fragment) -> Option<FragmentId> {
     if frag.lines.is_some() || ctx.tree.style(frag.node).display != Display::Block {
         return None;
     }

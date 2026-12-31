@@ -587,17 +587,8 @@ impl Cutter<'_, '_> {
                 let Some(c) = parent.children.get(i) else {
                     continue;
                 };
-                let frag = self.ctx.arena.borrow(c.fragment);
-                let style = self.ctx.tree.style(frag.node);
-                if style.float != FloatSide::None || positioned(style) || c.offset.y < self.start {
-                    continue;
-                }
-                if style.size_containment().is_some() {
-                    floor.piece = floor.piece.max(frag.size.height);
-                } else if edges::indivisible_contents(self.ctx, &frag) {
-                    let edge = frag.padding.bottom + frag.border.bottom;
-                    floor.piece = floor.piece.max(edge).max(frag.size.height - edge);
-                    floor.decorated = floor.decorated.max(frag.size.height);
+                if c.offset.y >= self.start && in_flow(self.ctx, c.fragment) {
+                    floor.include(self.ctx, c.fragment);
                 }
             }
             floor
@@ -1155,6 +1146,35 @@ pub(super) fn collapsed_end_margin(
 pub(super) struct WholeFloor {
     piece: U,
     decorated: U,
+}
+
+impl WholeFloor {
+    /// Follow a single child that fills each enclosing block up to its
+    /// end decoration. Each edge can break away from the whole box.
+    fn include(&mut self, ctx: &StepContext<'_>, id: FragmentId) {
+        let mut part = ctx.arena.borrow(id);
+        let height = part.size.height;
+        let mut largest_edge = Z;
+        for _ in 0..MAX_DEPTH {
+            if monolithic(ctx.tree, part.node)
+                || ctx.tree.style(part.node).column_style().avoid_inside
+            {
+                self.piece = self.piece.max(largest_edge).max(part.size.height);
+                self.decorated = self.decorated.max(height);
+                return;
+            }
+            let Some(id) = edges::sole_child_at_start(ctx, &part) else {
+                return;
+            };
+            let child = ctx.arena.borrow(id);
+            let edge = part.padding.bottom + part.border.bottom;
+            if child.size.height + edge != part.size.height {
+                return;
+            }
+            largest_edge = largest_edge.max(edge);
+            part = child;
+        }
+    }
 }
 
 /// A break at an empty child can discard the positive margin that

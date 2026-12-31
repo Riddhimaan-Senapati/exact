@@ -729,25 +729,40 @@ fn empty_children_keep_their_own_margins_at_a_forced_break() {
 #[test]
 fn whole_siblings_and_their_end_padding_set_separate_balancing_limits() {
     for first in [true, false] {
-        for (count, [child, padding], before, [size, edge, lift, margin], height, offset) in [
-            (7, [7., 1.], 10., [6., 6., -4., 2.], 10, -2),
-            (7, [5., 3.], 10., [6., 6., -4., 2.], 8, -4),
-            (7, [7., 0.], 16., [6., 6., -4., 2.], 9, -4),
-            (7, [7., 1.], 16., [6., 6., -4., 2.], 8, -4),
-            (7, [7., 1.], 17., [6., 6., -4., 2.], 9, -4),
-            (7, [6., 0.], 20., [6., 6., -4., 2.], 10, -2),
-            (9, [1., 7.], 27., [11., 4., -13., 8.], 8, -13),
+        let mut scroller = block(Some(9.));
+        scroller.overflow = [Overflow::Hidden; 2];
+        let mut avoid = block(Some(9.));
+        avoid.column_style_mut().avoid_inside = true;
+        for (count, leaf, edges, before, [size, edge, lift, margin], height, offset) in [
+            (7, scroller, &[][..], 10., [6., 6., -4., 2.], 10, -2),
+            (7, avoid, &[], 10., [6., 6., -4., 2.], 10, -2),
+            (7, contained(9.), &[0., 0.], 10., [6., 6., -4., 2.], 10, -2),
+            (7, contained(5.), &[0., 3.], 10., [6., 6., -4., 2.], 8, -4),
+            (7, contained(7.), &[1.], 10., [6., 6., -4., 2.], 10, -2),
+            (7, contained(5.), &[3.], 10., [6., 6., -4., 2.], 8, -4),
+            (7, contained(7.), &[0.], 16., [6., 6., -4., 2.], 9, -4),
+            (7, contained(7.), &[1.], 16., [6., 6., -4., 2.], 8, -4),
+            (7, contained(7.), &[1.], 17., [6., 6., -4., 2.], 9, -4),
+            (7, contained(6.), &[0.], 20., [6., 6., -4., 2.], 10, -2),
+            (9, contained(1.), &[7.], 27., [11., 4., -13., 8.], 8, -13),
         ] {
             let mut tree = SimpleTree::default();
             let root = tree.insert(None, container(count, None, ColumnFill::Balance));
             let sibling = |tree: &mut SimpleTree| {
-                let mut group = block(None);
-                group.padding[2] = LengthValue::Px(padding);
-                if first {
-                    group = force_after(group, 0.);
+                let mut parent = root;
+                for &edge in edges {
+                    let mut group = block(None);
+                    group.padding[2] = LengthValue::Px(edge);
+                    if first && parent == root {
+                        group = force_after(group, 0.);
+                    }
+                    parent = tree.insert(Some(parent), group);
                 }
-                let parent = tree.insert(Some(root), group);
-                tree.insert(Some(parent), contained(child));
+                let mut child = leaf.clone();
+                if first && parent == root {
+                    child = force_after(child, 0.);
+                }
+                tree.insert(Some(parent), child);
             };
             if first {
                 sibling(&mut tree);
