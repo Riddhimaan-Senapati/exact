@@ -346,33 +346,41 @@ fn a_forced_break_before_a_float_does_not_trap_the_split_margin() {
 
 #[test]
 fn a_forced_overlap_can_spend_the_outer_padding_before_the_whole_child() {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
-    let outer = tree.insert(Some(root), capped_block(17., 3., false));
-    let mut inner = block(None);
-    inner.margin[2] = LengthValue::Px(4.);
-    let inner = tree.insert(Some(outer), inner);
-    let first = tree.insert(Some(inner), force_after(block(Some(13.)), -10.));
-    let mut leaf = contained(6.);
-    leaf.margin[2] = LengthValue::Px(3.);
-    let last = tree.insert(Some(inner), leaf);
+    for depth in [0, 1, 2] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let outer = tree.insert(Some(root), capped_block(17., 3., false));
+        let mut inner = block(None);
+        inner.margin[2] = LengthValue::Px(4.);
+        let mut parent = outer;
+        for _ in 0..depth {
+            let mut group = block(None);
+            group.display = Display::Contents;
+            parent = tree.insert(Some(parent), group);
+        }
+        let inner = tree.insert(Some(parent), inner);
+        let first = tree.insert(Some(inner), force_after(block(Some(13.)), -10.));
+        let mut leaf = contained(6.);
+        leaf.margin[2] = LengthValue::Px(3.);
+        let last = tree.insert(Some(inner), leaf);
 
-    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-    let id = run(&mut job, root).0.unwrap();
-    let w = 200 * 64;
-    assert_eq!(job.arena().get(id).size.height.raw(), 7 * 64);
-    let pieces = [
-        (0, 0, 0, w, 7 * 64),
-        (1, w, 0, w, 7 * 64),
-        (2, 2 * w, 0, w, 6 * 64),
-    ];
-    assert_eq!(geometry(&job, id, outer), pieces);
-    assert_eq!(geometry(&job, id, inner), pieces);
-    assert_eq!(
-        geometry(&job, id, first),
-        [(0, 0, 0, w, 7 * 64), (1, w, 0, w, 6 * 64)]
-    );
-    assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 6 * 64)]);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 7 * 64);
+        let pieces = [
+            (0, 0, 0, w, 7 * 64),
+            (1, w, 0, w, 7 * 64),
+            (2, 2 * w, 0, w, 6 * 64),
+        ];
+        assert_eq!(geometry(&job, id, outer), pieces);
+        assert_eq!(geometry(&job, id, inner), pieces);
+        assert_eq!(
+            geometry(&job, id, first),
+            [(0, 0, 0, w, 7 * 64), (1, w, 0, w, 6 * 64)]
+        );
+        assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 6 * 64)]);
+    }
 }
 
 #[test]

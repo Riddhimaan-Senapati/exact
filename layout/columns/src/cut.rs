@@ -97,6 +97,14 @@ fn definite_container(style: &BoxStyle) -> bool {
         && !style.size[1].is_auto()
 }
 
+fn box_parent(tree: &dyn LayoutTree, node: NodeKey) -> Option<NodeKey> {
+    let mut parent = tree.parent(node)?;
+    while tree.style(parent).display == Display::Contents {
+        parent = tree.parent(parent)?;
+    }
+    Some(parent)
+}
+
 fn last_box_child(tree: &dyn LayoutTree, node: NodeKey) -> Option<NodeKey> {
     last_matching_child(tree, node, |_| true)
 }

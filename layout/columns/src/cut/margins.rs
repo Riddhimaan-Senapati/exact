@@ -398,7 +398,7 @@ impl Cutter<'_, '_> {
                 && top == self.start
                 && self.run_start > top
                 && overlap.is_some_and(|amount| amount > Z)
-                && self.ctx.tree.parent(block.node).is_some_and(|parent| {
+                && box_parent(self.ctx.tree, block.node).is_some_and(|parent| {
                     let style = self.ctx.tree.style(parent);
                     self.row.last == Some(parent)
                         && style.size[1].is_auto()

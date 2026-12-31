@@ -24,15 +24,9 @@ impl Break {
     pub(super) fn in_last_child(self, ctx: &StepContext<'_>, ancestor: NodeKey) -> bool {
         let mut node = self.owner;
         while node != ctx.node {
-            let Some(mut parent) = ctx.tree.parent(node) else {
+            let Some(parent) = box_parent(ctx.tree, node) else {
                 return false;
             };
-            while ctx.tree.style(parent).display == Display::Contents {
-                let Some(next) = ctx.tree.parent(parent) else {
-                    return false;
-                };
-                parent = next;
-            }
             // A forced break inside a child moves a trailing float
             // with it. A soft sibling break can separate them.
             let soft_sibling = !self.forced && self.ordinal != u32::MAX;
@@ -66,10 +60,7 @@ impl Break {
         }
         let mut node = self.owner;
         while node != ctx.node {
-            let mut parent = ctx.tree.parent(node)?;
-            while ctx.tree.style(parent).display == Display::Contents {
-                parent = ctx.tree.parent(parent)?;
-            }
+            let parent = box_parent(ctx.tree, node)?;
             if parent == frag.node {
                 return frag
                     .children
