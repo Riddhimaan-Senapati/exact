@@ -107,6 +107,7 @@ impl Stops {
 
     /// Whether the stops reach as far as `wanted`. A list that builds only the items near its port
     /// knows no others.
+    #[cfg(feature = "desktop")]
     pub fn reach(&self, from: f64, wanted: f64, page: f64, upper: f64) -> bool {
         let way = (wanted - from).signum();
         let rests = |area| self.rest(area, wanted, page, upper);
