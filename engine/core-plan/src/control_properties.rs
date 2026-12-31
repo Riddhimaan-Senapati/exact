@@ -16,7 +16,7 @@ pub fn slider_thumbless(plan: &Plan) -> bool {
 /// Whether an element limits the text size of what it holds.
 pub fn text_size_limit(plan: &Plan) -> bool {
     plan.bindings
-        .iter()
+        .unique_iter()
         .any(|b| b.is_style(vocab::StyleId::MaxTextSize))
 }
 
@@ -25,7 +25,7 @@ pub fn decoration_ink(plan: &Plan) -> bool {
     use vocab::StyleId::{
         TextDecorationColor, TextStrokeColor, TextStrokeWidth, TextUnderlineOffset,
     };
-    (plan.bindings.iter()).any(|b| {
+    plan.bindings.unique_iter().any(|b| {
         matches!(
             b.style_id(),
             Some(TextDecorationColor | TextUnderlineOffset | TextStrokeWidth | TextStrokeColor)
@@ -79,7 +79,7 @@ pub fn takes_folder(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 
 /// Whether a file input has an `accept` that the app computes.
 pub fn computed_accept(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
+    plan.bindings.unique_iter().any(|b| {
         b.is_prop(crate::vocab::PropId::Accept)
             && exact_plan::bytecode::computes_string(&plan.code_at(b.expr))
     })
@@ -168,7 +168,7 @@ pub fn control_limits(
     use exact_schema::MaxTextSize;
     let mut limits = BTreeSet::new();
     let limit = exact_schema::StyleId::MaxTextSize;
-    if !plan.bindings.iter().any(|b| b.is_style(limit)) {
+    if !plan.bindings.unique_iter().any(|b| b.is_style(limit)) {
         return limits;
     }
     let mut owners = BTreeSet::new();

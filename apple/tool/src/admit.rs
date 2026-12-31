@@ -69,7 +69,7 @@ pub const TEXT_FIT_HINT: &str = r#"Put `text-fit` on a `text` without `markup`. 
 
 /// The uniform renderer paints a glyph atlas without a separate outline pass.
 pub fn uniform_stroke_refusal(plan: &Plan) -> Option<&'static str> {
-    plan.bindings.iter().any(|b| b.is_style(StyleId::TextStrokeWidth) || b.is_style(StyleId::TextStrokeColor))
+    plan.bindings.unique_iter().any(|b| b.is_style(StyleId::TextStrokeWidth) || b.is_style(StyleId::TextStrokeColor))
         .then_some("The uniform renderer cannot draw `-webkit-text-stroke`. Remove `renderer` from app.json or remove the stroke.")
 }
 
