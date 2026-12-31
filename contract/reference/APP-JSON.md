@@ -1048,7 +1048,7 @@ List the capabilities your operations require in `grants`. For `app.contract`, `
 
 If the entry file has another name or none of those hosts is configured, a check without a target can pass with a missing grant. Name a target to check it alone, as in `exact check ios`. With no target, `exact check --strict` also checks the preview used by `exact open` and `exact test`. The [security philosophy](../../security-philosophy.md) describes what grants enforce today.
 
-Check [which standard package calls run on each host](../../modules/PACKAGES.md#where-packages-run) before adding grants. The web supports selected operations. On all six hosts, Contract can call `writeText` from `@exact/clipboard` as a statement. Check the [clipboard limits by host](../../modules/PACKAGES.md#clipboard-limits-by-host).
+Check [which standard package calls run on each host](../../modules/PACKAGES.md#where-packages-run) before adding grants. On all six hosts, Contract can call `writeText` from `@exact/clipboard` as a statement. See the [clipboard limits by host](../../modules/PACKAGES.md#clipboard-limits-by-host).
 
 Standalone iOS, macOS and Android apps without collections can also use the following calls. On iOS, omit Canvas drawers in `data/` too. For iOS and macOS, build an app with `surfaces` or `worlds` [from an Exact checkout](../../docs/site/pages/platforms/ios.md#link-the-whole-app-from-a-checkout).
 
@@ -1056,20 +1056,21 @@ Standalone iOS, macOS and Android apps without collections can also use the foll
 - Record audio and [read the level](../../modules/PACKAGES.md#show-a-live-recording-level) with `@exact/media`. You can also record video with sound on [iOS and macOS](../../modules/PACKAGES.md#exactmedia), [Android](../../modules/PACKAGES.md#record-video-on-android) and [the web](../../modules/PACKAGES.md#record-video-on-the-web).
 - [Ask for biometry or the device passcode](../../modules/PACKAGES.md#exactlocal-auth) with `@exact/local-auth`.
 - Schedule a reminder with `scheduleLocal` and dismiss it by id with `cancelLocal` from [`@exact/notifications`](../../modules/PACKAGES.md#exactnotifications). iOS and Android also support [`pushSubscription`, `subscribePush` and `unsubscribePush`](../../modules/PACKAGES.md#push-on-android).
-- [Show a number on the app's icon](../../modules/PACKAGES.md#show-a-number-on-the-apps-icon) on iOS and macOS with `setAppBadge`, and remove it with `clearAppBadge`. Windows apps, installed web apps in browsers that support it, and the Linux apps below can too.
+- On iOS and macOS, [show a number on the app's icon](../../modules/PACKAGES.md#show-a-number-on-the-apps-icon) with `setAppBadge` and remove it with `clearAppBadge`. Installed web apps can do the same in browsers that support badges.
 
-On Linux, apps with or without a collection can call `readText` on a press and use `writeHtml`, `writeUrl` and `writeImage`, with or without `app.ts` (which can also call `writePng`). Apps without an account can also call `readImage` on a press. Ordinary apps and apps with device-local collections can call `scheduleLocal` and `cancelLocal` with or without `app.ts`, and `setAppBadge` and `clearAppBadge` from Contract. For [Linux reminders and app badges](../../modules/PACKAGES.md#exactnotifications), omit `app.ibc`, `rust.module.package`, `host.linux.updates`, `host.linux.drawing`, kept secrets and live activity calls such as `startActivity`. On iOS, macOS, Android, Linux, Windows and the web, pass `tapUrl` to `scheduleLocal` to open a local path on click.
+On Linux, apps with or without a collection can call `readText` on a press. Apps without an account can also call `readImage` on a press. Contract and `app.ts` can call `writeHtml`, `writeUrl` and `writeImage`. In `app.ts` you can also call `writePng`.
 
-On Windows, Contract and `app.ts` can post and dismiss [local reminders](../../docs/site/pages/platforms/windows.md#show-a-reminder).
+On Linux, apps with no collection or a device-local collection can call `scheduleLocal` and `cancelLocal` from Contract or `app.ts`, and `setAppBadge` and `clearAppBadge` from Contract. The [Linux reminder limits](../../modules/PACKAGES.md#exactnotifications) apply to all four calls. For example, omit network requests, remote images, `host.linux.updates` and `host.linux.drawing`.
 
-On Windows, the clipboard calls need these grants:
+On Windows, Contract and `app.ts` can post and dismiss [local reminders](../../docs/site/pages/platforms/windows.md#show-a-reminder). Use `setAppBadge` and `clearAppBadge` in Contract for the number on the taskbar button. On all six hosts, pass `tapUrl` to `scheduleLocal` to open a local path on click.
 
-- **`clipboard.write`:** a Contract action can copy text with `writeText` or the built-in [`copyText`](../../modules/BUILTINS.md#copy-text). It can also copy [HTML or an address](../../modules/PACKAGES.md#copy-html-or-an-address) with `writeHtml` or `writeUrl`, and a picture with [`writeImage`](../../modules/PACKAGES.md#copy-a-picture-by-its-address).
-- **`clipboard.read`:** a button press can paste text with [`readText`](../../modules/PACKAGES.md#exactclipboard) or a picture with [`readImage`](../../modules/PACKAGES.md#paste-a-picture).
+For the clipboard on Windows, call these operations from Contract while the app is in front.
 
-On Windows, `writeHtml`, `writeUrl`, `writeImage`, `readText` and `readImage` fail unless the app is in front. `writeText` and `copyText` need a press, such as a click on a button. The app must also be in front, unless the press is on its [notification area icon](../../docs/site/pages/platforms/windows.md#put-an-icon-in-the-notification-area) or in the icon's menu.
+- With `clipboard.write`, copy text on a press with `writeText` or the built-in [`copyText`](../../modules/BUILTINS.md#copy-text). These two calls also work when the app is in the background if the press is on its [notification area icon](../../docs/site/pages/platforms/windows.md#put-an-icon-in-the-notification-area) or in that icon's menu.
+- With the same grant, copy [HTML or an address](../../modules/PACKAGES.md#copy-html-or-an-address) with `writeHtml` or `writeUrl`, or a picture with [`writeImage`](../../modules/PACKAGES.md#copy-a-picture-by-its-address).
+- With `clipboard.read`, paste text with [`readText`](../../modules/PACKAGES.md#exactclipboard) or a picture with [`readImage`](../../modules/PACKAGES.md#paste-a-picture) on a button press.
 
-If `exact check` reports a missing entry, add it to `app.json`:
+If `exact check` reports a missing entry, add it to `app.json`.
 
 - For `manifest-usage-description-missing`, add the Apple usage text in `apple.permissions`.
 - For `manifest-android-permission-missing`, add the Android permission and its purpose in top-level `permissions`.

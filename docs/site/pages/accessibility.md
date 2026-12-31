@@ -367,7 +367,7 @@ On Linux, write a literal `tabindex=0` on a box, as in `column tabindex=0 role="
 
 On Windows, `tabindex` lets an element take focus from a click, `focus("id")` or a screen reader. Tab visits positive values first, from lowest to highest. It then visits elements with `tabindex=0` and controls without `tabindex` together in page order. Tab skips negative values. Give a `scroll` or a list `tabindex=0` to scroll it with the arrow keys while it has focus.
 
-On Windows, a [toolbar or grid](controls.md#toolbars-and-grids) is one Tab stop, whatever the `tabindex` of its members. So is a [`radiogroup`](controls.md#tabs-and-segmented-choices) of `button role="radio"` buttons. If the group, or an element inside it other than a text field, has a `keydown` action, each member keeps its own stop.
+On Windows, the members of a [toolbar or grid](controls.md#toolbars-and-grids) and the radio buttons in a [`radiogroup`](controls.md#tabs-and-segmented-choices) share one Tab stop per group. The members’ own `tabindex` values apply only if you handle `keydown` on the group or on an element inside it other than a text field.
 
 `exact check windows` refuses `tabindex` on a hint opened by `interestfor` or anything inside it. It also refuses it on a box, text or picture inside a button, link or element with `press`. An `option` cannot take it either: put it on the `select` or `input`. A `text` inside another `text` needs a `press` or a nonempty `href` to take focus.
 
