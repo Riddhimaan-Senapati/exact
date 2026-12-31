@@ -52,12 +52,7 @@ fn says(w: &Widget, expected: &str) -> bool {
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn an_own_spinbutton_has_the_value_of_the_app() {
-    for element in [
-        "column",
-        "row",
-        "column mask-image=\"linear-gradient(to bottom, black, transparent)\"",
-        "row mask-image=\"linear-gradient(to bottom, black, transparent)\"",
-    ] {
+    for element in ["column", "row", "column opacity=0.5", "row opacity=0.5"] {
         let plan = contract::compile(&APP.replace("ELEMENT", element)).unwrap();
         exact_linux_api::describe(tempfile::tempdir().unwrap().path(), &plan, false).unwrap();
         let host = Host::boot(plan, "/", (), (), (240, 300)).unwrap();
