@@ -83,11 +83,7 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
 "#;
     }
     if native && account.is_none() {
-        header.push_str(
-            "bool exact_origin_view_native_decision(void *, ExactSceneNativeDecision *);\n",
-        );
         emit_dialog_ack(header, swift, "exact_origin_view_");
-        swift.push_str("let exact_session_native_decision = exact_origin_view_native_decision\n");
     } else {
         swift.push_str(PLAIN_ACK);
     }
@@ -98,10 +94,12 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
             "exact_origin_view_"
         };
         header.push_str(&format!(
-            "bool {prefix}native(void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t);\n"
+            "bool {prefix}native(void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t);\n\
+             bool {prefix}native_decision(void *, ExactSceneNativeDecision *);\n"
         ));
         swift.push_str(&format!(
-            r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {{
+            r#"let exact_session_native_decision = {prefix}native_decision
+func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {{
   var t = target
   return Array(value.utf8).withUnsafeBufferPointer {{
     {prefix}native(session, &t, kind, request, $0.baseAddress, $0.count)

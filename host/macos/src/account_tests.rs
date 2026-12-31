@@ -1359,7 +1359,10 @@ fn a_local_collection_explains_why_it_cannot_open_a_second_window() {
 fn account_controls_app() -> tempfile::TempDir {
     let app = tempfile::tempdir().unwrap();
     let notes = super::root().join("apps/notes/release");
-    fs::copy(notes.join("app.json"), app.path().join("app.json")).unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(notes.join("app.json")).unwrap()).unwrap();
+    manifest["host"]["macos"]["keyboardNavigation"] = true.into();
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
     fs::copy(
         "tests/account/controls.contract",
         app.path().join("app.contract"),
@@ -1374,8 +1377,12 @@ fn account_controls_post_to_the_mounted_view() {
     let app = account_controls_app();
     let presented = compile_presented_app(app.path(), None, false).unwrap();
     let mut config = MacosAppConfig::load(app.path()).unwrap();
-    let selected = presented.select(&mut config, true);
+    let selected = presented.select(&mut config, false);
     let (header, swift) = emit_links(&selected);
+    assert!(swift.contains("exact_session_native_decision("));
+    assert!(
+        swift.contains("let exact_session_native_decision = exact_account_view_native_decision")
+    );
     assert!(header.contains("bool exact_account_view_native("));
     assert!(swift.contains("exact_account_view_native(session, &t, kind, request"));
     assert!(!swift.contains("exact_origin_view_native("));
