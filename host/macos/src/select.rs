@@ -523,7 +523,7 @@ selection_flags! {
         screen_reader: true from selection::reads_resource(plan, "exactViewport", &["screenReader"]),
         fullscreen: true from selection::reads_resource(plan, "exactViewport", &["displayMode", "fullscreen"]),
         color_scheme: true from selection::reads_resource(plan, "exactViewport", &["prefersColorScheme"]),
-        reduced_motion: true from selection::reads_resource(plan, "exactViewport", &["prefersReducedMotion"]),
+        reduced_motion: true from exact_core_plan::visibility::timed(plan) || selection::reads_resource(plan, "exactViewport", &["prefersReducedMotion"]),
         reduced_transparency: true from selection::reads_resource(plan, "exactViewport", &["prefersReducedTransparency"]),
         contrast: true from selection::reads_resource(plan, "exactViewport", &["prefersContrast"]),
         color_differentiation: true from selection::reads_resource(plan, "exactViewport", &["differentiateWithoutColor"]),
@@ -615,7 +615,7 @@ selection_flags! {
         template_icons: true from exact_apple_stamp::vectors::has_templates(plan),
         vector_metrics: true derived(base.vectors && exact_core_plan::native_tables::bound_vector_metrics(plan)),
         selection_colours: true from !config.uniform && exact_core_link::appkit_selection_colours(plan),
-        system_backgrounds: true from !config.uniform && !exact_core_link::appkit_system_colours(plan,false).is_empty(),
+        system_backgrounds: true from !exact_core_link::appkit_system_colours(plan,false).is_empty(),
         vector_colours: true derived(base.vectors && (base.selection_colours || !exact_vector::appkit_system_colors(plan).is_empty() || !exact_core_link::appkit_system_colours(plan,true).is_empty())),
         vector_dashes: true derived(base.vectors && exact_vector::has_live_dashes(plan, exact_vector::Catalogue::Appkit)),
         vector_loops: true derived(base.vectors && exact_vector::has_loops(plan, exact_vector::Catalogue::Appkit)),
@@ -1238,6 +1238,7 @@ pub(crate) fn select_with_modules(
     };
     s.window_content_insets |= sidebar_width;
     s.viewport = config.any_expression
+        || s.reduced_motion
         || s.system_scheme
         || s.archive_plan.mac_margins
         || s.window_corners

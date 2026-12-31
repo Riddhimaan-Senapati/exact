@@ -17,6 +17,13 @@ pub(super) struct Kept {
     pub(super) opaque: bool,
 }
 
+impl Kept {
+    /// Whether a frame has made its texture.
+    pub(super) fn is_made(&self) -> bool {
+        !matches!(self.new, Some(New::Bytes(_, 0) | New::Lent))
+    }
+}
+
 /// The pixels of a picture that has no texture yet, or not all of one.
 enum New {
     /// To be written, and how many rows were.
@@ -131,8 +138,32 @@ impl Renderer {
         self.pictures.keys().map(RasterKey::pixels).sum()
     }
 
+    /// Whether it has a picture, or makes it itself.
     pub(crate) fn has(&self, key: &RasterKey) -> bool {
-        self.pictures.contains_key(key)
+        self.pictures.contains_key(key) || self.washes.contains_key(key)
+    }
+
+    /// Makes a picture that is a [`Wash`], unless it is here.
+    pub(crate) fn make_wash(&mut self, key: &RasterKey) {
+        if !self.pictures.contains_key(key)
+            && let Some(wash) = self.washes.get(key)
+        {
+            let pixels = wash.pixels();
+            self.give(*key, pixels);
+        }
+    }
+
+    /// Makes those that show on a screen.
+    pub(crate) fn make_shown(&mut self, screen: [f32; 2], placed: &[Placed]) {
+        if self.washes.is_empty() {
+            return;
+        }
+        let shown = self.chunks.iter();
+        let shown = shown.filter(|chunk| chunk.shown(screen, placed).is_some());
+        let keys: Vec<_> = shown.filter_map(Chunk::picture).collect();
+        for key in &keys {
+            self.make_wash(key);
+        }
     }
 
     /// A frame that writes a part of the pictures given since the last frame, or none when all are

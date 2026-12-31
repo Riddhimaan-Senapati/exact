@@ -959,11 +959,30 @@ component Scan:
     diagnostics(&build(&reporting), 0);
     let report = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
     contract::check_plan_target(&report, "android", None, &file).unwrap();
-    let errors = contract::check_plan_target(&report, "ios", None, &file).unwrap_err();
-    assert!(
-        errors.iter().any(|e| e.message.contains("settingschange")),
-        "{errors:?}"
+    contract::check_plan_target(&report, "ios", None, &file).unwrap();
+    diagnostics(
+        &build(&shared.replace(
+            "camera-view facingMode",
+            "camera-view frameRate=60 facingMode",
+        )),
+        0,
     );
+    let mac = contract::preflight(&app.0, Some("macos")).unwrap_err();
+    assert!(
+        mac.iter().any(|e| e.remedy.contains("frameRate")),
+        "{mac:?}"
+    );
+    let rated = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
+    for target in ["android", "web", "ios"] {
+        contract::check_plan_target(&rated, target, None, &file).unwrap();
+    }
+    {
+        let errors = contract::check_plan_target(&rated, "macos", None, &file).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains("frameRate")),
+            "{errors:?}"
+        );
+    }
     diagnostics(&build(&shared), 0);
     let plain = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
     for target in ["macos", "linux", "windows", "tvos"] {
