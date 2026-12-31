@@ -173,7 +173,7 @@ When you relaunch a Mac app without a file or link, it normally opens only the m
 
 In a standalone app with [`restore` state](../data.md#keep-a-value-with-its-window), macOS can reopen the windows that were open when the app quit. With [Exact's sign-in](../sign-in.md#keep-records-per-account), each window gets its restored values back only if the same account is still signed in.
 
-- The main window and each unnamed window, such as one opened with `openWindow` or `window="new"`, can return with their own position, size and restored values. An app with a local `collection` can restore its one window.
+- The main window and each unnamed window, such as one opened with `openWindow` or `window="new"`, can return with their own position, size and restored values. This also holds in an app with a local `collection`, where each window returns at its own route.
 - If **Close windows when quitting an application** is on in System Settings, a normal quit leaves no windows to reopen.
 
 A [named window](../windows.md#window-size-and-relaunch), such as Settings, always waits for the app to open it again. It remembers its position and size even without `restore`.

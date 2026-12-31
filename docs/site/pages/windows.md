@@ -117,7 +117,15 @@ Call `send request = requestScene(url=path("card"))` with `mutation request as s
 
 ## Share state between windows
 
-Each window has its own `nav`, state and tasks. A [saved collection](data.md#read-records) works in one window only, except in a [Mac or iPad app with accounts](#share-an-account-between-windows).
+Each window has its own `nav`, state and tasks. Whether windows can share a [saved collection](data.md#read-records) depends on the host and the app:
+
+- **Mac, local collection.** The first window and any unnamed windows share its records. Open an unnamed window with an internal link that has `target="_blank"`, or with `openWindow`. `exact check macos` refuses a link that opens a named window, such as `target="compose"` or Settings.
+- **Mac or iPad, app with accounts.** The windows [share the account's records](#share-an-account-between-windows).
+- **iPhone and iPad, local collection.** The app has one window. `exact check ios` refuses `routes` and `openWindow` beside the collection.
+- **Android.** One window at a time holds the records. A second window shows an error and closes when the person dismisses it.
+- **Linux.** The app has one window. `exact check linux` refuses `openWindow` beside a local collection or an account collection.
+
+[Check which hosts run it](data.md#check-which-hosts-run-it) lists the other limits of a collection and the hosts that refuse one.
 
 Changing a root `persist` setting updates the app's other windows. On the web, the app's other open tabs take the change too, unless you [scope the setting to a window](../../@main/web/DATA.md#offline-data-on-the-web). To keep a value in one browser tab across reloads without a `web_settings` entry, declare the root state with [`restore`](data.md#keep-a-value-with-its-window) instead of `persist`. `exact check windows` refuses `restore`.
 
@@ -288,7 +296,7 @@ To give Settings its own content size, add this object under `host.macos.window`
 
 Set the main window's dimensions directly on `host.macos.window`. Each entry in `named` inherits any dimensions you omit. Exact refuses `named.main`. The minimum must fit the opening size after inheritance. Opening a live window keeps its current size. A saved frame takes precedence over the opening size, subject to the minimum.
 
-A Mac app normally relaunches with one window. In a standalone app with [`restore` state](data.md#keep-a-value-with-its-window), macOS can [reopen the main window and any unnamed windows](platforms/macos.md#what-a-relaunch-opens) that were open when the app quit. With [Exact's sign-in](sign-in.md#keep-records-per-account), each window gets its restored values back only if the same account is still signed in. An app with a local `collection` can restore its one window.
+A Mac app normally relaunches with one window. In a standalone app with [`restore` state](data.md#keep-a-value-with-its-window), macOS can [reopen the main window and any unnamed windows](platforms/macos.md#what-a-relaunch-opens) that were open when the app quit. With [Exact's sign-in](sign-in.md#keep-records-per-account), each window gets its restored values back only if the same account is still signed in. With a local `collection`, the main window and any unnamed windows can each return with their own route and restored values.
 
 When you open a named window again, such as `target="compose"` or Settings, it returns to its [saved position and size](../../@main/contract/reference/APP-JSON.md#macos-window-size), even after a relaunch. Closing a named window as a tab preserves its last separate frame. Settings remembers the last pane only until the app quits.
 

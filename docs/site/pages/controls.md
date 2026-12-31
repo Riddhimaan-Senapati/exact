@@ -1034,10 +1034,14 @@ component App:
         text (tab == "day" ? "Today" : "This week")
 ```
 
-This app passes `exact check` on the web, iOS, Android, macOS and Linux.
+This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows.
 
 - On the web, the arrow keys move focus between the tabs of a `tablist`: left and right, or up and down with `aria-orientation="vertical"`.
-- On Linux, the arrow keys move to the next or previous `tab` or `radio` button in its group and press it.
+- On Linux, the arrow keys move to the next or previous `tab` button in its group and press it. They do the same for `radio` buttons that stand side by side without a `radiogroup` around them.
+- On the web, Windows and Linux, the `button role="radio"` buttons of a `role="radiogroup"` are one Tab stop. On the web, put the buttons directly inside the group.
+  - Tab enters at the checked button when it is enabled, or at the first enabled one. If no enabled button is checked after focus leaves, the web returns to the last focused button, while Windows and Linux enter at the first enabled one.
+  - The arrow keys move to the next or previous enabled button, go around at the ends and press it. Left and Right follow the writing direction.
+  - A `keydown`, `keyup` or `keycapture` action on the group or one of its buttons supplies its own navigation. On Windows and Linux, so does one on any other element inside the group except a text field. Windows refuses `keyup` and `keycapture`.
 - On Android, the arrow keys move focus between the tabs of a `tablist`, without pressing them. [Toolbars and grids](#toolbars-and-grids) describes these keys.
 - On iOS, a `row role="radiogroup"` of two or more plain native `radio` buttons is a segmented control. A tap on the selected segment runs its `press` again, for example to scroll the shown list back to its start.
 - On macOS, a `tablist` or `radiogroup` is an `NSSegmentedControl` when it holds two or more native buttons with the matching role and only text inside, one of them is selected, and they stand in one row with no gap between them. With `direction="rtl"` the first segment is at the right, and the arrow keys still move to the side they point to. A `radio` button can instead hold a single `symbol:` image, and its `aria-label` then names the segment. Neither the group nor its buttons have a background or border of their own, the buttons have no key or hover action, and a symbol has no tint. Each group counts for itself: one with a `tab` or `radio` button of your own drawing, or with `appearance="none"`, stays a row of single buttons beside others that are segmented controls.

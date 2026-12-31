@@ -55,8 +55,9 @@ a host that cannot link these providers.
 - Standalone iOS apps without collections or Canvas drawers in `data/`
   can call `scheduleLocal`, `cancelLocal`, `pushSubscription`, `subscribePush` and `unsubscribePush`
   from [`@exact/notifications`](#exactnotifications).
-- The same iOS apps, standalone macOS apps without collections, Linux apps and installed
-  web apps can [show a number on the app's icon](#show-a-number-on-the-apps-icon).
+- The same iOS apps, standalone macOS apps without collections, Windows apps,
+  installed web apps and Linux ordinary apps or device-local collections can
+  [show a number on the app's icon](#show-a-number-on-the-apps-icon).
 - Standalone iOS and Android apps without collections can find nearby
   Bluetooth LE devices and exchange packets with
   [`@exact/bluetooth`](#exactbluetooth).
@@ -85,8 +86,9 @@ a host that cannot link these providers.
   `scheduleLocal` and `cancelLocal`. Those Android apps can also call
   `subscribePush` and `unsubscribePush`, and read `pushSubscription` and `pushEvents`.
 - On Linux, ordinary apps and device-local collections can call
-  `scheduleLocal` and `cancelLocal` with or without `app.ts`. Omit `host.linux.updates`
-  and `host.linux.drawing`.
+  `scheduleLocal` and `cancelLocal` with or without `app.ts`, and `setAppBadge`
+  and `clearAppBadge` from Contract. Omit `host.linux.updates` and
+  `host.linux.drawing`.
 - On Windows, Contract and `app.ts` can call `scheduleLocal` and `cancelLocal`.
   Use Contract for buttons and text replies.
 
