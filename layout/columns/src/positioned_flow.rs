@@ -72,8 +72,10 @@ pub(super) struct FlowContainer {
     first_positioned: NodeKey,
     /// An empty continuation for a static position leaves this end in place.
     last_end: (u32, U),
-    /// Column and signed shift of the inset origin across its forced break.
-    shift_after: Option<(u32, U)>,
+    /// Signed changes to the inset origin at forced column breaks.
+    shifts: Vec<(u32, U)>,
+    /// A capped continuation can consist entirely of end decoration.
+    end_piece: Option<FragmentId>,
     pub insets: Insets,
 }
 
@@ -83,27 +85,43 @@ impl FlowContainer {
             source,
             first_positioned,
             last_end: (0, ZERO),
-            shift_after: None,
+            shifts: Vec::new(),
+            end_piece: None,
             insets: Insets::default(),
         }
     }
 
-    // All specified insets share the first positioned child's origin.
-    // The last piece already includes the gap before a deferred edge.
-    fn inset_shift(&self, starts: &StaticStarts, from_last: bool) -> U {
-        let Some((column, shift)) = self.shift_after else {
-            return ZERO;
-        };
-        let follows = match starts.get(&self.first_positioned) {
+    // Specified insets share the first positioned child's static origin.
+    // The top needs the gaps before that origin. The bottom already
+    // includes all the gaps, so subtract the ones after the origin.
+    fn inset_shifts(
+        &self,
+        ctx: &StepContext<'_>,
+        starts: &StaticStarts,
+        height: U,
+    ) -> Result<(U, U), LayoutRefusal> {
+        let start = starts.get(&self.first_positioned);
+        let follows = |column| match start {
             Some(StaticStart::After(k)) => *k >= column,
             Some(StaticStart::In(k)) => *k > column,
             None => false,
         };
-        match (follows, from_last) {
-            (true, false) => shift,
-            (false, true) => ZERO - shift,
-            _ => ZERO,
+        let (mut top, mut bottom) = (ZERO, ZERO);
+        for &(column, shift) in &self.shifts {
+            if follows(column) {
+                top = top + shift;
+            } else {
+                bottom = bottom - shift;
+            }
         }
+        if let Some(id) = self.end_piece.filter(|_| follows(self.last_end.0)) {
+            let parent = ctx.arena.borrow(id);
+            let source = ctx.arena.borrow(self.source.fragment);
+            let edge = cut::remaining_decoration(ctx, &parent, &source, height)?;
+            top = top - edge;
+            bottom = bottom - edge;
+        }
+        Ok((top, bottom))
     }
 }
 
@@ -174,8 +192,8 @@ impl Anchors {
             for c in f.children.iter() {
                 let node = ctx.arena.borrow(c.fragment).node;
                 let style = ctx.tree.style(node);
-                let needs_first =
-                    container.shift_after.is_some() && node == container.first_positioned;
+                let needs_first = (container.end_piece.is_some() || !container.shifts.is_empty())
+                    && node == container.first_positioned;
                 if exact_layout_block::positioned(style)
                     && (measuring || automatic(style) || needs_first)
                 {
@@ -486,6 +504,12 @@ impl Columns {
         match self.resume.forced_end(frag.node) {
             // A continuation just for the static position has no new bottom edge.
             Some(cut::BlockEnd::Placed) => return true,
+            // An overflowing child can continue past the last bottom edge.
+            Some(cut::BlockEnd::InFlow)
+                if frag.size.height == ZERO && self.resume.spent_maximum(frag.node) =>
+            {
+                return true;
+            }
             Some(cut::BlockEnd::Following)
                 if frag.size.height == ZERO && self.resume.continues_after_tail(frag.node) =>
             {
@@ -495,26 +519,45 @@ impl Columns {
                 let edge = source.padding.bottom + source.border.bottom;
                 let (column, end) = container.last_end;
                 if edge > ZERO && (source.size.height == edge || end > ZERO && end <= edge) {
-                    container.shift_after = Some((column, ZERO - edge));
+                    container.shifts.push((column, ZERO - edge));
                 }
             }
             Some(cut::BlockEnd::Deferred) => {
                 let (column, end) = container.last_end;
-                // An automatic block follows the cut in the unbroken flow.
-                // A definite height can end before a child that overflows.
+                // A capped continuation has already spent the earlier
+                // gaps. Its placed end can precede the unbroken cut.
                 let end = match self.record.last() {
-                    Some(previous) if style.size[1].is_auto() => {
+                    Some(previous)
+                        if style.size[1].is_auto()
+                            && (frag.index == 1 || style.max_size[1].is_auto()) =>
+                    {
                         self.resume.start() - previous.start
                     }
                     _ => end,
                 };
-                container.shift_after = Some((column, self.available_block - end));
+                container.shifts.push((column, self.available_block - end));
             }
-            Some(cut::BlockEnd::InFlow) if container.last_end.1 > self.available_block => {
+            // A negative margin can shorten an automatic block at a
+            // forced break. The gap shifts insets while the block continues.
+            Some(cut::BlockEnd::InFlow)
+                if container.last_end.1 > self.available_block
+                    || container.last_end.1 < self.available_block
+                        && style.size[1].is_auto()
+                        && frag.size.height > ZERO =>
+            {
                 let (column, end) = container.last_end;
-                container.shift_after = Some((column, self.available_block - end));
+                container.shifts.push((column, self.available_block - end));
             }
             _ => {}
+        }
+        if frag.index > 0 && style.size[1].is_auto() && !style.max_size[1].is_auto() {
+            let source = ctx.arena.borrow(container.source.fragment);
+            let edge = source.padding.bottom + source.border.bottom;
+            container.end_piece = self
+                .children
+                .last()
+                .filter(|_| frag.size.height > ZERO && frag.size.height <= edge)
+                .map(|p| p.fragment);
         }
         container.last_end = (self.column, y + frag.size.height);
         true
@@ -549,8 +592,13 @@ impl Columns {
     ) -> Result<(), LayoutRefusal> {
         let parent = self.children[at];
         let frag = ctx.arena.borrow(parent.fragment);
+        let container = &self.flow_containers[&frag.node];
         let piece = &mut row.piece;
         if piece.next == 0 && piece.slice.is_none() {
+            if frag.index == 0 {
+                (piece.top_shift, piece.bottom_shift) =
+                    container.inset_shifts(ctx, &row.starts, self.available_block)?;
+            }
             piece.bounds.width = frag.size.width;
             piece.bounds.height = frag.size.height;
             if let Some(id) = frag.lines {
@@ -568,7 +616,6 @@ impl Columns {
             piece.keep_in_flow(ctx, parent.fragment, child);
             return Ok(());
         }
-        let container = &self.flow_containers[&frag.node];
         let unbroken = container.source;
         let next = piece.next - frag.children.len();
         let source = if frag.index == 0 {
@@ -622,17 +669,15 @@ impl Columns {
                         // count for baselines, but static positions start at zero.
                         let base = self.record.len() - (self.column as usize + 1);
                         start.resolve(&self.record[base..], unbroken.offset.y + child.offset.y)
-                    } else if from_bottom(style)
-                        && container.insets.track_end
-                        && container.last_end.0 != original
-                    {
+                    } else if from_bottom(style) && container.insets.track_end {
                         let (column, end) = container.last_end;
                         let source = ctx.arena.borrow(unbroken.fragment);
-                        let shift = container.inset_shift(&row.starts, true);
-                        (column, end + shift + offset_from_end(&source, &child))
+                        (
+                            column,
+                            end + piece.bottom_shift + offset_from_end(&source, &child),
+                        )
                     } else {
-                        let shift = container.inset_shift(&row.starts, false);
-                        (original, py + child.offset.y + shift)
+                        (original, py + child.offset.y + piece.top_shift)
                     };
                 let top = offset + row.shift;
                 Slice {
@@ -861,6 +906,8 @@ impl Placement {
 #[derive(Default)]
 struct ParentPiece {
     next: usize,
+    top_shift: U,
+    bottom_shift: U,
     children: ChildList,
     changed: bool,
     bounds: LayoutRect,

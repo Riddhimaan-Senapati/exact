@@ -16,6 +16,7 @@ mod resume;
 mod scope;
 pub(super) use edges::edge_break;
 use margins::following_margin;
+pub(super) use margins::remaining_decoration;
 pub(super) mod leading;
 use exact_layout::*;
 use exact_layout_block::{is_inline, lines as line_output, positioned, sides};

@@ -42,6 +42,30 @@ pub(super) fn lifted_end(
     Ok(end + margin.min(Z))
 }
 
+/// The part of the end decoration past the cut, after the last
+/// child and its collapsed margin have used their share of the column.
+pub(crate) fn remaining_decoration(
+    ctx: &StepContext<'_>,
+    parent: &Fragment,
+    source: &Fragment,
+    height: U,
+) -> Result<U, LayoutRefusal> {
+    let Some(last) = edges::last_in_flow(ctx, parent) else {
+        return Ok(Z);
+    };
+    let child = ctx.arena.borrow(last.fragment);
+    let margin = with_end_strut(end_margin(ctx, parent, child.node)?, &child);
+    let edge = source.padding.bottom + source.border.bottom;
+    // A forced sibling break uses the rest of the column. A break
+    // before a trailing static position can leave room for padding.
+    let room = if parent.padding.bottom + parent.border.bottom > Z {
+        height - bottom(&child, last.offset.y)
+    } else {
+        Z
+    };
+    Ok((edge + margin - room).clamp(Z, edge))
+}
+
 struct LiftedBlock {
     whole: std::ops::Range<U>,
     edge: U,

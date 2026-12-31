@@ -208,6 +208,12 @@ impl Resume {
             && self.forced_end(node) == Some(BlockEnd::Following)
     }
 
+    pub(crate) fn spent_maximum(&self, node: NodeKey) -> bool {
+        self.open
+            .iter()
+            .any(|b| b.node == node && b.remaining_max == Some(Z))
+    }
+
     pub(crate) fn forced_end(&self, node: NodeKey) -> Option<BlockEnd> {
         if !self.forced() {
             return None;
