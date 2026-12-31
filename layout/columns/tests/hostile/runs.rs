@@ -446,3 +446,58 @@ fn an_inner_end_edge_cannot_share_the_outer_break_origin() {
         ))
     );
 }
+
+#[test]
+fn the_final_margin_can_carry_the_outer_padding_after_a_decorated_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut outer = block(None);
+    outer.padding[0] = LengthValue::Px(2.);
+    outer.padding[2] = LengthValue::Px(1.);
+    let outer = tree.insert(Some(root), outer);
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(5.);
+    inner.margin[2] = LengthValue::Px(7.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), force_after(block(Some(5.)), -5.));
+    let mut leaf = contained(4.);
+    leaf.margin[2] = LengthValue::Px(-6.);
+    let last = tree.insert(Some(inner), leaf);
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 13 * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [(0, 0, 0, w, 8 * 64), (1, w, 0, w, 13 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, inner),
+        [(0, 0, 2 * 64, w, 6 * 64), (1, w, 0, w, 5 * 64)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 4 * 64)]);
+}
+
+#[test]
+fn an_outer_edge_taller_than_the_trapped_margin_needs_a_separate_cut() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(5, None, ColumnFill::Balance));
+    let outer = tree.insert(Some(root), capped_block(29., 9., false));
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(5.);
+    inner.margin[2] = LengthValue::Px(7.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), force_after(block(Some(5.)), -4.));
+    let mut leaf = contained(10.);
+    leaf.margin[2] = LengthValue::Px(-6.);
+    tree.insert(Some(inner), leaf);
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "uncut overflow inside a resumed column block"
+        ))
+    );
+}

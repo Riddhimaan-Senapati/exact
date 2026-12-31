@@ -311,8 +311,14 @@ impl Cutter<'_, '_> {
                 && (at.forced_sibling() || !at.forced && at.ordinal == u32::MAX)
                 && at.owner != frag.node
                 && at.in_last_child(self.ctx, frag.node)
-                && last_in_flow(self.ctx, frag)
-                    .is_some_and(|c| edge_break(self.ctx, c.fragment, 1) != ColumnBreak::Force)
+                && last_in_flow(self.ctx, frag).is_some_and(|c| {
+                    let child = self.ctx.arena.borrow(c.fragment);
+                    // A decorated child traps its own end margin. Only
+                    // the space outside it can carry the outer edge.
+                    let carries_edge = child.padding.bottom + child.border.bottom == Z
+                        || end - ceiling <= ceiling - content_end;
+                    carries_edge && edge_break(self.ctx, c.fragment, 1) != ColumnBreak::Force
+                })
         });
         // After a break inside an automatic block, prefer to grow the
         // column over leaving only the end decoration for another piece.
