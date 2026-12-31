@@ -242,7 +242,7 @@ With `popover="auto"`, Escape or a press outside the panel closes it. With `popo
 
 With several panels open, Escape closes the most recent automatic panel. That also closes any panels opened from inside it. A separate manual panel stays open while its anchor remains in view.
 
-**Open a panel from an action.** Call `showPopover` with the ID of the panel. `source` is the ID of the element to open it beside, which can be a button, a text or a box. Here **Details** opens one panel beside either file.
+**Open a panel from an action.** Call `showPopover` with the ID of the panel. `source` is the ID of the element to open it beside, which can be a button, a text or a box. On iOS, that `id` must be constant and outside any `for` or `if`. Here **Details** opens one panel beside either file.
 
 ```contract
 component App:
@@ -268,9 +268,9 @@ component App:
       text (open ? "Details are open" : "Details are closed") testId="state"
 ```
 
-A second call with another `source` moves the open panel there. Without a `source` or a `position-anchor`, the panel opens in the middle of the window. `togglePopover` opens a closed panel and closes an open one. These commands also open a menu with `role="menu"`, but not the menu of an icon in the notification area. On iOS, the `source` needs a constant `id` outside any `for` or `if`.
+A second call with another `source` moves the open panel there. Without a `source` or a `position-anchor`, the panel opens in the middle of the window. `togglePopover` opens a closed panel and closes an open one. These commands also open a menu with `role="menu"`, but not the menu of an icon in the notification area.
 
-`toggle` runs when the panel opens and when it closes, also after Escape or a press outside. It does not run when the panel moves. If focus is inside the panel when it closes, it returns to what had it before the panel opened.
+`toggle` runs when the panel opens and when it closes, also after Escape or a press outside. It does not run when the panel moves. iOS, Android and Linux refuse `toggle` on a popover. If focus is inside the panel when it closes, it returns to what had it before the panel opened.
 
 ## Add a menu bar
 
