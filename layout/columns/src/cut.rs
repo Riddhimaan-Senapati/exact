@@ -298,12 +298,21 @@ struct Previous {
     holds_content: bool,
 }
 
+#[derive(Clone, Copy)]
+struct Attached {
+    start: U,
+    end: U,
+    /// Contiguous padding and border at the end, up to the first gap or maximum.
+    decoration: U,
+}
+
 struct Sibling {
     index: usize,
     fragment: FragmentId,
     top: U,
     limit: U,
     preceding_float: Option<FloatEdge>,
+    outer_decoration: U,
 }
 
 enum PreviousPiece {
@@ -657,7 +666,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         frag: &Fragment,
         top: U,
         avoid: bool,
-        attached: Option<[U; 2]>,
+        attached: Option<Attached>,
         tail: TailPath,
         limit: U,
     ) -> Result<(), LayoutRefusal> {
@@ -789,7 +798,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         frag: &Fragment,
         top: U,
         avoid: bool,
-        attached: Option<[U; 2]>,
+        attached: Option<Attached>,
         tail: TailPath,
         mut limit: U,
     ) -> Result<(), LayoutRefusal> {
@@ -839,7 +848,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         };
         // If all the content ends above the column, the remaining piece
         // includes the end decoration but none of the lifted boxes.
-        if let Some([lead, trail]) = attached {
+        if let Some(outer) = attached {
             if last.is_some_and(|edge| {
                 let c = frag.children.get(edge.index).unwrap();
                 edge.index <= reaching
@@ -848,7 +857,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 self.tallest = self
                     .tallest
                     .max(frag.padding.bottom + frag.border.bottom)
-                    .max(lead + frag.size.height + trail);
+                    .max(outer.start + frag.size.height + outer.end);
             }
         }
         let last_flow = if frag.node == ctx.node || tail == TailPath::BeforeSibling {
@@ -886,6 +895,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 top: child_top,
                 limit,
                 preceding_float,
+                outer_decoration: enclosing.map_or(Z, |e| e.decoration),
             };
             preceding_float = float.then_some(FloatEdge {
                 ordinal: index as u32,
@@ -923,23 +933,38 @@ impl<'a, 'b> Cutter<'a, 'b> {
             // Slicing keeps the enclosing block's edges with its first and last
             // pieces (CSS Fragmentation 3 §5.4).
             let final_edge = last.filter(|edge| edge.index == index);
-            let kept = enclosing.map(|[before, after]| {
+            let kept = enclosing.map(|outer| {
                 let lead = if previous.is_none() {
-                    before + c.offset.y
+                    outer.start + c.offset.y
                 } else {
                     leading
                 };
                 let trail = final_edge.map_or(Z, |edge| {
-                    self.attached_space(frag, top, c, edge, [lead, after], overlap)
+                    self.attached_space(frag, top, c, edge, [lead, outer.end], overlap)
                 });
                 // A lifted block can leave its end decoration in a
                 // separate column. Pass the deduction down to cancel
                 // that edge when its last child sets the height floor.
                 let detached = self.lifted_decoration(frag.node, previous, c, child_top);
-                [lead, trail - detached]
+                let own = frag.padding.bottom + frag.border.bottom;
+                let decoration = if detached == Z
+                    && final_edge.is_some_and(|end| end.space == own)
+                    && ctx.tree.style(frag.node).max_size[1].is_auto()
+                {
+                    own + outer.decoration
+                } else {
+                    Z
+                };
+                Attached {
+                    start: lead,
+                    end: trail - detached,
+                    decoration,
+                }
             });
             if parallel || monolithic(ctx.tree, child.node) {
-                let [lead, trail] = kept.filter(|_| keeps_edges).unwrap_or([Z; 2]);
+                let (lead, trail) = kept
+                    .filter(|_| keeps_edges)
+                    .map_or((Z, Z), |e| (e.start, e.end));
                 // A capped block can end inside the last child. With
                 // no gap after a forced break the edge still needs room.
                 let forced_end = overlap.is_some()
@@ -1070,7 +1095,11 @@ pub fn balance_floor(
         content,
         Z,
         false,
-        Some([Z - row_start, Z]),
+        Some(Attached {
+            start: Z - row_start,
+            end: Z,
+            decoration: Z,
+        }),
         TailPath::Enclosed,
         U::MAX,
     )?;

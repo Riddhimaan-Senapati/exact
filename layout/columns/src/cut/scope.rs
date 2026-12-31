@@ -855,7 +855,7 @@ impl Cutter<'_, '_> {
             return Ok(());
         };
         let ctx = self.ctx;
-        let edge = parent.padding.bottom + parent.border.bottom;
+        let edge = parent.padding.bottom + parent.border.bottom + next.outer_decoration;
         if next.top >= previous.fit || edge == Z || parent.node == ctx.node {
             return Ok(());
         }
@@ -868,35 +868,45 @@ impl Cutter<'_, '_> {
 
         let following = ctx.arena.borrow(next.fragment);
         let whole = monolithic(ctx.tree, following.node);
-        // Capped blocks account for forced runs and whole children
-        // against the remaining maximum.
-        if (forced || whole) && !ctx.tree.style(parent.node).max_size[1].is_auto() {
-            return Ok(());
-        }
+        let capped = !ctx.tree.style(parent.node).max_size[1].is_auto();
 
         // The gap includes margins that collapsed through descendants.
         // Only the following start margin survives a forced break.
         let start = following_margin(ctx, parent, next.fragment)?.full;
         let lifted_by_end = next.top < end + start.min(Z);
         let unresolved = if forced {
+            // Only the last block can measure its resumed end from the
+            // moved child. An earlier sibling can spend the first column
+            // before a positive margin reaches the break.
+            let clamped = margins::collapsed_end_margin(ctx, parent, next.fragment)? == Some(Z);
+            let can_resume = self.row.last == Some(parent.node)
+                && following.size.height > Z
+                && (capped || start > Z && self.segment.len() == 1);
             let hidden = start < Z && start + following.size.height <= edge;
-            lifted_by_end
+            let behind_edge = !capped
                 && previous.fit > self.run_start
                 && preceding.size.height > Z
                 && edge > preceding.size.height
-                && (start == Z || hidden)
+                && (start == Z || hidden);
+            lifted_by_end && (clamped && !can_resume || behind_edge)
         } else {
             let trial = share.max(crate::PIXEL);
             let cut = self.start + trial;
-            let above_run = next.top < self.run_start;
-            let can_share = if above_run {
-                ctx.tree.style(following.node).column_style().avoid_inside
+            let avoid = ctx.tree.style(following.node).column_style().avoid_inside;
+            let floor = if whole || avoid {
+                edge.max(following.size.height)
             } else {
-                // The positive margin can leave space for part of the
-                // following box in the first column.
-                start > Z && next.top < cut && !whole
+                edge
             };
-            edge >= trial
+            // A child held together can cover the entire block. A divisible
+            // child may place its first piece before the cut.
+            let can_share = if avoid {
+                following.size.height >= parent.size.height
+            } else {
+                !whole && start > Z && (self.run_start..cut).contains(&next.top)
+            };
+            !(capped && whole)
+                && floor >= trial
                 && previous.fit > cut
                 && !style.column_style().avoid_inside
                 && !can_share
