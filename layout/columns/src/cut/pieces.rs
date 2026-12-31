@@ -1380,8 +1380,10 @@ impl Pieces<'_, '_> {
         let remaining_max = if self.purpose.measuring()
             && self.depth == 0
             && continues
-            && self.stop_at.is_some_and(|at| at.forced_sibling(frag.node))
-        {
+            && self.stop_at.is_some_and(|at| {
+                at.forced_sibling()
+                    && (at.owner == frag.node || open.is_some_and(|b| b.remaining_max.is_some()))
+            }) {
             cut.measured_remainder(self.ctx, &frag, &children, size.height)?
         } else {
             maximum.map(|limit| {

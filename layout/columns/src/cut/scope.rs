@@ -294,9 +294,9 @@ impl Pieces<'_, '_> {
         // taken entirely in overflow moves only the remaining children.
         if cut.continues
             && cut.open.is_some_and(|b| b.remaining_max == Some(Z))
-            && self.stop_at.is_some_and(|at| {
-                at.forced && !at.leaves_tail() && self.sets_sibling_origin(frag.node, at)
-            })
+            && self
+                .stop_at
+                .is_some_and(|at| at.forced_sibling() && self.sets_sibling_origin(frag.node, at))
         {
             return Err(refuse("overflow across a following column sibling"));
         }

@@ -1287,3 +1287,99 @@ fn a_forced_break_keeps_the_whole_child_below_its_start_margin() {
         assert_eq!(geometry(&job, id, whole), [(0, w, margin * 64, w, 6 * 64)]);
     }
 }
+
+#[test]
+fn a_nested_break_keeps_the_remaining_limit_of_the_outer_block() {
+    for (limit, gap, height, last) in [(10., 0, 8, 2), (10., 2, 8, 2), (15., 0, 9, 6)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut parent = block(None);
+        parent.padding[2] = LengthValue::Px(5.);
+        parent.max_size[1] = LengthValue::Px(limit);
+        let padded = tree.insert(Some(root), parent);
+        let mut first = block(Some(8.));
+        first.margin[2] = LengthValue::Px(-6.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(padded), first);
+        let inner = tree.insert(Some(padded), block(None));
+        let mut next = block(Some(4.));
+        next.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), next);
+        let mut leaf = contained(4.);
+        leaf.margin[0] = LengthValue::Px(gap as f32);
+        let whole = tree.insert(Some(inner), leaf);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, padded),
+            [
+                (0, 0, 0, w, 5 * 64),
+                (1, w, 0, w, height * 64),
+                (2, 2 * w, 0, w, last * 64)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, inner),
+            [(0, w, 0, w, height * 64), (1, 2 * w, 0, w, (4 + gap) * 64)]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, 2 * w, gap * 64, w, 4 * 64)]);
+    }
+}
+
+#[test]
+fn a_single_whole_descendant_keeps_only_the_padding_that_fits() {
+    for (gap, height) in [(2, 10), (0, 9)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut parent = block(None);
+        parent.max_size[1] = LengthValue::Px(10.);
+        parent.padding[2] = LengthValue::Px(3.);
+        let padded = tree.insert(Some(root), parent);
+        let mut first = block(Some(8.));
+        first.margin[2] = LengthValue::Px(-10.);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(padded), first);
+        let mut inner = block(None);
+        inner.padding[2] = LengthValue::Px(2.);
+        let inner = tree.insert(Some(padded), inner);
+        let mut leaf = contained(4.);
+        leaf.margin[0] = LengthValue::Px(gap as f32);
+        let whole = tree.insert(Some(inner), leaf);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, padded),
+            [(0, 0, 0, w, 3 * 64), (1, w, 0, w, height * 64)]
+        );
+        assert_eq!(geometry(&job, id, inner), [(0, w, gap * 64, w, 6 * 64)]);
+        assert_eq!(geometry(&job, id, whole), [(0, w, gap * 64, w, 4 * 64)]);
+    }
+}
+
+#[test]
+fn a_leaf_cannot_move_the_end_padding_of_a_resumed_block() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(5.));
+    let outer = tree.insert(Some(root), relative_block(None, 10.));
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(10.);
+    inner.margin[2] = LengthValue::Px(-3.);
+    inner.max_size[1] = LengthValue::Px(7.);
+    let inner = tree.insert(Some(outer), inner);
+    let mut first = contained(5.);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), first);
+    tree.insert(Some(inner), block(Some(1.)));
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "uncut overflow inside a resumed column block"
+        ))
+    );
+}

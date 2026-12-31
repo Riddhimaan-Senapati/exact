@@ -124,7 +124,7 @@ impl Cutter<'_, '_> {
         }
         let at = self.after?;
         let division = !at.forced && at.ordinal == u32::MAX;
-        let sibling = at.forced && !at.leaves_tail();
+        let sibling = at.forced_sibling();
         if !(division || sibling) {
             return None;
         }
@@ -436,7 +436,7 @@ impl Column {
             Some((from, overflow)),
         )?;
         if let (Some(at), Some(last)) = (
-            from.after.filter(|at| at.forced && !at.leaves_tail()),
+            from.after.filter(|at| at.forced_sibling()),
             self.children.last(),
         ) {
             let parent = ctx.arena.borrow(last.fragment);
@@ -615,16 +615,7 @@ pub(super) fn attached_end(
     // A break before the last child can truncate adjoining margins and
     // change the space left in a block with a definite height.
     let alone = children.next().is_none();
-    // Moving the last whole child spends a column before the decoration
-    // can attach. A later sibling can still raise that column's height.
-    let limit = if !alone
-        && decoration > Z
-        && ctx
-            .tree
-            .style(ctx.arena.borrow(last.fragment).node)
-            .size_containment()
-            .is_some()
-    {
+    let limit = if !alone && decoration > Z {
         automatic_max(ctx, frag)?
     } else {
         None

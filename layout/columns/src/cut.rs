@@ -181,8 +181,8 @@ fn ends_block(ctx: &StepContext<'_>, frag: &Fragment, i: usize) -> bool {
 }
 
 impl Break {
-    fn forced_sibling(self, parent: NodeKey) -> bool {
-        self.forced && self.ordinal != u32::MAX && self.owner == parent
+    fn forced_sibling(self) -> bool {
+        self.forced && self.ordinal != u32::MAX
     }
 
     fn leaves_tail(self) -> bool {

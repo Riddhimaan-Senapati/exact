@@ -238,31 +238,42 @@ impl Cutter<'_, '_> {
         limit: Option<U>,
         mut end: U,
     ) -> Result<Option<(U, U)>, LayoutRefusal> {
-        let Some(at) = self.after.filter(|at| at.forced_sibling(frag.node)) else {
+        let Some(at) = self.after.filter(|at| at.forced_sibling()) else {
             return Ok(None);
         };
-        if edges::last_in_flow_index(self.ctx, frag) != Some(at.ordinal as usize) {
+        let Some(index) = edges::last_in_flow_index(self.ctx, frag) else {
+            return Ok(None);
+        };
+        let final_block = self.row.last == Some(frag.node);
+        let direct = at.owner == frag.node && at.ordinal as usize == index;
+        let nested = at.owner != frag.node
+            && final_block
+            && limit.is_some()
+            && at.in_last_child(self.ctx, frag.node);
+        if !direct && !nested {
             return Ok(None);
         }
-        let Some(last) = frag.children.get(at.ordinal as usize) else {
+        let Some(last) = frag.children.get(index) else {
             return Ok(None);
         };
         let y = top + last.offset.y;
         let child = self.ctx.arena.borrow(last.fragment);
         let content = bottom(&child, y);
-        let fit = self.row.last == Some(frag.node)
-            && y > self.start
+        let fit = final_block
+            && (nested || y > self.start || limit.is_some() && can_break_in_flow(self.ctx, &child))
             && child.size.height > Z
             && self.ctx.tree.style(frag.node).size[1].is_auto();
         if !fit && limit.is_none() {
             return Ok(None);
         }
-        if let Some(margin) = collapsed_end_margin(self.ctx, frag, last.fragment)? {
-            let placed =
-                (content + margin).max(self.start) + frag.border.bottom + frag.padding.bottom;
-            end = end.min(placed);
-        } else if !fit {
-            return Ok(None);
+        if direct {
+            if let Some(margin) = collapsed_end_margin(self.ctx, frag, last.fragment)? {
+                let placed =
+                    (content + margin).max(self.start) + frag.border.bottom + frag.padding.bottom;
+                end = end.min(placed);
+            } else if !fit {
+                return Ok(None);
+            }
         }
         if fit {
             self.resumed_end = Some(content.max(end));
@@ -284,7 +295,29 @@ impl Cutter<'_, '_> {
             return full;
         };
         let decoration = block.padding.bottom + block.border.bottom;
-        let height = self.ctx.arena.borrow(last.fragment).size.height;
+        let child = self.ctx.arena.borrow(last.fragment);
+        if self.ctx.tree.style(child.node).size_containment().is_none() {
+            // After a forced break the outer block can exhaust its
+            // maximum before the last descendant reaches its column.
+            let Some(overlap) = overlap.filter(|_| can_break_in_flow(self.ctx, &child)) else {
+                return full;
+            };
+            self.tallest = self.tallest.max(decoration);
+            if !edges::indivisible_contents(self.ctx, &child) {
+                return after;
+            }
+            // A split before the forced break spends a full column.
+            // Otherwise reserve the enclosing block's own edges.
+            let height = lead + child.size.height;
+            let trial = self.tallest.max(height);
+            let used = if self.run_start + overlap > self.start + trial {
+                trial
+            } else {
+                block.border.top + block.padding.top + decoration
+            };
+            return after + edge.space.min((limit - used - height).max(Z));
+        }
+        let height = child.size.height;
         let adjoining = resume::adjoining_leaf(self.ctx, block, edge.index).is_some();
         let start = block.padding.top + block.border.top;
         let below_limit = block.size.height < limit;
@@ -897,6 +930,10 @@ impl Cutter<'_, '_> {
         }
         Ok(())
     }
+}
+
+fn can_break_in_flow(ctx: &StepContext<'_>, child: &Fragment) -> bool {
+    !monolithic(ctx.tree, child.node) && edges::last_in_flow(ctx, child).is_some()
 }
 
 pub(super) fn collapsed_end_margin(
