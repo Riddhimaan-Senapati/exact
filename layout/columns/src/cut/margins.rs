@@ -42,9 +42,10 @@ pub(super) fn lifted_end(
     Ok(end + margin.min(Z))
 }
 
-/// The part of the end decoration past the cut, after the last
-/// child and its collapsed margin have used their share of the column.
-pub(crate) fn remaining_decoration(
+/// The extent past the cut that shifts a later inset origin. The
+/// first whole child can extend beyond the column. In a later piece
+/// the child's margin can leave part of the end decoration there.
+pub(crate) fn inset_overhang(
     ctx: &StepContext<'_>,
     parent: &Fragment,
     source: &Fragment,
@@ -54,8 +55,15 @@ pub(crate) fn remaining_decoration(
         return Ok(Z);
     };
     let child = ctx.arena.borrow(last.fragment);
-    let margin = with_end_strut(end_margin(ctx, parent, child.node)?, &child);
     let edge = source.padding.bottom + source.border.bottom;
+    if parent.index == 0 && parent.size.height > edge {
+        return Ok(if overflows_first_piece(ctx, source, &child) {
+            (bottom(&child, last.offset.y) - height).max(Z)
+        } else {
+            Z
+        });
+    }
+    let margin = with_end_strut(end_margin(ctx, parent, child.node)?, &child);
     // A forced sibling break uses the rest of the column. A break
     // before a trailing static position can leave room for padding.
     let room = if parent.padding.bottom + parent.border.bottom > Z {
@@ -94,7 +102,40 @@ impl LiftedBlock {
     }
 }
 
+/// If the capped block fits within its first child's height, the start
+/// padding can push that child past the column end. The forced break
+/// still follows the child.
+pub(super) fn overflows_first_piece(
+    ctx: &StepContext<'_>,
+    parent: &Fragment,
+    child: &Fragment,
+) -> bool {
+    let block = ctx.tree.style(parent.node);
+    let style = ctx.tree.style(child.node);
+    parent.size.height <= child.size.height
+        && parent.padding.top + parent.border.top > Z
+        && block.display == Display::Block
+        && block.size[1].is_auto()
+        && !block.max_size[1].is_auto()
+        && style.size_containment().is_some()
+        && style.column_style().breaks[1] == ColumnBreak::Force
+}
+
 impl Cutter<'_, '_> {
+    pub(super) fn forced_fit(&self, parent: &Fragment, previous: Previous, index: usize) -> U {
+        if previous.fit > self.end
+            && index == 1
+            && self.row.last == Some(parent.node)
+            && self.candidates.is_empty()
+            && self.row.kind.balances()
+            && previous.top == self.start + parent.padding.top + parent.border.top
+            && overflows_first_piece(self.ctx, parent, &self.ctx.arena.borrow(previous.id))
+        {
+            return self.end;
+        }
+        previous.fit
+    }
+
     /// When a resumed child fills the column, only breaks inside that
     /// child can make room for the outer padding. Overlapping siblings
     /// can lift the preceding piece and leave a different origin.

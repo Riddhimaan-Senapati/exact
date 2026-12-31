@@ -74,7 +74,7 @@ pub(super) struct FlowContainer {
     last_end: (u32, U),
     /// Signed changes to the inset origin at forced column breaks.
     shifts: Vec<(u32, U)>,
-    /// A maximum can leave only end decoration in the last piece with height.
+    /// A whole child or part of the end decoration can extend past the cut.
     end_piece: Option<FragmentId>,
     pub insets: Insets,
 }
@@ -117,7 +117,7 @@ impl FlowContainer {
         if let Some(id) = self.end_piece.filter(|_| follows(self.last_end.0)) {
             let parent = ctx.arena.borrow(id);
             let source = ctx.arena.borrow(self.source.fragment);
-            let edge = cut::remaining_decoration(ctx, &parent, &source, height)?;
+            let edge = cut::inset_overhang(ctx, &parent, &source, height)?;
             top = top - edge;
             bottom = bottom - edge;
         }
@@ -556,7 +556,10 @@ impl Columns {
             container.end_piece = self
                 .children
                 .last()
-                .filter(|_| frag.size.height > ZERO && frag.size.height <= edge)
+                .filter(|_| {
+                    let first = frag.index == 0 && frag.padding.top + frag.border.top > ZERO;
+                    frag.size.height > ZERO && (frag.size.height <= edge || first)
+                })
                 .map(|p| p.fragment);
         }
         container.last_end = (self.column, y + frag.size.height);

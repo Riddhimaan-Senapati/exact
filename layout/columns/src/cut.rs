@@ -16,7 +16,7 @@ mod resume;
 mod scope;
 pub(super) use edges::edge_break;
 use margins::following_margin;
-pub(super) use margins::remaining_decoration;
+pub(super) use margins::inset_overhang;
 pub(super) mod leading;
 use exact_layout::*;
 use exact_layout_block::{is_inline, lines as line_output, positioned, sides};
@@ -1023,7 +1023,11 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 // When the enclosing block fits in the child's height, the
                 // child can overflow it. A negative margin still lifts the
                 // child above the column start.
-                let lead = if lead > Z && lead + trail <= Z {
+                let overflow = keeps_edges
+                    && index == 0
+                    && self.row.last == Some(frag.node)
+                    && margins::overflows_first_piece(ctx, frag, &child);
+                let lead = if lead > Z && (lead + trail <= Z || overflow) {
                     Z
                 } else {
                     lead

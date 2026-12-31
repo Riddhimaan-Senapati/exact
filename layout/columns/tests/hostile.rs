@@ -592,6 +592,39 @@ fn a_bottom_inset_starts_inside_the_padding_when_only_overflow_continues() {
     assert_eq!(geometry(&job, id, child), [(0, 0, 0, 20 * 64, 4 * 64)]);
 }
 
+#[test]
+fn a_forced_break_can_follow_a_whole_child_that_overflows_start_padding() {
+    for (maximum, height, x, y) in [(0., 12, 0, 0), (8., 12, 0, 8), (12., 14, 120, 0)] {
+        let (job, id, root, last, child) =
+            forced_runs_with_bottom_inset(5, maximum, [2., 0.], [12., 5., 15.], -4.);
+        let w = 120 * 64;
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 5 * w, height * 64)]);
+        assert_eq!(
+            geometry(&job, id, last),
+            [
+                (0, 2 * w, 0, w, height * 64),
+                (1, 3 * w, 0, w, (15 - height) * 64)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, x * 64, y * 64, 20 * 64, 4 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_fractional_overhang_shifts_the_bottom_inset_by_the_same_amount() {
+    let (job, id, root, _, child) =
+        forced_runs_with_bottom_inset(6, 0., [2., 2.], [10., 7., 32.], -4.);
+    let share = (32 * 64 + 2) / 3;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, share)]);
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 0, share - 8 * 64, 20 * 64, 4 * 64)]
+    );
+}
+
 #[path = "hostile/breaks.rs"]
 mod breaks;
 #[path = "hostile/containment.rs"]

@@ -1429,7 +1429,7 @@ impl Cutter<'_, '_> {
                     Candidate {
                         whole_end: None,
                         pos: self.run_start,
-                        fit,
+                        fit: self.forced_fit(parent, previous, next.index),
                         appeal: PERFECT,
                         forced,
                         at: Break { forced, ..at },
