@@ -166,13 +166,11 @@ Signed updates also belong to one identity. The app reads `delivery.json`, and t
 
 ### Draw the app with Exact's renderer
 
-Set `"renderer": "uniform"` to let Exact draw the app's boxes, text, pictures and buttons in place of the platform. Text fields stay the platform's. A button without a look of its own gets Exact's one look, which is filled while `aria-pressed`, `aria-checked` or `aria-selected` is true. The buttons in an alert dialog and in a navigation bar or toolbar that iOS or macOS draws stay the platform's. Text without a font of its own is set in [Exact's fonts](../../fonts/README.md): headings and button labels in Extra, code in Exchequer Mono, and the rest in Explain Sans. A text or a button with `text-fit` is in the platform’s font.
+Set `"renderer": "uniform"` to let Exact draw the app's boxes, text, pictures and buttons in place of the platform. Text fields stay the platform's. A button without a look of its own gets Exact's one look, which is filled while `aria-pressed`, `aria-checked` or `aria-selected` is true. Its words follow the reader's text size on iOS and Android. The buttons in an alert dialog and in a navigation bar or toolbar that iOS or macOS draws stay the platform's. Text without a font of its own is set in [Exact's fonts](../../fonts/README.md): headings and button labels in Extra, code in Exchequer Mono, and the rest in Explain Sans. A text or a button with `text-fit` is in the platform’s font.
 
 On Android devices with certain graphics drivers, including Huawei's, Exact automatically uses Android's drawing code. Leave `"renderer": "uniform"` in place. On Android 10 and 11, this fallback uses the system font for text without a font of its own.
 
-`exact check` refuses `"uniform"` for the web in every app. An app with a canvas, a game or a collection is refused on iOS and Linux (`exact check ios` does not report that build refusal), and on Linux an app with live activities, a query in Rust or signed updates is refused too. On Windows, `exact check` refuses [`-exact-exit-animation`](../../docs/site/pages/platforms/windows.md#move-an-awning) with this renderer.
-
-In an app with this setting, `exact check ios` and `exact check macos` refuse an `image` that has a [`placeholder` or `fadeDuration`](../../docs/site/pages/styles.md#show-something-while-a-picture-loads). Both attributes work there with the default renderer, and on Android with either.
+`exact check` refuses `"uniform"` for the web in every app. An app with a canvas, a game or a collection is refused on iOS and Linux (`exact check ios` does not report that build refusal), and on Linux an app with live activities, a query in Rust or signed updates is refused too.
 
 Leave the key out, or write `"platform"`, for an app that is refused because of this setting. Do the same for an app that needs something that the renderer leaves out:
 
@@ -182,9 +180,8 @@ Leave the key out, or write `"platform"`, for an app that is refused because of 
 The app's log names each of these after `The uniform renderer leaves this out:`. The log does not name these, which are missing too:
 
 - **On iOS and macOS:** the curve of `corner-shape="squircle"` and `"-exact-continuous"`. The corners are round.
-- **On iOS and macOS:** the hyphens that `hyphens="auto"` adds. A soft hyphen in the text works.
-- **On iOS and macOS:** the course of a `transition` of a colour or an opacity that a state such as `:hover` sets. These change at once.
 - **On Android:** the course of a `transition` of `stroke-dashoffset` in an `svg`. The dashes change at once.
+- **On iOS:** the old picture of an `image` with a `fadeDuration` while the picture of its new `src` fades in. The new one fades in over the `placeholder` or the background.
 - **On iOS:** what scrolls, in the shadow of a `drop-shadow()` on an element around it.
 - **On Windows:** the course of a `transition` of `color` or `border-color` that a state such as `:hover` sets.
 - **On Linux:** an `image`'s `placeholder` stand-in.
@@ -988,11 +985,48 @@ from compiled app code such as `app.rs`. Both entries can import shared helpers.
 Read a public build setting as `import.meta.env.NAME` and list the name in `app.json` under
 `env`. Its value ships in the binary.
 Keep state in Contract. Each resource or mutation call starts with fresh module state.
-The watch entry can use local functions without host grants. Keep requests, secrets and
-the session data actor on the phone. Use `watch.sync` to send ordinary values to the watch.
+The watch entry can use local functions without host grants. Keep secrets and
+the session data actor on the phone.
 The build ships bytecode and an interpreter only when the watch calls TypeScript.
 To run these calls on a worker, set
 `"typescript": {"platforms": {"watchos": {"placement": "worker"}}}` in `app.json`.
+
+To check whether the workout server is available, add this to `watchos.ts`.
+Replace the origin in both places. The watch uses its own grants.
+
+```ts
+import { fetch } from "exact:http";
+export const grants = "net.fetch https://api.example.test";
+
+export function checkSet(): string {
+  try {
+    return "Status " + fetch("https://api.example.test/set", { method: "GET" }).status;
+  } catch {
+    return "Unavailable";
+  }
+}
+```
+
+Send the request from an action in `watch.contract`. For example, this
+screen shows the HTTP status, including an error such as 503. It shows
+“Unavailable” if the watch cannot reach the server.
+
+```text
+component Workout:
+  mutation note as shape string
+  action load:
+    send note = checkSet()
+  view:
+    column:
+      text note ?? "Ready"
+      button "Check" press=load
+```
+
+Importing `exact:http` moves the watch entry's calls to a worker so the screen
+can respond during the request. Only a non-durable mutation can send one.
+The phone does not retry a failed watch request. For completed sets, keep
+`finished` in `watch.sync.watchState` and let the phone alone save the
+workout to the server.
 
 Build from an Exact checkout on an Apple silicon Mac with Xcode and the
 [TypeScript tools](../../docs/site/pages/start.md#typescript-tools). In your app's directory, run
@@ -1083,19 +1117,19 @@ List the capabilities your operations require in `grants`. For `app.contract`, `
 
 If the entry file has another name or none of those hosts is configured, a check without a target can pass with a missing grant. Name a target to check it alone, as in `exact check ios`. With no target, `exact check --strict` also checks the preview used by `exact open` and `exact test`. The [security philosophy](../../security-philosophy.md) describes what grants enforce today.
 
-Check [which standard package calls run on each host](../../modules/PACKAGES.md#where-packages-run) before adding grants. The web supports selected operations. On iOS, Android, macOS and Linux, Contract can call `writeText` from `@exact/clipboard` as a statement. Check the [clipboard limits by host](../../modules/PACKAGES.md#clipboard-limits-by-host).
+Check [which standard package calls run on each host](../../modules/PACKAGES.md#where-packages-run) before adding grants. The web supports selected operations. On all six hosts, Contract can call `writeText` from `@exact/clipboard` as a statement. Check the [clipboard limits by host](../../modules/PACKAGES.md#clipboard-limits-by-host).
 
 Standalone iOS, macOS and Android apps without collections can also use the following calls. On iOS, omit Canvas drawers in `data/` too. For iOS and macOS, build an app with `surfaces` or `worlds` [from an Exact checkout](../../docs/site/pages/platforms/ios.md#link-the-whole-app-from-a-checkout).
 
-- Read the clipboard with [`readText`](../../modules/PACKAGES.md#exactclipboard) or [`readImage`](../../modules/PACKAGES.md#paste-a-picture) on a press. Copy HTML with `writeHtml` or a picture with `writeImage`. iOS and macOS also support `writeUrl`, `writeItems`, `hasProbableWebURL` and `clipboardKinds`.
+- Read the clipboard with [`readText`](../../modules/PACKAGES.md#exactclipboard) or [`readImage`](../../modules/PACKAGES.md#paste-a-picture) on a press, and follow [`clipboardKinds`](../../modules/PACKAGES.md#show-paste-only-when-it-can-paste). Copy HTML with `writeHtml`, an address with `writeUrl` or a picture with `writeImage`. iOS and macOS also support `writeItems` and `hasProbableWebURL`.
 - Record audio and [read the level](../../modules/PACKAGES.md#show-a-live-recording-level) with `@exact/media`. You can also record video with sound on [iOS and macOS](../../modules/PACKAGES.md#exactmedia), [Android](../../modules/PACKAGES.md#record-video-on-android) and [the web](../../modules/PACKAGES.md#record-video-on-the-web).
 - [Ask for biometry or the device passcode](../../modules/PACKAGES.md#exactlocal-auth) with `@exact/local-auth`.
 - Schedule a reminder with `scheduleLocal` and dismiss it by id with `cancelLocal` from [`@exact/notifications`](../../modules/PACKAGES.md#exactnotifications). iOS and Android also support [`pushSubscription`, `subscribePush` and `unsubscribePush`](../../modules/PACKAGES.md#push-on-android).
-- [Show a number on the app's icon](../../modules/PACKAGES.md#show-a-number-on-the-apps-icon) on iOS and macOS with `setAppBadge`, and remove it with `clearAppBadge`. Linux apps can too, as can installed web apps in browsers that support it.
+- [Show a number on the app's icon](../../modules/PACKAGES.md#show-a-number-on-the-apps-icon) on iOS and macOS with `setAppBadge`, and remove it with `clearAppBadge`. Linux and Windows apps can do both from a Contract action, but not from `app.ts`. Installed web apps can too, in browsers that support it.
 
-On Linux, apps with or without a collection can call `readText` on a press and use `writeHtml`, with or without `app.ts`. Apps without an account can also call `readImage` on a press. Ordinary apps and apps with device-local collections can call `scheduleLocal` and `cancelLocal` with or without `app.ts`. For [Linux reminders](../../modules/PACKAGES.md#exactnotifications), omit `app.ibc`, `rust.module.package`, `host.linux.updates`, `host.linux.drawing`, kept secrets and live activity calls such as `startActivity`. On iOS, macOS, Android, Linux, Windows and the web, pass `tapUrl` to `scheduleLocal` to open a local path on click.
+On Linux, apps with or without a collection can call `readText` on a press and use `writeHtml`, with or without `app.ts`. Apps without an account can also call `readImage` on a press. Ordinary apps and apps with device-local collections can call `scheduleLocal` and `cancelLocal` with or without `app.ts`. For [Linux reminders](../../modules/PACKAGES.md#exactnotifications), omit `app.ibc`, `dataActor`, `host.linux.updates`, `host.linux.drawing` and live activity calls such as `startActivity`, and use `rust.module.package` and kept secrets only for [live Rust queries](../../docs/site/pages/rust-data.md#live-queries) in an app without a collection or `app.ts`. On iOS, macOS, Android, Linux, Windows and the web, pass `tapUrl` to `scheduleLocal` to open a local path on click.
 
-On Windows, Contract and `app.ts` can post and dismiss [local reminders](../../docs/site/pages/platforms/windows.md#show-a-reminder). A Contract action can copy a picture with [`writeImage`](../../modules/PACKAGES.md#copy-a-picture-by-its-address), which needs `clipboard.write`. A button press can paste one with [`readImage`](../../modules/PACKAGES.md#paste-a-picture), which needs `clipboard.read`. Both calls fail unless the app is in front. To copy text on Windows, use the built-in [`copyText`](../../modules/BUILTINS.md#copy-text) with `clipboard.write`.
+On Windows, Contract and `app.ts` can post and dismiss [local reminders](../../docs/site/pages/platforms/windows.md#show-a-reminder). A Contract action can copy text with `writeText` or [`copyText`](../../modules/BUILTINS.md#copy-text), copy [HTML or an address](../../modules/PACKAGES.md#copy-html-or-an-address) with `writeHtml` or `writeUrl`, or copy a picture with [`writeImage`](../../modules/PACKAGES.md#copy-a-picture-by-its-address), all with `clipboard.write`. A button press can paste text with [`readText`](../../modules/PACKAGES.md#exactclipboard) or a picture with [`readImage`](../../modules/PACKAGES.md#paste-a-picture), which need `clipboard.read`. `readText`, `readImage`, `writeHtml`, `writeUrl` and `writeImage` fail unless the app is in front.
 
 - For `manifest-usage-description-missing`, add the Apple usage text in `apple.permissions`.
 - For `manifest-android-permission-missing`, add the Android permission and its purpose in top-level `permissions`.
@@ -1123,8 +1157,8 @@ Contract accepts these standard package streams.
 - [`audioLevel`](../../modules/PACKAGES.md#show-a-live-recording-level) and [`playbackLevel`](../../modules/PACKAGES.md#show-the-level-of-a-playing-sound) from `@exact/media`. Use `audioLevel` on the web or in standalone iOS, macOS and Android apps without collections (and on iOS without Canvas drawers in `data/`). Use `playbackLevel` on the web or in standalone iOS, macOS and Android apps without collections, and on iOS without Canvas drawers or `worlds`.
 - [`networkChanges`](../../modules/PACKAGES.md#send-again-after-a-reconnect) from `@exact/device` on the web and in standalone iOS, macOS and Android apps without collections. On iOS, also omit Canvas drawers in `data/`.
 - [`exitReasons`](../../modules/PACKAGES.md#read-how-the-app-ended-before) from `@exact/device` in standalone iOS, macOS and Android apps without collections. On iOS, also omit Canvas drawers in `data/`.
-- [`clipboardKinds`](../../modules/PACKAGES.md#show-paste-only-when-it-can-paste) from `@exact/clipboard` on iOS, macOS and Linux. On iOS and macOS the app must omit collections, and on iOS also Canvas drawers in `data/`.
-- [`loginItem`](../../modules/PACKAGES.md#exactlogin-item) from `@exact/login-item` in standalone macOS, [Windows](../../docs/site/pages/platforms/windows.md#put-an-icon-in-the-notification-area) and [Linux](../../docs/site/pages/platforms/linux.md#open-at-login) apps without collections.
+- [`clipboardKinds`](../../modules/PACKAGES.md#show-paste-only-when-it-can-paste) from `@exact/clipboard` on iOS, macOS, Android, Linux and Windows. On iOS, macOS and Android, build a standalone app without collections, and on iOS also omit Canvas drawers in `data/`.
+- [`loginItem`](../../modules/PACKAGES.md#exactlogin-item) from `@exact/login-item` in standalone macOS and [Windows](../../docs/site/pages/platforms/windows.md#put-an-icon-in-the-notification-area) apps without collections, and in [Linux](../../docs/site/pages/platforms/linux.md#open-at-login) apps.
 - [`nearbyServices`](../../modules/PACKAGES.md#exactlocal-network) from `@exact/local-network` in standalone iOS, macOS, Android and Linux apps without collections. On iOS, also omit Canvas drawers in `data/`.
 - [`promptStreaming`](../../modules/PACKAGES.md#exactlanguage-model) from `@exact/language-model` in standalone iOS, macOS and Android apps without collections. On iOS, also omit Canvas drawers in `data/`.
 - [`hingeChanges`](../../modules/PACKAGES.md#exactsensors) from `@exact/sensors` in standalone iOS and Android apps without collections. On iOS, also omit Canvas drawers in `data/`.
@@ -1155,7 +1189,7 @@ The table lists declared capabilities, including ones a host refuses.
 | `media.microphone` | `@exact/media` | `startAudioRecording`, `stopAudioRecording`, the latest-value stream `audioLevel` and all three video recording operations. For live samples on standalone iOS, macOS, Android and the web, see [`local/microphone`](../../modules/AUTHORING.md#hear-the-microphone). |
 | `net.dns-sd` | `@exact/local-network` | The `nearbyServices` stream. Write a grant for each service type, such as `net.dns-sd _example._tcp` |
 | `net.listen.loopback` | `@exact/local-server` | `bindLoopback`, `closeListener` and the `requests` stream |
-| `notifications.deliver` | `@exact/notifications` | `scheduleLocal` (iOS, macOS, Android, Linux, Windows and the web), `cancelLocal` (iOS, macOS, Android, Linux and Windows), `notificationStatus` and `requestNotificationPermission` (iOS, macOS, Android, Linux, Windows and the web), `notificationSettings` (iOS, macOS and Android), `setAppBadge` and `clearAppBadge` (iOS, macOS, Linux and the web), `notificationshow` (iOS, macOS and the web), `notificationclick` (iOS, macOS, Android, Linux, Windows and the web) and the `actions` stream (unavailable in Contract) |
+| `notifications.deliver` | `@exact/notifications` | `scheduleLocal` (iOS, macOS, Android, Linux, Windows and the web), `cancelLocal` (iOS, macOS, Android, Linux and Windows), `notificationStatus` and `requestNotificationPermission` (iOS, macOS, Android, Linux, Windows and the web), `notificationSettings` (iOS, macOS and Android), `setAppBadge` and `clearAppBadge` (iOS, macOS, Linux, Windows and the web), `notificationshow` (iOS, macOS and the web), `notificationclick` (iOS, macOS, Android, Linux, Windows and the web) and the `actions` stream (unavailable in Contract) |
 | `notifications.push` | `@exact/notifications` | `pushSubscription`, `subscribePush` and `unsubscribePush` (iOS, Android and the web), the `pushEvents` stream (Android and the web) and the `silentPush` stream (unavailable in Contract). On Android, the three calls and `pushEvents` require `google-services.json`, and on the web the three calls require `config["@exact/notifications"]["web.vapidPublicKey"]`. |
 | `passkeys` | `@exact/passkeys` | `create`, `get`, `isSupported`, `getClientCapabilities` and `signalCurrentUserDetails` (iOS and macOS also need `config["@exact/passkeys"]["passkeys.rpId"]`) |
 | `photos.library` | `@exact/photos` | `queryLibrary` and `openPhoto`; picking photos (`pickMedia`) needs no grant |

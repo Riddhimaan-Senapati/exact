@@ -73,7 +73,7 @@ component Search:
 
 - The web, iOS, Android, macOS and Linux send `focus` and `blur`, while Windows refuses both events. On iOS only a text field sends them and starts with `autofocus`. On Android a [canvas or box that takes keys](#type-into-a-canvas) does too. Every host carries out `focus("id")` and `blur()`. On iOS and Android, `focus("id")` reaches a text field, the [canvases and boxes that take keys](#type-into-a-canvas) and, [under some conditions](accessibility.md#focus), a button, link, checkbox or switch. On both hosts, the caret goes after the text of the field. A read-only field takes the focus too, except a `textarea` on iOS.
 - On the web, iOS, macOS and Android, a field with `opacity=0` still takes focus and typing, so it can receive the keyboard for something you draw yourself. On iOS and Android a tap passes through it, so call `focus("id")` from the element behind it.
-- `maxlength` limits what a person can type or paste into an `input` or `textarea`, in UTF-16 code units. If a server counts bytes, [set a third of its limit or count the bytes](contract.md#send-a-mutation). Set a smaller share if the app sends the text in upper case, normalized or through `foldAccents`.
+- `maxlength` limits what a person can type or paste into an `input` or `textarea`, in UTF-16 code units. If a server counts bytes, [set a third of its limit or count the bytes](contract.md#send-a-mutation). Set a smaller share if the app sends the text in upper case, normalized or through `foldAccents` or `foldLatinAccents`.
 - At the `maxlength` limit, the web, iOS, Android, macOS, Linux, Windows and [terminal apps](platforms/terminal.md) cut a paste to fit. They keep both halves of a UTF-16 surrogate pair together, so a single scalar such as `😀` stays whole. A cut can still separate a letter from its accent, an emoji from its skin tone or the two parts of a flag. An input method can compose a longer reading. The limit applies when it commits the text. An action can still assign a longer value. Windows caps the limit at 1,048,576. If the app lowers the limit during composition on Windows and the result is too long, the field restores the original text and selection. On iOS, Android and macOS, `input type="email" multiple=true` counts the whole address list, including separators. On macOS a comma and a space separate the addresses, so each separator takes two units.
 - On iOS and macOS, write `textarea maxlength=2 -exact-maxlength-boundary="grapheme"` to keep only whole graphemes from each insertion. The budget stays at two UTF-16 units. Pasting `A` followed by `か` and its combining mark (U+3099) into an empty field inserts just `A`. Pasting `👍🏽` or `🇯🇵` inserts nothing. This also works on a text `input` with a fixed type and a single value.
 - The web, iOS, macOS, Android, Linux and Windows accept [commands to select text](contract-grammar.md#focus-and-selection). On all but Windows, use `selectText("draft")` to focus a field and select all its text. To select a range on iOS, Android or Windows, call `focus("draft")` before `setSelectionRange("draft", 0, 4)`. Android and Windows accept this command only without `then=`.
@@ -1552,6 +1552,31 @@ For a screen shared with Linux or Windows, omit both attributes and use a button
 
 A `list virtualized=true` builds the rows in and near the visible area. Give the list a bounded height and one direct `for` with a `key`. A list needs a height for each item before it measures it. It takes the numeric `height`, `min-height` and `max-height` of the element under the `for`, combined as CSS combines them. When the content decides the height, write a typical one as `estimated-item-height`, which the list uses instead. `reachend` calls an action as the person nears the end, which suits [loading the next page](contract.md#load-more-pages).
 
+Use a stable key for an ordinary list beside a virtualized one. Here, adding day 1 leaves days 2 through 4 with the same keys and labels. The engine can reuse their rows when the app does not read the loop index. Selecting a different day also changes the hour labels, so the list updates the visible hours.
+
+```contract
+component Days:
+  state days = [2, 3, 4]
+  state selected = 2
+  action earlier:
+    days = [1, 2, 3, 4]
+  action choose(day: number):
+    selected = day
+  view:
+    column:
+      button "Show earlier day" press=earlier
+      for day in days key=day:
+        if day == selected:
+          text `Day ${day} (selected)`
+        else:
+          button `Day ${day}` press=choose(day)
+      list virtualized=true height=240:
+        for hour in range(24) key=hour:
+          text `Day ${selected} at ${hour}:00` height=40
+```
+
+To load another page as the reader approaches the end, use `reachend`.
+
 ```contract
 type Item = {
   id: string,
@@ -1867,6 +1892,31 @@ component App:
 - Put the `scroll` directly inside the list’s `for`. Each ID in `SwipeActions` names a button beside the content or, if none matches, a direct child of the list’s menu. Give that menu button a literal ID, a title, an optional symbol and a `ListActionEvent` handler. The web, Android, Linux and Windows do not support this bound list.
 - Keep the shared button outside groups and conditions. It can follow a `let` or sit inside `with style`. Use component state or props for its values. The swipe cannot read a local name from a `let`, `match` or `for` inside or around the menu. Keep the menu outside a `fieldset` with `disabled` and put the condition on the button itself. `destructive=true` gives the swipe button the colours of Delete.
 - On macOS, `-exact-menu="edit"` puts Delete in the Edit menu too. It acts on the selection of the focused list and is disabled there while the list has no focus or no selected row.
+
+If the menu only needs the keys when you press a button, leave `bind` off the menu. Keep the list and its menu together in a component. Each instance can use the same menu ID and row keys. Right-click or long press B in the second deck and choose File. Only the second label changes to `Right saved B`.
+
+```contract
+component App:
+  view:
+    column:
+      for name in ["Left", "Right"] key=name:
+        Deck(name=name)
+
+component Deck(name: string):
+  state selected: string[] = []
+  state saved = "-"
+  action file(e: ListActionEvent):
+    saved = e.keys.slice(0, 2).join(",")
+  view:
+    column:
+      text `${name} saved ${saved}`
+      column id="actions" role="menu" popover="auto":
+        button "File" press=file popovertarget="actions" popovertargetaction="hide"
+      list virtualized=true bind=selected contextPopover="actions" height=88 estimated-item-height=44:
+        for key in ["A", "B"] key=key:
+          row height=44:
+            text key
+```
 
 On macOS and iPad, use `aria-keyshortcuts="Meta+C"` for **Edit > Copy** and `aria-keyshortcuts="Meta+X"` for **Edit > Cut**. Put each shortcut on a button in the list’s `contextPopover` menu and leave off `-exact-menu`. Command-C and Command-X run the same actions as the Edit menu. Each command needs an enabled button and a selection in the focused list. Its `ListActionEvent` handler gets the selected keys in list order. A sheet’s list gets its own keys while the list behind it gets none. A field in a row keeps Copy, Cut and Paste while it has focus.
 
@@ -2617,9 +2667,10 @@ On Linux, the Mac example takes files from the file manager as it stands. The ta
 
 - Each of the files must match the list. A folder, a symbolic link, a file that is not on this computer or more than 64 files leave the target alone.
 - `event.types` is `["Files"]` during the drag. After the drop, `e.files` has one record for each file, in the order of the file manager, with its name, type and size.
-- `path` names a copy, such as `app:/tmp/picked/…/0`. An `image` can show it, and an `app.ts` that uses `exact:http` and an `fs.read app:/tmp` grant can [send it](typescript.md#send-an-app-file). The copies stay until the window closes and share the limits of a file input.
+- `path` names a copy, such as `app:/tmp/picked/…/0`. An `image` can show it in an app with live Rust queries or a declared HTTP `source`, or inside a `for` loop over a `Picked[]` state in an app that also has a file input. An `app.ts` that uses `exact:http` and an `fs.read app:/tmp` grant can [send it](typescript.md#send-an-app-file). The copies stay until the window closes and share the limits of a file input.
 - If a file cannot be copied, or another import still runs, the target hears `dragleave`, then `error` with `"copy-failed"` once, and no `drop`.
-- The window needs [presenters with the `transfers` feature](platforms/linux.md#install-the-tools). An app with a collection, native modules, gestures, transitions, animations or transforms takes no files. Give it a file input.
+- The window needs [presenters with the `transfers` feature](platforms/linux.md#install-the-tools). An app with a collection, gestures, transitions, animations or transforms takes no files. Neither does an app with native modules, unless it has live Rust queries. Give such an app a file input.
+- An app with [live Rust queries](rust-data.md#live-queries) takes files, unless it also has live activities. Without native modules, it needs the `exact-linux-query-commands` presenter with the `transfers` feature. With native modules, its build links that feature. `exact check linux` refuses drag sources in an app with live Rust queries.
 
 On Android, open Files beside the app in split screen. Drag one or more pictures or CSV files onto this column. It shows the types that Files offers, then the names and byte counts of the first ten files in order.
 
@@ -3007,7 +3058,7 @@ component App:
         text `${sent}`
 ```
 
-The second button does the opposite. It fills its row, so the empty space between its two texts takes the press too. For a capsule, set `border-radius` to half the shorter side. Linux and Windows refuse `box-shadow`, so leave it out there.
+The second button does the opposite. It fills its row, so the empty space between its two texts takes the press too. For a capsule, set `border-radius` to half the shorter side. Linux refuses `box-shadow`, and so does Windows without the [uniform renderer](platforms/windows.md#before-you-ship). Leave it out there.
 
 ### Track one hold
 
