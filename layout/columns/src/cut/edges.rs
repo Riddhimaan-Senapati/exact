@@ -143,8 +143,8 @@ impl Cutter<'_, '_> {
         (end > self.end && end > bottom(frag, top)).then_some(end)
     }
 
-    /// A resumed block can fit at the end recorded by `block_end` even
-    /// when a forced break moved its final child past the original end.
+    /// The end that must fit can fall on either side of the unbroken
+    /// block end after a margin is discarded or a child moves.
     pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
         // The discarded margin can lift the empty leaf above the
         // unbroken block end. Only the leaf has to fit in this piece.
@@ -152,6 +152,7 @@ impl Cutter<'_, '_> {
             if let Some(last) = self.after.and_then(|at| final_empty(self.ctx, frag, at)) {
                 return (top + last.offset.y).max(self.start);
             }
+            // A forced break can move the last child past the original end.
             if let Some(end) = self.resumed_end {
                 return end;
             }

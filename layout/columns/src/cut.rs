@@ -552,9 +552,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         self.candidates.push(candidate);
     }
 
-    /// Refuses what the cutter cannot place; `Ok(false)` for a box outside
-    /// the flow (an absolute box the columns solver places, at the top level
-    /// only).
+    /// Return `Ok(false)` for positioned boxes the column solver places separately.
     fn check(&self, node: NodeKey, parent: &Fragment) -> Result<bool, LayoutRefusal> {
         let style = self.ctx.tree.style(node);
         let top_level = parent.node == self.ctx.node;

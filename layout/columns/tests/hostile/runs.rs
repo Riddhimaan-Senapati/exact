@@ -488,7 +488,7 @@ fn the_final_margin_can_carry_the_outer_padding_after_a_decorated_child() {
 }
 
 #[test]
-fn an_outer_edge_taller_than_the_trapped_margin_needs_a_separate_cut() {
+fn an_outer_edge_taller_than_the_trapped_margin_can_leave_unplaceable_overflow() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(5, None, ColumnFill::Balance));
     let outer = tree.insert(Some(root), capped_block(29., 9., false));
