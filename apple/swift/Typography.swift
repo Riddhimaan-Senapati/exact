@@ -470,9 +470,9 @@ extension SessionView {
     let line = height ?? (section ? nil : normalLineHeight(label.font, text))
     let platform =
       highlight == nil && line == nil && (section || normalLineHeight(label.font) == nil)
+      && !hasTextStroke(self, id)
     if !hyphenate && platform && gap == 0 && spacing == 0 && dec == 0 && dir == .natural
-      && typo?.projectsText != true && !hasLanguage(self, id) && !hasTextStroke(self, id)
-      && !text.contains("\t")
+      && typo?.projectsText != true && !hasLanguage(self, id) && !text.contains("\t")
       && isCleanParagraph(text, SceneKernelWhiteSpace(rawValue: white)!)
     {
       if label.attributedText != nil { label.attributedText = nil }
