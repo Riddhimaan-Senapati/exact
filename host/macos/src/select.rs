@@ -372,7 +372,7 @@ selection_flags! {
         markdown_runs: true [standard_library] from selection::markdown_labels(plan),
         geometry_observers: true [input] from handles(plan, &[Resize, Intersect, Truncationchange]),
         host_requires_std: true,
-        visibility: true from exact_core_link::canvas_visibility(plan),
+        visibility: true from exact_core_link::apple_visibility(plan),
         paint_order: true,
         ibex_carrier: true from exact_core_plan::has_app_sources(plan)
             && !crate::calls::store_owns_all(plan, config),
@@ -1233,6 +1233,7 @@ pub(crate) fn select_with_modules(
         || has_prop(PropId::ViewportFit)
         || s.reads_window_geometry(plan);
     s.reorder = s.virtual_lists && selection::appkit::single_list_reorder(plan);
+    s.history_swipe |= s.router && matches!(session, Session::Origin);
     s.pointer = s.reorder
         || s.archive_plan.pinch
         || s.swipes
