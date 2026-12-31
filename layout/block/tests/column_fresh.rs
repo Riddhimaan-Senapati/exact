@@ -1115,3 +1115,39 @@ fn moving_the_second_column_past_zero_rechecks_positioned_overflow() {
         |tree, first| restyle(tree, first, |s| s.size[1] = LengthValue::Px(15.)),
     );
 }
+
+fn forced_column_before_a_split(height: f32) -> (SimpleTree, NodeKey, NodeKey) {
+    let (mut tree, root) = sequential(20.);
+    let mut first = contained(height);
+    set_break(&mut first, 1, ColumnBreak::Force);
+    let first = tree.insert(Some(root), first);
+    tree.insert(Some(root), common::sized(100., 30.));
+    (tree, root, first)
+}
+
+#[test]
+fn moving_a_cut_into_saturated_coordinates_rechecks_the_final_column() {
+    edited_equals_fresh(
+        || forced_column_before_a_split(20.),
+        |tree, first| restyle(tree, first, |s| s.size[1] = LengthValue::Px(33_554_420.)),
+    );
+}
+
+#[test]
+fn moving_a_cut_out_of_saturated_coordinates_rechecks_the_final_column() {
+    edited_equals_fresh(
+        || forced_column_before_a_split(33_554_420.),
+        |tree, first| restyle(tree, first, |s| s.size[1] = LengthValue::Px(20.)),
+    );
+}
+
+#[test]
+fn a_cut_below_the_coordinate_limit_still_moves_with_its_column() {
+    let work = edited_equals_fresh(
+        || forced_column_before_a_split(20.),
+        |tree, first| restyle(tree, first, |s| s.size[1] = LengthValue::Px(33_554_350.)),
+    );
+    if cfg!(debug_assertions) {
+        assert!(work[1] > 0);
+    }
+}

@@ -47,6 +47,13 @@ fn reach(ctx: &StepContext<'_>, c: &PlacedChild) -> (U, U) {
     (low, high)
 }
 
+/// At either coordinate limit, saturation can turn a crossing into an
+/// exact fit. The lost distance cannot be recovered by moving the cut.
+fn can_translate((low, high): (U, U), delta: U) -> bool {
+    delta == ZERO
+        || (low > U::MIN && high < U::MAX && low + delta > U::MIN && high + delta < U::MAX)
+}
+
 /// Whether a box reaching `extent` can have a piece in, or a break point of,
 /// a column whose cut read `start..=end`. A box ending at the start is
 /// before it unless it also starts there.
@@ -94,10 +101,14 @@ impl Retained {
         while tail < new_len - prefix && tail < old_len - prefix {
             let a = new.children.get(new_len - 1 - tail).unwrap();
             let b = old.children.get(old_len - 1 - tail).unwrap();
-            let delta = a.offset.y - b.offset.y;
+            let Some(raw) = a.offset.y.raw().checked_sub(b.offset.y.raw()) else {
+                break;
+            };
+            let delta = U::from_raw(raw);
             if a.fragment != b.fragment
                 || a.offset.x != b.offset.x
                 || moved.is_some_and(|m| m != delta)
+                || delta != ZERO && !can_translate(reach(ctx, &b), delta)
             {
                 break;
             }
@@ -181,6 +192,10 @@ impl Retained {
         let clear = self.record.columns[m..].iter().all(|column| {
             let [new, old] = &self.before_tail;
             let (start, reach) = (column.start, column.reach);
+            let end = reach.max(start + self.record.block_size);
+            if !can_translate((start, end), delta) {
+                return false;
+            }
             let shifted = start + delta;
             // Positioned overflow in a scrolling column depends on
             // whether its band starts past the content origin.
