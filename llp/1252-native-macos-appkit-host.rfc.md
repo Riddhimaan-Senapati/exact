@@ -492,6 +492,8 @@ launch normally. Reserve session 1 for the primary even if it arrives last.
 Open each returning session at the app’s start URL before applying its record.
 For a local collection, each window reads and writes its record through its
 own collection view. Apply it after the store opens and before the first frame.
+An app that reads `exactPage().name` sees `main` in its primary window and
+an empty string in each unnamed window, including after restoration.
 For `reuse=true`, compare the requested identity with each live window’s
 current route, including routes restored from an archive. If the last window
 has closed, let its queued teardown release the store before opening it again.

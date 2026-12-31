@@ -474,6 +474,11 @@ mod windows {
 
     entry!(exact_origin_view_epoch(s) -> u64 { s.started.epoch() });
 
+    #[cfg(exact_host_appkit)]
+    entry!(exact_origin_view_unnamed(s) -> () {
+        s.started.engine.0.engine_mut().set_window_name(String::new());
+    });
+
     entry!(exact_origin_view_matches_target(s, bytes: *const u8, len: usize) -> bool {
         read(bytes, len).is_ok_and(|target| {
             s.started.engine.0.engine().window_target_id(Some(true)).as_deref() == Some(target)

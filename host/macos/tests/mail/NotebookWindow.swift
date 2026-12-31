@@ -23,7 +23,13 @@ extension ExactMacAppDelegate {
       let id = node(win, "value")
       return win.sessionView!.snapshot!.text(id)
     }
+    func checkName(_ win: ExactWindow, _ expected: String) {
+      let id = node(win, "page-name")
+      let name = win.sessionView!.snapshot!.text(id)
+      precondition(name == "Page=" + expected, name)
+    }
     func checkRows(_ win: ExactWindow) {
+      checkName(win, "")
       _ = node(win, "library-Books")
       for title in ["AA", "BB"] { _ = node(win, "open-" + title) }
     }
@@ -40,10 +46,35 @@ extension ExactMacAppDelegate {
           windows[id] = win as? ExactWindow
         }
       }
+      func launch() {
+        applicationDidFinishLaunching(
+          Notification(name: NSApplication.didFinishLaunchingNotification))
+      }
+      if CommandLine.arguments.contains("--retry") {
+        // The second record arrives after the missing plan is available again.
+        let plan = Bundle.main.url(forResource: "origin", withExtension: "plan")!
+        let held = plan.appendingPathExtension("held")
+        try! FileManager.default.moveItem(at: plan, to: held)
+        restore(3)
+        launch()
+        try! FileManager.default.moveItem(at: held, to: plan)
+        precondition(windows[3]!.sessionView!.session == nil)
+        restore(2)
+        checkRows(windows[2]!)
+        return
+      }
       restore(3)
+      if CommandLine.arguments.contains("--early") {
+        launch()
+        windows[3]!.close()
+        // Drain the close before delivering the writer's queued wake.
+        while let (_, view) = retiringSessions.popFirst() { view.teardownForTermination() }
+        restore(2)
+        checkRows(windows[2]!)
+        return
+      }
       restore(2)
-      applicationDidFinishLaunching(
-        Notification(name: NSApplication.didFinishLaunchingNotification))
+      launch()
       precondition(registry.liveCount == 2 && sessionView == nil)
       for id in [2, 3] {
         let win = windows[id]!
@@ -78,6 +109,7 @@ extension ExactMacAppDelegate {
     }
     startIfNeeded()
     let main = window!
+    checkName(main, "main")
     press(main, "new")
     let first = wait("link") { registry.findWindow(sessionId: 2, targetId: nil) }
     press(first, "another")

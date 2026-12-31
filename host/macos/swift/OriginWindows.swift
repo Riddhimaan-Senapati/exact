@@ -1,17 +1,19 @@
 @MainActor func startAppOriginSession(_ host: SessionView) {
-  for case let window as ExactWindow in NSApp.windows {
-    if let shared = window.sessionView?.originStartupStorage as? MacOriginWindows,
-      shared.join(host)
-    {
-      return
-    }
+  guard let app = NSApp.delegate as? ExactMacAppDelegate else {
+    return host.presentRefusal("Start the collection under the app delegate.")
+  }
+  // The opening writer can outlive the last window while AppKit returns another one.
+  let key = unsafeBitCast(MacOriginWindows.self, to: UnsafeRawPointer.self)
+  if let shared = objc_getAssociatedObject(app, key) as? MacOriginWindows, shared.join(host) {
+    return
   }
   // Closing the last window queues its teardown after the current take returns.
-  if let app = NSApp.delegate as? ExactMacAppDelegate, !app.retiringSessions.isEmpty {
+  if !app.retiringSessions.isEmpty {
     DispatchQueue.main.async { [weak host] in host?.bootIfNeeded() }
     return
   }
   let startup = MacOriginWindows()
+  objc_setAssociatedObject(app, key, startup, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   host.originStartupStorage = startup
   startup.begin(in: host)
 }
@@ -31,7 +33,7 @@
 /// A returning window can arrive before the writer answers the first window.
 @MainActor private final class MacOriginWindows: MacOriginStartup {
   private let views = NSHashTable<SessionView>.weakObjects()
-  private var failure: String?
+  private var opening = true
 
   private var live: [SessionView] { views.allObjects.filter { !$0.retired } }
 
@@ -41,15 +43,11 @@
   }
 
   func join(_ host: SessionView) -> Bool {
-    let open = live
-    guard !open.isEmpty else { return false }
+    let owner = live.first { $0.session != nil }?.session
+    guard opening || owner != nil else { return false }
     host.originStartupStorage = self
     views.add(host)
-    if let failure {
-      host.presentRefusal(failure)
-    } else if let owner = open.first(where: { $0.session != nil })?.session {
-      attach(host, to: owner)
-    }
+    if let owner { attach(host, to: owner) }
     return true
   }
 
@@ -65,6 +63,7 @@
   }
 
   override func mount(_ raw: UnsafeMutableRawPointer, first: UInt64) {
+    opening = false
     let open = live
     for view in open where view.sessionId != first && !view.retired {
       attach(view, to: raw)
@@ -76,7 +75,7 @@
   }
 
   override func refuse(_ message: String) {
-    failure = message
+    opening = false
     for view in live { view.presentRefusal(message) }
   }
 

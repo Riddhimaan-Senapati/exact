@@ -51,10 +51,12 @@ fn local_notes_windows() {
     let source = notes
         .replace(
             "component Notebook:",
-            r#"routes nav:
+            r#"type Page = { name: string }
+routes nav:
   library "/"
   note "/note"
 component Notebook:
+  resource page = exactPage() as shape Page
   state collapsed = false restore
   state libraryName = "Notes" persist
   action showNote:
@@ -70,6 +72,7 @@ component Notebook:
             "    column gap=8:",
             r#"    column gap=8:
       link "New" href="/" target="_blank" testId="new"
+      text `Page=${page.name}` testId="page-name"
       button "Another" press=another testId="another"
       button "Show note" press=showNote testId="show"
       button "Collapse" press=collapse testId="collapse"
@@ -86,5 +89,7 @@ component Notebook:
         &source,
         include_str!("NotebookWindow.swift"),
     );
-    run_window(&home, "ListNotebook", ["--decode"]);
+    for option in ["", "--early", "--retry"] {
+        run_window(&home, "ListNotebook", ["--decode", option]);
+    }
 }
