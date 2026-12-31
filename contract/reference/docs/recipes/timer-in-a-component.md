@@ -108,7 +108,7 @@ test "each avatar reveals its initials":
 In a `column`, a virtualized list or a non-virtualized
 `list listStyle="none":`, call `Avatar` directly in the loop. If a
 non-virtualized list also has `reorderdrop`, wrap the call in a `column`,
-`row` or `view` inside the loop.
+`row` or `view` with a fixed `width` and `height` inside the loop.
 
 The timer lives as long as the row's state. On native hosts, a virtualized
 list can keep nearby rows mounted outside the visible area. Once it drops
