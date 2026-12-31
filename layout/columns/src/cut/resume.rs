@@ -38,6 +38,98 @@ impl Break {
     }
 }
 
+pub(super) fn adjoining_leaf(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+    moved: usize,
+) -> Option<NodeKey> {
+    if moved != 1 {
+        return None;
+    }
+    let first = frag.children.get(0)?;
+    let leaf = ctx.arena.borrow(first.fragment);
+    (bottom(&leaf, first.offset.y) == frag.children.get(moved)?.offset.y
+        && leading::divisible(ctx, &leaf))
+    .then_some(leaf.node)
+}
+
+impl Pieces<'_, '_> {
+    // In a two-track row the gap before a whole child can spend part
+    // of the maximum if the earlier boxes and padding fit within the
+    // child's height. The trial already accounts for the row limit.
+    fn finishes_with_padding(&self, bottom: U, edge: U) -> bool {
+        let Some(whole) = self.whole_end else {
+            return false;
+        };
+        let pair = matches!(
+            self.purpose,
+            CutPurpose::Balance { pair: true, .. }
+                | CutPurpose::Place(ColumnPlacement::BalancedTracks { pair: true })
+        );
+        let height = whole.bottom - self.next_start;
+        pair && self.single_row
+            && whole.bottom > self.end
+            && whole.bottom + edge == bottom
+            && self.next_start - self.start + edge <= height
+    }
+
+    /// The final whole child moves to the column top. Its sibling
+    /// follows the part of the enclosing border box still unspent.
+    pub(super) fn resume_padded(
+        &mut self,
+        block: &Fragment,
+        sibling: &PlacedChild,
+        ordinal: usize,
+        moved: usize,
+        piece: u32,
+        rest: std::ops::Range<U>,
+    ) {
+        let edge = block.padding.bottom + block.border.bottom;
+        let fits = rest.end - rest.start >= edge;
+        let at_edge = rest.start == self.end;
+        let Some(previous) = self.after else {
+            if fits && at_edge && self.finishes_with_padding(rest.end, edge) {
+                self.next_start = rest.start;
+            }
+            return;
+        };
+        if previous.forced {
+            return;
+        }
+        let before = previous.owner == self.ctx.node && previous.ordinal as usize == ordinal;
+        if before && fits {
+            self.next_start = rest.start;
+            return;
+        }
+        let Some(leaf) = adjoining_leaf(self.ctx, block, moved) else {
+            return;
+        };
+        let divided = piece > 1 && previous.owner == leaf && previous.ordinal == u32::MAX;
+        if !before && !divided {
+            return;
+        }
+        let height = self.end - self.start;
+        let top = rest.end - block.size.height;
+        let full_piece = top > Z && self.start - top == height;
+        self.capped_gap = at_edge && rest.start < rest.end && self.next_start < rest.end - edge;
+        // When a whole first column preceded this cut, a divisible
+        // sibling can contribute the shortage at the unbroken end.
+        // Only the balancing trial may inspect a later sibling.
+        if divided && full_piece && !self.purpose.placing() {
+            if !leading::divisible(self.ctx, &self.ctx.arena.borrow(sibling.fragment)) {
+                return;
+            }
+            if !at_edge {
+                self.next_start = self.end;
+                return;
+            }
+        }
+        if self.capped_gap && edge <= height {
+            self.next_start = rest.start;
+        }
+    }
+}
+
 impl Resume {
     /// The first top-level child whose in-flow content can still contribute.
     pub fn first_child(&self, ctx: &StepContext<'_>, content: &Fragment) -> Option<usize> {

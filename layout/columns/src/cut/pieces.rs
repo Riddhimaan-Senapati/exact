@@ -60,9 +60,9 @@ impl Pieces<'_, '_> {
         };
         let block = parent.children.get(i).unwrap();
         let child = ctx.arena.borrow(block.fragment);
-        if at.moved_child(ctx, &child).is_none() {
+        let Some(moved) = at.moved_child(ctx, &child) else {
             return;
-        }
+        };
         // The gap before a moved child can spend part of the maximum.
         // From the third piece on, earlier cuts have already consumed
         // some of the block's unbroken height.
@@ -71,19 +71,14 @@ impl Pieces<'_, '_> {
         let balancing = self.row.kind.balances();
         let continues = remaining > Z && (self.after.is_none() || open.index > 1);
         let share = if parent.node == ctx.node {
-            // A retained column cannot depend on the sizes of later
-            // top-level siblings. Balancing will try the rest of the row.
-            let edge = child.padding.bottom + child.border.bottom;
-            let fits = if edge == Z {
-                continues
-            } else {
-                edge <= remaining
-                    && match self.after {
-                        None => at_edge && self.finishes_with_padding(end, edge),
-                        Some(b) => b.owner == parent.node && b.ordinal as usize == i && !b.forced,
-                    }
-            };
-            balancing && at_cut && origin <= self.end && fits
+            if !balancing || !at_cut || origin <= self.next_start || origin > self.end {
+                return;
+            }
+            if child.padding.bottom + child.border.bottom > Z {
+                self.resume_padded(&child, sibling, i, moved, open.index, origin..end);
+                return;
+            }
+            continues
         } else {
             let next = ctx.arena.borrow(sibling.fragment);
             let divisible = leading::divisible(ctx, &next);

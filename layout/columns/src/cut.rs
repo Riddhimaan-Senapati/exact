@@ -278,6 +278,9 @@ pub struct Column {
     pub reach: U,
     /// Only out-of-flow children remain in the last top-level block.
     pub(super) tail_only: bool,
+    /// A gap after a divided leaf or before a partial end decoration
+    /// changes how much of the maximum the next column can use.
+    pub(super) capped_gap: bool,
     /// Pieces this column inserted, released by `release` once the caller
     /// holds what it placed.
     inserted: Vec<FragmentId>,
@@ -357,6 +360,7 @@ struct Sibling {
 }
 
 struct CappedEnd {
+    leaf_end: U,
     decorated: U,
     limit: U,
 }
@@ -986,7 +990,15 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 let trail = final_edge.map_or(Z, |edge| {
                     let full = edge.space + after;
                     if let Some(limit) = edge.limit {
+                        let leaf_end = if limit == frag.size.height
+                            && resume::adjoining_leaf(ctx, frag, index).is_some()
+                        {
+                            child_top - self.run_start
+                        } else {
+                            Z
+                        };
                         self.capped_ends.push(CappedEnd {
+                            leaf_end,
                             decorated: lead + child.size.height + full.max(Z),
                             limit: limit + lead + after,
                         });
@@ -1151,7 +1163,13 @@ pub fn balance_floor(
     // of siblings cannot change the space available for end decoration.
     let trial = cutter.tallest;
     Ok(cutter.capped_ends.into_iter().fold(trial, |height, edge| {
-        height.max(edge.decorated.min(edge.limit - trial))
+        // A divided leaf can spend more than one column before the
+        // whole child moves. Measure the remaining edge during the cut.
+        if edge.leaf_end > trial {
+            height
+        } else {
+            height.max(edge.decorated.min(edge.limit - trial))
+        }
     }))
 }
 
@@ -1189,6 +1207,7 @@ struct Pieces<'a, 'b> {
     stop: Option<U>,
     stop_at: Option<Break>,
     next_start: U,
+    capped_gap: bool,
     required_growth: Option<U>,
     whole_end: Option<WholeEnd>,
     /// Negative end margin kept on this side of a sibling break.
@@ -1212,27 +1231,6 @@ struct Pieces<'a, 'b> {
     /// Inside a box starting in this column. A negative margin can lift
     /// any of its children above the column's start.
     lifted: bool,
-}
-
-impl Pieces<'_, '_> {
-    // In a two-track row the gap before a whole child can spend part
-    // of the maximum if the earlier boxes and padding fit within the
-    // child's height. The trial already accounts for the row limit.
-    fn finishes_with_padding(&self, bottom: U, edge: U) -> bool {
-        let Some(whole) = self.whole_end else {
-            return false;
-        };
-        let pair = matches!(
-            self.purpose,
-            CutPurpose::Balance { pair: true, .. }
-                | CutPurpose::Place(ColumnPlacement::BalancedTracks { pair: true })
-        );
-        let height = whole.bottom - self.next_start;
-        pair && self.single_row
-            && whole.bottom > self.end
-            && whole.bottom + edge == bottom
-            && self.next_start - self.start + edge <= height
-    }
 }
 
 impl Drop for Pieces<'_, '_> {
@@ -1434,6 +1432,7 @@ pub fn column_in(
         stop,
         stop_at: chosen.map(|c| c.at),
         next_start: chosen.map_or(Z, |c| c.pos),
+        capped_gap: false,
         required_growth: cutter.required_growth,
         whole_end: chosen.and_then(|c| c.whole_end),
         break_margin: Z,
@@ -1468,6 +1467,7 @@ pub fn column_in(
     Ok(Column {
         children,
         tail_only: pieces.tail_only,
+        capped_gap: pieces.capped_gap,
         next: chosen.map(|chosen| Resume {
             column: resume.column + 1,
             used: band.map_or(pieces.used, |b| resume.used + b.extent),

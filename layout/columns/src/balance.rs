@@ -75,6 +75,7 @@ struct Fit {
     least: Option<U>,
     violated: bool,
     empty_at_end: bool,
+    capped_gap: bool,
 }
 
 impl Fit {
@@ -381,6 +382,7 @@ impl Balancer {
                     fit.positioned_overflow(ctx, containers, at, &cut, height, remaining);
                 }
                 fit.violated |= cut.violates;
+                fit.capped_gap |= cut.capped_gap;
                 cut.release(&ctx.arena);
                 *column += 1;
                 let finished = next.is_none();
@@ -395,6 +397,13 @@ impl Balancer {
                 // no shortage, so wait for the other breaks before growing.
                 let empty_overflow = fit.empty_at_end && *column < *count && fit.least.is_some();
                 if finished && !fit.violated && !empty_overflow {
+                    // Stretching can change which piece spends the
+                    // maximum and which sibling supplies the shortage.
+                    if fit.capped_gap && *passes > 0 {
+                        return Err(LayoutRefusal::UnsupportedFragmentation(
+                            "a stretched column with a gap before a whole child",
+                        ));
+                    }
                     return Ok(Some(*low));
                 }
                 match fit.least {

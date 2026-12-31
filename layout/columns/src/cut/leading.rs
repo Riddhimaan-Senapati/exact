@@ -72,6 +72,7 @@ pub(super) fn split(
     };
     let mut column = Column {
         children: Vec::new(),
+        capped_gap: false,
         tail_only: false,
         next: None,
         shortage: Some((top - limit).max(U::from_raw(1))),
