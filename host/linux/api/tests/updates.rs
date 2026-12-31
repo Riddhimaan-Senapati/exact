@@ -47,3 +47,26 @@ fn an_update_has_suggestions_for_a_slider_alone() {
     let refused = input("text").unwrap_err();
     assert!(refused.contains("the property `list`"), "{refused}");
 }
+
+/// A signed release passes the same check before it is stored, so the app keeps the one it has.
+#[cfg(not(feature = "field-decorations"))]
+#[test]
+fn an_update_with_decorations_needs_a_presenter_that_paints_them() {
+    let old = contract::compile("component App:\n  view:\n    text \"Old\"\n").unwrap();
+    let new = r##"decoration comment color="#15803d"
+component App:
+  state draft = ""
+  action edit(next: string):
+    draft = next
+  view:
+    textarea value=draft input=edit decorations=TextDecorations(value=draft, spans=[]) aria-label="Source"
+"##;
+    let dir = tempfile::tempdir().unwrap();
+    let app = r#"{"app": {"id": "test.app", "name": "Test"}}"#;
+    std::fs::write(dir.path().join("app.json"), app).unwrap();
+    let mut app = api::describe(dir.path(), &old, false).unwrap();
+    app.updated_ranges = true;
+    let package = api::encode_update(&app, &contract::compile(new).unwrap()).unwrap();
+    let opened = api::decode_desktop::<false, false>(&package).map(drop);
+    assert_eq!(opened, Err(api::DECORATIONS_REPAIR.into()));
+}
