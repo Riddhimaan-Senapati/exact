@@ -308,6 +308,7 @@ struct Attached {
 
 struct Sibling {
     index: usize,
+    parent_top: U,
     fragment: FragmentId,
     top: U,
     limit: U,
@@ -891,6 +892,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             let keeps_edges = enclosing.is_some() && style.size_containment().is_some();
             let next = Sibling {
                 index,
+                parent_top: top,
                 fragment: c.fragment,
                 top: child_top,
                 limit,

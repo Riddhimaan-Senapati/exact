@@ -851,7 +851,7 @@ impl Cutter<'_, '_> {
         next: &Sibling,
         forced: bool,
     ) -> Result<(), LayoutRefusal> {
-        let Some((share, _)) = self.balance_limits else {
+        let Some((share, maximum)) = self.balance_limits else {
             return Ok(());
         };
         let ctx = self.ctx;
@@ -890,24 +890,45 @@ impl Cutter<'_, '_> {
                 && (start == Z || hidden);
             lifted_by_end && (clamped && !can_resume || behind_edge)
         } else {
+            // A maximum bounds the remaining space after a whole child
+            // moves. A leaf that splits can still need both origins.
+            if capped && whole || style.column_style().avoid_inside {
+                return Ok(());
+            }
+
             let trial = share.max(crate::PIXEL);
-            let cut = self.start + trial;
+            let cut = self.run_start + trial;
+            let raised = self.run_start + self.tallest.min(maximum);
+            let resumed = self.run_start != self.start;
+            let after = bottom(&following, next.top);
+            if resumed {
+                // An earlier run can already guarantee enough height for
+                // this entire block. A whole child lifted clear of the run
+                // can leave just the end decoration to place.
+                let fits = bottom(parent, next.parent_top) + next.outer_decoration <= raised;
+                let just_edge = whole && after <= self.run_start && parent.size.height == edge;
+                if previous.fit.max(after) <= raised && (fits || just_edge) {
+                    return Ok(());
+                }
+            } else if previous.fit <= cut {
+                return Ok(());
+            }
+
+            let height = following.size.height;
             let avoid = ctx.tree.style(following.node).column_style().avoid_inside;
             let floor = if whole || avoid {
-                edge.max(following.size.height)
+                edge.max(height)
             } else {
                 edge
             };
-            // A child held together can cover the entire block. A divisible
-            // child may place its first piece before the cut.
+            if floor < trial || previous.fit <= self.run_start {
+                return Ok(());
+            }
             let can_share = if avoid {
-                // An avoided child spanning the run start can set a floor
-                // that fits both boxes. A later sibling then separates
-                // this overlap from the end decoration.
-                let height = following.size.height;
-                let spans_start =
-                    (next.top..bottom(&following, next.top)).contains(&self.run_start);
-                height >= parent.size.height
+                // A later sibling separates the overlap from the end
+                // decoration, so the two pieces can fit independently.
+                let spans_start = next.top <= self.run_start && after > self.run_start;
+                after > self.run_start && height >= parent.size.height
                     || spans_start
                         && height >= edge.max(previous.fit - self.run_start)
                         && parent
@@ -916,14 +937,17 @@ impl Cutter<'_, '_> {
                             .skip(next.index + 1)
                             .any(|c| edges::in_flow(ctx, c.fragment))
             } else {
-                !whole && start > Z && (self.run_start..cut).contains(&next.top)
+                // The leaf must still divide after the preceding piece
+                // and the balancing floor have raised the first cut.
+                !whole
+                    && (start > Z || resumed)
+                    && (self.run_start..cut).contains(&next.top)
+                    && previous.fit >= self.run_start + floor
+                    && after > previous.fit.max(raised)
             };
-            !(capped && whole)
-                && floor >= trial
-                && previous.fit > cut
-                && !style.column_style().avoid_inside
-                && !can_share
-                && (lifted_by_end || start < Z && !monolithic(ctx.tree, preceding.node))
+            let lifted_by_start =
+                start < Z && (after > self.run_start || !monolithic(ctx.tree, preceding.node));
+            !can_share && (lifted_by_end || lifted_by_start)
         };
         if unresolved {
             return Err(refuse("a box that starts beside the rest of a cut one"));
