@@ -195,11 +195,11 @@ impl Delivery {
     }
 
     fn open_stream(&mut self) -> Result<(record::Lock, Option<BootRecord>)> {
+        self.check_embedded_path()?;
         if self.bundle.is_some() {
             let name = format!("stream-{}", hex(self.owner));
             let root = Directory::open(&self.root)?;
-            if root.child(&name)?.is_none() {
-                self.check_embedded_path()?;
+            if !initialized_stream(&root, &name)? {
                 let lock = self.transaction()?;
                 match record::read_boot(&self.root, self.owner) {
                     Err(Error::StoreOwner) => {}
@@ -217,7 +217,6 @@ impl Delivery {
             }
             self.root.push(name);
         }
-        self.check_embedded_path()?;
         let lock = self.transaction()?;
         Ok((lock, record::read_boot(&self.root, self.owner)?))
     }
@@ -260,6 +259,7 @@ impl Delivery {
                         | b"lock"
                         | b"trust.json"
                 ) || name.starts_with(b".tmp")
+                    || (self.bundle.is_some() && name.starts_with(b"stream-"))
                     || name.starts_with(b"launch-")
                     || name.starts_with(b"quarantine-");
                 reserved && same_file::is_same_file(&self.root, entry.parent().unwrap())?
@@ -1251,6 +1251,14 @@ impl Delivery {
         }
         Ok(remaining)
     }
+}
+
+// An empty directory must not shadow the original store and reset its trust floors.
+fn initialized_stream(root: &Directory, name: &str) -> Result<bool> {
+    let Some(stream) = root.child(name)? else {
+        return Ok(false);
+    };
+    Ok(stream.open_file("initialized", false)?.is_some())
 }
 
 fn compact_receipt(manifest: &mut BundleManifest) -> Result<Vec<u8>> {

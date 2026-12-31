@@ -217,6 +217,29 @@ mod host_session {
     }
 
     #[test]
+    fn an_empty_stream_directory_cannot_hide_the_original_selection() {
+        let app = Fixture::new();
+        drop(installed(&app, 9, b"original"));
+        let boot: serde_json::Value = serde_json::from_slice(&app.record()).unwrap();
+        let name = format!("stream-{}", boot["o"].as_str().unwrap());
+        std::fs::create_dir(app.dir.path().join(name)).unwrap();
+        assert_eq!(asset(&launch(&app)), b"original");
+    }
+
+    #[test]
+    fn a_bundled_stream_cannot_hold_embedded_assets() {
+        let mut app = Fixture::new();
+        let name = format!("STREAM-{}", "a".repeat(64));
+        app.embedded.directory = app.dir.path().join(name);
+        std::fs::create_dir(&app.embedded.directory).unwrap();
+        assert!(matches!(
+            try_launch(&app, PriorTermination::Unknown),
+            Err(Error::Io(_))
+        ));
+        assert!(!app.dir.path().join("record.json").exists());
+    }
+
+    #[test]
     fn a_mismatched_boot_record_cannot_restart_the_bundled_stream() {
         let app = Fixture::new();
         drop(launch(&app));
