@@ -139,11 +139,7 @@ component App:
         column navigationKey=`${e.id}` width=240 height=60 PANE:
           text "Page"
 "#;
-    for (place, admitted) in [
-        ("TITLE", true),
-        ("ROOT", false),
-        ("PANE", false),
-    ] {
+    for (place, admitted) in [("TITLE", true), ("ROOT", false), ("PANE", false)] {
         let mut source = source.replace(place, r#"visibility="hidden""#);
         for rest in ["TITLE", "ROOT", "PANE"] {
             source = source.replace(rest, "");
