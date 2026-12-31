@@ -707,15 +707,20 @@ impl Lowerer<'_> {
         }
         if let tags::AttrTarget::Prop(prop) = target {
             use exact_kernel_style::safe_area::{
-                inset_value, MARGIN_PROPERTIES, SCROLL_PROPERTIES,
+                bottom_bar, inset_value, MARGIN_PROPERTIES, SCROLL_PROPERTIES,
             };
             let scroll = SCROLL_PROPERTIES.contains(&prop);
             if prop == exact_kernel_style::PropId::ScrollContentInset
                 && matches!(tag, "column" | "row" | "view")
             {
-                let valid = matches!(&a.value, Expr::Str(word, _)
-                    if exact_kernel_style::safe_area::bottom_bar(word).is_some());
-                if !valid {
+                fn valid(value: &Expr) -> bool {
+                    match value {
+                        Expr::Str(word, _) => bottom_bar(word).is_some(),
+                        Expr::Ternary(_, yes, no, _) => valid(yes) && valid(no),
+                        _ => false,
+                    }
+                }
+                if !valid(&a.value) {
                     return err(
                         "lower-attr-value",
                         r##"On a bottom bar, use `-exact-scroll-content-inset="bottom #books 8px"` with the sibling list or scroll ID and an optional nonnegative px gap."##,
