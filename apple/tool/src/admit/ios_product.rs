@@ -236,6 +236,7 @@ pub fn check_ios_bundles(
         check(classify::unlinked_atom_faces(plan));
         check(classify::unlinked_orientationlock(plan));
         check(classify::unlinked_pane_choice(plan));
+        check(classify::unlinked_visible_visits(plan));
         check(classify::unlinked_inspector_width(plan));
         check(classify::unlinked_sidebar(plan));
         check(classify::unlinked_reader(plan));
@@ -394,6 +395,7 @@ pub fn check_ios_bundles(
         refusals.extend(
             classify::unlinked_video_poster(plan)
                 .into_iter()
+                .chain(classify::unlinked_video_cuts(plan))
                 .chain(classify::unlinked_automatic_picture(plan))
                 .map(|(key, m)| app_error(Some(key.into()), m.into(), Some(m.into()))),
         );
