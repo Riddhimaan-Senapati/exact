@@ -287,8 +287,12 @@ impl Cutter<'_, '_> {
         if measuring
             && frag.node != ctx.node
             && edge > self.tallest
-            && ceiling == top
-            && edge_break(ctx, previous.id, 1) == ColumnBreak::Force
+            && (ceiling == top && edge_break(ctx, previous.id, 1) == ColumnBreak::Force
+                || self.run_start >= ceiling
+                    && self.run_start > top
+                    && self.row.last == Some(frag.node)
+                    && ctx.tree.style(frag.node).size[1].is_auto()
+                    && ceiling < content_end)
         {
             self.tallest = edge;
         }

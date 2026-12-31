@@ -228,3 +228,118 @@ fn a_spent_maximum_leaves_the_full_child_for_balancing() {
         [(0, w, 0, w, 6 * 64), (1, 2 * w, 0, w, 6 * 64)]
     );
 }
+
+#[test]
+fn a_forced_break_keeps_the_last_margin_with_the_padding() {
+    for maximum in [LengthValue::Auto, LengthValue::Px(22.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut outer = block(None);
+        outer.max_size[1] = maximum;
+        outer.padding[2] = LengthValue::Px(1.);
+        let outer = tree.insert(Some(root), outer);
+        let mut inner = block(None);
+        inner.margin[2] = LengthValue::Px(4.);
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), force_after(block(Some(4.)), 6.));
+        let last = tree.insert(Some(inner), block(Some(3.)));
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 8 * 64);
+        assert_eq!(
+            geometry(&job, id, outer),
+            [(0, 0, 0, w, 8 * 64), (1, w, 0, w, 8 * 64)]
+        );
+        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 3 * 64)]);
+    }
+}
+
+#[test]
+fn a_soft_cut_in_the_final_margin_only_needs_room_for_the_padding() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    let outer = tree.insert(Some(root), capped_block(22., 1., false));
+    let inner = tree.insert(Some(outer), block(None));
+    tree.insert(Some(inner), force_after(block(Some(4.)), 3.));
+    let mut leaf = block(Some(6.));
+    leaf.margin[2] = LengthValue::Px(3.);
+    let last = tree.insert(Some(inner), leaf);
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 5 * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [
+            (0, 0, 0, w, 5 * 64),
+            (1, w, 0, w, 5 * 64),
+            (2, 2 * w, 0, w, 5 * 64)
+        ]
+    );
+    assert_eq!(
+        geometry(&job, id, last),
+        [(0, w, 0, w, 5 * 64), (1, 2 * w, 0, w, 64)]
+    );
+}
+
+#[test]
+fn a_negative_margin_can_lift_the_padding_to_the_start_of_a_run() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    let outer = tree.insert(Some(root), capped_block(8., 3., false));
+    let mut inner = block(None);
+    inner.margin[2] = LengthValue::Px(-3.);
+    let inner = tree.insert(Some(outer), inner);
+    let first = tree.insert(Some(inner), force_after(block(Some(4.)), 3.));
+    let last = tree.insert(Some(inner), block(Some(3.)));
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 3 * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [
+            (0, 0, 0, w, 3 * 64),
+            (1, w, 0, w, 3 * 64),
+            (2, 2 * w, 0, w, 3 * 64)
+        ]
+    );
+    assert_eq!(
+        geometry(&job, id, first),
+        [(0, 0, 0, w, 3 * 64), (1, w, 0, w, 64)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 3 * 64)]);
+}
+
+#[test]
+fn a_forced_break_before_a_float_does_not_trap_the_split_margin() {
+    for maximum in [LengthValue::Auto, LengthValue::Px(13.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        let mut outer = block(None);
+        outer.position = Position::Relative;
+        outer.max_size[1] = maximum;
+        let outer = tree.insert(Some(root), outer);
+        let mut inner = block(None);
+        inner.padding[2] = LengthValue::Px(4.);
+        inner.margin[2] = LengthValue::Px(-3.);
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), force_after(block(Some(20.)), 8.));
+        let mut float = block(Some(4.));
+        float.float = FloatSide::Left;
+        float.size[0] = LengthValue::Px(22.);
+        tree.insert(Some(outer), float);
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        assert_eq!(
+            run(&mut job, root).0,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "a float after a split end margin"
+            ))
+        );
+    }
+}

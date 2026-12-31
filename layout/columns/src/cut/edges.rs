@@ -302,10 +302,22 @@ impl Cutter<'_, '_> {
             }
             return Ok(());
         }
+        // A column can end in the margin before the end decoration.
+        // A forced break after the child already owns that space.
+        let margin_break = self.after.filter(|at| {
+            self.end < ceiling
+                && ceiling < end
+                && self.start >= top
+                && (at.forced_sibling() || !at.forced && at.ordinal == u32::MAX)
+                && at.owner != frag.node
+                && at.in_last_child(self.ctx, frag.node)
+                && last_in_flow(self.ctx, frag)
+                    .is_some_and(|c| edge_break(self.ctx, c.fragment, 1) != ColumnBreak::Force)
+        });
         // After a break inside an automatic block, prefer to grow the
         // column over leaving only the end decoration for another piece.
         // A definite column limit can still require that last cut.
-        if ceiling <= self.end
+        if (ceiling <= self.end || margin_break.is_some())
             && self.end < end
             && self.start < content_end
             && content_end <= self.end
@@ -320,7 +332,12 @@ impl Cutter<'_, '_> {
                     && sole_child_at_start(self.ctx, frag)
                         .is_some_and(|id| self.only_inner_breaks(&self.ctx.arena.borrow(id))))
         {
-            self.required_growth = Some(end - self.end);
+            // A soft cut can discard the rest of the margin.
+            self.required_growth = Some(if margin_break.is_some_and(|at| !at.forced) {
+                end - ceiling
+            } else {
+                end - self.end
+            });
         }
         if content_end <= self.end && self.end < ceiling {
             let fit = self.margin_break_fit(frag, end - ceiling);
