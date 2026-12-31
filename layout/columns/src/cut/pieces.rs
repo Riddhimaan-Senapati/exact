@@ -493,10 +493,15 @@ impl Pieces<'_, '_> {
             let start_edge = cut.start_edge(frag);
             let end_edge = frag.border.bottom + frag.padding.bottom;
             let keeps = end_edge > Z && self.stop_at.is_some_and(|at| at.owner == frag.node);
-            // End padding can hold a margin before the break. Only
-            // the part inside the remaining border box counts.
+            // End padding traps the margin inside the remaining border
+            // box. The unbroken offset includes any discarded margins.
             let margin_limit = if keeps {
-                Some(automatic_max(self.ctx, frag)?.map_or(U::MAX, |m| m - (piece.start - top)))
+                Some(match open.and_then(|b| b.remaining_max) {
+                    Some(rest) => rest,
+                    None => {
+                        automatic_max(self.ctx, frag)?.map_or(U::MAX, |m| m - (piece.start - top))
+                    }
+                })
             } else {
                 None
             };
@@ -1056,11 +1061,11 @@ impl Pieces<'_, '_> {
         frag: &Fragment,
         open: Option<OpenBox>,
     ) -> Result<Option<U>, LayoutRefusal> {
-        if let Some(open) = open {
-            return Ok(open.remaining_max);
-        }
         if self.purpose == CutPurpose::Measure {
             return Ok(None);
+        }
+        if let Some(open) = open {
+            return Ok(open.remaining_max);
         }
         automatic_max(self.ctx, frag)
     }
@@ -1153,7 +1158,7 @@ impl Pieces<'_, '_> {
         let child = self.ctx.arena.borrow(c.fragment);
         let own = margins::end_margin(self.ctx, frag, child.node)?;
         let extent = room.max(c.offset.y + child.size.height);
-        let decoration = cut.start_edge(frag) + edge;
+        let decoration = cut.first_decoration(frag);
         let margin = margins::with_end_strut(own, &child);
         Ok((margin + if keep_edge { edge } else { Z })
             .min(Z)
@@ -1340,6 +1345,23 @@ impl Pieces<'_, '_> {
         if fixed {
             self.used = if continues { used + size.height } else { Z };
         }
+        let remaining_max = if self.purpose == CutPurpose::Measure
+            && self.depth == 0
+            && continues
+            && self
+                .stop_at
+                .is_some_and(|at| at.owner == frag.node && !at.leaves_tail())
+        {
+            cut.measured_remainder(self.ctx, &frag, &children, size.height)?
+        } else {
+            maximum.map(|limit| {
+                if spent_here {
+                    Z
+                } else {
+                    (limit - size.height).max(Z)
+                }
+            })
+        };
         let overflow = self.piece_overflow(
             size,
             records.as_deref().unwrap_or_default(),
@@ -1380,13 +1402,7 @@ impl Pieces<'_, '_> {
             self.next.push(OpenBox {
                 node: frag.node,
                 index: index + 1,
-                remaining_max: maximum.map(|m| {
-                    if spent_here {
-                        Z
-                    } else {
-                        (m - size.height).max(Z)
-                    }
-                }),
+                remaining_max,
                 end: if let Some((state, _)) = tail {
                     state
                 } else if capped {

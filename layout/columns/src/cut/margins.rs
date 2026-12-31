@@ -48,6 +48,44 @@ pub(super) fn with_end_strut(own: U, block: &Fragment) -> U {
     own.max(strut.positive) + own.min(strut.negative)
 }
 
+impl ChildCut {
+    pub(super) fn first_decoration(self, frag: &Fragment) -> U {
+        if self.open.is_some() {
+            Z
+        } else {
+            frag.border.top + frag.padding.top + frag.border.bottom + frag.padding.bottom
+        }
+    }
+
+    /// Measure a direct block between forced sibling breaks. Overflow
+    /// contributes to the run in full, but the next inset starts from
+    /// the remaining border box. End padding traps the signed margin.
+    pub(super) fn measured_remainder(
+        self,
+        ctx: &StepContext<'_>,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        height: U,
+    ) -> Result<Option<U>, LayoutRefusal> {
+        let limit = match self.open {
+            Some(open) => open.remaining_max,
+            None => automatic_max(ctx, frag)?,
+        };
+        let Some(limit) = limit else {
+            return Ok(None);
+        };
+        let mut used = height;
+        if frag.border.bottom + frag.padding.bottom > Z {
+            if let Some(last) = children.iter().rfind(|c| in_flow(ctx, c.fragment)) {
+                let child = ctx.arena.borrow(last.fragment);
+                let margin = with_end_strut(end_margin(ctx, frag, child.node)?, &child);
+                used = (bottom(&child, last.offset.y) + margin).max(self.first_decoration(frag));
+            }
+        }
+        Ok(Some((limit - used).max(Z)))
+    }
+}
+
 /// Only a negative margin can bring the end decoration inside the child.
 pub(super) fn lifted_end(
     ctx: &StepContext<'_>,

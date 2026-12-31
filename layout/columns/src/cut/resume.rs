@@ -305,6 +305,10 @@ impl Resume {
         Some((before.node, (earlier, end)))
     }
 
+    pub(crate) fn remaining_max(&self, node: NodeKey) -> Option<U> {
+        self.open.iter().find(|b| b.node == node)?.remaining_max
+    }
+
     pub fn forced(&self) -> bool {
         self.after.is_some_and(|at| at.forced)
     }

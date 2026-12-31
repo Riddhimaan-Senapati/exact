@@ -93,10 +93,10 @@ impl FlowContainer {
 
     /// Measure in-flow overflow in full. Only the bottom inset origin
     /// loses the height spent in earlier runs.
-    fn measured_end(
+    fn measured_inset_end(
         &self,
         ctx: &StepContext<'_>,
-        start: U,
+        from: &cut::Resume,
         top: U,
         piece: &Fragment,
     ) -> Result<U, LayoutRefusal> {
@@ -104,11 +104,14 @@ impl FlowContainer {
         if !self.insets.track_end || piece.index == 0 {
             return Ok(end);
         }
+        if let Some(remaining) = from.remaining_max(piece.node) {
+            return Ok(end.min(remaining));
+        }
         let source = ctx.arena.borrow(self.source.fragment);
         let Some(limit) = cut::automatic_max(ctx, &source)? else {
             return Ok(end);
         };
-        let remaining = self.source.offset.y + limit - start;
+        let remaining = self.source.offset.y + limit - from.start();
         if remaining < ZERO {
             return Ok(ZERO);
         }
@@ -327,7 +330,7 @@ impl PositionedRuns {
             let f = ctx.arena.borrow(c.fragment);
             if let Some(container) = containers.get(&f.node) {
                 if container.insets.track_end || from.continues_after_tail(f.node) {
-                    let end = container.measured_end(ctx, from.start(), c.offset.y, &f)?;
+                    let end = container.measured_inset_end(ctx, from, c.offset.y, &f)?;
                     self.ends.insert((f.node, index), end);
                 }
                 self.anchors.visit(ctx, index, c);
