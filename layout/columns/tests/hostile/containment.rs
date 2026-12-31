@@ -1435,6 +1435,31 @@ fn a_short_block_keeps_its_border_size_while_its_children_continue() {
 }
 
 #[test]
+fn a_whole_child_and_its_end_margin_can_fill_the_next_column() {
+    let w = 150 * 64;
+    for (lead, pad, cap, leaf, size, margin, height, start, row) in [
+        (18., [6., 8.], 37., 18., 11., 2., 10, 0., 24),
+        (6., [8., 2.], 12., 3., 8., -1., 3, 2., 11),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(lead));
+        let (_, _, whole) =
+            capped_block_with_a_divisible_leaf(&mut tree, root, cap, pad, leaf, size);
+        let mut child = contained(size);
+        child.margin[2] = LengthValue::Px(margin);
+        tree.set_style(whole, child);
+        let mut sibling = contained(height as f32);
+        sibling.margin[0] = LengthValue::Px(start);
+        let next = tree.insert(Some(root), sibling);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, row * 64)]);
+        assert_eq!(geometry(&job, id, next), [(0, 3 * w, 0, w, height * 64)]);
+    }
+}
+
+#[test]
 fn a_collapsed_end_margin_counts_in_the_unbroken_share() {
     let mut wrapper = block(None);
     wrapper.min_size[1] = LengthValue::Px(0.);

@@ -1187,16 +1187,18 @@ fn a_divided_leaf_can_leave_less_than_the_end_padding_under_the_maximum() {
 
 #[test]
 fn a_divided_leaf_in_a_new_column_keeps_the_next_blocks_shortage() {
-    let w = 150 * 64;
-    for (lead, padding, limit, height, size, following, margin, row, y) in [
-        (11., [5., 6.], 29., 20., 14, 5., 0., 17 * 64, 2),
-        (18., [5., 6.], 43., 30., 14, 17., 0., 26 * 64 + 32, 0),
-        (18., [5., 4.], 43., 30., 14, 12., 1., 23 * 64 + 32, 6),
-        (20., [3., 4.], 43., 30., 12, 20., 0., 24 * 64 + 32, 4),
-        (13., [5., 4.], 30., 25., 5, 11., 1., 19 * 64, 5),
+    for (count, lead, padding, limit, height, size, following, margin, row, y) in [
+        (4, 11., [5., 6.], 29., 20., 14, 5., 0., 17 * 64, 2),
+        (4, 18., [5., 6.], 43., 30., 14, 17., 0., 26 * 64 + 32, 0),
+        (4, 18., [5., 4.], 43., 30., 14, 12., 1., 23 * 64 + 32, 6),
+        (4, 20., [3., 4.], 43., 30., 12, 20., 0., 24 * 64 + 32, 4),
+        (4, 13., [5., 4.], 30., 25., 5, 11., 1., 19 * 64, 5),
+        (4, 8., [3., 6.], 13., 8., 4, 7., 0., 11 * 64, 0),
+        (6, 6., [4., 3.], 13., 4., 6, 8., -1., 9 * 64, 0),
     ] {
+        let w = 600 * 64 / i32::from(count);
         let mut tree = SimpleTree::default();
-        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
         tree.insert(Some(root), contained(lead));
         let (_, _, whole) = capped_block_with_a_divisible_leaf(
             &mut tree,
@@ -1211,7 +1213,7 @@ fn a_divided_leaf_in_a_new_column_keeps_the_next_blocks_shortage() {
         tree.insert(Some(root), next);
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
-        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, row)]);
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, row)]);
         assert_eq!(
             geometry(&job, id, whole),
             [(0, 2 * w, y * 64, w, size * 64)]

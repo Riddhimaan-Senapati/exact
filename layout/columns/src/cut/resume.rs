@@ -123,7 +123,7 @@ impl Pieces<'_, '_> {
                 return;
             }
             if child.padding.bottom + child.border.bottom > Z {
-                self.resume_padded(&child, sibling, i, moved, open.index, origin..end);
+                self.resume_padded(&child, i, moved, open.index, origin..end);
                 return;
             }
             continues
@@ -183,7 +183,6 @@ impl Pieces<'_, '_> {
     fn resume_padded(
         &mut self,
         block: &Fragment,
-        sibling: &PlacedChild,
         ordinal: usize,
         moved: usize,
         piece: u32,
@@ -215,22 +214,20 @@ impl Pieces<'_, '_> {
         }
         let height = self.end - self.start;
         let top = rest.end - block.size.height;
-        let full_piece = top > Z && self.start - top == height;
+        let full_piece = top > Z && self.start - top >= height;
         self.capped_gap = at_edge && rest.start < rest.end && self.next_start < rest.end - edge;
-        // At an exact first-column boundary the gap counts toward the
-        // maximum in both the trial and placement. Otherwise the trial
-        // can need the next sibling's shortage at the unbroken end.
-        let aligned_gap = top == height && self.capped_gap;
-        if divided && full_piece && !aligned_gap && !self.purpose.placing() {
-            if !leading::divisible(self.ctx, &self.ctx.arena.borrow(sibling.fragment)) {
-                return;
-            }
-            if !at_edge {
-                self.next_start = self.end;
-                return;
-            }
-        }
-        if self.capped_gap && edge <= height {
+        let spend_gap = if at_edge {
+            self.capped_gap && edge <= height
+        } else {
+            divided
+                && full_piece
+                && !margins::fills_next_column(
+                    self.start..self.end,
+                    self.next_start..rest.end,
+                    edge,
+                )
+        };
+        if spend_gap {
             self.next_start = rest.start;
         }
     }

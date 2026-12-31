@@ -125,6 +125,70 @@ fn a_lifted_last_child_still_needs_room_for_the_end_padding() {
 }
 
 #[test]
+fn a_whole_sibling_fits_after_the_last_piece_of_a_moved_block() {
+    for count in [4, 5] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(11.));
+        let (parent, _, whole) =
+            capped_block_with_a_divisible_leaf(&mut tree, root, 29., [5., 6.], 20., 14.);
+        let next = tree.insert(Some(root), contained(2.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, 14 * 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, w, 0, w, 14 * 64),
+                (1, 2 * w, 0, w, 14 * 64),
+                (2, 3 * w, 0, w, 12 * 64)
+            ]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, 3 * w, 0, w, 14 * 64)]);
+        assert_eq!(geometry(&job, id, next), [(0, 3 * w, 12 * 64, w, 2 * 64)]);
+    }
+}
+
+#[test]
+fn a_divided_leaf_can_make_an_unused_maximum_bind_at_the_break() {
+    for (maximum, height, size, margin, following, end) in
+        [(51., 31., 20, -2., 2, 16), (46., 30., 14, 0., 5, 11)]
+    {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        tree.insert(Some(root), contained(18.));
+        let mut style = block(None);
+        style.max_size[1] = LengthValue::Px(maximum);
+        style.padding[0] = LengthValue::Px(5.);
+        style.padding[2] = LengthValue::Px(4.);
+        let parent = tree.insert(Some(root), style);
+        tree.insert(Some(parent), block(Some(height)));
+        let mut moved = contained(size as f32);
+        moved.margin[2] = LengthValue::Px(margin);
+        let whole = tree.insert(Some(parent), moved);
+        let next = tree.insert(Some(root), block(Some(following as f32)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 150 * 64;
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, 22 * 64)]);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, w, 0, w, 22 * 64),
+                (1, 2 * w, 0, w, 22 * 64),
+                (2, 3 * w, 0, w, end * 64)
+            ]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, 3 * w, 0, w, size * 64)]);
+        assert_eq!(
+            geometry(&job, id, next),
+            [(0, 3 * w, end * 64, w, following * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_capped_block_at_the_column_start_spends_the_gap_before_its_whole_child() {
     for height in [Some(21.), None] {
         let mut tree = SimpleTree::default();

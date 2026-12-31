@@ -363,6 +363,7 @@ struct Sibling {
 
 struct CappedEnd {
     leaf_end: U,
+    below_limit: bool,
     decorated: U,
     limit: U,
 }
@@ -829,23 +830,6 @@ impl<'a, 'b> Cutter<'a, 'b> {
         }
     }
 
-    /// A resumed block without a maximum can leave its edges for
-    /// a later piece. On the first piece the last child must meet
-    /// or overlap the preceding edge to defer the decoration.
-    fn can_defer_decoration(&self, frag: &Fragment, top: U, adjoining: bool) -> bool {
-        if frag.node == self.ctx.node || !self.ctx.tree.style(frag.node).size[1].is_auto() {
-            return false;
-        }
-        match self.open.iter().find(|b| b.node == frag.node) {
-            None => {
-                (self.open.is_empty() || top >= self.start)
-                    && adjoining
-                    && frag.padding.bottom + frag.border.bottom > Z
-            }
-            Some(b) => b.remaining_max.is_none(),
-        }
-    }
-
     fn scan_box(
         &mut self,
         frag: &Fragment,
@@ -992,15 +976,19 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 let trail = final_edge.map_or(Z, |edge| {
                     let full = edge.space + after;
                     if let Some(limit) = edge.limit {
-                        let leaf_end = if limit == frag.size.height
-                            && resume::adjoining_leaf(ctx, frag, index).is_some()
-                        {
+                        let below_limit = frag.size.height < limit;
+                        let leaf_end = if resume::adjoining_leaf(ctx, frag, index).is_none() {
+                            Z
+                        } else if !below_limit {
                             child_top - self.run_start
+                        } else if top > self.run_start && frag.padding.top + frag.border.top > Z {
+                            c.offset.y
                         } else {
                             Z
                         };
                         self.capped_ends.push(CappedEnd {
                             leaf_end,
+                            below_limit,
                             decorated: lead + child.size.height + full.max(Z),
                             limit: limit + lead + after,
                         });
@@ -1169,13 +1157,17 @@ pub fn balance_floor(
     // of siblings cannot change the space available for end decoration.
     let trial = cutter.tallest;
     Ok(cutter.capped_ends.into_iter().fold(trial, |height, edge| {
-        // A divided leaf can spend more than one column before the
-        // whole child moves. Measure the remaining edge during the cut.
-        if edge.leaf_end > trial {
-            height
+        // If the leaf already crosses a column after a fresh start,
+        // moving the whole child costs at least two columns. A block
+        // already at its maximum needs the actual cut to measure the gap.
+        let remaining = if edge.leaf_end <= trial {
+            edge.limit - trial
+        } else if edge.below_limit {
+            edge.limit - trial - trial
         } else {
-            height.max(edge.decorated.min(edge.limit - trial))
-        }
+            return height;
+        };
+        height.max(edge.decorated.min(remaining))
     }))
 }
 

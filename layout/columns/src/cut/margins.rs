@@ -12,6 +12,17 @@ pub(super) enum SiblingCut {
     },
 }
 
+/// If the end decoration starts in this column, the final child,
+/// its margin and that decoration can fill the next column together.
+/// Keep the same break when measuring and resuming.
+pub(super) fn fills_next_column(
+    column: std::ops::Range<U>,
+    tail: std::ops::Range<U>,
+    edge: U,
+) -> bool {
+    tail.end - edge <= column.end && tail.end - tail.start == column.end - column.start
+}
+
 pub(super) fn content_width(frag: &Fragment) -> U {
     frag.size.width - frag.padding.left - frag.padding.right - frag.border.left - frag.border.right
 }
@@ -279,6 +290,41 @@ impl Cutter<'_, '_> {
         Ok(())
     }
 
+    /// A resumed automatic block can leave its decoration for another
+    /// piece. With a maximum, the first piece must fill a column and
+    /// the end edge must fit in the next one.
+    fn can_defer_decoration(
+        &self,
+        frag: &Fragment,
+        top: U,
+        index: usize,
+        child_start: U,
+        adjoining: bool,
+    ) -> bool {
+        if frag.node == self.ctx.node || !self.ctx.tree.style(frag.node).size[1].is_auto() {
+            return false;
+        }
+        let edge = frag.padding.bottom + frag.border.bottom;
+        let Some(open) = self.open.iter().find(|b| b.node == frag.node) else {
+            return (self.open.is_empty() || top >= self.start) && adjoining && edge > Z;
+        };
+        if open.remaining_max.is_none() {
+            return true;
+        }
+        let height = self.end - self.start;
+        adjoining
+            && top > Z
+            && self.start - top == height
+            && edge > Z
+            && edge <= height
+            && self.after.is_some_and(|at| {
+                !at.forced
+                    && at.ordinal == u32::MAX
+                    && resume::adjoining_leaf(self.ctx, frag, index) == Some(at.owner)
+            })
+            && !fills_next_column(self.start..self.end, child_start..bottom(frag, top), edge)
+    }
+
     /// The start of the last child can precede the bottom of the leaf
     /// above it. Keep the leaf's full height for fit, but start the
     /// next column at the child when the end padding traps this margin.
@@ -310,7 +356,7 @@ impl Cutter<'_, '_> {
                     && (whole || leading::divisible(self.ctx, &leaf))
             });
         if child.end <= self.end && !overlap
-            || !self.can_defer_decoration(parent, top, adjoining || overlap)
+            || !self.can_defer_decoration(parent, top, index, child.start, adjoining || overlap)
         {
             return;
         }
