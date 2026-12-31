@@ -380,9 +380,12 @@ component App:
 "#
     );
     let html = build(&source).unwrap();
-    assert_eq!(shared(&html).len(), 1);
+    let functions = shared(&html);
+    assert_eq!(functions.len(), 1);
     let (_, script) = html.split_once("<script").unwrap();
     assert_eq!(script.matches("fallback").count(), 1);
+    let name = functions[0].split_once('=').unwrap().0;
+    assert_eq!(printed(&html, &format!("{name}(l")), 0);
 }
 
 #[test]

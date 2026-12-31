@@ -34,6 +34,18 @@ pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
     out + rest
 }
 
+// A shared function already binds its sole argument once.
+pub(super) fn bind(plan: &Plan, local: &str, argument: &str, body: &str) -> String {
+    if let Some((name, arg)) = body.split_once('(') {
+        if arg.strip_suffix(')') == Some(local)
+            && plan.facts.printed_fns.borrow().contains_key(name)
+        {
+            return format!("{name}({argument})");
+        }
+    }
+    format!("(({local})=>{body})({argument})")
+}
+
 impl Entry {
     pub(super) fn pure_known(&self) -> bool {
         self.binding.is_none()
