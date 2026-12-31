@@ -177,13 +177,16 @@ impl Retained {
                 .flatten()
                 .is_some_and(|old| next.moved_from(old, delta, ctx.node, shift))
         })?;
+        let scrolling = ctx.tree.style(ctx.node).is_scroll_container();
         let clear = self.record.columns[m..].iter().all(|column| {
             let [new, old] = &self.before_tail;
             let (start, reach) = (column.start, column.reach);
-            !old.iter().any(|&e| touches(e, start, reach))
-                && !new
-                    .iter()
-                    .any(|&e| touches(e, start + delta, reach + delta))
+            let shifted = start + delta;
+            // Positioned overflow in a scrolling column depends on
+            // whether its band starts past the content origin.
+            (!scrolling || (start > ZERO) == (shifted > ZERO))
+                && !old.iter().any(|&e| touches(e, start, reach))
+                && !new.iter().any(|&e| touches(e, shifted, reach + delta))
         });
         clear.then_some(m)
     }

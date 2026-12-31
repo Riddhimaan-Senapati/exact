@@ -1089,3 +1089,29 @@ fn a_divisible_child_that_grows_is_cut_again() {
         assert_eq!(work, [8, 0], "columns cut, pieces taken back");
     }
 }
+
+#[test]
+fn moving_the_second_column_past_zero_rechecks_positioned_overflow() {
+    edited_equals_fresh(
+        || {
+            let (mut tree, root) = sequential(20.);
+            restyle(&mut tree, root, |s| s.overflow = [Overflow::Hidden; 2]);
+            let mut first = contained(10.);
+            first.margin[0] = LengthValue::Px(-10.);
+            set_break(&mut first, 1, ColumnBreak::Force);
+            let first = tree.insert(Some(root), first);
+            let mut row = contained(10.);
+            row.display = Display::Flex;
+            row.position = Position::Relative;
+            let row = tree.insert(Some(root), row);
+            let mut child = common::sized(30., 5.);
+            child.position = Position::Absolute;
+            child.inset[0] = LengthValue::Px(0.);
+            child.inset[3] = LengthValue::Px(90.);
+            let child = tree.insert(Some(row), child);
+            tree.insert(Some(child), common::sized(5., 5.));
+            (tree, root, first)
+        },
+        |tree, first| restyle(tree, first, |s| s.size[1] = LengthValue::Px(15.)),
+    );
+}
