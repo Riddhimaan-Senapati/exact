@@ -268,7 +268,7 @@ component App:
       text (open ? "Details are open" : "Details are closed") testId="state"
 ```
 
-A second call with another `source` moves the open panel there. Without a `source` or a `position-anchor`, the panel opens in the middle of the window. `togglePopover` opens a closed panel and closes an open one. These commands also open a menu with `role="menu"`, but not the menu of an icon in the notification area.
+A second call with another `source` moves the open panel there. Without a `source` or a `position-anchor`, the panel opens in the middle of the window. `togglePopover` opens a closed panel and closes an open one. These commands also open a menu with `role="menu"`, but not the menu of an icon in the notification area. On iOS, the `source` needs a constant `id` outside any `for` or `if`.
 
 `toggle` runs when the panel opens and when it closes, also after Escape or a press outside. It does not run when the panel moves. If focus is inside the panel when it closes, it returns to what had it before the panel opened.
 
