@@ -223,7 +223,10 @@ impl Trap {
         }
     }
 
-    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    #[cfg(all(
+        not(exact_core_no_std),
+        any(not(exact_core_product), exact_core_dynamic)
+    ))]
     pub fn report_unset_href(&self, plan: &Plan, field: exact_core::scene_delta::Field, node: u32) {
         use exact_core::scene_delta::{Field, StringProperty};
         if field == Field::String(StringProperty::Href) {

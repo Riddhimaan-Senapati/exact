@@ -649,7 +649,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                     _ => false,
                                 } =>
                         {
-                            #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+                            #[cfg(all(
+                                not(exact_core_no_std),
+                                any(not(exact_core_product), exact_core_dynamic)
+                            ))]
                             if let Destination::Property(node, field, _) = binding.target {
                                 let site = self
                                     .mounted
