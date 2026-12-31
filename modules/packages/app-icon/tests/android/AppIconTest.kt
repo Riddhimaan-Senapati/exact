@@ -3,6 +3,7 @@ package exact.android
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
+import android.window.SystemOnBackInvokedCallbacks
 import exact.android.app.Answer
 import exact.android.app.Arguments
 import exact.android.app.GeneratedLocalCalls
@@ -60,6 +61,7 @@ private fun checkBack(launch: Intent) {
             app.syncIconBack(true)
             val callback = back.active
             same(callback != null, keep && sdk >= 33)
+            same(callback is SystemOnBackInvokedCallbacks.MoveTaskToBack, keep && sdk >= 36)
             app.syncIconBack(false)
             same(back.active, null)
             app.syncIconBack(true)

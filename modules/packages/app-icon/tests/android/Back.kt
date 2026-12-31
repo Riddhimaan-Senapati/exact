@@ -20,7 +20,14 @@ class OnBackInvokedDispatcher {
 }
 
 object SystemOnBackInvokedCallbacks {
-    fun moveTaskToBackCallback(activity: android.app.Activity) = OnBackInvokedCallback {
-        activity.moveTaskToBack(true)
+    class MoveTaskToBack(private val activity: android.app.Activity) : OnBackInvokedCallback {
+        override fun onBackInvoked() {
+            activity.moveTaskToBack(true)
+        }
+    }
+
+    fun moveTaskToBackCallback(activity: android.app.Activity): OnBackInvokedCallback {
+        check(android.os.Build.VERSION.SDK_INT >= 36)
+        return MoveTaskToBack(activity)
     }
 }
