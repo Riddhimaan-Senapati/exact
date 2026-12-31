@@ -2199,7 +2199,7 @@ To put text on the clipboard at another time, call `copyText` from any action.
 | `message` | `canvas`, `iframe` | `data: string` | | Web, iOS, macOS, Android, Linux and Windows raise it on a `canvas` that the app's own Rust draws, listed under `surfaces` in `app.json`. macOS and Android accept it on a bare `canvas`. Web, iOS and Linux accept it on a `canvas` with a drawing module or a game. A macOS, Windows or Linux `iframe` needs local HTML or `data:text/html` with `sandbox="allow-scripts"`. A web `iframe` needs `allow-scripts allow-same-origin` and a configured `web_previews` origin. An Android `iframe` needs [`messageOrigins`](#take-messages-from-a-web-page), and its action takes a `FrameMessage`. |
 | `navigate` | `iframe` | | `FrameNavigation` | Android. Windows and Linux with a web page or a document of the app. iOS and macOS with `sandbox=""` or `sandbox="allow-scripts"` |
 | `currententrychange`, `navigatesuccess` | `iframe` | | `FrameNavigation` | Android. Windows and Linux with a web page |
-| `navigateerror` | `iframe` | | `FrameNavigation` | Android. Windows and Linux with a web page. macOS with `sandbox=""` |
+| `navigateerror` | `iframe` | | `FrameNavigation` | Android. Windows and Linux with a web page. macOS with a local document and `sandbox=""` |
 | `newwindow` | `iframe` | | `FrameNewWindow` | Android, with a [`partition`](#open-a-link-in-a-new-tab) |
 | `download` | `iframe` | | `FrameDownload` | None yet |
 | `capture` | `canvas`, `iframe` | | `FrameCapture` | Android, iOS, macOS and Windows on a `canvas` ([Save a picture of a canvas](#save-a-picture-of-a-canvas)) |
@@ -2229,7 +2229,7 @@ component App
       text "Reply"
 ```
 
-On macOS and in a standalone iOS app, use a bundled HTML file or a `data:text/html` URL. Both are local documents, so neither needs a `responsive-embedded-sizing` meta tag. WebKit measures the document when it loads and again when the width changes. With `frame-sizing="auto"` or no `frame-sizing`, the frame still fits the document when you omit `height`. Set `height` for a fixed frame.
+On macOS and in a standalone iOS app, only local documents can set the height of the frame. A bundled HTML file or a `data:text/html` URL needs no `responsive-embedded-sizing` meta tag. WebKit measures the document when it loads and again when the width changes. With `frame-sizing="auto"` or no `frame-sizing`, the frame still fits the document when you omit `height`. Set `height` for a fixed frame.
 
 On Android, `frame-sizing="content-height"` needs no permission from the document, whether it is a `data:text/html` page or an HTTPS page. The frame is 150 points tall until the document loads. It then follows changes to the document's width and content. Heights in the document that depend on the window, such as `100vh`, count as zero.
 
@@ -2274,7 +2274,7 @@ component App
 
 Each event has the page’s `url`, `title`, `canGoBack` and `canGoForward`. `loading` is true from when a document is shown until it has loaded. It stays false while the page waits for a server to answer. The `url` of a `data:text/html` page is `about:blank`. On a document of the app, Windows and Linux report only `navigate`, and `exact check` refuses the other events. For these documents, `navigationType` tells a link from a [form](#know-when-a-form-in-a-message-is-sent). By default, on a web page all three platforms leave `navigationType` empty.
 
-To keep a message visible on Android, iOS, macOS, Windows and Linux, give its `iframe` a `navigate=` action. The frame blocks the load before the action runs. Use `e.destination` to decide which links to open in the browser.
+To keep an inline message visible on Android, iOS, macOS, Windows and Linux, give its `iframe` a `navigate=` action. The frame blocks the load before the action runs. Use `e.destination` to decide which links to open in the browser.
 
 ```contract
 component App

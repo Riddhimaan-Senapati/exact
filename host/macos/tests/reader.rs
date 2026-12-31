@@ -1019,6 +1019,7 @@ fn a_reader_asks_before_leaving_a_web_page() {
         app.replace(" navigate=went", ""),
         app.replace("https://example.com/", "http://example.com/"),
         app.replace(" height=200", ""),
+        app.replace("height=200", r#"height=200 frame-sizing="content-height""#),
         app.replace("allow-scripts", "allow-same-origin"),
         app.replace("navigate=went", "navigate=went scrollTop=10"),
     ] {

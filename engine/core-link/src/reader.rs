@@ -210,10 +210,11 @@ pub fn documents(
                     r#"with an HTTPS address needs `navigate=` and sandbox="" or sandbox="allow-scripts""#,
                 ));
             }
-            if exact_core_plan::presentation::fits_document(plan, &node) {
-                return Err(refuse(
-                    r#"needs a `height` on a web page. Remove frame-sizing="content-height" and give the frame a height"#,
-                ));
+            use exact_core_plan::{node_bindings, BindingKey};
+            if exact_core_plan::presentation::fits_document(plan, &node)
+                || !node_bindings(plan, &node).any(|binding| binding.is_style(StyleId::Height))
+            {
+                return Err(refuse(FITS));
             }
             continue;
         }
