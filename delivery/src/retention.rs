@@ -2,6 +2,8 @@ use super::*;
 use crate::assets::PIN;
 use serde::{Deserialize, Serialize};
 
+const HISTORY_BYTES: usize = 64 * 1024;
+
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Stream {
     #[serde(with = "crate::digest_hex")]
@@ -12,27 +14,65 @@ struct Stream {
     schema: Schema,
 }
 
+fn save_history(path: &Path, recent: &mut Vec<Stream>) -> Result<()> {
+    // Forget the oldest deferred streams before the next read would fail.
+    // Their stores stay intact until another healthy launch records them.
+    loop {
+        let bytes = serde_json::to_vec(recent)?;
+        if bytes.len() <= HISTORY_BYTES {
+            return record::write_bytes(path, &bytes);
+        }
+        recent.pop();
+    }
+}
+
 impl Delivery {
+    pub(crate) fn refresh_bundle(&self, previous: BlobDigest) -> Result<()> {
+        if self.bundle.is_some() && previous != self.binary {
+            let _lock = self.transaction()?;
+            if self.boot_record()?.binary == self.binary {
+                self.update_history(false)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn maintain_bundle(&mut self) -> Result<()> {
-        let Some(base) = self.bundle.clone() else {
+        if self.bundle.is_none() {
+            return Ok(());
+        }
+        self.prune_unreferenced()?;
+        self.update_history(true)
+    }
+
+    fn update_history(&self, healthy: bool) -> Result<()> {
+        let Some(base) = &self.bundle else {
             return Ok(());
         };
-        self.prune_unreferenced()?;
         let history = base.join("recent.json");
         let _guard = record::try_lock(record::lock_file(&base.join("recent.lock"))?, false)?
             .ok_or(Error::StaleRelease)?;
         let mut recent: Vec<Stream> =
-            record::read_bounded(&history, 64 * 1024)?.unwrap_or_default();
+            record::read_bounded(&history, HISTORY_BYTES)?.unwrap_or_default();
         let current = Stream {
             owner: self.owner,
             binary: self.binary,
-            original: self.root == base,
+            original: self.root == *base,
             schema: self.embedded,
         };
+        // An upgrade changes the embedded fallback even when the app exits
+        // before first pixel. Only a healthy launch can change recency.
+        if !healthy {
+            if let Some(entry) = recent.iter_mut().find(|s| s.owner == self.owner) {
+                *entry = current;
+                save_history(&history, &mut recent)?;
+            }
+            return Ok(());
+        }
         if recent.first() != Some(&current) {
             recent.retain(|s| s.owner != self.owner);
             recent.insert(0, current);
-            record::write(&history, &recent)?;
+            save_history(&history, &mut recent)?;
         }
         // Only retire streams observed healthy by this host. Never infer recency
         // from timestamps, version strings or directory names.
@@ -42,10 +82,10 @@ impl Delivery {
             recent.retain(|s| {
                 s.owner == self.owner
                     || s.owner == previous
-                    || s.retire(&base, self.embedded.writes).is_err()
+                    || s.retire(base, self.embedded.writes).is_err()
             });
             if recent.len() != before {
-                record::write(&history, &recent)?;
+                save_history(&history, &mut recent)?;
             }
         }
         Ok(())
@@ -63,8 +103,9 @@ impl Stream {
         if root.open_file("initialized", false)?.is_none() {
             return Err(Error::LaunchRecord);
         }
-        let trash = Transfer::new(&path)?;
-        let _lock = record::transaction(&path)?;
+        // Drop the store lock before the transfer deletes the retired files.
+        let trash;
+        let lock = record::transaction(&path)?;
         let mut boot = record::read_boot(&path, self.owner)?.ok_or(Error::LaunchRecord)?;
         let (trust, _) = record::Checkpoint::read::<TrustCheckpoint>(
             &path.join("trust.json"),
@@ -108,6 +149,10 @@ impl Stream {
                 }
             }
         }
+        if releases.is_none() && blobs.is_none() {
+            return Ok(());
+        }
+        trash = Transfer::new_locked(&path, &lock)?;
         // Commit entry zero before unlinking anything. A crash can then leave
         // spare files, never a selected release with missing bytes.
         if boot.active.is_some() || boot.healthy.is_some() {

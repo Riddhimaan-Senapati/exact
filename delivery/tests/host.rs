@@ -32,7 +32,7 @@ mod host_session {
             "target": fixture.envelope.target,
             "runtime_abi": fixture.envelope.runtime_abi,
             "plan_format": fixture.envelope.plan_format,
-            "schema_version": SCHEMA,
+            "schema_version": fixture.embedded.schema.writes,
             "grants": fixture.envelope.grants,
             "linked_capabilities": fixture.envelope.linked_capabilities,
             "embedded_bundle_id": fixture.envelope.embedded_bundle_id,
@@ -114,6 +114,104 @@ mod host_session {
         let mut session = launch(app);
         healthy(&mut session);
         session
+    }
+
+    fn switch(app: &mut Fixture, domain: &str) {
+        app.root.domain = domain.into();
+        healthy(&mut launch(app));
+    }
+
+    #[test]
+    fn retirement_uses_the_last_binary_even_if_it_exited_before_health() {
+        let mut app = Fixture::new();
+        drop(installed(&app, 1, b"one"));
+        let first = app.root.domain.clone();
+        switch(&mut app, "second.app");
+        app.root.domain = first;
+        app.envelope.embedded_bundle_id = "replacement".into();
+        drop(launch(&app));
+        switch(&mut app, "third.app");
+        assert!(!app.dir.path().join("blobs").exists());
+    }
+
+    #[test]
+    fn retirement_waits_for_a_stable_release_and_preserves_quarantine() {
+        let mut app = Fixture::new();
+        let first = app.root.domain.clone();
+        let mut owner = installed(&app, 1, b"good");
+        let bad = stage(&mut owner, &app, 2, b"bad");
+        owner.activate(bad, || Some(NOW)).unwrap();
+        drop(owner);
+        switch(&mut app, "second.app");
+        switch(&mut app, "third.app");
+        app.root.domain = first.clone();
+        let mut owner = launch(&app);
+        assert_eq!(asset(&owner), b"bad");
+        owner.reject_launch().unwrap();
+        drop(owner);
+        switch(&mut app, "third.app");
+        assert!(!app.dir.path().join("blobs").exists());
+        app.root.domain = first;
+        assert_eq!(app.open().quarantined().unwrap()[0].release, bad);
+    }
+
+    #[test]
+    fn retirement_checks_both_the_current_and_selected_schema() {
+        let mut app = Fixture::new();
+        drop(installed(&app, 1, b"one"));
+        let blobs = app.dir.path().join("blobs");
+        app.embedded.schema.writes = SCHEMA + 1;
+        switch(&mut app, "second.app");
+        switch(&mut app, "third.app");
+        assert!(blobs.exists());
+        app.embedded.schema.writes = SCHEMA;
+        let record = app.dir.path().join("record.json");
+        let original = app.record();
+        let mut boot: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        boot["a"]["s"][2] = (SCHEMA + 1).into();
+        let mut bytes = serde_json::to_vec(&boot).unwrap();
+        bytes.resize(original.len(), b' ');
+        std::fs::write(&record, bytes).unwrap();
+        healthy(&mut launch(&app));
+        assert!(blobs.exists());
+        std::fs::write(record, original).unwrap();
+        healthy(&mut launch(&app));
+        assert!(!blobs.exists());
+    }
+
+    #[test]
+    fn retirement_needs_no_scratch_space_without_payloads() {
+        let mut app = Fixture::new();
+        healthy(&mut launch(&app));
+        let tmp = app.dir.path().join("tmp");
+        assert!(!tmp.exists());
+        switch(&mut app, "second.app");
+        switch(&mut app, "third.app");
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn retirement_keeps_a_full_history_readable() {
+        let mut app = Fixture::new();
+        healthy(&mut launch(&app));
+        let path = app.dir.path().join("recent.json");
+        let mut history: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let size = serde_json::to_vec(&history[0]).unwrap().len() + 2;
+        for i in 1..(64 * 1024 - 1) / size {
+            let mut stream = history[0].clone();
+            stream["owner"] = format!("{i:064x}").into();
+            stream["original"] = false.into();
+            history.push(stream);
+        }
+        std::fs::write(&path, serde_json::to_vec(&history).unwrap()).unwrap();
+        assert!(path.metadata().unwrap().len() <= 64 * 1024);
+        switch(&mut app, "second.app");
+        switch(&mut app, "third.app");
+        assert!(path.metadata().unwrap().len() <= 64 * 1024);
+        let recent: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(recent.iter().all(|s| s["original"] == false));
     }
 
     #[test]

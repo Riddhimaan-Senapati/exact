@@ -198,6 +198,7 @@ impl HostSession {
             config.bootstrap.into_trust_state(),
             scope,
         )?;
+        let previous_binary = before.binary;
         let version = config.schema_version;
         let mut pinned = None;
         let launch = match accepts {
@@ -221,6 +222,7 @@ impl HostSession {
                 launch
             }
         };
+        let _ = store.refresh_bundle(previous_binary);
         let generation = pinned.unwrap_or_else(|| store.open_generation(launch.active))?;
         let marker = CrashMarkerSlot::default();
         if let Some(id) = launch.boot_id {
