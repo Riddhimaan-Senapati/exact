@@ -281,8 +281,10 @@ final class ImageLoader {
     let key = self.key(url, first)
     let statusError = flight.statusError
     let priority = first.priority
-    let store = !flight.fromDisk && !flight.noStore && statusError == nil
     let response = flight.response
+    // The first address can lead to another picture next time (LLP 1240.003 D1).
+    let moved = !flight.fromDisk && response?.url != url
+    let store = !flight.fromDisk && !flight.noStore && !moved && statusError == nil
     let work = {
       // The uniform renderer's picture keeps its encoded bytes, so it is made of the stored ones.
       let keeps = store && first.pixels == ImagePixels.whole

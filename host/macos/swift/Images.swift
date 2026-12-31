@@ -16,6 +16,7 @@ final class MacImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecke
     var data = Data()
     var response: HTTPURLResponse?
     var refusal: Error?
+    var hops = 0
   }
   private var transfers: [Int: Transfer] = [:]
 
@@ -28,11 +29,18 @@ final class MacImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecke
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
     completionHandler: @escaping (URLRequest?) -> Void
   ) {
-    lock.withLock {
-      transfers[task.taskIdentifier]?.refusal = NSError(
-        domain: "redirect-admission: image redirect refused", code: response.statusCode)
+    let next = lock.withLock { () -> URLRequest? in
+      guard var transfer = transfers[task.taskIdentifier] else { return nil }
+      defer { transfers[task.taskIdentifier] = transfer }
+      transfer.hops += 1
+      let next = ImagePixels.redirect(request, hop: transfer.hops)
+      if next == nil {
+        transfer.refusal = NSError(
+          domain: "redirect-admission: image redirect refused", code: response.statusCode)
+      }
+      return next
     }
-    completionHandler(nil)
+    completionHandler(next)
   }
 
   func urlSession(
@@ -618,9 +626,11 @@ final class MacImageLoader {
         if err == nil, let data, !data.isEmpty, (200..<300).contains(code) {
           // Defer EXIC disk persistence until decoding succeeds so corrupt HTTP 200 bytes
           // can never poison `ImageDiskCache` across relaunches (`LLP 1240.003`, `Wave 6b Bug #1`).
+          // The first address can lead to another picture next time (LLP 1240.003 D1).
           let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-          if let meta = Self.parseDiskMeta(
-            url: url.absoluteString, response: resp, nowWallMs: nowMs)
+          if resp?.url == url,
+            let meta = Self.parseDiskMeta(
+              url: url.absoluteString, response: resp, nowWallMs: nowMs)
           {
             flight.lock.withLock { (flight.pendingMeta, flight.diskFile) = (meta, file) }
           }

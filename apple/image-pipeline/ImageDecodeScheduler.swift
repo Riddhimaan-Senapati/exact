@@ -2,13 +2,13 @@ import CoreGraphics
 import Dispatch
 import Foundation
 
-/// Session-owned `URLSessionDataDelegate` enforcing unified fail-closed redirect refusal
-/// (`LLP 1172.000` E18) and a streaming 16 MiB body ceiling (`E15`) for Apple images (`LLP 1240.003` D1).
+/// Session-owned `URLSessionDataDelegate` that checks each redirect (`LLP 1172.000` E18) and has a streaming 16 MiB body ceiling (`E15`) for Apple images (`LLP 1240.003` D1).
 final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   private let lock = NSLock()
   private var buffers: [Int: Data] = [:]
   private var responses: [Int: HTTPURLResponse] = [:]
   private var refusals: [Int: Error] = [:]
+  private var hops: [Int: Int] = [:]
   private typealias Completion = (Data?, HTTPURLResponse?, Error?) -> Void
   private var handlers: [Int: (headers: ((HTTPURLResponse) -> Void)?, done: Completion)] = [:]
   private let maxBytes: Int
@@ -32,11 +32,16 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
     completionHandler: @escaping (URLRequest?) -> Void
   ) {
+    let id = task.taskIdentifier
     lock.lock()
-    refusals[task.taskIdentifier] = NSError(
-      domain: "redirect-admission: image redirect refused", code: response.statusCode)
+    hops[id, default: 0] += 1
+    let next = ImagePixels.redirect(request, hop: hops[id]!)
+    if next == nil {
+      refusals[id] = NSError(
+        domain: "redirect-admission: image redirect refused", code: response.statusCode)
+    }
     lock.unlock()
-    completionHandler(nil)
+    completionHandler(next)
   }
 
   func urlSession(
@@ -79,6 +84,7 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
     let buf = buffers.removeValue(forKey: id)
     let resp = responses.removeValue(forKey: id)
     let refusal = refusals.removeValue(forKey: id)
+    hops.removeValue(forKey: id)
     lock.unlock()
     done?(refusal == nil && error == nil ? buf : nil, resp, refusal ?? error)
   }

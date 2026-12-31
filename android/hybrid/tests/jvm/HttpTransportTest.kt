@@ -62,6 +62,7 @@ object HttpTransportTest {
         testPooledBackendFailureRedactionWithoutNetworkIo()
         testOwnerCoordinatorCatchesSyncBackendThrowWithoutWedging()
         testPlatformUrlValidationAndRequestTimeoutGuard()
+        testPooledBackendNamesWhereARedirectLeads()
         testAbortAdoptedLaunchRequest()
         testSecondSendLeavesOtherRowsAlone()
         testClaimDuringBackendStartup()
@@ -1033,6 +1034,30 @@ object HttpTransportTest {
         requireEquals(2, cancelled.get(), "shutdown cancelled both handles")
         requireEquals(0, transport.activeCount(), "shutdown cleared active map")
         requireEquals(1, shutdownCalled.get(), "owned backend shut down")
+    }
+
+    private fun testPooledBackendNamesWhereARedirectLeads() {
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") {
+            asked.incrementAndGet()
+            it.responseHeaders.add("Location", "/photo.png?size=2")
+            it.sendResponseHeaders(302, -1)
+            it.close()
+        }
+        server.start()
+        val backend = PooledUrlConnectionBackend()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val reply = java.util.concurrent.CompletableFuture<HttpReply>()
+            backend.execute("GET", "$base/cover", emptyList(), ByteArray(0), 1024, HTTP_PRIORITY_NORMAL) { reply.complete(it) }
+            val refused = reply.get(10, java.util.concurrent.TimeUnit.SECONDS)
+            check(!refused.ok && refused.redirect == "$base/photo.png?size=2") { "${refused.redirect}" }
+            check(asked.get() == 1) { "the backend followed the redirect" }
+        } finally {
+            backend.shutdown()
+            server.stop(0)
+        }
     }
 
     private fun testPlatformErrorClassification() {

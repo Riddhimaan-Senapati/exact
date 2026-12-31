@@ -270,6 +270,8 @@ class HttpReply(
     val failureKind: Int = HTTP_FAIL_NETWORK,
     val failureMessage: String? = null,
     val failureCategory: String? = null,
+    /** Where a refused redirect leads. */
+    val redirect: String? = null,
 ) {
     val ok: Boolean get() = body != null && failureMessage == null
 }
@@ -471,6 +473,7 @@ class PooledUrlConnectionBackend internal constructor(parallelism: Int) : HttpBa
                     HTTP_FAIL_REFUSED,
                     "redirect-admission: the engine must admit the next hop before a redirect; request the destination explicitly",
                     HTTP_FAIL_CATEGORY_REFUSED,
+                    conn.getHeaderField("Location")?.let { URL(parsed, it).toString() },
                 )
             }
             val respHeaders = ArrayList<Pair<String, String>>()
