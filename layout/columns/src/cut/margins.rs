@@ -1245,6 +1245,36 @@ impl FollowingMargin {
     }
 }
 
+/// An empty block's stored strut can include the preceding sibling.
+/// Rebuild only the part that adjoins the new column start.
+fn adjoin_empty(
+    ctx: &StepContext<'_>,
+    parent: &Fragment,
+    block: &Fragment,
+    depth: u32,
+    kept: &mut MarginStrut,
+) -> Result<(), LayoutRefusal> {
+    if depth >= MAX_DEPTH {
+        return Err(refuse("boxes nested deeper than a cut visits"));
+    }
+    let m = sides(
+        ctx.tree.style(block.node).margin,
+        Some(content_width(parent)),
+        ctx.tree.calc_table(),
+    )
+    .map_err(|_| refuse("margin across a break"))?;
+    kept.positive = kept.positive.max(m.top).max(m.bottom);
+    kept.negative = kept.negative.min(m.top).min(m.bottom);
+    for c in block.children.iter().filter(|c| in_flow(ctx, c.fragment)) {
+        let child = ctx.arena.borrow(c.fragment);
+        if c.offset.y != Z || !child.self_collapsing {
+            break;
+        }
+        adjoin_empty(ctx, block, &child, depth + 1, kept)?;
+    }
+    Ok(())
+}
+
 /// A forced break discards the preceding sibling's margin. Collapse
 /// the adjoining margins on the following side again (CSS Break 3 §5.2).
 pub(super) fn following_margin(
@@ -1260,12 +1290,15 @@ pub(super) fn following_margin(
     )
     .map_err(|_| refuse("margin across a break"))?
     .top;
-    let (mut positive, mut negative) = (own.max(Z), own.min(Z));
+    let mut kept = MarginStrut {
+        positive: own.max(Z),
+        negative: own.min(Z),
+    };
     let height = frag.size.height;
     let end_edge = frag.padding.bottom + frag.border.bottom;
     let mut through_positive = Z;
     let mut first_whole = None;
-    for _ in 0..MAX_DEPTH {
+    for depth in 0..MAX_DEPTH {
         let style = ctx.tree.style(frag.node);
         if style.display != Display::Block
             || monolithic(ctx.tree, frag.node)
@@ -1283,6 +1316,11 @@ pub(super) fn following_margin(
                 break;
             }
             let child = ctx.arena.borrow(c.fragment);
+            if child.self_collapsing {
+                adjoin_empty(ctx, &frag, &child, depth + 1, &mut kept)?;
+                empty = Some(c.fragment);
+                continue;
+            }
             let style = ctx.tree.style(child.node);
             let margin = resolve_length(
                 style.margin[0],
@@ -1291,41 +1329,35 @@ pub(super) fn following_margin(
             )
             .map_err(|_| refuse("margin across a break"))?
             .unwrap_or_default();
-            if empty.is_some() && !child.self_collapsing {
+            if empty.is_some() {
                 through_positive = through_positive.max(margin);
             } else {
-                positive = positive.max(margin);
+                kept.positive = kept.positive.max(margin);
             }
-            negative = negative.min(margin);
-            if !child.self_collapsing {
-                if child.size.height > Z
-                    && style.size_containment().is_some()
-                    && empty.is_some_and(|id| edge_break(ctx, id, 1) != ColumnBreak::Force)
-                    && edge_break(ctx, c.fragment, 0) != ColumnBreak::Force
-                {
-                    first_whole = Some(child.size.height);
-                }
-                next = Some(child);
-                break;
+            kept.negative = kept.negative.min(margin);
+            if child.size.height > Z
+                && style.size_containment().is_some()
+                && empty.is_some_and(|id| edge_break(ctx, id, 1) != ColumnBreak::Force)
+                && edge_break(ctx, c.fragment, 0) != ColumnBreak::Force
+            {
+                first_whole = Some(child.size.height);
             }
-            let end = end_margin(ctx, &frag, child.node)?;
-            empty = Some(c.fragment);
-            positive = positive.max(end);
-            negative = negative.min(end);
+            next = Some(child);
+            break;
         }
         let Some(child) = next else {
             break;
         };
         frag = child;
     }
-    let full = positive.max(through_positive) + negative;
+    let full = kept.positive.max(through_positive) + kept.negative;
     Ok(FollowingMargin {
         full,
         first_whole,
         through_empty: if end_edge == Z {
             full
         } else {
-            positive + negative
+            kept.positive + kept.negative
         },
         height,
         decoration: end_edge,

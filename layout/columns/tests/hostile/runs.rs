@@ -680,10 +680,12 @@ fn plain_enclosing_blocks_preserve_the_remaining_maximum_at_a_forced_break() {
 fn empty_children_keep_their_own_margins_at_a_forced_break() {
     for first in [false, true] {
         for (sibling, preceding, margins, start, height, offset) in [
-            (7., 15., &[(0., 2.)][..], 0., 10, -2),
-            (7., 15., &[(0., 0.), (2., 0.)], 0., 10, -2),
-            (7., 15., &[(0., 0.)], 2., 8, -4),
-            (9., 10., &[(0., 0.)], 2., 10, -2),
+            (7., 15., &[(0, 0., 2.)][..], 0., 10, -2),
+            (7., 15., &[(0, 0., 0.), (0, 2., 0.)], 0., 10, -2),
+            (7., 15., &[(0, 0., 0.), (1, 2., 0.)], 0., 10, -2),
+            (7., 15., &[(0, 0., 0.), (1, 0., 2.)], 0., 10, -2),
+            (7., 15., &[(0, 0., 0.)], 2., 8, -4),
+            (9., 10., &[(0, 0., 0.)], 2., 10, -2),
         ] {
             let mut tree = SimpleTree::default();
             let root = tree.insert(None, container(7, None, ColumnFill::Balance));
@@ -699,11 +701,11 @@ fn empty_children_keep_their_own_margins_at_a_forced_break() {
             }
             let wrapper = tree.insert(Some(root), parent);
             let mut boxes = vec![(wrapper, 12)];
-            for &(top, bottom) in margins {
+            for &(parent, top, bottom) in margins {
                 let mut empty = block(None);
                 empty.margin[0] = LengthValue::Px(top);
                 empty.margin[2] = LengthValue::Px(bottom);
-                boxes.push((tree.insert(Some(wrapper), empty), 0));
+                boxes.push((tree.insert(Some(boxes[parent].0), empty), 0));
             }
             let mut whole = contained(6.);
             whole.margin[0] = LengthValue::Px(start);
@@ -807,4 +809,33 @@ fn a_forced_overlap_can_spend_the_maximum_before_another_sibling() {
     }
     assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 6 * 64)]);
     assert_eq!(geometry(&job, id, sibling), [(0, 3 * w, 0, w, 6 * 64)]);
+}
+
+#[test]
+fn a_nested_empty_block_does_not_keep_the_preceding_runs_margin() {
+    for (start, end, offset) in [(0., 0., -10), (2., 0., -8), (0., 2., -8), (-2., 3., -7)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        tree.insert(Some(root), force_after(block(Some(20.)), 30.));
+        let mut group = block(None);
+        group.margin[0] = LengthValue::Px(-10.);
+        group.padding[2] = LengthValue::Px(10.);
+        let group = tree.insert(Some(root), group);
+        let empty = tree.insert(Some(group), block(None));
+        let mut inner = block(None);
+        inner.margin[0] = LengthValue::Px(start);
+        inner.margin[2] = LengthValue::Px(end);
+        let inner = tree.insert(Some(empty), inner);
+        let whole = tree.insert(Some(group), contained(20.));
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), 25 * 64);
+        for (node, height) in [(group, 30), (empty, 0), (inner, 0), (whole, 20)] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [(0, 200 * 64, offset * 64, 200 * 64, height * 64)]
+            );
+        }
+    }
 }
