@@ -314,7 +314,7 @@ fn classify_compiled(
             native_views,
             &mut reasons,
         );
-        if req.app_dir.join("delivery.json").is_file() {
+        if contract::delivery_file(&req.app_dir).is_file() {
             push(
                 &mut reasons,
                 "ota_store_requires_native_binary",
@@ -1201,6 +1201,7 @@ fn classify_plan(
             unlinked_split_reader(plan).filter(|_| !template.split_presenter),
         ),
         ("pane_choice_unlinked", unlinked_pane_choice(plan)),
+        ("inspector_width_unlinked", unlinked_inspector_width(plan)),
         ("sidebar_unlinked", unlinked_sidebar(plan)),
         ("decorations_unlinked", unlinked_field_decorations(plan)),
         ("atom_faces_unlinked", unlinked_atom_faces(plan)),
