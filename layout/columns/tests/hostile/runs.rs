@@ -1,0 +1,81 @@
+use super::*;
+
+fn force_after(mut style: BoxStyle, margin: f32) -> BoxStyle {
+    style.column_style_mut().breaks[1] = ColumnBreak::Force;
+    style.margin[2] = LengthValue::Px(margin);
+    style
+}
+
+fn capped_block(maximum: f32, padding: f32, positioned: bool) -> BoxStyle {
+    let mut style = block(None);
+    style.max_size[1] = LengthValue::Px(maximum);
+    style.padding[2] = LengthValue::Px(padding);
+    if positioned {
+        style.position = Position::Relative;
+    }
+    style
+}
+
+fn bottom_inset() -> BoxStyle {
+    let mut absolute = block(Some(2.));
+    absolute.position = Position::Absolute;
+    absolute.size[0] = LengthValue::Px(10.);
+    absolute.inset[2] = LengthValue::Px(-2.);
+    absolute
+}
+
+#[test]
+fn a_first_break_inside_a_child_spends_the_outer_maximum() {
+    for positioned in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        let outer = tree.insert(Some(root), capped_block(6., 5., positioned));
+        let inner = tree.insert(Some(outer), block(None));
+        tree.insert(Some(inner), force_after(block(Some(8.)), -6.));
+        let last = tree.insert(Some(inner), block(Some(6.)));
+        let absolute = positioned.then(|| tree.insert(Some(outer), bottom_inset()));
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 8 * 64);
+        assert_eq!(
+            geometry(&job, id, outer),
+            [(0, 0, 0, w, 8 * 64), (1, w, 0, w, 3 * 64)]
+        );
+        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 6 * 64)]);
+        if let Some(absolute) = absolute {
+            assert_eq!(
+                geometry(&job, id, absolute),
+                [(0, w, 3 * 64, 10 * 64, 2 * 64)]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_break_lifted_above_the_row_keeps_the_unbroken_estimate() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    let outer = tree.insert(Some(root), capped_block(4., 6., false));
+    let mut wrapper = block(None);
+    wrapper.margin[2] = LengthValue::Px(4.);
+    let inner = tree.insert(Some(outer), wrapper);
+    tree.insert(Some(inner), force_after(block(Some(8.)), -10.));
+    let mut leaf = block(Some(6.));
+    leaf.margin[2] = LengthValue::Px(-4.);
+    let last = tree.insert(Some(inner), leaf);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 6 * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [
+            (0, 0, 0, w, 6 * 64),
+            (1, w, 0, w, 4 * 64),
+            (2, 2 * w, 0, w, 0)
+        ]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 6 * 64)]);
+}

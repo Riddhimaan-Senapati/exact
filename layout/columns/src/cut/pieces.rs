@@ -1352,22 +1352,24 @@ impl Pieces<'_, '_> {
         if fixed {
             self.used = if continues { used + size.height } else { Z };
         }
-        let remaining_max = if self.purpose.measuring()
-            && self.depth == 0
-            && continues
-            && self.stop_at.is_some_and(|at| {
-                if at.leaves_tail() {
-                    // At a shared static position the discarded margin can
-                    // lift the next run above the end that spent the limit.
-                    self.stop.is_some_and(|end| self.next_start < end)
-                        && !at.in_last_child(self.ctx, frag.node)
-                } else {
-                    at.forced
-                        && (at.owner == frag.node
-                            || open.is_some_and(|b| b.remaining_max.is_some()))
-                }
-            }) {
-            cut.measured_remainder(self.ctx, &frag, &children, size.height)?
+        let measured = self.stop_at.filter(|at| {
+            if !self.purpose.measuring() || self.depth != 0 || !continues {
+                return false;
+            }
+            if at.leaves_tail() {
+                // At a shared static position the discarded margin can
+                // lift the next run above the end that spent the limit.
+                self.stop.is_some_and(|end| self.next_start < end)
+                    && !at.in_last_child(self.ctx, frag.node)
+            } else {
+                // If a nested break lifts the next run above the first,
+                // only placement can tell how much of the limit it spent.
+                at.forced
+                    && (at.owner == frag.node || self.next_start >= self.start || open.is_some())
+            }
+        });
+        let remaining_max = if let Some(at) = measured {
+            cut.measured_remainder(self.ctx, &frag, &children, size.height, at)?
         } else {
             maximum.map(|limit| {
                 if spent_here {

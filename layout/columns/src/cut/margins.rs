@@ -133,13 +133,15 @@ impl ChildCut {
 
     /// Earlier children can overflow past a lifted sibling. Measure
     /// the run to their furthest edge, but spend the maximum only to
-    /// the last child at the break. End padding traps its signed margin.
+    /// the last child at the break. A child split between descendants
+    /// keeps its end margin for its final piece.
     pub(super) fn measured_remainder(
         self,
         ctx: &StepContext<'_>,
         frag: &Fragment,
         children: &[PlacedChild],
         height: U,
+        at: Break,
     ) -> Result<Option<U>, LayoutRefusal> {
         let limit = match self.open {
             Some(open) => open.remaining_max,
@@ -150,7 +152,8 @@ impl ChildCut {
         };
         let used = if let Some(last) = children.iter().rfind(|c| in_flow(ctx, c.fragment)) {
             let child = ctx.arena.borrow(last.fragment);
-            let margin = if frag.border.bottom + frag.padding.bottom > Z {
+            let nested = at.forced_sibling() && at.owner != frag.node;
+            let margin = if !nested && frag.border.bottom + frag.padding.bottom > Z {
                 with_end_strut(end_margin(ctx, frag, child.node)?, &child)
             } else {
                 Z
