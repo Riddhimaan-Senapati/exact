@@ -755,7 +755,7 @@ impl Columns {
         self.children.push(PlacedChild { offset, ..child });
         if fragment.index == 0 && child_style.display == Display::Block {
             for entry in fragment.out_of_flow.iter() {
-                if ctx.tree.parent(entry.node) == Some(fragment.node)
+                if cut::box_parent(ctx.tree, entry.node) == Some(fragment.node)
                     && entry.containing_block.is_none()
                     && (fragment.size.height == ZERO
                         || entry.static_position.y == ZERO
@@ -839,7 +839,7 @@ impl Columns {
             } else if auto(0, 2) || auto(1, 3) {
                 // An unanchored static position at an unforced break
                 // belongs to the preceding column.
-                let direct = tree.parent(e.node) == Some(ctx.node);
+                let direct = cut::box_parent(tree, e.node) == Some(ctx.node);
                 let plain =
                     direct && tree.children(e.node).is_empty() && tree.text(e.node).is_empty();
                 if positioned.establishes_columns()
@@ -863,8 +863,7 @@ impl Columns {
                     && auto(0, 2)
                     && auto(1, 3)
                     && e.containing_block.is_none()
-                    && tree
-                        .parent(e.node)
+                    && cut::box_parent(tree, e.node)
                         .is_some_and(|p| tree.style(p).display == Display::Block);
                 let anchor = starts.get(&e.node);
                 let after = !direct

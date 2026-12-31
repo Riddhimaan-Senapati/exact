@@ -179,7 +179,7 @@ impl Cutter<'_, '_> {
         // piece, even when it overflows a definite containing block.
         let ctx = self.ctx;
         if frag.size.height > Z
-            && ctx.tree.parent(frag.node) == Some(ctx.node)
+            && box_parent(ctx.tree, frag.node) == Some(ctx.node)
             && !ctx.tree.style(frag.node).size[1].is_auto()
             && has_out_of_flow_tail(ctx, frag.node, true)
         {
@@ -277,7 +277,7 @@ impl Cutter<'_, '_> {
             && content_end < ceiling
             && !self.candidates.is_empty()
             && definite_container(self.ctx.tree.style(frag.node))
-            && self.ctx.tree.parent(frag.node) == Some(self.ctx.node)
+            && box_parent(self.ctx.tree, frag.node) == Some(self.ctx.node)
             && last_in_flow(self.ctx, frag).is_some_and(|c| {
                 let child = self.ctx.arena.borrow(c.fragment);
                 self.ctx.tree.style(child.node).size_containment().is_some()
@@ -720,13 +720,12 @@ fn tail_fits(ctx: &StepContext<'_>, node: NodeKey, fits_end: bool, fits_max: boo
         return false;
     }
     let mut current = node;
-    while let Some(parent) = tree.parent(current) {
+    while let Some(parent) = box_parent(tree, current) {
         let s = tree.style(current);
-        if s.display != Display::Contents
-            && (s.display != Display::Block
-                || !s.min_size[1].is_auto()
-                || !s.max_size[1].is_auto() && (!s.size[1].is_auto() || !fits_max)
-                || !fits_end && !s.size[1].is_auto())
+        if s.display != Display::Block
+            || !s.min_size[1].is_auto()
+            || !s.max_size[1].is_auto() && (!s.size[1].is_auto() || !fits_max)
+            || !fits_end && !s.size[1].is_auto()
         {
             return false;
         }
@@ -1027,7 +1026,7 @@ impl Cutter<'_, '_> {
         let can_divide =
             self.row.last == Some(frag.node) || edge > Z && edge <= self.end - self.start;
         definite_container(self.ctx.tree.style(frag.node))
-            && self.ctx.tree.parent(frag.node) == Some(self.ctx.node)
+            && box_parent(self.ctx.tree, frag.node) == Some(self.ctx.node)
             && last_in_flow(self.ctx, frag).is_some_and(|c| {
                 let child = self.ctx.arena.borrow(c.fragment);
                 let child_end = bottom(&child, top + c.offset.y);
@@ -1113,7 +1112,7 @@ impl Cutter<'_, '_> {
         let Previous { id, fit, .. } = previous;
         let end = bottom(frag, top);
         let style = ctx.tree.style(frag.node);
-        let direct = ctx.tree.parent(frag.node) == Some(ctx.node);
+        let direct = box_parent(ctx.tree, frag.node) == Some(ctx.node);
         let whole = monolithic(ctx.tree, ctx.arena.borrow(id).node);
         // An oversized child can leave its static break inside the
         // enclosing maximum. A negative margin lifts the end padding

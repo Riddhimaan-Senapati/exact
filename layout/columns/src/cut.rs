@@ -97,7 +97,7 @@ fn definite_container(style: &BoxStyle) -> bool {
         && !style.size[1].is_auto()
 }
 
-fn box_parent(tree: &dyn LayoutTree, node: NodeKey) -> Option<NodeKey> {
+pub(super) fn box_parent(tree: &dyn LayoutTree, node: NodeKey) -> Option<NodeKey> {
     let mut parent = tree.parent(node)?;
     while tree.style(parent).display == Display::Contents {
         parent = tree.parent(parent)?;
@@ -444,10 +444,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         // A definite containing block can continue beside the float
         // after its capped child has finished.
         let enclosed = open.is_none()
-            && self
-                .ctx
-                .tree
-                .parent(parent.node)
+            && box_parent(self.ctx.tree, parent.node)
                 .is_some_and(|n| definite_container(self.ctx.tree.style(n)));
         Ok((enclosed || maximum.is_none_or(|m| m > parent.size.height))
             && open.is_none_or(|b| b.remaining_max.is_none_or(|m| m >= fit - self.start)))
@@ -562,7 +559,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         if positioned(style) {
             if !top_level {
                 let tree = self.ctx.tree;
-                let direct = tree.parent(parent.node) == Some(self.ctx.node)
+                let direct = box_parent(tree, parent.node) == Some(self.ctx.node)
                     && super::positioned_flow::can_place(
                         tree.style(parent.node),
                         tree.style(self.ctx.node),

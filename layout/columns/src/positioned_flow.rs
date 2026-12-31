@@ -210,15 +210,13 @@ pub(super) fn from_bottom(style: &BoxStyle) -> bool {
 
 impl Anchors {
     fn path(&mut self, ctx: &StepContext<'_>, node: NodeKey) {
-        let mut parent = ctx.tree.parent(node);
-        while let Some(p) = parent {
-            if p == ctx.node || self.first.contains_key(&p) {
+        let mut child = node;
+        while let Some(parent) = crate::cut::box_parent(ctx.tree, child) {
+            if parent == ctx.node || self.first.contains_key(&parent) {
                 break;
             }
-            if ctx.tree.style(p).display != Display::Contents {
-                self.first.insert(p, None);
-            }
-            parent = ctx.tree.parent(p);
+            self.first.insert(parent, None);
+            child = parent;
         }
     }
 
@@ -472,7 +470,7 @@ impl Columns {
         let exported = self.segments.len() == 1
             && content.out_of_flow.iter().any(|e| {
                 self.forced
-                    || ctx.tree.parent(e.node) != Some(ctx.node)
+                    || crate::cut::box_parent(ctx.tree, e.node) != Some(ctx.node)
                         && automatic(ctx.tree.style(e.node))
             });
         if !exported && self.placed_containers.is_empty() {
