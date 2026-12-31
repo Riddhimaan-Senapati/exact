@@ -325,21 +325,8 @@ impl Cutter<'_, '_> {
         };
         let final_block = self.row.last == Some(frag.node);
         let direct = at.owner == frag.node && at.ordinal as usize == index;
-        let capped = final_block && limit.is_some();
-        let nested = capped
-            && at.forced_sibling()
-            && at.owner != frag.node
-            && at.in_last_child(self.ctx, frag.node);
-        // An unfinished edge before the static position can need a
-        // column of its own. Only a finished block shares the origin.
-        let shared = capped
-            && at.leaves_tail()
-            && self
-                .open
-                .iter()
-                .any(|b| b.node == at.owner && b.end == BlockEnd::Placed)
-            && matches!(at.boundary(self.ctx, frag), Some(Boundary::Inside(i)) if i + 1 == index);
-        if !direct && !nested && !shared {
+        let capped = final_block && limit.is_some() && at.owner != frag.node;
+        if !direct && !capped {
             return Ok(None);
         }
         let Some(last) = frag.children.get(index) else {
@@ -348,6 +335,22 @@ impl Cutter<'_, '_> {
         let y = top + last.offset.y;
         let child = self.ctx.arena.borrow(last.fragment);
         let content = bottom(&child, y);
+        let before_last = capped
+            && matches!(at.boundary(self.ctx, frag), Some(Boundary::Inside(i)) if i + 1 == index);
+        let nested = capped
+            && at.forced_sibling()
+            && (at.in_last_child(self.ctx, frag.node) || before_last && content <= self.end);
+        // An unfinished edge before the static position can need a
+        // column of its own. Only a finished block shares the origin.
+        let shared = before_last
+            && at.leaves_tail()
+            && self
+                .open
+                .iter()
+                .any(|b| b.node == at.owner && b.end == BlockEnd::Placed);
+        if !direct && !nested && !shared {
+            return Ok(None);
+        }
         let fit = final_block
             && (nested || y > self.start || limit.is_some() && can_break_in_flow(self.ctx, &child))
             && child.size.height > Z

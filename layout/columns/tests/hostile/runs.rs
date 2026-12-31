@@ -79,3 +79,75 @@ fn a_break_lifted_above_the_row_keeps_the_unbroken_estimate() {
     );
     assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, 6 * 64)]);
 }
+
+#[test]
+fn the_final_sibling_can_fit_beside_a_resumed_child() {
+    for (margin, strut, positioned, row, remaining) in [
+        (-6., 0., false, 8, 7),
+        (-6., 0., true, 9, 6),
+        (0., -6., true, 9, 6),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let outer = tree.insert(Some(root), capped_block(15., 5., positioned));
+        tree.insert(Some(outer), force_after(block(Some(8.)), -6.));
+        let mut inner = block(None);
+        inner.margin[2] = LengthValue::Px(margin);
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), force_after(block(Some(8.)), 0.));
+        let mut leaf = block(Some(4.));
+        leaf.margin[2] = LengthValue::Px(strut);
+        tree.insert(Some(inner), leaf);
+        let sibling = tree.insert(Some(outer), block(Some(10.)));
+        let absolute = positioned.then(|| tree.insert(Some(outer), bottom_inset()));
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), row * 64);
+        assert_eq!(
+            geometry(&job, id, outer),
+            [
+                (0, 0, 0, w, 5 * 64),
+                (1, w, 0, w, row * 64),
+                (2, 2 * w, 0, w, remaining * 64)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, inner),
+            [(0, w, 0, w, row * 64), (1, 2 * w, 0, w, 4 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, 2 * w, -2 * 64, w, 10 * 64)]
+        );
+        if let Some(absolute) = absolute {
+            assert_eq!(
+                geometry(&job, id, absolute),
+                [(0, 2 * w, 6 * 64, 10 * 64, 2 * 64)]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sibling_past_the_column_end_cannot_share_the_resumed_cut() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    let outer = tree.insert(Some(root), capped_block(0., 8., false));
+    tree.insert(Some(outer), force_after(block(Some(5.)), -6.));
+    let inner = tree.insert(Some(outer), block(None));
+    tree.insert(Some(inner), force_after(block(Some(4.)), 0.));
+    let mut leaf = contained(10.);
+    leaf.margin[2] = LengthValue::Px(5.);
+    tree.insert(Some(inner), leaf);
+    tree.insert(Some(outer), block(Some(6.)));
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "uncut overflow inside a resumed column block"
+        ))
+    );
+}
