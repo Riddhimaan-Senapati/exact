@@ -1168,8 +1168,8 @@ impl Pieces<'_, '_> {
     }
 
     /// End decoration stops the last child's negative margin from
-    /// collapsing through the break. The piece keeps at least the
-    /// decoration that fits, even if the child overflows the column.
+    /// collapsing through the break. Earlier pieces count toward the
+    /// minimum height, even when this piece keeps the end edge.
     fn margin_before_break(
         &self,
         frag: &Fragment,
@@ -1191,11 +1191,10 @@ impl Pieces<'_, '_> {
         let child = self.ctx.arena.borrow(c.fragment);
         let own = margins::end_margin(self.ctx, frag, child.node)?;
         let extent = room.max(c.offset.y + child.size.height);
-        let decoration = cut.first_decoration(frag);
+        let kept = if keep_edge { edge } else { Z };
+        let decoration = cut.remaining_edges(frag).max(kept);
         let margin = margins::with_end_strut(own, &child);
-        Ok((margin + if keep_edge { edge } else { Z })
-            .min(Z)
-            .max(decoration.min(room) - extent))
+        Ok((margin + kept).min(Z).max(decoration.min(room) - extent))
     }
 
     fn finish_piece(
@@ -1439,6 +1438,7 @@ impl Pieces<'_, '_> {
                 node: frag.node,
                 index: index + 1,
                 remaining_max,
+                remaining_edges: (cut.remaining_edges(&frag) - size.height).max(Z),
                 end: if let Some((state, _)) = tail {
                     state
                 } else if capped {

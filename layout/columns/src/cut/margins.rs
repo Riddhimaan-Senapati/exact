@@ -95,12 +95,11 @@ pub(super) fn run_height(
 }
 
 impl ChildCut {
-    pub(super) fn first_decoration(self, frag: &Fragment) -> U {
-        if self.open.is_some() {
-            Z
-        } else {
-            frag.border.top + frag.padding.top + frag.border.bottom + frag.padding.bottom
-        }
+    pub(super) fn remaining_edges(self, frag: &Fragment) -> U {
+        self.open.map_or_else(
+            || frag.border.top + frag.padding.top + frag.border.bottom + frag.padding.bottom,
+            |b| b.remaining_edges,
+        )
     }
 
     /// Earlier children can overflow past a lifted sibling. Measure
@@ -127,7 +126,7 @@ impl ChildCut {
             } else {
                 Z
             };
-            (bottom(&child, last.offset.y) + margin).max(self.first_decoration(frag))
+            (bottom(&child, last.offset.y) + margin).max(self.remaining_edges(frag))
         } else {
             height
         };

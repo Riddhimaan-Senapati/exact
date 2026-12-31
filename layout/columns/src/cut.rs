@@ -61,6 +61,8 @@ struct OpenBox {
     node: NodeKey,
     index: u32,
     end: BlockEnd,
+    /// Minimum block size from borders and padding still owed by later pieces.
+    remaining_edges: U,
     /// Space left under an automatic block's resolved maximum border height.
     remaining_max: Option<U>,
 }

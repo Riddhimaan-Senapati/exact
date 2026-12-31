@@ -1195,3 +1195,60 @@ fn a_lifted_sibling_sets_the_break_for_a_bottom_inset() {
         assert_eq!(geometry(&job, id, inset), [(0, w, y * 64, 20 * 64, 64)]);
     }
 }
+
+#[test]
+fn a_resumed_block_reserves_only_the_unspent_part_of_its_edges() {
+    for (margin, row, first, second) in [
+        (0, 7 * 64, 7 * 64, 2 * 64),
+        (3, 8 * 64 + 32, 5 * 64 + 32, 3 * 64 + 32),
+    ] {
+        let (tree, root, parent, whole) =
+            forced_whole_sibling(0, [margin as f32, 4.], 6., block(Some(10.)), -6., 5.);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), row);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, margin * 64, w, first),
+                (1, w, 0, w, second),
+                (2, 2 * w, 0, w, 6 * 64)
+            ]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 5 * 64)]);
+    }
+}
+
+#[test]
+fn a_second_forced_break_reserves_the_edges_left_after_the_first() {
+    for (end, maximum, margin, second, last) in [
+        (8., LengthValue::Px(2.), -3., 5, 4),
+        (2., LengthValue::Auto, -6., 1, 3),
+        (2., LengthValue::Px(1.), -6., 2, 0),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(5.), ColumnFill::Auto));
+        let mut padded = block(None);
+        padded.padding[0] = LengthValue::Px(4.);
+        padded.padding[2] = LengthValue::Px(end);
+        padded.max_size[1] = maximum;
+        let parent = tree.insert(Some(root), padded);
+        let mut next = block(Some(4.));
+        next.margin[2] = LengthValue::Px(margin);
+        insert_forced_blocks(&mut tree, parent, [block(Some(1.)), next]);
+        let whole = tree.insert(Some(parent), contained(1.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(
+            geometry(&job, id, parent),
+            [
+                (0, 0, 0, w, 5 * 64),
+                (1, w, 0, w, second * 64),
+                (2, 2 * w, 0, w, last * 64)
+            ]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 64)]);
+    }
+}

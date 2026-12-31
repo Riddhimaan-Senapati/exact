@@ -359,6 +359,7 @@ impl Resume {
                 b.node.generation,
                 b.index,
                 b.end as u32,
+                b.remaining_edges.raw() as u32,
                 b.remaining_max.map_or(u32::MAX, |v| v.raw() as u32),
             ]
         });
@@ -381,7 +382,7 @@ impl Resume {
         else {
             return None;
         };
-        if open.len() % 5 != 0 {
+        if open.len() % 6 != 0 {
             return None;
         }
         Some(Self {
@@ -397,10 +398,11 @@ impl Resume {
                 forced: *forced != 0,
             }),
             open: open
-                .chunks_exact(5)
+                .chunks_exact(6)
                 .map(|e| {
                     Some(OpenBox {
-                        remaining_max: match e[4] {
+                        remaining_edges: U::from_raw(i32::try_from(e[4]).ok()?),
+                        remaining_max: match e[5] {
                             u32::MAX => None,
                             height => Some(U::from_raw(i32::try_from(height).ok()?)),
                         },
@@ -490,15 +492,18 @@ fn a_saved_break_preserves_each_open_blocks_end() {
                     node: NodeKey::default(),
                     index: 1,
                     end,
+                    remaining_edges: U::from_raw(96),
                     remaining_max,
                 }],
                 ..Resume::default()
             };
-            let mut bytes = saved.to_bytes();
+            let bytes = saved.to_bytes();
             assert_eq!(Resume::from_bytes(&bytes), Some(saved));
-            let last = bytes.len() - 4;
-            bytes[last..].copy_from_slice(&(-2_i32).to_le_bytes());
-            assert_eq!(Resume::from_bytes(&bytes), None);
+            for i in [bytes.len() - 8, bytes.len() - 4] {
+                let mut invalid = bytes.clone();
+                invalid[i..i + 4].copy_from_slice(&(-2_i32).to_le_bytes());
+                assert_eq!(Resume::from_bytes(&invalid), None);
+            }
         }
     }
 }
