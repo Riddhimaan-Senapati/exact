@@ -1266,7 +1266,7 @@ pub(super) fn following_margin(
             )
             .map_err(|_| refuse("margin across a break"))?
             .unwrap_or_default();
-            if empty.is_some() {
+            if empty.is_some() && !child.self_collapsing {
                 through_positive = through_positive.max(margin);
             } else {
                 positive = positive.max(margin);

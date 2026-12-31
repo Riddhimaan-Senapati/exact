@@ -677,12 +677,13 @@ fn plain_enclosing_blocks_preserve_the_remaining_maximum_at_a_forced_break() {
 }
 
 #[test]
-fn a_forced_break_keeps_the_empty_childs_own_end_margin() {
+fn empty_children_keep_their_own_margins_at_a_forced_break() {
     for first in [false, true] {
-        for (sibling, preceding, end, start, height, offset) in [
-            (7., 15., 2., 0., 10, -2),
-            (7., 15., 0., 2., 8, -4),
-            (9., 10., 0., 2., 10, -2),
+        for (sibling, preceding, margins, start, height, offset) in [
+            (7., 15., &[(0., 2.)][..], 0., 10, -2),
+            (7., 15., &[(0., 0.), (2., 0.)], 0., 10, -2),
+            (7., 15., &[(0., 0.)], 2., 8, -4),
+            (9., 10., &[(0., 0.)], 2., 10, -2),
         ] {
             let mut tree = SimpleTree::default();
             let root = tree.insert(None, container(7, None, ColumnFill::Balance));
@@ -697,9 +698,13 @@ fn a_forced_break_keeps_the_empty_childs_own_end_margin() {
                 parent = force_after(parent, 0.);
             }
             let wrapper = tree.insert(Some(root), parent);
-            let mut empty = block(None);
-            empty.margin[2] = LengthValue::Px(end);
-            let before = tree.insert(Some(wrapper), empty);
+            let mut boxes = vec![(wrapper, 12)];
+            for &(top, bottom) in margins {
+                let mut empty = block(None);
+                empty.margin[0] = LengthValue::Px(top);
+                empty.margin[2] = LengthValue::Px(bottom);
+                boxes.push((tree.insert(Some(wrapper), empty), 0));
+            }
             let mut whole = contained(6.);
             whole.margin[0] = LengthValue::Px(start);
             let last = tree.insert(Some(wrapper), whole);
@@ -709,7 +714,8 @@ fn a_forced_break_keeps_the_empty_childs_own_end_margin() {
             let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
             let id = run(&mut job, root).0.unwrap();
             assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
-            for (node, h) in [(wrapper, 12), (before, 0), (last, 6)] {
+            boxes.push((last, 6));
+            for (node, h) in boxes {
                 let pieces = geometry(&job, id, node);
                 assert_eq!(pieces.len(), 1);
                 assert_eq!((pieces[0].2, pieces[0].4), (offset * 64, h * 64));
