@@ -3543,8 +3543,8 @@ Read `e.action` and `e.reply` in the root handler. On iOS and macOS a reply can
 open the app after it ends. Use `textInputButtonTitle=none` to repeat the action title.
 For a button without a field, write `placeholder=none` and
 `textInputButtonTitle=none`. A submit title needs a field and cannot be
-blank. Omit `at`, `daily` and `tapUrl` when adding buttons. Both
-`actions=none` and `actions=[]` leave the reminder without buttons.
+blank. Omit `at`, `daily` and `tapUrl` when adding buttons.
+`actions=none`, `actions=[]` and `actions=some([])` leave the reminder without buttons.
 Android, Linux and the web do not accept local reminder buttons.
 
 #### Hear that a reminder appeared

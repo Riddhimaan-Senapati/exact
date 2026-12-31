@@ -498,7 +498,8 @@ impl Loader<'_, '_> {
             if linked || !name.starts_with("local/") || !module.declared.contains('.') {
                 // A whole-module import brings in only what TypeScript can call.
                 let callable = linked
-                    || contract_only(module).is_none()
+                    || module.kind != contract_syntax::ModuleKind::Event
+                        && contract_only(module).is_none()
                         && !unread.contains(module.declared.as_str())
                         && !presses.contains(module.declared.as_str());
                 module.imported |= all && callable || names.contains(&module.declared);
