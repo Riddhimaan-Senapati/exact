@@ -20,6 +20,24 @@ fn contained(height: f32) -> BoxStyle {
     style
 }
 
+fn capped_block_with_a_divisible_leaf(
+    tree: &mut SimpleTree,
+    root: NodeKey,
+    maximum: f32,
+    padding: [f32; 2],
+    leaf: f32,
+    whole: f32,
+) -> (NodeKey, NodeKey, NodeKey) {
+    let mut capped = block(None);
+    capped.max_size[1] = LengthValue::Px(maximum);
+    capped.padding[0] = LengthValue::Px(padding[0]);
+    capped.padding[2] = LengthValue::Px(padding[1]);
+    let parent = tree.insert(Some(root), capped);
+    let leaf = tree.insert(Some(parent), block(Some(leaf)));
+    let whole = tree.insert(Some(parent), contained(whole));
+    (parent, leaf, whole)
+}
+
 fn relative_block(height: Option<f32>, padding: f32) -> BoxStyle {
     let mut style = block(height);
     style.position = Position::Relative;

@@ -1093,24 +1093,6 @@ fn an_oversized_box_leaves_each_lifted_leaf_its_remaining_space() {
     }
 }
 
-fn capped_block_with_a_divisible_leaf(
-    tree: &mut SimpleTree,
-    root: NodeKey,
-    maximum: f32,
-    padding: [f32; 2],
-    leaf: f32,
-    whole: f32,
-) -> (NodeKey, NodeKey, NodeKey) {
-    let mut capped = block(None);
-    capped.max_size[1] = LengthValue::Px(maximum);
-    capped.padding[0] = LengthValue::Px(padding[0]);
-    capped.padding[2] = LengthValue::Px(padding[1]);
-    let parent = tree.insert(Some(root), capped);
-    let leaf = tree.insert(Some(parent), block(Some(leaf)));
-    let whole = tree.insert(Some(parent), contained(whole));
-    (parent, leaf, whole)
-}
-
 #[test]
 fn a_divided_leaf_spends_the_gap_before_the_final_whole_child() {
     for (count, lead, limit, height, size, row, rest) in [

@@ -112,10 +112,11 @@ impl Pieces<'_, '_> {
         let top = rest.end - block.size.height;
         let full_piece = top > Z && self.start - top == height;
         self.capped_gap = at_edge && rest.start < rest.end && self.next_start < rest.end - edge;
-        // When a whole first column preceded this cut, a divisible
-        // sibling can contribute the shortage at the unbroken end.
-        // Only the balancing trial may inspect a later sibling.
-        if divided && full_piece && !self.purpose.placing() {
+        // At an exact first-column boundary the gap counts toward the
+        // maximum in both the trial and placement. Otherwise the trial
+        // can need the next sibling's shortage at the unbroken end.
+        let aligned_gap = top == height && self.capped_gap;
+        if divided && full_piece && !aligned_gap && !self.purpose.placing() {
             if !leading::divisible(self.ctx, &self.ctx.arena.borrow(sibling.fragment)) {
                 return;
             }
