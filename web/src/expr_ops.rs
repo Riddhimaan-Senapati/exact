@@ -193,26 +193,37 @@ pub(super) fn lower_ops(
                                 yes.js.clone()
                             } else if staged {
                                 let mut names = String::new();
-                                for (out, result, tail) in [
-                                    (&mut yes_statements, &mut yes.js, join.check),
-                                    (&mut no_statements, &mut no.js, no_check),
-                                ] {
+                                let mut peel = |out: &mut String, result: &mut String, tail| {
                                     checked_arm(out, result, join.prefix, tail, &mut names);
+                                };
+                                peel(&mut yes_statements, &mut yes.js, join.check);
+                                if condition.subject.is_some()
+                                    || yes_statements.is_empty()
+                                    || yes_statements != no_statements
+                                {
+                                    peel(&mut no_statements, &mut no.js, no_check);
                                 }
                                 // A name beyond the shorter arm's range is free in that
                                 // arm. Let it write directly to the longer arm's result.
                                 let result = if join.used > no_used { &yes } else { &no };
-                                let name = if temporary_id(&result.js)
-                                    .is_some_and(|id| id >= join.used.min(no_used))
-                                {
-                                    result.js.clone()
-                                } else {
-                                    temporary()
-                                };
+                                let common = condition.subject.is_none()
+                                    && !yes_statements.is_empty()
+                                    && yes_statements == no_statements;
+                                let name = temporary_id(&result.js)
+                                    .filter(|&id| !common && id >= join.used.min(no_used))
+                                    .map_or_else(temporary, |_| result.js.clone());
                                 if yes_statements.is_empty() && no_statements.is_empty() {
                                     let value = condition.select(&yes.js, &no.js);
                                     statements.push_str(&format!("var {names}{name}={value};"));
                                     remember_check(join.prefix, statements.len());
+                                    emit_branch = false;
+                                } else if common {
+                                    // Save the decision before the shared checks. The result
+                                    // needs a fresh name so the checks cannot overwrite it.
+                                    statements.push_str(&format!(
+                                        "var {names}{name}={};{yes_statements}{name}={name}?{}:{};",
+                                        condition.js, yes.js, no.js
+                                    ));
                                     emit_branch = false;
                                 } else {
                                     if !names.is_empty() {

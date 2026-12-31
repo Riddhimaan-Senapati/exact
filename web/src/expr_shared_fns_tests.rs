@@ -523,7 +523,11 @@ fn a_mounted_dialog_keeps_the_route_builder_shared() {
     let (dir, result) = crate::tests::build_app(manifest, &source, false);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
-    assert_eq!(html.matches("PathParameter:").count(), 2);
+    let functions = shared(&html);
+    assert_eq!(functions.len(), 1);
+    let name = functions[0].split_once('=').unwrap().0;
+    assert_eq!(printed(&html, &format!("{name}(")), 2);
+    assert_eq!(printed(&html, "PathParameter:"), 1);
 }
 
 const ITEM_ROUTES: &str = r#"routes nav:

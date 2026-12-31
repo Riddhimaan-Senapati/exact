@@ -265,8 +265,11 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
     name = (names.at(0) ?? (name + "!")).trim()
   action pick:
     name = first ? name + "!" : (name + "?").trim()
+  action repeat:
+    name = first ? (name + name) + "!" : (name + name) + "?"
   view:
     column:
+      button "Repeat" press=repeat
       button "Choose" press=choose
       button press=pick:
         text name
@@ -276,15 +279,17 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
     let plan = Plan::new(&compiled);
     let mut scope = Scope::default();
     scope.turns = true;
-    let [tag, choose, pick] =
-        [0, 1, 2].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
+    let [tag, choose, pick, repeat] =
+        [0, 1, 2, 3].map(|i| crate::expr::lower(&plan, plan.actions[i].body, &scope).unwrap());
     assert!(tag.contains("?s2.map("), "{tag}");
     assert!(choose.contains("??$concat("), "{choose}");
     assert_eq!(pick.matches("var ").count(), 1, "{pick}");
+    assert_eq!(repeat.matches("$concat(").count(), 3, "{repeat}");
     crate::tests::run_js(&format!(
-        r#"for (const s1 of [true, false]) {{
+        r#"for (const first of [true, false]) {{
+    let s1 = first;
     const s0 = " item", trace = [];
-    const $concat = (a,b) => {{ trace.push(b); return a+b; }};
+    let $concat = (a,b) => {{ trace.push(b); return a+b; }};
     const write = (id, value) => trace.push(value);
     let s2 = s1 ? [""] : [];
     {choose}
@@ -296,6 +301,10 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
     s2 = ["a", "b"];
     {tag}
     if (trace.join() !== (s1 ? "!,!,a!,b!" : "?,?,a?,b?")) throw Error(trace);
+    trace.length = 0;
+    $concat = (a,b) => {{ s1 = !s1; trace.push(b); return a+b; }};
+    {{ {repeat} }}
+    if (trace.join() !== (first ? " item,!, item item!" : " item,?, item item?")) throw Error(trace);
 }}"#
     ));
 }
