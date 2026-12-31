@@ -1,5 +1,6 @@
 use super::super::{tests::LIMIT, *};
-use super::{Mail, Mailbox};
+use super::Mail;
+use crate::answer::Mailbox;
 use exact_module_schema::local;
 use std::fs;
 

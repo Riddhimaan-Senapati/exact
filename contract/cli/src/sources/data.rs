@@ -680,7 +680,7 @@ fn secret_refusal(
         ));
     }
     let host = host?;
-    if matches!(host, "ios" | "macos" | "android") || host == "linux" && actor && !collection {
+    if matches!(host, "ios" | "macos" | "android") || host == "linux" && actor {
         let store = secrets::secret_store(host, collection);
         let message = secrets::unapplied_policy(store, &kept)?;
         return Some(refuse("contract-module-target-unsupported", message, site));
@@ -689,7 +689,7 @@ fn secret_refusal(
         "The web cannot load `exact:secrets`, because every script of a page can read what the page \
          stores. Remove the import. Let your server keep the login in an HttpOnly cookie."
             .into()
-    } else if host == "linux" && !collection {
+    } else if host == "linux" {
         "linux loads `exact:secrets` only in an app with `dataActor`. Remove the import from this \
          target's entry, or name the sources that use the secret in `dataActor` in app.json."
             .into()
