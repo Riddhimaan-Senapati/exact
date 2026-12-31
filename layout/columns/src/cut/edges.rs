@@ -1394,7 +1394,7 @@ impl Cutter<'_, '_> {
                 fit - self.run_start,
                 (!measuring).then_some(self.end - self.start),
                 || self.forced_floor(parent),
-            );
+            )?;
             self.tallest = self.tallest.max(minimum);
             self.run_start = next.top - kept;
             leading = kept;

@@ -723,3 +723,57 @@ fn empty_children_keep_their_own_margins_at_a_forced_break() {
         }
     }
 }
+
+#[test]
+fn whole_siblings_and_their_end_padding_set_separate_balancing_limits() {
+    for first in [true, false] {
+        for (count, [child, padding], before, [size, edge, lift, margin], height, offset) in [
+            (7, [7., 1.], 10., [6., 6., -4., 2.], 10, -2),
+            (7, [5., 3.], 10., [6., 6., -4., 2.], 8, -4),
+            (7, [7., 0.], 16., [6., 6., -4., 2.], 9, -4),
+            (7, [7., 1.], 16., [6., 6., -4., 2.], 8, -4),
+            (7, [7., 1.], 17., [6., 6., -4., 2.], 9, -4),
+            (7, [6., 0.], 20., [6., 6., -4., 2.], 10, -2),
+            (9, [1., 7.], 27., [11., 4., -13., 8.], 8, -13),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+            let sibling = |tree: &mut SimpleTree| {
+                let mut group = block(None);
+                group.padding[2] = LengthValue::Px(padding);
+                if first {
+                    group = force_after(group, 0.);
+                }
+                let parent = tree.insert(Some(root), group);
+                tree.insert(Some(parent), contained(child));
+            };
+            if first {
+                sibling(&mut tree);
+            }
+            let run_before = tree.insert(Some(root), force_after(block(Some(before)), 0.));
+            let mut group = block(None);
+            group.margin[0] = LengthValue::Px(lift);
+            group.padding[2] = LengthValue::Px(edge);
+            if !first {
+                group = force_after(group, 0.);
+            }
+            let group = tree.insert(Some(root), group);
+            tree.insert(Some(group), block(None));
+            let mut whole = contained(size);
+            whole.margin[0] = LengthValue::Px(margin);
+            let whole = tree.insert(Some(group), whole);
+            if !first {
+                sibling(&mut tree);
+            }
+
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let id = run(&mut job, root).0.unwrap();
+            assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+            let slices = geometry(&job, id, run_before);
+            assert_eq!(slices[0].4, height * 64);
+            let pieces = geometry(&job, id, whole);
+            assert_eq!(pieces.len(), 1);
+            assert_eq!((pieces[0].2, pieces[0].4), (offset * 64, size as i32 * 64));
+        }
+    }
+}

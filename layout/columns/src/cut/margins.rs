@@ -569,29 +569,38 @@ impl Cutter<'_, '_> {
         }
     }
 
-    pub(super) fn forced_floor(&mut self, parent: &Fragment) -> U {
-        let Some((share, _)) = self.balance_limits else {
-            return self.tallest;
+    pub(super) fn forced_floor(&mut self, parent: &Fragment) -> WholeFloor {
+        let Some((share, _)) = self.balance_limits.filter(|_| parent.node == self.ctx.node) else {
+            return WholeFloor {
+                piece: self.tallest,
+                decorated: Z,
+            };
         };
-        if parent.node != self.ctx.node {
-            return self.tallest;
-        }
-        // A whole sibling in another run sets a lower bound in either
-        // order. A lifted block's own decoration can still break away.
+        // A forced run sees the same whole siblings on either side of it.
+        // The last edge of an enclosing block can break away from its child.
         *self.whole_floor.get_or_insert_with(|| {
-            self.segment
-                .clone()
-                .filter_map(|i| {
-                    let c = parent.children.get(i)?;
-                    let frag = self.ctx.arena.borrow(c.fragment);
-                    let style = self.ctx.tree.style(frag.node);
-                    (style.size_containment().is_some()
-                        && style.float == FloatSide::None
-                        && !positioned(style)
-                        && c.offset.y >= self.start)
-                        .then_some(frag.size.height)
-                })
-                .fold(share, U::max)
+            let mut floor = WholeFloor {
+                piece: share,
+                decorated: Z,
+            };
+            for i in self.segment.clone() {
+                let Some(c) = parent.children.get(i) else {
+                    continue;
+                };
+                let frag = self.ctx.arena.borrow(c.fragment);
+                let style = self.ctx.tree.style(frag.node);
+                if style.float != FloatSide::None || positioned(style) || c.offset.y < self.start {
+                    continue;
+                }
+                if style.size_containment().is_some() {
+                    floor.piece = floor.piece.max(frag.size.height);
+                } else if edges::indivisible_contents(self.ctx, &frag) {
+                    let edge = frag.padding.bottom + frag.border.bottom;
+                    floor.piece = floor.piece.max(edge).max(frag.size.height - edge);
+                    floor.decorated = floor.decorated.max(frag.size.height);
+                }
+            }
+            floor
         })
     }
 
@@ -1142,6 +1151,12 @@ pub(super) fn collapsed_end_margin(
     }))
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct WholeFloor {
+    piece: U,
+    decorated: U,
+}
+
 /// A break at an empty child can discard the positive margin that
 /// collapsed through it. Negative margins still lift the whole block.
 pub(super) struct FollowingMargin {
@@ -1172,9 +1187,9 @@ impl FollowingMargin {
         gap: U,
         previous: U,
         limit: Option<U>,
-        floor: impl FnOnce() -> U,
-    ) -> (U, U) {
-        let keep = (self.full, Z);
+        floor: impl FnOnce() -> WholeFloor,
+    ) -> Result<(U, U), LayoutRefusal> {
+        let keep = Ok((self.full, Z));
         if self.full == self.through_empty || gap != self.full {
             return keep;
         }
@@ -1188,7 +1203,7 @@ impl FollowingMargin {
         }
         if let Some(limit) = limit {
             return if (content..end).contains(&limit) {
-                (self.through_empty, Z)
+                Ok((self.through_empty, Z))
             } else {
                 keep
             };
@@ -1196,24 +1211,34 @@ impl FollowingMargin {
         if previous + gap <= Z || content > self.height {
             return keep;
         }
-        if self.full <= Z && self.first_whole.is_some() {
-            // Only the last slice of the preceding run adjoins the margin.
-            let trial = floor().max(content).max(self.decoration);
+        if let Some(whole) = self.first_whole.filter(|_| self.full <= Z) {
+            let floor = floor();
+            let mut trial = floor.piece.max(content).max(self.decoration);
             if trial >= end {
                 return keep;
             }
-            let last = last_slice(previous, trial);
-            if last + gap <= Z || last + content <= self.decoration {
-                // Grow until the preceding run needs one fewer column
-                // or the whole end decoration fits, whichever comes first.
-                let columns = ((previous.raw() - 1) / trial.raw()).max(1);
-                let height = U::from_raw((previous.raw() - 1) / columns + 1);
-                return (self.through_empty, height.min(end));
+            // Only the last slice adjoins the lifted block. Its shortage
+            // competes with the space to keep each whole box and end edge.
+            for _ in 0..crate::balance::MAX_PASSES {
+                let last = last_slice(previous, trial);
+                if last + gap > Z && last + content > trial {
+                    return Ok((self.through_empty, trial));
+                }
+                let mut next = trial + last;
+                for edge in [whole, floor.decorated] {
+                    if trial < edge {
+                        next = next.min(edge);
+                    }
+                }
+                if next >= end {
+                    return Ok((self.through_empty, end));
+                }
+                trial = next;
             }
-            return (self.through_empty, content);
+            return Err(refuse("column balancing that does not settle"));
         }
         if previous < end {
-            (self.through_empty, content)
+            Ok((self.through_empty, content))
         } else {
             keep
         }
