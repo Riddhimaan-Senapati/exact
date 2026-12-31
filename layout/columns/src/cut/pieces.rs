@@ -449,7 +449,7 @@ impl Pieces<'_, '_> {
         lines: &[LineRecord],
         top: U,
         piece: std::ops::Range<U>,
-        cut: ChildCut,
+        (cut, shared_margin): (ChildCut, Option<U>),
     ) -> Result<U, LayoutRefusal> {
         let ChildCut {
             open, continues, ..
@@ -562,11 +562,6 @@ impl Pieces<'_, '_> {
         } else {
             piece.end
         };
-        // A definite block can finish before the sibling that follows
-        // the break. Other pieces extend to hold an indivisible child.
-        let shared_static = self.stop_at.is_some_and(|at| {
-            at.leaves_tail() && at.owner != frag.node && edges::absolute_tail(self.ctx, at.owner)
-        }) && self.ctx.tree.style(frag.node).size[1].is_auto();
         // At a division inside a descendant, the column edge ends
         // this piece even if a preceding whole child overflows it.
         let inner_division = self.stop == Some(self.end)
@@ -578,7 +573,9 @@ impl Pieces<'_, '_> {
         let before_first = self
             .after
             .is_some_and(|at| at.owner == frag.node && at.ordinal == 0 && !at.forced);
-        if inner_division || divides && !shared_static && !before_first && self.break_margin == Z {
+        if inner_division
+            || divides && shared_margin.is_none() && !before_first && self.break_margin == Z
+        {
             return Ok(end.min(piece.end));
         }
         let held = children
@@ -587,11 +584,9 @@ impl Pieces<'_, '_> {
             .chain(lines.iter().map(|line| line.origin.y + line.height))
             .max()
             .map_or(piece.start, |end| piece.start + end);
-        if shared_static {
-            // End padding traps the collapsed margin before the
-            // break even when the child fills more than one column.
-            let margin =
-                self.margin_before_break(frag, children, self.end - piece.start, cut, false)?;
+        if let Some(margin) = shared_margin {
+            // Only this enclosing block holds the margin at a shared
+            // static position. The inner block owns the break.
             return Ok((end.max(held) + margin).max(piece.start));
         }
         if self.break_margin < Z && self.ctx.tree.style(frag.node).size[1].is_auto() {
@@ -1205,24 +1200,34 @@ impl Pieces<'_, '_> {
         let maximum = self.remaining_max(&frag, open)?;
         let room = self.end - piece_top;
         let mut spent_here = false;
-        if !self.purpose.measuring()
-            && continues
-            && !leaves_tail
+        let mut shared_margin = None;
+        let shared = leaves_tail
+            && self.stop_at.is_some_and(|at| {
+                at.owner != frag.node && edges::absolute_tail(self.ctx, at.owner)
+            });
+        let sibling = !leaves_tail
             && self.stop_at.is_some_and(|at| {
                 at.owner == frag.node
                     && (at.forced
                         || self.whole_end.is_some_and(|w| w.holds_margin)
                             && at.moved_child(self.ctx, &frag).is_some())
-            })
-            && style.display == Display::Block
+            });
+        if !self.purpose.measuring()
+            && continues
             && style.size[1].is_auto()
+            && (shared || sibling && style.display == Display::Block)
         {
             // A negative margin can shorten a piece after the maximum
             // has been spent. Keep its decoration here without giving
             // the next child any of that height back.
             let keep_edge = maximum.is_some_and(|m| m <= room);
-            self.break_margin = self.margin_before_break(&frag, &children, room, cut, keep_edge)?;
-            spent_here = keep_edge && self.break_margin < Z;
+            let margin = self.margin_before_break(&frag, &children, room, cut, keep_edge)?;
+            spent_here = keep_edge && margin < Z;
+            if shared {
+                shared_margin = Some(margin);
+            } else {
+                self.break_margin = margin;
+            }
         }
         let capped_end = if continues
             && style.size[1].is_auto()
@@ -1294,7 +1299,7 @@ impl Pieces<'_, '_> {
                 records.as_deref().unwrap_or_default(),
                 top,
                 piece_top..end.max(piece_top),
-                cut,
+                (cut, shared_margin),
             )?;
             // A sibling can move to the next column even when the
             // entire containing block fits in this one.
@@ -1351,8 +1356,16 @@ impl Pieces<'_, '_> {
             && self.depth == 0
             && continues
             && self.stop_at.is_some_and(|at| {
-                at.forced_sibling()
-                    && (at.owner == frag.node || open.is_some_and(|b| b.remaining_max.is_some()))
+                if at.leaves_tail() {
+                    // At a shared static position the discarded margin can
+                    // lift the next run above the end that spent the limit.
+                    self.stop.is_some_and(|end| self.next_start < end)
+                        && !at.in_last_child(self.ctx, frag.node)
+                } else {
+                    at.forced
+                        && (at.owner == frag.node
+                            || open.is_some_and(|b| b.remaining_max.is_some()))
+                }
             }) {
             cut.measured_remainder(self.ctx, &frag, &children, size.height)?
         } else {
@@ -1392,8 +1405,8 @@ impl Pieces<'_, '_> {
             && self
                 .stop_at
                 .is_some_and(|at| at.forced || at.ordinal == u32::MAX);
-        // A child can continue past the block's maximum. Its overflow
-        // does not give the next piece another end border or padding.
+        // Only placement spends the edge. The unbounded run measurement
+        // can reach the same maximum before a column height is known.
         let ends_here = maximum.is_some() && remaining_max == Some(Z)
             || capped
             || matches!(tail, Some((BlockEnd::Placed, _)));

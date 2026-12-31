@@ -1378,3 +1378,64 @@ fn a_whole_sibling_past_the_maximum_keeps_the_inner_padding_edge() {
         assert_eq!(geometry(&job, id, child), [(0, 0, y * 64, 20 * 64, 2 * 64)]);
     }
 }
+
+fn check_shared_break(
+    count: u16,
+    [start, end, limit]: [f32; 3],
+    [height, overlap, padding]: [f32; 3],
+    [margin, last]: [i32; 2],
+    row: i32,
+    pieces: &[i32],
+) {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+    let mut capped = relative_block(None, end);
+    capped.padding[0] = LengthValue::Px(start);
+    capped.max_size[1] = LengthValue::Px(limit);
+    let outer = tree.insert(Some(root), capped);
+    let mut wrapper = block(None);
+    wrapper.padding[2] = LengthValue::Px(padding);
+    let inner = tree.insert(Some(outer), wrapper);
+    let mut first = block(Some(height));
+    first.margin[2] = LengthValue::Px(overlap);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(inner), first);
+    let absolute = tree.insert(Some(inner), at_static_position(3., 0.));
+    let mut next = contained(last as f32);
+    next.margin[0] = LengthValue::Px(margin as f32);
+    let whole = tree.insert(Some(outer), next);
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 600 * 64 / i32::from(count);
+    let x = (pieces.len() as i32 - 1) * w;
+    assert_eq!(job.arena().get(id).size.height.raw(), row * 64);
+    let bounds: Vec<_> = pieces
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (i as u32, i as i32 * w, 0, w, h * 64))
+        .collect();
+    assert_eq!(geometry(&job, id, outer), bounds);
+    assert_eq!(geometry(&job, id, absolute), [(0, x, 0, 20 * 64, 3 * 64)]);
+    assert_eq!(
+        geometry(&job, id, whole),
+        [(0, x, margin * 64, w, last * 64)]
+    );
+}
+
+#[test]
+fn a_shared_static_break_keeps_the_following_margin_in_the_balanced_height() {
+    check_shared_break(3, [0., 7., 16.], [10., 0., 0.], [-2, 8], 13, &[13, 10]);
+}
+
+#[test]
+fn only_a_lifted_static_break_shortens_the_measured_remainder() {
+    check_shared_break(3, [3., 7., 0.], [3., -5., 0.], [0, 2], 7, &[7, 3]);
+    check_shared_break(2, [0., 4., 4.], [7., -7., 1.], [0, 4], 7, &[7, 1]);
+}
+
+#[test]
+fn a_shared_break_after_a_divided_leaf_keeps_the_spent_end_edge() {
+    check_shared_break(3, [0., 7., 9.], [10., -5., 0.], [-2, 8], 9, &[9, 7, 0]);
+    check_shared_break(3, [0., 2., 3.], [3., -5., 0.], [-2, 8], 6, &[3, 0]);
+}

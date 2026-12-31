@@ -1390,6 +1390,8 @@ impl Cutter<'_, '_> {
                 self.push_forced_sibling(parent, previous, at);
             }
         }
+        // A static position and the next sibling can share a forced
+        // break. Both use the same retained start margin.
         let boundary = (leading, forced.then_some(fit - self.run_start));
         // At the column end, keep a leading empty child with its block
         // when the break before the block occupies the same position.
