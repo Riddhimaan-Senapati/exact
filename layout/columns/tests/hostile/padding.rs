@@ -905,3 +905,28 @@ fn a_gap_before_the_whole_child_can_reach_the_end_padding() {
         ]
     );
 }
+
+#[test]
+fn the_final_sibling_uses_the_height_left_by_a_forced_break() {
+    let mut padded = relative_block(None, 5.);
+    padded.padding[0] = LengthValue::Px(4.);
+    padded.margin[0] = LengthValue::Px(4.);
+    padded.max_size[1] = LengthValue::Px(34.);
+    let mut first = block(Some(10.));
+    first.margin[2] = LengthValue::Px(4.);
+    let mut second = block(Some(19.));
+    second.margin[2] = LengthValue::Px(-4.);
+    let mut absolute = at_static_position(4., 0.);
+    absolute.inset[2] = LengthValue::Px(-12.);
+    let (job, id, root, leaf, child) =
+        forced_runs(5, padded, [first, second], block(Some(11.)), absolute);
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, 19 * 64)]);
+    assert_eq!(
+        geometry(&job, id, leaf),
+        [(0, 240 * 64, 0, 120 * 64, 11 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 360 * 64, 2 * 64, 20 * 64, 4 * 64)]
+    );
+}

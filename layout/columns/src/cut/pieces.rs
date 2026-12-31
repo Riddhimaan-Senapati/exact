@@ -368,17 +368,16 @@ impl Pieces<'_, '_> {
         if let Some(c) = children.iter().rfind(|c| edges::in_flow(ctx, c.fragment)) {
             let child = ctx.arena.borrow(c.fragment);
             let end = c.offset.y + child.size.height;
-            // A cut before a sibling can discard a margin counted
-            // toward the unbroken maximum. Fit the sibling and padding
-            // to the remaining limit using their placed offsets.
+            // After a sibling break the placed offsets can leave more
+            // of the maximum for the child and its padding. The forced
+            // run measurement still needs the child's full extent.
             let capped = piece.start + end + decoration > piece.end
                 && self.after.is_some_and(|at| {
-                    !at.forced
-                        && if at.ordinal == u32::MAX {
-                            at.owner != frag.node && !at.in_last_child(ctx, frag.node)
-                        } else {
-                            at.owner == frag.node
-                        }
+                    if at.ordinal == u32::MAX {
+                        !at.forced && at.owner != frag.node && !at.in_last_child(ctx, frag.node)
+                    } else {
+                        at.owner == frag.node && (!at.forced || self.purpose != CutPurpose::Measure)
+                    }
                 })
                 && automatic_max(ctx, frag)? == Some(frag.size.height);
             // A forced break can start above the block or leave the
