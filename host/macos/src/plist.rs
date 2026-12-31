@@ -115,6 +115,11 @@ pub(crate) fn render_plan_plist(
     for (name, value) in &packages.purposes {
         string_entry(&mut menus, name, value);
     }
+    for (name, value) in &config.apple_permissions {
+        if !packages.purposes.contains_key(name) {
+            string_entry(&mut menus, name, value);
+        }
+    }
     for binding in plan.bindings.iter().filter(|b| b.kind == Prop) {
         let key = match PropId::from_wire(binding.id) {
             Some(PropId::MenuKeys) => "ExactMenuKeys",
@@ -269,6 +274,12 @@ fn render(
     let window = &config.window;
     flag(&mut xml, "keepRunning", window.keep_running, "    ");
     flag(&mut xml, "compactToolbar", window.compact_toolbar, "    ");
+    flag(
+        &mut xml,
+        "autoHideToolbar",
+        window.auto_hide_toolbar,
+        "    ",
+    );
     flag(&mut xml, "hiddenTitle", window.hidden_title, "    ");
     if !window.traffic_lights {
         xml.push_str("    <key>trafficLights</key><false/>\n");

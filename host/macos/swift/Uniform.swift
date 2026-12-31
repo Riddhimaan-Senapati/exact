@@ -21,10 +21,20 @@ let uniformDisplayChanges = [
 
 extension UniformPages {
   /// A Mac app draws whether its windows are covered or not.
-  func watch() {}
+  func watch() {
+    #if UNIFORM_CARDS
+      bordersSetting = observeMacBorders { [weak self] in self?.settingsChanged() }
+    #endif
+  }
 
   /// Has the page drawn with the system's colours as they are now.
   func readColours() {
+    #if UNIFORM_SELECTION
+      for (top, part) in parts { exact_uniform_idle(view, top, uniformIsIdle(part.view?.window)) }
+    #endif
+    #if UNIFORM_CARDS
+      exact_uniform_bordered(view, macShowsBorders())
+    #endif
     #if MAC_SYSTEM_BACKGROUNDS || VECTOR_SYSTEM_COLOURS
       // Its name also says whether the contrast is raised.
       let appearance = NSApp.effectiveAppearance.name.rawValue
@@ -36,7 +46,8 @@ extension UniformPages {
 }
 
 #if MAC_SYSTEM_BACKGROUNDS || VECTOR_SYSTEM_COLOURS
-  private let uniformSystemColour: @convention(c) (UInt32, Bool) -> UInt32 = { role, dark in
+  private let uniformSystemColour: @convention(c) (UInt32, Bool, Bool) -> UInt32 = {
+    role, dark, idle in
     MainActor.assumeIsolated {
       var appearance = NSApp.effectiveAppearance
       if macAppearanceIsDark(appearance) != dark {
@@ -44,7 +55,12 @@ extension UniformPages {
       }
       var rgba: UInt32 = 0
       appearance.performAsCurrentDrawingAppearance {
-        guard let colour = systemColour(role)?.usingColorSpace(.sRGB) else { return }
+        #if UNIFORM_SELECTION
+          let own = idle ? uniformIdleColour(role) : nil
+        #else
+          let own: NSColor? = nil
+        #endif
+        guard let colour = (own ?? systemColour(role))?.usingColorSpace(.sRGB) else { return }
         let opaque = uniformColour(
           colour.redComponent, colour.greenComponent, colour.blueComponent)
         rgba = opaque & ~255 | UInt32((colour.alphaComponent * 255).rounded())
@@ -55,6 +71,11 @@ extension UniformPages {
 #endif
 
 @MainActor func uniformIsOpen(_ host: SessionView) -> Bool { !host.retired && host.layer != nil }
+
+/// Whether the person asks for less motion.
+@MainActor var uniformIsStill: Bool {
+  NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+}
 
 @MainActor func uniformDrawings(_ host: SessionView) -> Data { macUniformDrawings() }
 
@@ -96,8 +117,10 @@ let uniformFont: UniformFont = { session, face, size in
   return (view, host.snapshot.map { host.placement(top, in: $0).frame.origin })
 }
 
-/// Gives the pictures that were decoded before their views were on a page.
-@MainActor func uniformOffer(_ host: SessionView) { host.views.values.forEach(offerMacPicture) }
+/// Gives the pictures that were decoded before their views were on a page, or in views that are on none.
+@MainActor func uniformOffer(_ host: SessionView) {
+  for view in host.views.values { offerMacPicture(view, host) }
+}
 
 @MainActor func uniformLayer(_ view: NSView) -> CALayer? { view.layer }
 
@@ -120,6 +143,9 @@ private final class UniformFace: NSView {
   backdrop.addSubview(face)
   return face
 }
+
+/// The layer of all that is in the view's window.
+@MainActor func uniformScreen(_ view: NSView) -> CALayer? { view.window?.contentView?.layer }
 
 /// How much farther than the scene says a scroller's view goes, or nil for any other view.
 @MainActor func uniformOverhang(_ host: SessionView, _ id: UInt32, _ view: NSView)
@@ -166,10 +192,20 @@ private final class UniformFace: NSView {
     behind: colour.map { [$0] } ?? [])
 }
 
-/// Makes a view ready for AppKit's picture of it: that leaves out what a GPU has drawn, and draws the
-/// layers in a view before all of its subviews. Returns what puts everything back.
-@MainActor func uniformStill(_ host: SessionView, _ view: NSView) -> () -> Void {
+/// Makes the view of a node, or the window's, ready for AppKit's picture of it, of `scale` pixels to a
+/// point. AppKit leaves out what the page draws below the view and what a GPU has drawn in it, and draws
+/// the layers in a view before all of its subviews. Returns what puts everything back.
+@MainActor func uniformStill(
+  _ host: SessionView, _ view: NSView, _ node: UInt32?, _ scale: CGFloat?
+) -> () -> Void {
   UniformPages.of(host)?.finish()
+  let own = CALayer()
+  if node != nil { uniformOffer(host) }
+  if let node, let still = uniformStill(host, node, view.bounds.size, scale, whole: false) {
+    own.contents = still.cgImage
+    own.frame = CGRect(origin: view.bounds.origin, size: still.size)
+    view.layer?.insertSublayer(own, at: 0)
+  }
   let shades = uniformShades(view)
   var drawn: [(CALayer, Any?)] = []
   var layers = [view.layer].compactMap { $0 }
@@ -185,7 +221,22 @@ private final class UniformFace: NSView {
   return {
     for (layer, contents) in drawn { layer.contents = contents }
     for shade in shades { shade.close() }
+    own.removeFromSuperlayer()
   }
+}
+
+/// What the page draws of a node, by itself.
+@MainActor func uniformStill(
+  _ host: SessionView, _ node: UInt32, _ size: CGSize, _ scale: CGFloat?, whole: Bool
+) -> NSBitmapImageRep? {
+  let scale = scale ?? host.window?.backingScaleFactor ?? 1
+  let dark = host.isDarkAppearance
+  let pages = UniformPages.of(host)
+  guard let image = pages?.still(node, size, scale: scale, dark: dark, whole: whole)
+  else { return nil }
+  let still = NSBitmapImageRep(cgImage: image)
+  still.size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+  return still
 }
 
 /// Stands for a layer that is over a subview, for as long as a picture takes.

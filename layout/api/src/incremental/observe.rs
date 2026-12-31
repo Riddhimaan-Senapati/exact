@@ -727,10 +727,11 @@ impl ObservedNode {
     pub(crate) fn layouts(&self) -> impl Iterator<Item = FragmentId> + '_ {
         self.questions.iter().filter_map(ObservedEntry::layout)
     }
-    /// Lets go of the layouts, where a newer record waits. The widths can still answer. A layout of
-    /// the parent that is still cached can come back: its run then has no record here.
+    /// Lets go of the layouts, where a newer record waits and no question stands. The widths can still
+    /// answer. A layout of the parent that is still cached can come back: its run then has no record
+    /// here.
     pub(super) fn release_layouts(&mut self, arena: &FragmentArena) {
-        self.standing = 0;
+        debug_assert_eq!(self.standing, 0);
         self.parent_run = 0;
         for entry in core::mem::take(&mut self.questions).iter() {
             match entry {
@@ -1214,10 +1215,7 @@ impl<T: LayoutTree> crate::job::Asking<'_, T> {
                                             if matched > 0 {
                                                 self.state.txn.pending_obs.remove(&node);
                                             }
-                                            if self.state.txn.active
-                                                && !self.state.txn.inserted(node)
-                                                && !self.state.txn.observed_saved.contains(&node)
-                                            {
+                                            if self.state.txn.saves_observed_field(node) {
                                                 self.state.txn.undo.push(TxnUndo::ObservedHeader {
                                                     key: node,
                                                     parent_epoch: old_epoch,

@@ -1,7 +1,7 @@
 //! Build-time input sets bound the walk before it enters a retained subtree.
 use crate::control_emission::{choose, optional, pick, select, CLAIM};
 use crate::events::Template;
-use crate::{expr::Scope, plan::Plan};
+use crate::{expr::Scope, plan::Plan, projection::props};
 use exact_plan::{ArmsId, BindingsId, Code, NodesId, Opcode};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "binding-comparisons.rs"]
@@ -18,6 +18,9 @@ mod lengths;
 pub(crate) use lengths::{
     dead_length_arms, dead_length_site, length, live_length, reachable_length,
 };
+#[path = "binding-lists.rs"]
+mod lists;
+pub(crate) use lists::compares_lists;
 #[path = "binding-members.rs"]
 mod members;
 #[path = "binding-missing.rs"]
@@ -39,7 +42,7 @@ pub(crate) fn direct_prop(
     node: &exact_plan::NodesRow,
     id: exact_kernel_style::PropId,
 ) -> bool {
-    use crate::projection::{nodes, props};
+    use crate::projection::nodes;
     use exact_kernel_style::{NodeType, PropId::*};
     let kind = NodeType::from_wire(node.node_type);
     match id {
@@ -159,35 +162,6 @@ pub(crate) fn retained_each(plan: &Plan) -> bool {
     })
 }
 
-/// Only retained rows can repeat the comparison of a fresh surface list.
-pub(crate) fn compares_surface_lists(plan: &Plan) -> bool {
-    plan.regions.iter().any(|row| {
-        if row.kind != exact_plan::RegionKind::Each
-            || !crate::regions::included(plan, row.parent, row.arm)
-        {
-            return false;
-        }
-        let arms = row.arms.iter();
-        let reads = arms
-            .flat_map(|arm| codes(plan, None, Some(arm)).0)
-            .collect();
-        let mut found = false;
-        crate::active::visit(plan, reads, |ops, _| {
-            found |= ops.windows(2).any(|pair| {
-                if pair[0].op != Opcode::LoadResource || pair[1].op != Opcode::Field {
-                    return false;
-                }
-                let resource = &plan.resources[pair[0].args[0] as usize];
-                plan.str(resource.source) == exact_plan_analysis::surface_record::SOURCE
-                    && plan
-                        .field_type(resource.ty, pair[1].args[0] as usize)
-                        .is_some_and(|ty| plan.type_(ty).kind == exact_plan::TypeKind::List)
-            });
-        });
-        found
-    })
-}
-
 pub(crate) fn scoped(plan: &Plan) -> bool {
     plan.facts.cold_region.is_none()
         && !crate::binding_elide::passive_lists(plan)
@@ -253,17 +227,22 @@ pub(crate) fn data_resource_patch<'a>(
 ) -> Result<std::borrow::Cow<'a, str>, String> {
     let step = data_attr_step(plan);
     let css = custom_step(plan);
-    // A URL shell without custom properties keeps its plain attribute loop.
-    if css.is_empty() && (plan.router.is_some() || step.is_empty()) {
+    let offsets = props::offsets(plan);
+    if !offsets && css.is_empty() && (plan.router.is_some() || step.is_empty()) {
         return Ok(template.into());
     }
+    let skip = pick(offsets, props::SKIP_OFFSETS);
     let anchor = "for(const [name,value] of Object.entries(row.attrs))";
-    crate::active::events::replace_once(
+    let mut patch = crate::active::events::replace_once(
         template,
         &format!("{anchor}if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);"),
-        &format!("{anchor}{{{css}{step}if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);}}"),
-    )
-    .map(Into::into)
+        &format!("{anchor}{{{skip}{css}{step}if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);}}"),
+    )?;
+    if offsets {
+        patch.after("else patch(node,row.children);", props::PLACE_OFFSETS)?;
+        patch.push_str(&props::scroll_offsets(plan));
+    }
+    Ok(patch.into())
 }
 
 #[test]
@@ -626,6 +605,7 @@ fn version_inputs(
     };
     let mut slots = BTreeMap::new();
     let mut comparisons = BTreeMap::new();
+    let mut labels = BTreeMap::new();
     let mut choices = Vec::new();
     let mut lookups = Vec::new();
     // Rows at different depths can share one body, where its index names a different row for each.
@@ -661,6 +641,15 @@ fn version_inputs(
                 if let Some(count) = count.filter(|_| crate::derive::validates(plan, id)) {
                     record_count(crate::derive::call(plan, id, scope)?, count);
                     continue;
+                }
+                // A single label test needs only the result of the comparison.
+                // A second label or a direct read keeps the full value.
+                if !callback && count.is_none() {
+                    if let Some(label) = comparisons::derived_label(plan, id, kind, &mut ops) {
+                        if *labels.entry(id).or_insert(label) == label {
+                            continue;
+                        }
+                    }
                 }
                 let field = ops
                     .next_if(|next| next.op == Opcode::Field)
@@ -749,7 +738,9 @@ fn version_inputs(
                         let root = slot.owner.is_none();
                         if root && !callback && count.is_none() {
                             if let Some(lookup) = ops.peek().and_then(|next| {
-                                row_entry(plan, scope, arm, kind, &bytes[next.pc..])
+                                let rest = &bytes[next.pc..];
+                                row_entry(plan, scope, arm, kind, rest)
+                                    .or_else(|| crate::derive::fixed_lookup(rest))
                             }) {
                                 ops.find(|i| i.op == Opcode::Call);
                                 lookups.push((format!("s{index}"), lookup));
@@ -827,6 +818,8 @@ fn version_inputs(
     for (index, fields) in slots {
         fields.project(format!("s{index}"), scope, kind, false, &mut values);
     }
+    labels.retain(|id, _| !derives.contains_key(id));
+    comparisons::project_labels(plan, scope, kind, labels, &mut values, &mut choices)?;
     for record in derives.into_values().flatten() {
         record.project(plan, scope, kind, &mut values);
     }
@@ -851,18 +844,16 @@ fn version_inputs(
             }));
         }
     }
-    // A full text or list read covers its count. Membership reuses that
-    // input to stay a suffix of the visible view.
-    for (value, count) in counts {
+    // A full text or list read covers its count and its items. Membership
+    // reuses that input to stay a suffix of the visible view.
+    let counts = counts
+        .into_iter()
+        .map(|(value, count)| (value, count.field().into_owned()));
+    for (value, read) in counts.chain(lookups) {
         if matches!(kind, Version::Membership(view) if view.contains(&value)) {
             values.insert(value);
         } else if !values.contains(&value) {
-            values.insert(format!("{value}{}", count.field()));
-        }
-    }
-    for (list, lookup) in lookups {
-        if !values.contains(&list) {
-            values.insert(format!("{list}{lookup}"));
+            values.insert(format!("{value}{read}"));
         }
     }
     // A direct read anywhere in the subtree already invalidates the row on every move.
@@ -889,7 +880,7 @@ fn version_inputs(
     Ok(VersionInputs { values, router })
 }
 
-fn node_inputs<'a>(plan: &'a Plan<'_>, site: NodesId) -> impl Iterator<Item = Code> + 'a {
+pub(crate) fn node_inputs<'a>(plan: &'a Plan, site: NodesId) -> impl Iterator<Item = Code> + 'a {
     binding_inputs(plan, site).chain(other_inputs(plan, site))
 }
 
@@ -1259,6 +1250,17 @@ fn row_edits(plan: &Plan) -> bool {
         })
 }
 
+/// Retained replies often differ late in the same list. A hint only
+/// changes the comparison order. Clear it during recursion so a stale
+/// index cannot double the walk at each level of an equal nested list.
+fn hints_differences(plan: &Plan) -> bool {
+    crate::viewport_list::enabled(plan)
+        && plan.facts.flat_view.get()
+        && plan.facts.keeps_records.get()
+        && !row_edits(plan)
+        && records::indexed_reply(plan)
+}
+
 /// The cache of the view. A deferred view can supply the caller of a region, which `shared` says.
 pub(crate) fn cache_runtime(
     plan: &Plan,
@@ -1286,21 +1288,12 @@ pub(crate) fn cache_runtime(
     // The only region returned a kept group. No other cache owns it.
     let single =
         root_only && shaped && plan.regions.len() == 1 && facts.fixed_text_range.get() && !viewport;
-    // Retained replies often differ late in the same list. A hint only
-    // changes the comparison order. Clear it during recursion so a stale
-    // index cannot double the walk at each level of an equal nested list.
-    let edits = row_edits(plan);
-    let cuts = viewport
-        && facts.flat_view.get()
-        && facts.keeps_records.get()
-        && !edits
-        && records::indexed_reply(plan);
     let cache = select(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
-            ("row-edits", edits),
-            ("cuts", cuts),
+            ("row-edits", row_edits(plan)),
+            ("cuts", hints_differences(plan)),
             ("kept-site", facts.kept_site.get()),
             ("shaped", shaped),
             (

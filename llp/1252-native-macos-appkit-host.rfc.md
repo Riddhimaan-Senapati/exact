@@ -2549,6 +2549,17 @@ A closed window discards pending wakes and releases the session after the
 active turn returns. File I/O and JS execution never borrow an AppKit
 object or a live session on the worker.
 
+A standalone app with one window can put one `beforeunload` listener on a
+permanent root view. Finish composition and commit the current edit before
+asking about a close or quit. A veto also prevents hiding the window. If the
+app declares `cancelClose()`, hold a vetoed quit with `.terminateLater`
+until `close()` approves or `cancelClose()` declines. Otherwise cancel
+immediately so a veto alone cannot stall logout. During a deferred quit,
+deliver HTTP replies and timer wakes in AppKit's modal loop because the
+main dispatch queue can be blocked. The AppKit tests
+`beforeunload_reviews_close_and_quit` and `beforeunload_kept_http` check
+marked text, both replies and an HTTP save during quit.
+
 During workspace review (LLP 1115.002), suspend edits and cancel timer
 wakes in each window. When the workspace binds Save, also hold the live
 clock at its last sample so the button press cannot trigger an autosave.
@@ -3128,6 +3139,25 @@ checks all three window buttons in both toolbar styles.
 buttons and the page’s top inset in two windows. Back must restore the same
 toolbar with one change to the content layout rectangle. The check also
 simulates AppKit restoring stale toolbar state on either side of Back.
+
+With `host.macos.window.autoHideToolbar` set to true, the window delegate
+asks AppKit to [reveal the toolbar with the menu bar](https://developer.apple.com/documentation/appkit/nsapplication/presentationoptions-swift.struct/autohidetoolbar)
+when the window enters a full-screen Space. The green button and
+`requestFullscreen()` reach the same delegate. Leave hidden and empty
+toolbars alone. Keep the toolbar, its items and its saved arrangement
+intact. Remember visibility on each window for the transition and restore
+it on exit after applying the current page’s controls. Discard the saved
+visibility if entry fails. The shared development host reads the bundle
+setting. A release links the hover behavior only when the app opts in
+and uses a native toolbar. This includes the toolbar that adaptive tabs
+install for the sidebar toggle and tracking separator.
+
+`mail::seeded_the_window_enters_and_leaves_full_screen` checks the options,
+moves one of two commands, presses it in full screen and checks both
+initial visibility states. `mail::bar::fullscreen_review_releases_the_empty_toolbar`
+checks a failed entry and two windows sharing a delegate with different
+visibility. `tab_selection::only_plans_that_ask_for_a_sidebar_link_one`
+checks that the sidebar alone can select the hover behavior.
 
 `host.macos.window.trafficLights` defaults to true. When false, a named
 window uses full-size content and hides the title, separator and three

@@ -166,7 +166,7 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
     runtime.push_str(&style_js);
     let module = &plan.facts.app_module;
     runtime.push_if(
-        census.session_selection && !module.asset_path.is_empty() && !module.has_owned_sources(),
+        census.session_selection && module.has_standalone_asset(),
         "  async waitForAppModule(){await $appModP;},\n",
     );
     runtime.push_str(if census.session_selection {
@@ -210,7 +210,7 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
             census.sites.iter().any(|s| s.get("tuple").is_some()),
             "hostSites[node.dataset.site].tuple??",
         );
-        let _ = writeln!(runtime, "    const node=nodes[row.node], tuple={tuple}node.closest('[data-exact-mode]')?.dataset.exactMode;");
+        let _ = writeln!(runtime, "    const node=nodes[row.node], tuple={tuple}(node.closest('[data-exact-mode]')??r.host)?.dataset.exactMode;");
         runtime.push_str(include_str!("host-mode.js"));
     }
     if crate::resource::sources::keyed(plan) {
@@ -543,6 +543,7 @@ pub(super) fn transaction_with_requests(
 
 const LARGE_TABLE: usize = 128 * 1024;
 
+#[derive(Clone)]
 pub(crate) struct Inspector {
     declarations: String,
     asset: Option<String>,
@@ -578,7 +579,7 @@ impl Inspector {
     pub(crate) fn publish(
         self,
         files: &mut BTreeMap<String, Vec<u8>>,
-        scripts: BTreeMap<std::sync::Arc<String>, Vec<&str>>,
+        scripts: BTreeMap<std::sync::Arc<String>, Vec<String>>,
         reader: bool,
     ) {
         fn asset(files: &mut BTreeMap<String, Vec<u8>>, tag: &str, js: String) -> String {
@@ -622,7 +623,7 @@ impl Inspector {
                 }
             }
             for file in documents {
-                let html = files.get_mut(file).expect("projected document");
+                let html = files.get_mut(&file).expect("projected document");
                 html.reserve_exact(table.len() + script.len() + crate::output::DOCUMENT_END.len());
                 html.extend_from_slice(table.as_bytes());
                 html.extend_from_slice(script.as_bytes());

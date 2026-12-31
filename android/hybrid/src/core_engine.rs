@@ -16,8 +16,10 @@ use exact_plan::Plan;
 ))]
 extern crate alloc;
 
-#[cfg(exact_core_product)]
+#[cfg(all(exact_core_product, not(exact_core_dynamic)))]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
+#[cfg(all(exact_core_product, exact_core_dynamic))]
+const LINKS: exact_core_plan::Links = exact_core_link::ANDROID_STYLES;
 
 #[cfg(all(exact_native, exact_core_product))]
 pub(crate) const SNAP: bool = matches!(LINKS.native, Some(tables) if tables.snap.is_some());
@@ -543,8 +545,15 @@ pub(crate) fn refuse_unlinked_ibc(
     if ibc.is_some() {
         return Err("app.ibc requires exact-android built with --features ibex-carrier".into());
     }
-    #[cfg(exact_rust_sources)]
+    #[cfg(all(exact_rust_sources, not(exact_app_library)))]
     if !exact_core_plan::app_source_names(engine.plan()).eq(rust_sources.iter().copied()) {
+        return Err("plan and linked Rust app sources differ. Register the plan's app sources in order with register_rust_sources!".into());
+    }
+    #[cfg(all(exact_rust_sources, exact_app_library))]
+    if !rust_sources
+        .iter()
+        .all(|name| exact_core_plan::app_source_names(engine.plan()).any(|src| src == *name))
+    {
         return Err("plan and linked Rust app sources differ. Register the plan's app sources in order with register_rust_sources!".into());
     }
     #[cfg(not(any(exact_rust_sources, exact_app_library)))]
