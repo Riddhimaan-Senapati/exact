@@ -116,8 +116,11 @@ fn seeded_only_confined_bytecode_admits_computed_keys() {
         assert_eq!(manifest["runtime_keys"]["node_modules/lookup"], 3);
     }
     fs::copy(package.join("index.ts"), app.path().join("app.ts")).unwrap();
-    let refusal = device(false, req.expected_sources).unwrap_err();
-    assert!(refusal.contains("[<dynamic>]"), "{refusal}");
+    assert!(device(false, req.expected_sources)
+        .unwrap()
+        .starts_with(b"XAC1"));
+    assert!(device(true, &[]).unwrap().starts_with(b"XSC1"));
+    assert!(native_product(&req, &env, true).is_err());
 
     fs::write(
         app.path().join("app.ts"),
@@ -463,4 +466,43 @@ export async function run(): Promise<number> {
         .unwrap_err()
         .to_string();
     assert!(refusal.contains("net.websocket"), "{refusal}");
+}
+
+#[test]
+fn seeded_lazy_app_dispatch_checks_the_loaded_module_in_confined_bytecode() {
+    if resolve_tools_or_skip("app dispatcher").is_none() {
+        return;
+    }
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("logic.ts"),
+        r#"
+        const labels: Record<string, string> = {fr: "Bonjour"};
+        export function label(code: string) {
+            if (typeof window === "undefined") return labels[code] ?? code;
+            return window.location.origin + globalThis.document.cookie.split(";")[0];
+        }
+    "#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.ts"),
+        r#"
+        const call = <M extends Record<string, (...args: string[]) => string>, K extends keyof M>(
+            load: () => Promise<M>, key: K
+        ) => async (...args: Parameters<M[K]>) => (await load())[key](...args);
+        export const run = call(() => import("./logic"), "label");
+    "#,
+    )
+    .unwrap();
+    let [esm, manifest, hex] = driver_output(serde_json::json!({
+        "app_dir": app.path(), "sources": ["run"],
+        "contract_dts": "export interface TypeScriptSources { run(code: string): Promise<string> }",
+        "dev": false, "skip_typecheck": false, "stateless_native": true
+    }))
+    .unwrap();
+    assert!(esm.is_none());
+    assert!(hex.unwrap().starts_with("58534331"));
+    let manifest: serde_json::Value = serde_json::from_str(&manifest.unwrap()).unwrap();
+    assert!(manifest["runtime_keys"]["app"].as_u64().unwrap() >= 1);
 }
