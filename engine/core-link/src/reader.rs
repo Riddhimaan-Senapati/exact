@@ -200,6 +200,23 @@ pub fn documents(
             refuse_cover(plan, &node, &refuse)?;
         }
         let page = web.filter(|_| web_page(plan, &node));
+        if matches!(host, "macOS" | "iOS") && web_page(plan, &node) {
+            let page = frame(plan, node, &[Load, Navigate], false, &refuse)?;
+            if setting(plan, &node, PropId::NativeViewProps).is_some() {
+                return Err(refuse("cannot use `fetch=` on a web page. Remove `fetch=`"));
+            }
+            if !page.navigates || !matches!(page.sandbox, Some("" | "allow-scripts")) {
+                return Err(refuse(
+                    r#"with an HTTPS address needs `navigate=` and sandbox="" or sandbox="allow-scripts""#,
+                ));
+            }
+            if exact_core_plan::presentation::fits_document(plan, &node) {
+                return Err(refuse(
+                    r#"needs a `height` on a web page. Remove frame-sizing="content-height" and give the frame a height"#,
+                ));
+            }
+            continue;
+        }
         let mut heard = node.handlers.iter().map(|id| plan.handler(id).event);
         if let Some(event) = heard.find(|e| {
             moves && page.is_none() && FRAME_EVENTS[1..].contains(e) && !events.contains(e)

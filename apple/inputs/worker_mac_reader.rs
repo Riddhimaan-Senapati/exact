@@ -110,6 +110,17 @@ impl Projection {
 }
 
 impl WorkerCore {
+    // A stale post still owes WebKit a reply. Never reuse the previous action's decision.
+    pub(super) fn answer_page(&self, request: u64, node: u32, delivered: bool) {
+        let decision = self.loaded.engine.native_decision();
+        let answer = if delivered && decision.request == request && decision.node == node {
+            decision
+        } else {
+            exact_scene::NativeDecision::new(request, node, 0, 0)
+        };
+        self.publish_updates([WindowUpdate::Decision(answer)]);
+    }
+
     pub(crate) fn reader_event_current(&self, input: &Event) -> bool {
         let_or_return!(Some(target) = reader_target(input) => true);
         let (session, source) = {

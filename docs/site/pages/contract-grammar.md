@@ -1534,7 +1534,7 @@ On the vertical `text` itself, use physical sides such as `padding-top` and `mar
 | `source` | One file of a `video` or `audio` that has several, as in `source "assets/clip.webm" type="video/webm"`. The browser plays the first file that it can. [A video with a clear background](#let-the-page-show-through-a-video) needs one for each system. | Web, iOS, macOS and Android. On Linux and Windows, write one `src`. |
 | `audio` | A sound with playback events. An empty `src` is no file: nothing plays and no `error` runs until `src` names one. [Line up text with a sound](#line-up-text-with-a-sound). | Web, Android and standalone iOS and macOS apps. On native hosts, omit `controls`. They accept `preload` and do not act on it. For background audio on Android and iOS, set `audio_session` to `"playback"` and, on iOS, include `"audio"` in `host.ios.backgroundModes`. On iOS and the web `"playback-mix"` also works. |
 | `canvas` | A surface that a module, a game or [your own Rust and shaders](../../@main/contract/reference/docs/recipes/gpu-module.md) draw. | macOS, Android. Web, iOS and Linux need a drawing module or a game. On iOS and Linux, the app's Rust data crate can draw it instead. The web and Android draw [a WGSL fragment shader](../../@main/contract/reference/docs/recipes/gpu-shader.md) from `@exact/shader`, and standalone iOS and macOS apps draw a still one. The web, macOS, Android, Linux, Windows and [standalone iOS builds](platforms/ios.md#build-a-standalone-simulator-app) also draw a canvas declared in `surfaces` in `app.json`. Windows requires that declaration. |
-| `iframe` | Another page. Set `sandbox`. | Web. Android takes an HTTPS address or a `data:text/html` URL. macOS and [standalone iOS builds](platforms/ios.md#build-a-standalone-simulator-app) take a local HTML file or a `data:text/html` URL. Windows and [Linux](platforms/linux.md#show-a-page-in-an-iframe) take all three. |
+| `iframe` | Another page. Set `sandbox`. | Web. Android takes an HTTPS address or a `data:text/html` URL. macOS and [standalone iOS builds](platforms/ios.md#build-a-standalone-simulator-app) take a local HTML file, a `data:text/html` URL or an HTTPS address with `height` and `navigate=`. Windows and [Linux](platforms/linux.md#show-a-page-in-an-iframe) take all three. |
 | `remote-surface`, `widget-surface` | A place for content from a server or a widget. | Web, iOS, macOS, Android |
 
 On Android, Linux and Windows and in standalone iOS and macOS apps, use `-exact-video-start="best"` to request the sharpest HLS rendition that fits the video’s box and `object-fit` at the start of a clip.
@@ -2176,7 +2176,7 @@ To put text on the clipboard at another time, call `copyText` from any action.
 
 | Event | On | Values | Hosts |
 | --- | --- | --- | --- |
-| `load` | `image`, `iframe` | An optional `ImageLoadEvent` on an `image`. An `iframe` passes no record. | On an `image`, web, iOS, macOS, Android, Linux and Windows. On an `iframe`, Android, web previews, local iOS and macOS documents, Windows and Linux. Android, Windows and Linux send one event per successful main document. |
+| `load` | `image`, `iframe` | An optional `ImageLoadEvent` on an `image`. An `iframe` passes no record. | On an `image`, web, iOS, macOS, Android, Linux and Windows. On an `iframe`, Android, web previews, standalone iOS and macOS apps, Windows and Linux. Android, Windows and Linux send one event per successful main document. |
 | `error` | `image`, `video`, `audio`, `canvas`, a file `input`, a drop target for files | `message: string` | All five and Windows on an `image`. Web, Android and standalone iOS and macOS on a `video` or `audio`. Linux and Windows on a `video`. Web, iOS, macOS, Android, Linux and Windows on a `canvas` that the app's own Rust draws, listed under `surfaces` in `app.json`. Web on a `canvas` that shows a game listed under `web_worlds` in `app.json`. Android, iOS, Linux, macOS and Windows on a [file `input`](#records-and-lists), and the web on one with `webkitdirectory`. macOS and Linux on a [drop target for files](#drag-drop-and-reorder). |
 | `play`, `pause`, `ended` | `video`, `audio` | | Web, Android and standalone iOS and macOS. Linux and Windows on a `video`. |
 | `waiting` | `video`, `audio` | | Web. Standalone iOS and macOS on an `audio`. |
@@ -2305,6 +2305,27 @@ component App
 A script that clicks a link by itself gets no report. It can use a person’s press to click a different link, so check `e.destination` before opening it. On iOS and macOS, the first navigation within half a second of a tap or click in that frame can report a same-frame HTTP or HTTPS link or form. A later script cannot reuse the press. On Windows a new window or a change of `location` during a press can also produce a report.
 
 Use `sandbox="allow-scripts"` only with scripts you trust. On iOS it requires `navigate=`. On macOS, Windows and Linux you can use `message=` instead or together with `navigate=`.
+
+On macOS and in a standalone iOS app, give an HTTPS page a `height`, a `sandbox` and a `navigate=` action. WebKit waits for the action before leaving the page. Call `preventDefault()` to keep the current document and its scroll position. Otherwise WebKit continues the original request, including a form’s POST body.
+
+```contract
+component App
+  state last = ""
+  action went(e: FrameNavigation)
+    last = e.destination
+    if e.destination != "https://example.com/end"
+      preventDefault()
+  view
+    column
+      iframe src="https://example.com/" sandbox="allow-scripts" navigate=went height=200
+      text last
+```
+
+The first `src` loads directly. A redirect asks again, even on that first load. The action gets the last committed address in `e.url` (`about:blank` before the first commit) and the requested address in `e.destination`. Check the destination for every request. A page script can activate a link or submit a form.
+
+- `e.navigationType` is `"push"` for a link, `"form"` for a submission, `"redirect"` for a server redirect and `"automatic"` for other requests such as a change of `location`.
+- Use `sandbox=""` to turn off page scripts. Each page has temporary storage and no message channel. Omit `partition`, `message=` and `fetch=`.
+- The action covers top-level HTTP and HTTPS navigations. A frame inside the page loads its own web pages without asking. A link marked `download` gives no event. If the server identifies a download only in its response, the action has already run, but the attachment does not replace the page.
 
 On Android, you can decide which addresses an HTTPS page opens in the frame. Use `sandbox=""`, `sandbox="allow-scripts"` or a [partition](#give-a-tab-its-own-storage) such as `partition="persist:work"`. Omit `messageOrigins` and `newwindow=`. Links that ask for a new window go through the same tab. Put `preventDefault()` before any branch. Android stops each top-level HTTP or HTTPS navigation that WebView reports. To approve a destination, start a fresh GET with `navigate`.
 
@@ -3023,11 +3044,11 @@ On Android, only a file input opens while it has `display="none"`.
 
 | Command | Does | Hosts |
 | --- | --- | --- |
-| `postMessage(text, target)` | Sends text to a `canvas` by surface name or an `iframe` by element `id`. | Android and macOS accept a `canvas`. macOS, Windows and Linux accept an `iframe` with a local HTML file or `data:text/html`, `sandbox="allow-scripts"` and a `message` handler. On Windows and Linux, a `navigate` handler can take the place of `message`. An `iframe` on macOS shows only the app's own documents, so there is no origin to check. iOS refuses `postMessage` to an `iframe` even with `allow-scripts`. Web, iOS and Linux accept a game surface declared in `worlds`. Web, iOS, Linux and Windows also accept a canvas declared in [`surfaces`](../../@main/contract/reference/docs/recipes/gpu-module.md). |
+| `postMessage(text, target)` | Sends text to a `canvas` by surface name or an `iframe` by element `id`. | Android and macOS accept a `canvas`. macOS, Windows and Linux accept an `iframe` with a local HTML file or `data:text/html`, `sandbox="allow-scripts"` and a `message` handler. On Windows and Linux, a `navigate` handler can take the place of `message`. A macOS frame accepts posts only for a document of the app. iOS refuses `postMessage` to an `iframe` even with `allow-scripts`. Web, iOS and Linux accept a game surface declared in `worlds`. Web, iOS, Linux and Windows also accept a canvas declared in [`surfaces`](../../@main/contract/reference/docs/recipes/gpu-module.md). |
 | `sendGameMessage(surface, topic, payload[, reply])` | Sends a message to a game (`surface` and nonempty `topic` are string literals). | Web, in an app that [mounts a game](../../@main/web/GAME-INPUT.md) |
 | `send answer = requestPermission("accelerometer", surface)` | Asks whether a game may [read a shake of the phone](../../@main/game/guide/WEB.md#ask-from-an-app-written-in-contract). Declare `mutation answer as shape string`, which takes `"granted"`, `"denied"` or `"unavailable"`. Only a browser can answer `"denied"`. macOS and Linux always answer `"unavailable"`. | Web, iOS, Android, macOS and Linux in an app that mounts a game |
 | `send shown = loadModel(surface, place, url)`, `send shown = unloadModel(surface, place)` | Puts a converted model, or [a `.glb` that a person chose](../../@main/game/guide/WEB.md#take-a-glb-that-a-person-chooses), into a [place that a running game reserves](../../@main/game/guide/WEB.md#load-a-model-into-a-running-world), or empties it (`surface` is a string literal). Declare `mutation shown as shape bool`, which takes `true` once the model is drawn and `false` once the place is empty. | Web, in an app that mounts a game |
-| `reload(id[, ignoreCache=])` | Loads an `iframe` again. | Windows and Linux. iOS and macOS with a local HTML file or `data:text/html`. Android takes `reload(id)` only. |
+| `reload(id[, ignoreCache=])` | Loads an `iframe` again. | Windows, Linux, iOS and macOS. On iOS and macOS the frame starts again at its declared source. Android takes `reload(id)` only. |
 | `replyMessage(id, text)` | Answers a [`FrameMessage`](#take-messages-from-a-web-page) by its `id`. | Android |
 | `navigate(id, url)`, `traverseHistory(id, delta)`, `stopLoading(id)` | Moves an `iframe` to a page, moves through its history (`-1` is back), or stops it loading. Does nothing when no `iframe` has that `id`. Windows and Linux move only an `iframe` whose `src` is a web page. | Android, Windows, Linux |
 | `clearStorageData(id)` | Deletes the cookies and storage of the [`partition`](#give-a-tab-its-own-storage) of an `iframe`, and then loads its page again. | Android |

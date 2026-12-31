@@ -601,3 +601,57 @@ component App
     let _ = received(&mut engine, &mut scene);
     assert_eq!(scene.row::<Text>(label).unwrap().1, "crashed");
 }
+
+#[cfg(all(exact_native, exact_reader_links))]
+#[test]
+fn a_reader_answers_only_the_current_page_request() {
+    use exact_scene::NativeEvent;
+    let plan = contract::compile(
+        r#"component App
+  state last = ""
+  action went(e: FrameNavigation)
+    last = `${e.navigationType} ${e.url} ${e.destination}`
+    if e.navigationType == "redirect"
+      preventDefault()
+  view
+    column
+      iframe src="https://example.com/" sandbox="" navigate=went height=200
+      text last
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let row = scene.item(scene.tables().roots[0]).unwrap();
+    let (page, label) = (row.children[0], row.children[1]);
+    for (i, kind) in ["push", "redirect", "automatic"].iter().enumerate() {
+        let (target, _, _) = engine.webview_grant(page).unwrap();
+        let request = (1 << 63) + i as u64;
+        let url = "https://example.com/";
+        assert_eq!(
+            engine.post(Event::Native {
+                target,
+                kind: NativeEvent::Navigate,
+                request,
+                value: format!("{kind}\n{url}\n{url}end"),
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let d = engine.native_decision();
+        assert_eq!(
+            (d.request, d.node, d.generation),
+            (request, page, target.generation)
+        );
+        assert_eq!(d.allowed, u32::from(*kind != "redirect"));
+        let shown = received(&mut engine, &mut scene);
+        assert_eq!(
+            scene.row::<Text>(label).unwrap().1,
+            format!("{kind} {url} {url}end")
+        );
+        assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    }
+}

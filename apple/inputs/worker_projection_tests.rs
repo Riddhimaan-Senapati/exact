@@ -860,3 +860,61 @@ fn virtual_list_steady_scroll_reuses_quiet_table_and_skips_unchanged_identifiers
         exact_worker_free(s);
     }
 }
+
+#[cfg(all(exact_mac_reader, exact_reader_links))]
+#[test]
+fn reader_page_decisions_reach_the_window_without_a_scene_change() {
+    use exact_scene::NativeEvent;
+    let plan = contract::compile(
+        r#"component App
+  action went(e: FrameNavigation)
+    if e.navigationType == "redirect"
+      preventDefault()
+  view
+    iframe src="https://example.com/" sandbox="" height=200 navigate=went
+"#,
+    )
+    .unwrap()
+    .encode();
+    unsafe {
+        let guard = WorkerGuard(grid_worker(&plan, 12, 16.));
+        let s = guard.0;
+        let wake = attach_wake(s);
+        let frame = wait_revision(s, &wake);
+        let page = frame
+            .nodes
+            .iter()
+            .find(|n| n.kind == exact_scene::Kind::WebView as u32)
+            .unwrap();
+        let target = Target::new(frame.header.revision, page.node, page.generation);
+        let shown = visible(s).shown.unwrap();
+        for (i, kind) in ["redirect", "push"].iter().enumerate() {
+            let value = format!("{kind}\nhttps://example.com/\nhttps://example.com/end");
+            let request = (1 << 63) + i as u64;
+            let mut queued = false;
+            assert!(exact_worker_native(
+                s,
+                &target,
+                &shown,
+                NativeEvent::Navigate as u32,
+                request,
+                value.as_ptr(),
+                value.len(),
+                &mut queued
+            ));
+            assert!(queued);
+            settle_ack(s);
+            let session = &*s.cast::<WorkerSession>();
+            let mut meta = session.meta.0.lock().unwrap();
+            let updates = &mut meta.appkit.updates;
+            let [mac::WindowUpdate::Decision(d)] = &updates[..] else {
+                panic!("expected one page decision")
+            };
+            assert_eq!(
+                (d.node, d.generation, d.request, d.allowed),
+                (page.node, page.generation, request, i as u32)
+            );
+            updates.clear();
+        }
+    }
+}

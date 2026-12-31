@@ -169,6 +169,8 @@ public class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
     return policy
   }
 
+  func pageView(_ source: String) -> WKWebView? { nil }
+
   var scriptedLinks: Bool { false }
   func observeForms(in view: WKWebView) {}
 
@@ -1050,6 +1052,12 @@ extension WKWebView {
         let csp = gate.images?.policy ?? csp
       #endif
       self.gate = gate
+      if let page = gate.pageView(source) {
+        page.frame = bounds
+        content = page
+        addSubview(page)
+        return
+      }
       let scripts = receive != nil || gate.scriptedLinks
       if let receive {
         events = LocalReaderEvents { [weak self] message in
