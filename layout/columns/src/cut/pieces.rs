@@ -352,6 +352,7 @@ impl Pieces<'_, '_> {
         children: &[PlacedChild],
         piece: std::ops::Range<U>,
         open: OpenBox,
+        lifted_into_start: bool,
     ) -> Result<U, LayoutRefusal> {
         let ctx = self.ctx;
         let decoration = frag.border.bottom + frag.padding.bottom;
@@ -361,10 +362,15 @@ impl Pieces<'_, '_> {
             let nested = self.after.is_some_and(|at| {
                 at.forced_sibling() && at.owner != frag.node && at.in_last_child(ctx, frag.node)
             });
-            // A gap at a nested break can spend part of the maximum.
-            // Measure the child and padding before applying that limit.
+            // Measure a nested gap with the outer padding only when the
+            // child has no end edge of its own. A break lifted into start
+            // padding still needs the unbroken estimate.
+            let nested_gap = nested
+                && decoration > Z
+                && child.padding.bottom + child.border.bottom == Z
+                && !lifted_into_start;
             let capped = piece.start + end + decoration > piece.end
-                && (nested && decoration > Z
+                && (nested_gap
                     || self.after.is_some_and(|at| {
                         if at.ordinal == u32::MAX {
                             !at.forced && at.owner != frag.node && !at.in_last_child(ctx, frag.node)
@@ -498,11 +504,13 @@ impl Pieces<'_, '_> {
                     return Ok(piece.start + frag.padding.bottom + frag.border.bottom);
                 }
                 let start = piece.start;
-                let end = self.last_piece_end(frag, children, piece, open)?;
+                let start_edge = frag.border.top + frag.padding.top;
+                let leading = top + start_edge;
+                let lifted_into_start = start_edge > Z && start < leading;
+                let end = self.last_piece_end(frag, children, piece, open, lifted_into_start)?;
                 if let (CutPurpose::Measure { row_start }, Some(rest)) =
                     (self.purpose, open.remaining_max)
                 {
-                    let leading = top + frag.border.top + frag.padding.top;
                     return Ok(self.measured_run_end(
                         frag,
                         children,

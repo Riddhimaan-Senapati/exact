@@ -396,3 +396,53 @@ fn a_break_lifted_to_the_row_start_still_needs_the_outer_padding() {
     );
     assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 4 * 64)]);
 }
+
+#[test]
+fn a_forced_break_inside_start_padding_keeps_the_unbroken_height() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let mut outer = capped_block(0., 1., false);
+    outer.padding[0] = LengthValue::Px(4.);
+    let outer = tree.insert(Some(root), outer);
+    let inner = tree.insert(Some(outer), block(None));
+    tree.insert(Some(inner), force_after(block(Some(2.)), -4.));
+    let mut leaf = contained(4.);
+    leaf.margin[2] = LengthValue::Px(4.);
+    let last = tree.insert(Some(inner), leaf);
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 6 * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [(0, 0, 0, w, 5 * 64), (1, w, 0, w, 0)]
+    );
+    assert_eq!(
+        geometry(&job, id, inner),
+        [(0, 0, 4 * 64, w, 2 * 64), (1, w, 0, w, 4 * 64)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 4 * 64)]);
+}
+
+#[test]
+fn an_inner_end_edge_cannot_share_the_outer_break_origin() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    let outer = tree.insert(Some(root), capped_block(7., 1., false));
+    let mut inner = block(None);
+    inner.padding[2] = LengthValue::Px(5.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), force_after(block(Some(10.)), -5.));
+    let mut leaf = contained(3.);
+    leaf.margin[2] = LengthValue::Px(-6.);
+    tree.insert(Some(inner), leaf);
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    assert_eq!(
+        run(&mut job, root).0,
+        Err(LayoutRefusal::UnsupportedFragmentation(
+            "a box that starts beside the rest of a cut one"
+        ))
+    );
+}
