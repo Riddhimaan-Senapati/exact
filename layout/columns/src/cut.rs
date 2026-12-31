@@ -298,9 +298,14 @@ struct Sibling {
     preceding_float: Option<FloatEdge>,
 }
 
+enum PreviousPiece {
+    Full,
+    Lifted { end: U, edges: U },
+    Leaf { end: U, below_limit: bool },
+}
+
 struct CappedEnd {
-    leaf_end: U,
-    below_limit: bool,
+    previous: PreviousPiece,
     decorated: U,
     limit: U,
 }
@@ -1097,15 +1102,19 @@ pub fn balance_floor(
     // of siblings cannot change the space available for end decoration.
     let trial = cutter.tallest;
     Ok(cutter.capped_ends.into_iter().fold(trial, |height, edge| {
-        // If the leaf already crosses a column after a fresh start,
-        // moving the whole child costs at least two columns. A block
-        // already at its maximum needs the actual cut to measure the gap.
-        let remaining = if edge.leaf_end <= trial {
-            edge.limit - trial
-        } else if edge.below_limit {
-            edge.limit - trial - trial
-        } else {
-            return height;
+        let remaining = match edge.previous {
+            // A negative margin can shorten an unsplit first piece to its
+            // own edges. A split before the break spends a full column.
+            PreviousPiece::Lifted { end, edges } if end <= trial => edge.limit - edges,
+            // A leaf across the first cut costs at least two columns.
+            // At the maximum only placement can measure the gap.
+            PreviousPiece::Leaf { end, below_limit } if end > trial => {
+                if !below_limit {
+                    return height;
+                }
+                edge.limit - trial - trial
+            }
+            _ => edge.limit - trial,
         };
         height.max(edge.decorated.min(remaining))
     }))

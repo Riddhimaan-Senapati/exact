@@ -1428,3 +1428,55 @@ fn check_forced_padding(
     );
     assert_eq!(geometry(&job, id, whole), [(0, w, margin * 64, w, 2 * 64)]);
 }
+
+#[test]
+fn a_forced_break_limits_the_padding_attached_to_a_whole_grandchild() {
+    for (count, preceding, [max, edge, margin], [padding, leaf], height, pieces) in [
+        (2, false, [16., 3., 4.], [2, 4], 10, [10, 9]),
+        (3, true, [16., 3., 4.], [2, 4], 11, [11, 8]),
+        (3, false, [24., 6., -3.], [4, 5], 19, [16, 14]),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        if preceding {
+            let mut prior = contained(11.);
+            prior.column_style_mut().breaks[1] = ColumnBreak::Force;
+            tree.insert(Some(root), prior);
+        }
+        let mut capped = block(None);
+        capped.max_size[1] = LengthValue::Px(max);
+        capped.padding[2] = LengthValue::Px(edge);
+        let outer = tree.insert(Some(root), capped);
+        let mut first = block(Some(6.));
+        first.margin[2] = LengthValue::Px(margin);
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(outer), first);
+        let mut wrapper = block(None);
+        wrapper.padding[2] = LengthValue::Px(padding as f32);
+        let inner = tree.insert(Some(outer), wrapper);
+        let mut last = contained(leaf as f32);
+        last.margin[0] = LengthValue::Px(4.);
+        let whole = tree.insert(Some(inner), last);
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(count);
+        let x = if preceding { w } else { 0 };
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, outer),
+            [
+                (0, x, 0, w, pieces[0] * 64),
+                (1, x + w, 0, w, pieces[1] * 64)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, inner),
+            [(0, x + w, 4 * 64, w, (leaf + padding) * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, whole),
+            [(0, x + w, 4 * 64, w, leaf * 64)]
+        );
+    }
+}

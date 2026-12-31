@@ -352,16 +352,20 @@ impl Cutter<'_, '_> {
             if !edges::indivisible_contents(self.ctx, &child) {
                 return after;
             }
-            // A split before the forced break spends a full column.
-            // Otherwise reserve the enclosing block's own edges.
             let height = lead + child.size.height;
-            let trial = self.tallest.max(height);
-            let used = if self.run_start + overlap > self.start + trial {
-                trial
+            let previous = if overlap > Z {
+                let end = self.run_start + overlap - top;
+                let edges = block.border.top + block.padding.top + decoration;
+                PreviousPiece::Lifted { end, edges }
             } else {
-                block.border.top + block.padding.top + decoration
+                PreviousPiece::Full
             };
-            return after + edge.space.min((limit - used - height).max(Z));
+            self.capped_ends.push(CappedEnd {
+                previous,
+                decorated: height + full,
+                limit: limit + after,
+            });
+            return after;
         }
         let height = child.size.height;
         let adjoining = resume::adjoining_leaf(self.ctx, block, edge.index).is_some();
@@ -419,8 +423,10 @@ impl Cutter<'_, '_> {
             Z
         };
         self.capped_ends.push(CappedEnd {
-            leaf_end,
-            below_limit,
+            previous: PreviousPiece::Leaf {
+                end: leaf_end,
+                below_limit,
+            },
             decorated,
             limit: limit + allowance + after,
         });
