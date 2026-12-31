@@ -779,6 +779,32 @@ component App:
 }
 
 #[test]
+fn a_reordered_query_gives_the_action_the_published_address() {
+    for (redirected, native) in [("/about?a=1&b=2", false), ("/about?b=2&a=1", true)] {
+        let source = format!(
+            r#"routes nav:
+  home "/" render=build
+  about "/about" ?a: string = "" & b: string = "" render=build
+  login "/login" render=build
+  notfound render=build
+component App:
+  action follow(url: string):
+    nav = push(nav, url == "{redirected}" ? "/login" : url)
+  view:
+    main navigationKey=`${{top(nav).id}}` navigate=follow:
+      h1 top(nav).name
+      link "About" href="/about?b=2&a=1"
+"#
+        );
+        let (_dir, out, built) = build_source(&source);
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let home = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(home.contains(r#"href="/about?a=1&amp;b=2""#));
+        assert_eq!(zero_script(&home), native, "{redirected}");
+    }
+}
+
+#[test]
 fn redirecting_a_link_preserves_the_refusal_of_an_invalid_href() {
     let source = template(
         "",

@@ -715,7 +715,6 @@ pub(crate) fn prove(
         .is_some()
         .then(|| extend_written(plan, persisted, boot.clone(), handlers).slots);
     let written = extended.as_ref().unwrap_or(&boot.slots);
-    let routes = plan.evaluation_router().ok().flatten();
     for id in visible_nodes {
         let site = runner.view_site(id).unwrap();
         let row = plan.node(site);
@@ -761,11 +760,8 @@ pub(crate) fn prove(
             {
                 continue;
             }
-            // The handler receives the published href, after declared redirects.
-            targets.insert(match &routes {
-                Some(routes) => routes.resolve_redirect(target),
-                None => target.to_owned(),
-            });
+            // The handler receives the published href, which is canonical and past any redirect.
+            targets.insert(crate::routes::href(plan, target).unwrap_or_else(|_| target.to_owned()));
         }
     }
     for region in &plan.regions {
@@ -806,6 +802,7 @@ pub(crate) fn prove(
                 .unwrap_or(Value::Unit)
         })
         .collect();
+    let routes = plan.evaluation_router().ok().flatten();
     for id in owners.into_values() {
         let action = plan.action(id);
         let redirecting = !targets.is_empty() && redirecting.contains(&id.0);
