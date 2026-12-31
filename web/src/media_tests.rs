@@ -248,12 +248,12 @@ fn a_folder_input_reports_a_folder_with_too_many_files() {
 
 #[test]
 fn only_a_video_with_cuts_has_the_script_and_the_box_for_them() {
-    let page = |video: &str, extra: &str| {
+    let page = |source: &str, video: &str, extra: &str| {
         let work = tempfile::tempdir().unwrap();
         let app = work.path().join("app");
         std::fs::create_dir_all(app.join("assets")).unwrap();
         std::fs::write(app.join("assets/clip.mp4"), b"video").unwrap();
-        let source = format!("component App:\n  action enter:\n    requestPictureInPicture(\"clip\")\n  view:\n    column:\n      video \"assets/clip.mp4\" id=\"clip\" muted=true {video}\n{extra}");
+        let source = format!("component App:\n  action enter:\n    requestPictureInPicture(\"clip\")\n  view:\n    column:\n      video {source} id=\"clip\" muted=true {video}\n{extra}");
         std::fs::write(app.join("app.contract"), source).unwrap();
         let manifest = r#"{"app":{"id":"dev.exact.clip","name":"Clip"}}"#;
         std::fs::write(app.join("app.json"), manifest).unwrap();
@@ -265,19 +265,20 @@ fn only_a_video_with_cuts_has_the_script_and_the_box_for_them() {
         Ok(std::fs::read_to_string(out.join("index.html")).unwrap())
     };
     let cuts = "-exact-video-cuts=\"0:1,2:3\"";
-    let html = page(cuts, "").unwrap();
+    let file = "\"assets/clip.mp4\"";
+    let html = page(file, cuts, "").unwrap();
     assert!(
         html.contains("<exact-video ") && html.contains("mediaTurns"),
         "{html}"
     );
-    let html = page("startTime=1 endTime=2", "").unwrap();
+    let html = page(file, "startTime=1 endTime=2", "").unwrap();
     assert!(
         !html.contains("exact-video") && !html.contains("Turns"),
         "{html}"
     );
-    let refused = page(cuts, "      button \"Float\" press=enter\n").unwrap_err();
+    let refused = page(file, cuts, "      button \"Float\" press=enter\n").unwrap_err();
     assert!(refused.contains("without `-exact-video-cuts`"), "{refused}");
-    let listed = page(cuts, "        source src=\"assets/clip.mp4\"\n").unwrap_err();
+    let listed = page("", cuts, "        source src=\"assets/clip.mp4\"\n").unwrap_err();
     assert!(listed.contains("Name one file in `src`"), "{listed}");
 }
 
