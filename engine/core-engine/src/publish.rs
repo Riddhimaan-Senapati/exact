@@ -664,8 +664,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             session.release_records();
         }
         #[cfg(exact_visible_visits)]
-        if DATA && ROUTES && next.is_some() {
-            self.measure_route_allocations(next);
+        if let Some(revision) = next.filter(|_| DATA && ROUTES) {
+            self.observe_route_allocations(revision);
         }
         #[cfg(not(exact_core_no_std))]
         if let Some(revision) = next {

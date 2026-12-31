@@ -1322,5 +1322,39 @@ component App:
                 .contains(&"exact_visible_visits"),
             linked
         );
+        // The first scene and each dialog leave a turn that a direct session has to take.
+        assert!(!selected.worker_engine);
+        let (_, swift) = crate::links::emit_links(&selected);
+        let ack = swift.split("func acknowledgeAppRevision").nth(1).unwrap();
+        assert_eq!(
+            ack.split("\n}").next().unwrap().contains("host?.take()"),
+            linked
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"app":{"id":"dev.exact.panes","name":"Panes"}}"#,
+        )
+        .unwrap();
+        let named = |origin| {
+            let refusals = crate::admit_plan(&plan, dir.path(), origin).err();
+            let refusals = refusals.unwrap_or_default();
+            refusals
+                .iter()
+                .any(|r| r.message.contains("exact.navigation"))
+        };
+        assert_eq!((named(false), named(true)), (false, linked));
+        let button = r#"button "Ask" commandfor="ask" command="show-modal""#;
+        let dialog = format!(
+            "      outlet\n      {button}\n      dialog id=\"ask\" aria-label=\"Ask\":\n        text \"Sure?\"\n"
+        );
+        let asks = source.replacen("      outlet\n", &dialog, 1);
+        assert_ne!(asks, source);
+        let selected = super::select_for_plan(&contract::compile(&asks).unwrap(), &config, true);
+        let (_, swift) = crate::links::emit_links(&selected);
+        let report = swift.split("func publishAppDialogStack").nth(1).unwrap();
+        let report = report.split("\n}").next().unwrap();
+        assert_eq!(report.contains("set_presented_dialogs"), linked);
+        assert_eq!(report.contains("host?.take()"), linked);
     }
 }

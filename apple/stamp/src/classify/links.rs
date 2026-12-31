@@ -37,7 +37,7 @@ pub fn unlinked_list_selection(plan: &Plan) -> Option<(&'static str, &'static st
 pub fn unlinked_visible_visits(plan: &Plan) -> Option<(&'static str, &'static str)> {
     exact_core_plan::host_facts::reads_visible_visits(plan).then_some((
         "exact.navigation",
-        "To measure panes with `exact.navigation`, build a standalone UIKit app without a Canvas drawer.",
+        "To measure panes with `exact.navigation`, build a standalone UIKit app without a collection, a Canvas drawer or a GPU world.",
     ))
 }
 

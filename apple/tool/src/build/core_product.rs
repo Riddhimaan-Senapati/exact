@@ -467,7 +467,7 @@ impl Selected {
         self.config.confirm_leave = uikit && (self.links_every_reader(resident) || confirms_leave);
         let choice = exact_apple_stamp::classify::unlinked_pane_choice(plan);
         self.config.pane_choice = resident || self.is_dynamic_core() || choice.is_some();
-        if has_canvas {
+        if !uikit {
             if let Some((_, message)) = exact_apple_stamp::classify::unlinked_visible_visits(plan) {
                 return Err(message.into());
             }

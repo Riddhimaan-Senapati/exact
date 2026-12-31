@@ -832,11 +832,11 @@ component App:
   resource panes = exactSurface("exact.navigation") as shape Visible
 ```
 
-A standalone iOS or macOS app supplies this record after it shows the first scene. On iOS, build from source without a custom Canvas drawer. Android, Linux and Windows refuse this reader.
+A standalone iOS or macOS app supplies this record after it shows the first scene. On iOS, build from source without a collection, a custom Canvas drawer or a GPU world. On macOS, build without a collection. Android, Linux and Windows refuse this reader.
 
 On a live standalone web page with the `app-sources` module, [turn on browser measurements](../../@main/web/INTERACTIONS.md#find-the-width-of-a-visible-pane) by setting `web_routes.report_visible_visits` to `true` in `app.json`. Leave it off if the host supplies its own record. While the browser or an Apple app measures panes, a host write cannot replace or clear the measurements.
 
-`panes.entries` lists visits in stack order. A pane must have some area on screen. A partially clipped pane reports its full width in points on Apple platforms or CSS pixels on the web. An empty detail has no visit. A sheet leaves the visit behind it in the list with `interactive` set to `false`. A full screen removes the visits behind it until it closes.
+`panes.entries` lists visits in stack order. A pane must have some area on screen. A partially clipped pane reports its full width in points on Apple platforms or CSS pixels on the web. An empty detail has no visit. A sheet or an open modal dialog leaves the visit behind it in the list with `interactive` set to `false`. A full screen removes the visits behind it until it closes. Apple platforms measure the pane where layout places it, so a `transform` on a pane changes neither its width nor its place in the list.
 
 ### Show the list as a sidebar
 

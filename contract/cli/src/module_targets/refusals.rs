@@ -699,6 +699,7 @@ pub(crate) fn visible_visits_refusal(
         return None;
     }
     let id = host_facts::navigation_reader(plan)?;
+    // The compiler gives the root a key, so a second one is a pane's.
     let mut keys = plan
         .bindings
         .iter()
@@ -707,6 +708,12 @@ pub(crate) fn visible_visits_refusal(
         format!("{target} {}", host_facts::NAVIGATION_REMEDY)
     } else if plan.router.is_none() || keys.nth(1).is_none() {
         format!("On {target}, `exact.navigation` needs a routed pane. Use an `outlet` or a page with `navigationKey` in a root with `navigationKey`.")
+    } else if !host_facts::validate_surface_record(
+        plan,
+        host_facts::NAVIGATION_SURFACE,
+        r#"{"entries":[{"id":"0","interactive":true,"width":320}]}"#,
+    ) {
+        "The shape of `exact.navigation` does not match its record. Declare `entries` as a list of `{ id: string, interactive: bool, width: number }`.".into()
     } else {
         return None;
     };

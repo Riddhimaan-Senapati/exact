@@ -571,23 +571,19 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     #[cfg(exact_visible_visits)]
     pub fn set_presented_visits(
         &mut self,
-        next: impl Iterator<Item = crate::host_facts::RouteAllocation> + Clone,
+        next: alloc::vec::Vec<crate::host_facts::RouteAllocation>,
     ) -> Result<bool, super::ActionError> {
         use crate::host_facts::{is_surface, NAVIGATION_SURFACE};
         let Some(facts) = self.host_facts() else {
             return Ok(false);
         };
-        if facts
-            .navigation
-            .as_deref()
-            .is_some_and(|old| next.clone().eq(old.iter().cloned()))
-        {
+        if facts.navigation.as_deref() == Some(&next[..]) {
             return Ok(false);
         }
         self.update_host_value(
             ActionIntents::default(),
             false,
-            Some(next.collect()),
+            Some(next.into()),
             |plan, row| is_surface(plan, row, NAVIGATION_SURFACE),
             |facts, next| core::mem::replace(&mut facts.navigation, next),
         )

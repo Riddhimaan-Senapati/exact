@@ -7,11 +7,11 @@ use exact_scene::{Snapshot, Table};
 pub(super) struct Presented {
     roots: Option<Vec<(u32, u64)>>,
     viewport: [f32; 2],
-    pending: Vec<RouteAllocation>,
 }
 
 impl Presented {
-    pub fn observe(&mut self, revision: &Revision, viewport: [f32; 2]) {
+    /// Keep the window size of a published scene. A resize can arrive before its receipt.
+    fn observe(&mut self, revision: &Revision, viewport: [f32; 2]) {
         self.viewport = viewport;
         if revision.header.whole != 0
             || !revision.entries.is_empty()
@@ -48,26 +48,6 @@ impl Presented {
             }
         }
         result
-    }
-
-    // Freeze the sample with the revision. A resize or input turn can arrive before its receipt.
-    pub fn measure(
-        &mut self,
-        scene: &Snapshot,
-        hidden: impl Fn(u32) -> bool,
-        travel: impl Fn(u32) -> [f64; 2],
-    ) {
-        let roots = self.roots.get_or_insert_with(|| Self::visible_roots(scene));
-        self.pending.clear();
-        self.pending
-            .extend(roots.iter().filter_map(|&(node, visit)| {
-                let width = visible_width(scene, node, self.viewport, &travel)?;
-                (!hidden(node)).then(|| RouteAllocation {
-                    visit,
-                    interactive: !scene.inert(node),
-                    width,
-                })
-            }));
     }
 }
 
@@ -118,51 +98,72 @@ fn visible_width(
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
-    pub(super) fn measure_route_allocations(&mut self, revision: Option<&Revision>) {
-        let Some(sample) = self
-            .view
-            .measured
-            .as_mut()
-            .and_then(|m| m.presented.as_mut())
-        else {
-            return;
-        };
-        let Some(session) = &self.session else { return };
-        if let Some(revision) = revision {
-            sample.observe(revision, self.window.layout_env().viewport);
-        }
-        let scene = self.view.scene.snapshot();
-        let numbers = &self.view.numbers;
-        sample.measure(
-            &scene,
-            |node| {
-                self.view.sites.projects_visibility()
-                    && numbers
-                        .id(node)
-                        .is_some_and(|id| publication::visibility::hidden(&session.reader(), id))
-            },
-            |node| {
-                numbers
-                    .id(node)
-                    .map_or([0.; 2], |id| Self::travel(session, numbers, id))
-            },
-        );
+    fn presented(&mut self) -> Option<&mut Presented> {
+        self.view.measured.as_mut()?.presented.as_mut()
     }
 
-    pub(super) fn publish_route_allocations(&mut self) {
-        let Some(sample) = self
+    pub(super) fn observe_route_allocations(&mut self, revision: &Revision) {
+        let viewport = self.window.layout_env().viewport;
+        if let Some(sample) = self.presented() {
+            sample.observe(revision, viewport);
+        }
+    }
+
+    /// The modal dialog on top. A page over the dialog's own page covers the dialog too.
+    fn top_dialog(&self, _scene: &Snapshot) -> Option<u32> {
+        #[cfg(all(exact_native, not(exact_core_no_std)))]
+        return self
             .view
-            .measured
-            .as_ref()
-            .and_then(|m| m.presented.as_ref())
-        else {
+            .dialogs
+            .presented
+            .iter()
+            .rev()
+            .copied()
+            .find(|&node| _scene.modal_dialog(node) && !_scene.navigation_covered(node));
+        #[cfg(not(all(exact_native, not(exact_core_no_std))))]
+        None
+    }
+
+    /// Measure the scene on screen with its live scroll offsets and open dialogs. While another
+    /// scene waits, its receipt measures instead.
+    pub(super) fn publish_route_allocations(&mut self) {
+        if self.session.is_none() || !self.view.scene.based() {
+            return;
+        }
+        let Some(mut sample) = self.presented().map(core::mem::take) else {
             return;
         };
-        let Some(session) = &mut self.session else {
-            return;
-        };
-        if let Ok(true) = session.set_presented_visits(sample.pending.iter().cloned()) {
+        let next = self.measure_route_allocations(&mut sample);
+        *self.presented().expect("the sample's place") = sample;
+        let session = self.session.as_mut().expect("the measured session");
+        if let Ok(true) = session.set_presented_visits(next) {
             self.publish_turn(false);
         }
+    }
+
+    fn measure_route_allocations(&self, sample: &mut Presented) -> Vec<RouteAllocation> {
+        let session = self.session.as_ref().expect("the measured session");
+        let numbers = &self.view.numbers;
+        let travel = |node| {
+            numbers
+                .id(node)
+                .map_or([0.; 2], |id| Self::travel(session, numbers, id))
+        };
+        let scene = self.view.scene.snapshot();
+        let modal = self.top_dialog(&scene);
+        let within = |node, dialog| {
+            core::iter::successors(Some(node), |&at| scene.parent(at)).any(|at| at == dialog)
+        };
+        let roots = sample
+            .roots
+            .get_or_insert_with(|| Presented::visible_roots(&scene));
+        let panes = roots.iter().filter_map(|&(node, visit)| {
+            Some(RouteAllocation {
+                visit,
+                interactive: !scene.inert(node) && modal.is_none_or(|top| within(node, top)),
+                width: visible_width(&scene, node, sample.viewport, travel)?,
+            })
+        });
+        panes.collect()
     }
 }

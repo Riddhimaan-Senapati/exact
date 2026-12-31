@@ -502,11 +502,8 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
             let name = surface_name(plan, row)?;
             #[cfg(exact_visible_visits)]
             if name == NAVIGATION_SURFACE && plan.router.is_some() {
-                return project_visits(
-                    plan,
-                    row.ty,
-                    facts.navigation.as_deref().unwrap_or_default(),
-                );
+                let record = facts.navigation.as_deref().map(navigation_record);
+                return project_surface(plan, row.ty, record.as_deref());
             }
             project_surface(plan, row.ty, facts.surfaces.get(name).map(String::as_str))
         }
@@ -694,27 +691,22 @@ fn project_activities(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Val
     )
 }
 
+/// The record that a browser gives, so one shape reads the same on every host.
 #[cfg(exact_visible_visits)]
-fn project_visits(plan: &Plan, ty: TypesId, entries: &[RouteAllocation]) -> Option<Value> {
-    use alloc::string::ToString;
-    project_record::<1>(plan, ty, |key, ty| {
-        if key != "entries" {
-            return None;
-        }
-        let elem = plan.type_(ty).elem?;
-        let mut rows = Vec::with_capacity(entries.len());
-        for e in entries {
-            rows.push(project_record::<3>(plan, elem, |field, _| {
-                Some(match field {
-                    "id" => Value::str(&e.visit.to_string()),
-                    "interactive" => Value::Bool(e.interactive),
-                    "width" => Value::Number(f64::from(e.width)),
-                    _ => return None,
-                })
-            })?);
-        }
-        Some(Value::list(rows))
-    })
+fn navigation_record(entries: &[RouteAllocation]) -> String {
+    let mut out = String::from("{\"entries\":[");
+    for (index, e) in entries.iter().enumerate() {
+        let comma = if index == 0 { "" } else { "," };
+        let RouteAllocation {
+            visit,
+            interactive,
+            width,
+        } = e;
+        out += &alloc::format!(
+            r#"{comma}{{"id":"{visit}","interactive":{interactive},"width":{width}}}"#
+        );
+    }
+    out + "]}"
 }
 
 fn project_surface(plan: &Plan, ty: TypesId, text: Option<&str>) -> Option<Value> {

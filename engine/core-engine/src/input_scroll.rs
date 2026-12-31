@@ -941,8 +941,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let crossed = cfg!(not(exact_core_product)) && last_reported.is_nan();
         let moved = previous != offset || crossed;
         #[cfg(exact_visible_visits)]
-        if DATA && ROUTES && moved && self.view.scene.based() {
-            self.measure_route_allocations(None);
+        if DATA && ROUTES && moved {
             self.publish_route_allocations();
         }
         Ok(Some(outcome(position, moved, prior_action)))

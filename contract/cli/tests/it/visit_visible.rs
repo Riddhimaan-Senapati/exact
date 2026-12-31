@@ -285,6 +285,14 @@ component Home:
                 .any(|e| e.2.contains("exact.navigation") && e.2.contains("outlet")));
         }
     }
+    let text = source.replace("width: number", "width: string");
+    let loose = source.replace("width: number", "width: number?, title: string?");
+    for target in ["ios", "macos"] {
+        for errors in refusals(&text, target) {
+            assert!(errors.iter().any(|e| e.2.contains("width: number")));
+        }
+        assert_eq!(refusals(&loose, target), [vec![], vec![]], "{target}");
+    }
     let path = Folder::app(&[("app.contract", source)]);
     for target in ["android", "linux", "windows"] {
         let errors = contract::compile_path_ported_for_target(&path, target)
