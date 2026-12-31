@@ -72,7 +72,7 @@ A token's line is its name, `=`, and its value. A name is words joined by dots, 
 | Length | `12px`, `1rem` | All |
 | Length that names one base length | `corner.card: length = radius.lg`, `card.inset: length = space.xs` | Web and iOS |
 | Number | `0.6`, or a ratio of two `px` lengths with its kind written out: `scale: number = calc(space.row / 4px)` | All, in `opacity`, `flex-grow`, `font-weight` and `line-height` |
-| Box shadow | `box-shadow` | All but Linux; on Windows, only with the [uniform renderer](platforms/windows.md#before-you-ship) |
+| Box shadow | `box-shadow` | All; on Windows and Linux, only with the [uniform renderer](../../@main/contract/reference/APP-JSON.md#draw-the-app-with-exacts-renderer) |
 | Text shadow | `text-shadow` | Web |
 | Duration and easing | `150ms`, `ease-out`, `cubic-bezier(0.2, 0, 0, 1)` | All (in transitions the host accepts) |
 | Type | A `font` shorthand, such as `-exact-body/1.35 system-ui` | Web |
@@ -82,7 +82,7 @@ A token's line is its name, `=`, and its value. A name is words joined by dots, 
 
 In an SVG, the web, iOS and macOS draw a system colour written as a literal `fill`, `stroke` or `color`, except that iOS refuses `SelectedItem` and `SelectedItemText`. Android, Linux and Windows refuse a system colour written that way, also through a token. For those hosts, write a hex colour or a pair such as `light-dark(#ffffff, #1c1c1e)`.
 
-iOS, macOS, Android, and Windows with the [uniform renderer](platforms/windows.md#before-you-ship) refuse a `text-shadow` token but draw a `text-shadow` that you write on a label. To share the colour between labels, define a token with a fixed colour for each scheme, such as `ink.shadow = light-dark(#00000066, #000000cc)`, and write `text-shadow="0 1px 3px ink.shadow"` on each label. See [Cast a shadow from text or artwork](styles.md#cast-a-shadow-from-text-or-artwork).
+iOS, macOS, Android, and Windows and Linux with the [uniform renderer](../../@main/contract/reference/APP-JSON.md#draw-the-app-with-exacts-renderer) refuse a `text-shadow` token but draw a `text-shadow` that you write on a label. To share the colour between labels, define a token with a fixed colour for each scheme, such as `ink.shadow = light-dark(#00000066, #000000cc)`, and write `text-shadow="0 1px 3px ink.shadow"` on each label. See [Cast a shadow from text or artwork](styles.md#cast-a-shadow-from-text-or-artwork).
 
 For a native release, the compiler clips each fixed colour to 8-bit sRGB after folding the expression. The web keeps its CSS colour space. Duration and easing tokens go in a `transition` or `animation`, as in `transition="opacity duration.fast easing.out"`: their names must contain a dot (`forma-motion-name`), and they cannot have `when` lines (`forma-motion-axis`).
 

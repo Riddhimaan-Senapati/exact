@@ -1,7 +1,8 @@
 //! What a window of the desktop shows, against its widgets.
 use super::{
     super::{
-        layers::tests::{in_app, in_window, Hand},
+        api,
+        layers::tests::{alone, in_app, in_window, Hand},
         native, start, LaunchUrl,
     },
     Words,
@@ -16,6 +17,7 @@ const PAGE: &str = r##"component App:
   view:
     column width="100%" background-color="#ffffff":
       button aria-label="First" press=flip appearance="none" width=101 height=51 margin-left=21 flex-shrink=0 background-color=(on ? "#b4361e" : "#5856d6")
+      button "Status" -exact-menu="status" press=flip appearance="none" position="absolute" left=200 top=0 width=30 height=30 background-color="#ff00ff"
       scroll height=150 width=300 flex-shrink=0 background-color="#fde68a":
         for i in [1, 2, 3, 4, 5, 6, 7, 8, 9] key=i:
           button aria-label=`Row ${i}` press=flip appearance="none" width=(80 + i) height=40 margin=5 flex-shrink=0 background-color="#0a62d6"
@@ -158,6 +160,13 @@ fn the_picture_is_where_the_widgets_are() {
         let window = window().await;
         shows(&window, FIRST, [0x58, 0x56, 0xd6]).await;
         shows(&window, row(1), ROW).await;
+        let (all, _) = pixels(&window).unwrap();
+        let status = |pixel: &[u8]| pixel[..3] == [0xff, 0, 0xff];
+        let hides = cfg!(feature = "tray");
+        assert!(
+            !hides || !all.chunks(4).any(status),
+            "a status item is in the page"
+        );
         let renderer = window.renderer().unwrap();
         assert_eq!(renderer.type_().name(), "GskVulkanRenderer");
         let list = scroller(&shows(&window, row(3), ROW).await).unwrap();
@@ -194,6 +203,120 @@ fn the_picture_is_where_the_widgets_are() {
         shows(&window, (60, 30), [0x1c, 0x7a, 0x3c]).await;
         std::process::exit(0);
     });
+}
+
+/// The scene of this renderer has more facts than the host's own drawing asks for.
+#[test]
+#[ignore = "requires a Wayland display and a GPU with Vulkan"]
+fn a_page_opens_with_what_a_row_and_a_run_hold() {
+    let page = r##"component App:
+  state chosen = "Small"
+  action choose(size: string):
+    chosen = size
+  view:
+    column role="radiogroup" aria-label="Size":
+      row press=choose("Small") role="radio" aria-checked=(chosen == "Small") aria-label="Small":
+        :active:
+          #dot:
+            opacity=0.7
+        view#dot width=16 height=16
+        text "Small"
+      text:
+        text "Mixed "
+        image "symbol:star" width=12 height=10 aria-label="Starred"
+      text:
+        text "The build is "
+        text background-color="-exact-fill" padding="0 6px 0 4px":
+          image "symbol:star" width=12 height=10 aria-label="Starred"
+          text " ready"
+      button aria-label="First" appearance="none" width=101 height=51 background-color="#0a62d6"
+"##;
+    let name = "uniform::tests::a_page_opens_with_what_a_row_and_a_run_hold";
+    in_window(name, contract::compile(page).unwrap(), async {
+        shows(&window().await, FIRST, ROW).await;
+        std::process::exit(0);
+    });
+}
+
+#[test]
+#[ignore = "requires a Wayland display and a GPU with Vulkan"]
+fn a_grouped_list_has_one_line_between_two_rows() {
+    let page = r##"component App:
+  view:
+    column:
+      list listStyle="inset-grouped" width=300 height=300:
+        section:
+          row width=102 height=60:
+            text "One"
+          row width=103 height=60:
+            text "Two"
+      button aria-label="First" appearance="none" width=101 height=51 background-color="#0a62d6"
+"##;
+    let name = "uniform::tests::a_grouped_list_has_one_line_between_two_rows";
+    in_window(name, contract::compile(page).unwrap(), async {
+        let window = window().await;
+        shows(&window, FIRST, ROW).await;
+        let row = find(window.upcast_ref(), &|w| w.width() == 102).unwrap();
+        let row = row.compute_bounds(&window).unwrap();
+        let (all, across) = pixels(&window).unwrap();
+        let (x, foot) = (
+            (row.x() + row.width() / 2.) as usize,
+            (row.y() + row.height()) as usize,
+        );
+        let greys = (foot - 3..foot + 3).map(|y| all[(y * across + x) * 4]);
+        let lines: Vec<u8> = greys.filter(|grey| *grey != 255).collect();
+        // The separator is a tenth of black, and two over each other are darker.
+        assert!(matches!(lines[..], [220..=240]), "{lines:?}");
+        std::process::exit(0);
+    });
+}
+
+/// A screen whose heading has this `navigationBar`, over a list whose first row is the first box.
+fn headed(name: &str, bar: &str) {
+    let source = format!(
+        r##"routes nav:
+  home "/"
+component App:
+  view:
+    main navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}` navigationBar="{bar}" navigationScroll="list" width="100%" height="100%" background-color="#ffffff":
+          header background-color="#ff00ff" border-bottom="4px solid #ff00ff" padding=10:
+            button aria-label="Head" appearance="none" width=77 height=33 background-color="#0f766e"
+          scroll id="list" flex=1 min-height=0:
+            for i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] key=i:
+              button aria-label=`Row ${{i}}` appearance="none" width=(i == 1 ? 101 : 80) height=51 margin=5 flex-shrink=0 background-color="#0a62d6"
+"##
+    );
+    let hidden = bar == "none";
+    in_window(name, contract::compile(&source).unwrap(), async move {
+        let window = window().await;
+        let first = shows(&window, FIRST, ROW).await;
+        let top = first.compute_bounds(&window).unwrap().y();
+        if !hidden {
+            shows(&window, LAST, TEAL).await;
+        }
+        let (all, _) = pixels(&window).unwrap();
+        let heading = all.chunks(4).any(|pixel| pixel[..3] == [0xff, 0, 0xff]);
+        assert!(!heading, "the heading has its background");
+        assert_eq!(top < 57., hidden, "the list begins at {top}");
+        std::process::exit(0);
+    });
+}
+
+#[test]
+#[ignore = "requires a Wayland display and a GPU with Vulkan"]
+fn a_list_takes_the_room_of_a_hidden_heading() {
+    headed(
+        "uniform::tests::a_list_takes_the_room_of_a_hidden_heading",
+        "none",
+    );
+}
+
+#[test]
+#[ignore = "requires a Wayland display and a GPU with Vulkan"]
+fn a_clear_heading_has_no_background() {
+    headed("uniform::tests::a_clear_heading_has_no_background", "clear");
 }
 
 const STATES: &str = r##"style key:
@@ -480,6 +603,42 @@ fn what_moves_takes_its_drawing_along() {
     in_moving_window(name, MOVING, hand);
 }
 
+#[cfg(feature = "videos")]
+#[test]
+#[ignore = "requires a Wayland display and a GPU with Vulkan"]
+fn a_video_shows_inside_its_border_and_under_what_covers_it() {
+    let server = crate::desktop::video::stream_tests::Server::with(2, |_, _| None);
+    // The left half of the clip's first frames is black.
+    let source = format!(
+        r##"component App:
+  view:
+    column width="100%" background-color="#ffffff":
+      column position="relative" margin=20 flex-shrink=0:
+        video "{}/a/numbers.mp4" aria-label="Numbers" autoplay=true muted=true object-fit="cover" box-sizing="border-box" width=101 height=51 border="8px solid #5856d6" border-radius=20 background-color="#b4361e"
+        button aria-label="Over" appearance="none" position="absolute" left=45 top=15 width=40 height=20 background-color="#0f766e"
+"##,
+        server.address
+    );
+    let name = "uniform::tests::a_video_shows_inside_its_border_and_under_what_covers_it";
+    in_moving_window(name, &source, async move {
+        let window = window().await;
+        shows(&window, (40, 20), TEAL).await;
+        let video = sized(&window, FIRST).unwrap();
+        let (border, page) = ([0x58, 0x56, 0xd6], [0xff; 3]);
+        for (place, colour) in [
+            ((14., 25.), [0; 3]),
+            ((1., 1.), page),
+            ((50., 3.), border),
+            // The border is wider in its corners than between them.
+            ((10., 10.), border),
+        ] {
+            course(&video, place, colour).await;
+        }
+        drop(server);
+        std::process::exit(0);
+    });
+}
+
 #[test]
 #[ignore = "requires a Wayland display and a GPU with Vulkan"]
 fn a_dialog_gives_its_first_focus_to_a_link() {
@@ -500,6 +659,79 @@ fn a_dialog_gives_its_first_focus_to_a_link() {
         }
         let focus = gtk4::prelude::GtkWindowExt::focus(&window).unwrap();
         assert!(focus.parent().is_some_and(|w| w.is::<Words>()), "{focus:?}");
+        std::process::exit(0);
+    });
+}
+
+/// How many pixels in the box of a widget are darker than half.
+fn dark(window: &Window, widget: &Widget) -> usize {
+    let bounds = widget.compute_bounds(window).unwrap();
+    let Some((pixels, row)) = pixels(window) else {
+        return 0;
+    };
+    let [left, top] = [bounds.x(), bounds.y()].map(|side| side.max(0.) as usize);
+    let rows = top..top + bounds.height() as usize;
+    let inside = |y| pixels[(y * row + left) * 4..][..bounds.width() as usize * 4].chunks(4);
+    let dark = |pixel: &&[u8]| pixel[..3].iter().all(|part| *part < 128);
+    rows.flat_map(inside).filter(dark).count()
+}
+
+#[test]
+#[ignore = "requires a Wayland display and a GPU with Vulkan"]
+fn what_the_page_has_after_a_field_is_over_it() {
+    let source = r##"component App:
+  view:
+    column width="100%" height=400 position="relative" background-color="#ffffff":
+      input value="" aria-label="Note" color="#000000" position="absolute" left=20 top=20 width=200 height=40
+      button aria-label="Badge" appearance="none" position="absolute" left=150 top=30 width=61 height=20 background-color="#ff00ff"
+      scroll position="absolute" left=20 top=100 width=260 height=150 background-color="#fde68a":
+        column height=60 flex-shrink=0
+        input value="" aria-label="Far" width=201 height=40 flex-shrink=0
+        column height=400 flex-shrink=0
+      column role="group" aria-label="Head" position="absolute" left=0 top=90 width=301 height=51 background-color="#0f766e":
+        input value="" aria-label="Find" width=202 height=36 margin=6
+      column opacity=0.2 position="absolute" left=320 top=20 width=160 height=60:
+        input value="" aria-label="Faded" width=160 height=40
+        button aria-label="Shade" appearance="none" position="absolute" left=40 top=10 width=62 height=20 background-color="#000000"
+      button aria-label="First" appearance="none" width=101 height=51 margin-top=260
+"##;
+    let name = "uniform::tests::what_the_page_has_after_a_field_is_over_it";
+    in_window(name, contract::compile(source).unwrap(), async {
+        let window = window().await;
+        let shade = ([62, 20], [0xcc; 3]);
+        let colours = [([61, 20], [0xff, 0, 0xff]), ([301, 51], TEAL), shade];
+        let covers = async |[wide, high]: [i32; 2], colour| {
+            // The page draws it, so its widget is there without a colour.
+            shows(&window, (wide, high), colour).await
+        };
+        for (size, colour) in colours {
+            covers(size, colour).await;
+        }
+        // It has what the person writes in it at once, and nothing of it is over the box after it.
+        let note = find(window.upcast_ref(), &|w| w.is::<gtk4::Entry>()).unwrap();
+        let before = dark(&window, &note);
+        note.downcast_ref::<gtk4::Entry>()
+            .unwrap()
+            .set_text("MMMMMMMMMMMMMMMMMMMMMMMM");
+        for _ in 0..80 {
+            if dark(&window, &note) > before + 200 {
+                break;
+            }
+            glib::timeout_future(Duration::from_millis(25)).await;
+        }
+        assert!(
+            dark(&window, &note) > before + 200,
+            "the letters are not there"
+        );
+        covers(colours[0].0, colours[0].1).await;
+        // One that scrolls under the head is behind it, and the head's own field is not.
+        let far = find(window.upcast_ref(), &|w| {
+            w.is::<gtk4::Entry>() && *w != note
+        })
+        .unwrap();
+        scroller(&far).unwrap().vadjustment().set_value(55.);
+        glib::timeout_future(Duration::from_millis(200)).await;
+        covers(colours[1].0, colours[1].1).await;
         std::process::exit(0);
     });
 }
