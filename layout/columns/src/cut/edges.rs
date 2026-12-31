@@ -202,12 +202,18 @@ impl Cutter<'_, '_> {
         }
     }
 
-    pub(super) fn block_end(&mut self, frag: &Fragment, top: U, content_end: U, avoid: bool) {
+    pub(super) fn block_end(
+        &mut self,
+        frag: &Fragment,
+        top: U,
+        content_end: U,
+        avoid: bool,
+    ) -> Result<(), LayoutRefusal> {
         if let Some(band) = self.band.filter(|b| b.node == frag.node) {
             if let Some(pos) = band.split {
                 self.push_division(frag.node, pos, avoid);
             }
-            return;
+            return Ok(());
         }
         // A lifted sibling can bring the previous piece's end inside
         // this band. Only out-of-flow children remain to be placed.
@@ -217,7 +223,7 @@ impl Cutter<'_, '_> {
             || open == Some(BlockEnd::Placed)
             || self.adjoining_tail(bottom(frag, top)).is_some()
         {
-            return;
+            return Ok(());
         }
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
         let (end, resumed_split) = match self.remaining_end(frag) {
@@ -233,6 +239,14 @@ impl Cutter<'_, '_> {
         let end = continuing
             .and_then(|b| b.remaining_max)
             .map_or(end, |rest| end.min(self.start + rest));
+        let (content_end, end) = if continuing.is_some_and(|b| b.remaining_max.is_some()) {
+            self.resumed_child_end(frag, top)?
+                .map_or((content_end, end), |(child, placed)| {
+                    (child, end.min(placed))
+                })
+        } else {
+            (content_end, end)
+        };
         let ceiling = end - frag.border.bottom - frag.padding.bottom;
         // A gap after the last child offers a cut even in the first
         // piece. A pending forced break already owns the decoration.
@@ -260,7 +274,7 @@ impl Cutter<'_, '_> {
             })
         {
             self.push_division(frag.node, content_end, avoid);
-            return;
+            return Ok(());
         }
         if floor >= self.end {
             // A later forced break can be the only candidate even
@@ -283,7 +297,7 @@ impl Cutter<'_, '_> {
                 };
                 self.required_growth = Some(growth);
             }
-            return;
+            return Ok(());
         }
         // After a break inside an automatic block, prefer to grow the
         // column over leaving only the end decoration for another piece.
@@ -347,53 +361,8 @@ impl Cutter<'_, '_> {
             // earlier break can keep it with the rest of the block.
             self.push_division(frag.node, ceiling, avoid);
         }
+        Ok(())
     }
-}
-
-pub(super) fn run_height(
-    ctx: &StepContext<'_>,
-    frag: &Fragment,
-    children: &[PlacedChild],
-    margin_limit: Option<U>,
-    row: Option<(&Resume, crate::balance::RowOverflow)>,
-) -> Result<U, LayoutRefusal> {
-    let mut end = Z;
-    for (i, c) in children.iter().enumerate() {
-        let child = ctx.arena.borrow(c.fragment);
-        let trailing = if let Some(limit) = margin_limit.filter(|_| i + 1 == children.len()) {
-            let own = end_margin(ctx, frag, child.node)?;
-            // At the row level unbroken flow includes collapsed margins.
-            // Inside a block, end padding keeps the child's strut in this
-            // run. A static position alone adds no further margin.
-            let previous =
-                row.and_then(|(from, _)| from.open.iter().find(|b| b.node == child.node));
-            let margin = match previous.map(|b| b.end) {
-                Some(BlockEnd::Placed) => Z,
-                None if row.is_some() => own,
-                _ => with_end_strut(own, &child),
-            };
-            margin.min(limit - bottom(&child, c.offset.y)).max(Z)
-        } else {
-            Z
-        };
-        let mut height = child.size.height + trailing;
-        if let Some((_, overflow)) = row {
-            height = height.max(overflow.in_flow_height(&child, ctx.tree.style(child.node)));
-            // A continuing block's float can extend the last run beyond
-            // the block's end. Earlier pieces include it in their height.
-            if child.index > 0 {
-                for placed in child.children.iter() {
-                    let item = ctx.arena.borrow(placed.fragment);
-                    let style = ctx.tree.style(item.node);
-                    if style.float != FloatSide::None && !positioned(style) {
-                        height = height.max(placed.offset.y + item.size.height);
-                    }
-                }
-            }
-        }
-        end = end.max(c.offset.y + height);
-    }
-    Ok(end)
 }
 
 /// The last divisible child of a capped block can outlive both the
@@ -459,7 +428,7 @@ impl Column {
             .next
             .as_ref()
             .filter(|next| next.after.is_some_and(|at| at.owner == content.node));
-        let mut height = run_height(
+        let mut height = margins::run_height(
             ctx,
             content,
             &self.children,
@@ -646,12 +615,26 @@ pub(super) fn attached_end(
     // A break before the last child can truncate adjoining margins and
     // change the space left in a block with a definite height.
     let alone = children.next().is_none();
+    // Moving the last whole child spends a column before the decoration
+    // can attach. A later sibling can still raise that column's height.
+    let limit = if !alone
+        && decoration > Z
+        && ctx
+            .tree
+            .style(ctx.arena.borrow(last.fragment).node)
+            .size_containment()
+            .is_some()
+    {
+        automatic_max(ctx, frag)?
+    } else {
+        None
+    };
     if !alone {
         if let Some(margin) = collapsed_end_margin(ctx, frag, last.fragment)? {
             return Ok(Some(AttachedEnd {
                 index,
                 space: decoration + margin,
-                limit: None,
+                limit,
             }));
         }
     }
@@ -675,20 +658,6 @@ pub(super) fn attached_end(
             return Ok(None);
         }
     }
-    // Moving the last whole child spends a column before the decoration
-    // can attach. A later sibling can still raise that column's height.
-    let limit = if !alone
-        && decoration > Z
-        && ctx
-            .tree
-            .style(ctx.arena.borrow(last.fragment).node)
-            .size_containment()
-            .is_some()
-    {
-        automatic_max(ctx, frag)?
-    } else {
-        None
-    };
     // Overflow can occupy some or all of an ancestor's trailing edge.
     // Keep the signed distance until the whole path has been measured.
     Ok(Some(AttachedEnd {

@@ -48,6 +48,52 @@ pub(super) fn with_end_strut(own: U, block: &Fragment) -> U {
     own.max(strut.positive) + own.min(strut.negative)
 }
 
+pub(super) fn run_height(
+    ctx: &StepContext<'_>,
+    frag: &Fragment,
+    children: &[PlacedChild],
+    margin_limit: Option<U>,
+    row: Option<(&Resume, crate::balance::RowOverflow)>,
+) -> Result<U, LayoutRefusal> {
+    let mut end = Z;
+    for (i, c) in children.iter().enumerate() {
+        let child = ctx.arena.borrow(c.fragment);
+        let trailing = if let Some(limit) = margin_limit.filter(|_| i + 1 == children.len()) {
+            let own = end_margin(ctx, frag, child.node)?;
+            // At the row level unbroken flow includes collapsed margins.
+            // Inside a block, end padding keeps the child's strut in this
+            // run. A static position alone adds no further margin.
+            let previous =
+                row.and_then(|(from, _)| from.open.iter().find(|b| b.node == child.node));
+            let margin = match previous.map(|b| b.end) {
+                Some(BlockEnd::Placed) => Z,
+                None if row.is_some() => own,
+                _ => with_end_strut(own, &child),
+            };
+            margin.min(limit - bottom(&child, c.offset.y)).max(Z)
+        } else {
+            Z
+        };
+        let mut height = child.size.height + trailing;
+        if let Some((_, overflow)) = row {
+            height = height.max(overflow.in_flow_height(&child, ctx.tree.style(child.node)));
+            // A continuing block's float can extend the last run beyond
+            // the block's end. Earlier pieces include it in their height.
+            if child.index > 0 {
+                for placed in child.children.iter() {
+                    let item = ctx.arena.borrow(placed.fragment);
+                    let style = ctx.tree.style(item.node);
+                    if style.float != FloatSide::None && !positioned(style) {
+                        height = height.max(placed.offset.y + item.size.height);
+                    }
+                }
+            }
+        }
+        end = end.max(c.offset.y + height);
+    }
+    Ok(end)
+}
+
 impl ChildCut {
     pub(super) fn first_decoration(self, frag: &Fragment) -> U {
         if self.open.is_some() {
@@ -179,6 +225,30 @@ pub(super) fn overflowing_child_offset(
 }
 
 impl Cutter<'_, '_> {
+    /// A negative margin can lift the final child above the start padding.
+    /// The previous sibling sets no minimum after its forced break.
+    pub(super) fn resumed_child_end(
+        &self,
+        frag: &Fragment,
+        top: U,
+    ) -> Result<Option<(U, U)>, LayoutRefusal> {
+        let Some(at) = self.after.filter(|at| at.forced_sibling(frag.node)) else {
+            return Ok(None);
+        };
+        if edges::last_in_flow_index(self.ctx, frag) != Some(at.ordinal as usize) {
+            return Ok(None);
+        }
+        let Some(last) = frag.children.get(at.ordinal as usize) else {
+            return Ok(None);
+        };
+        let Some(margin) = collapsed_end_margin(self.ctx, frag, last.fragment)? else {
+            return Ok(None);
+        };
+        let content = bottom(&self.ctx.arena.borrow(last.fragment), top + last.offset.y);
+        let end = (content + margin).max(self.start) + frag.border.bottom + frag.padding.bottom;
+        Ok(Some((content, end)))
+    }
+
     pub(super) fn attached_space(
         &mut self,
         block: &Fragment,
@@ -197,7 +267,22 @@ impl Cutter<'_, '_> {
         let start = block.padding.top + block.border.top;
         let below_limit = block.size.height < limit;
         let offset = top - self.run_start;
-        if edge.space > decoration {
+        let forced = self.candidates.last().is_some_and(|c| {
+            c.at.forced_sibling(block.node) && c.at.ordinal as usize == edge.index
+        });
+        let mut decorated = lead + height + full.max(Z);
+        if forced {
+            // A new run measures its own end padding. When the break
+            // overlaps the start edge, only the available content height
+            // can carry decoration past the first piece.
+            let content = limit - start - decoration;
+            if height > content || self.run_start > self.start && last.offset.y >= start {
+                return after;
+            }
+            if self.run_start <= self.start {
+                decorated = decorated.min(content + after);
+            }
+        } else if edge.space > decoration {
             // A fresh column can divide the preceding leaf. If the
             // second cut falls inside the whole child, both the child
             // and the remaining limit must fit in the next column.
@@ -234,7 +319,7 @@ impl Cutter<'_, '_> {
         self.capped_ends.push(CappedEnd {
             leaf_end,
             below_limit,
-            decorated: lead + height + full.max(Z),
+            decorated,
             limit: limit + lead + after,
         });
         after

@@ -179,6 +179,10 @@ fn ends_block(ctx: &StepContext<'_>, frag: &Fragment, i: usize) -> bool {
 }
 
 impl Break {
+    fn forced_sibling(self, parent: NodeKey) -> bool {
+        self.forced && self.ordinal != u32::MAX && self.owner == parent
+    }
+
     fn leaves_tail(self) -> bool {
         self.forced && self.ordinal == u32::MAX
     }
@@ -799,8 +803,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
         }
         let last = boxes.last().map_or(content_top, |&(y, h)| top + y + h);
-        self.block_end(frag, top, last, avoid);
-        Ok(())
+        self.block_end(frag, top, last, avoid)
     }
 
     fn first_box(&mut self, child: &Fragment, index: usize, top: U, child_top: U) {
@@ -1109,8 +1112,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 }
             }
         }
-        self.block_end(frag, top, content_end, avoid);
-        Ok(())
+        self.block_end(frag, top, content_end, avoid)
     }
 }
 
@@ -1160,7 +1162,9 @@ pub fn balance_floor(
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(super) enum CutPurpose {
     /// An unbounded cut between forced breaks.
-    Measure,
+    Measure {
+        row_start: U,
+    },
     Balance {
         last: bool,
         pair: bool,
@@ -1169,6 +1173,10 @@ pub(super) enum CutPurpose {
 }
 
 impl CutPurpose {
+    fn measuring(self) -> bool {
+        matches!(self, Self::Measure { .. })
+    }
+
     fn placing(self) -> bool {
         matches!(self, Self::Place(_))
     }

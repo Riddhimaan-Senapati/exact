@@ -999,3 +999,128 @@ fn forced_run_measurement_keeps_end_padding_with_the_final_child() {
         }
     }
 }
+
+fn forced_whole_sibling(
+    above: i32,
+    [outer, start]: [f32; 2],
+    maximum: f32,
+    mut first: BoxStyle,
+    margin: f32,
+    last: f32,
+) -> (SimpleTree, NodeKey, NodeKey, NodeKey) {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    if above > 0 {
+        let mut span = block(Some(above as f32));
+        span.column_style_mut().spans_all = true;
+        tree.insert(Some(root), span);
+    }
+    let mut padded = block(None);
+    padded.margin[0] = LengthValue::Px(outer);
+    padded.padding[0] = LengthValue::Px(start);
+    padded.padding[2] = LengthValue::Px(5.);
+    padded.max_size[1] = LengthValue::Px(maximum);
+    let parent = tree.insert(Some(root), padded);
+    first.margin[2] = LengthValue::Px(margin);
+    first.column_style_mut().breaks[1] = ColumnBreak::Force;
+    tree.insert(Some(parent), first);
+    let whole = tree.insert(Some(parent), contained(last));
+    (tree, root, parent, whole)
+}
+
+#[test]
+fn forced_whole_child_keeps_only_the_available_decoration() {
+    for first in [block(Some(6.)), contained(6.)] {
+        let (tree, root, parent, whole) = forced_whole_sibling(0, [-3., 4.], 10., first, -6., 7.);
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 10 * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, -3 * 64, w, 9 * 64), (1, w, 0, w, 10 * 64)]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 7 * 64)]);
+    }
+}
+
+#[test]
+fn forced_whole_child_can_leave_zero_unbroken_content_height() {
+    for (maximum, margin, row, piece) in [(7., 0, 6, 6), (4., 0, 5, 5), (4., 1, 6, 5)] {
+        let (tree, root, parent, whole) =
+            forced_whole_sibling(0, [margin as f32, 1.], maximum, block(Some(3.)), -6., 1.);
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), row * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, margin * 64, w, piece * 64), (1, w, 0, w, piece * 64)]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, w, 0, w, 64)]);
+    }
+}
+
+#[test]
+fn forced_whole_child_can_cross_the_start_padding_in_a_later_row() {
+    for above in [0, 20] {
+        for (maximum, height, last) in [(4., 7, 5), (8., 11, 9)] {
+            let (tree, root, parent, whole) = forced_whole_sibling(
+                above,
+                [3., 4.],
+                maximum,
+                block(Some(4.)),
+                -6.,
+                height as f32,
+            );
+
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let id = run(&mut job, root).0.unwrap();
+            let w = 200 * 64;
+            let y = above * 64;
+            assert_eq!(job.arena().get(id).size.height.raw(), y + 11 * 64);
+            assert_eq!(
+                geometry(&job, id, parent),
+                [(0, 0, y + 3 * 64, w, 8 * 64), (1, w, y, w, last * 64)]
+            );
+            assert_eq!(geometry(&job, id, whole), [(0, w, y, w, height * 64)]);
+        }
+    }
+}
+
+#[test]
+fn forced_whole_child_follows_the_shortened_final_slice() {
+    let (tree, root, parent, whole) =
+        forced_whole_sibling(0, [3., 4.], 8., block(Some(4.)), -3., 7.);
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 8 * 64);
+    assert_eq!(
+        geometry(&job, id, parent),
+        [
+            (0, 0, 3 * 64, w, 5 * 64),
+            (1, w, 0, w, 5 * 64),
+            (2, 2 * w, 0, w, 7 * 64)
+        ]
+    );
+    assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 7 * 64)]);
+}
+
+#[test]
+fn forced_whole_child_beside_a_split_leaf_is_refused() {
+    for above in [0, 20] {
+        let (tree, root, _, _) =
+            forced_whole_sibling(above, [0., 4.], 6., block(Some(4.)), -6., 7.);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        assert_eq!(
+            run(&mut job, root).0,
+            Err(LayoutRefusal::UnsupportedFragmentation(
+                "a box that starts beside the rest of a cut one"
+            ))
+        );
+    }
+}

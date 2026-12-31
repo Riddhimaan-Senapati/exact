@@ -376,7 +376,7 @@ impl Pieces<'_, '_> {
                     if at.ordinal == u32::MAX {
                         !at.forced && at.owner != frag.node && !at.in_last_child(ctx, frag.node)
                     } else {
-                        at.owner == frag.node && (!at.forced || self.purpose != CutPurpose::Measure)
+                        at.owner == frag.node && (!at.forced || !self.purpose.measuring())
                     }
                 })
                 && automatic_max(ctx, frag)? == Some(frag.size.height);
@@ -425,6 +425,31 @@ impl Pieces<'_, '_> {
             }
         }
         Ok(piece.end.max(piece.start + decoration))
+    }
+
+    /// The remaining maximum can shorten a forced run, but both the
+    /// overflowing content and the end decoration still need to fit.
+    fn measured_run_end(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        run: std::ops::Range<U>,
+        leading: std::ops::Range<U>,
+        rest: U,
+    ) -> U {
+        let mut extent = frag.border.bottom + frag.padding.bottom;
+        for c in children {
+            extent = extent.max(bottom(&self.ctx.arena.borrow(c.fragment), c.offset.y));
+        }
+        // A lifted run can straddle the start padding yet fit in the
+        // space above it. Only the cut tells how much the first piece uses.
+        if run.start < leading.end
+            && run.start + extent > leading.end
+            && extent <= leading.end - leading.start
+        {
+            return run.end;
+        }
+        run.end.min(run.start + rest.max(extent))
     }
 
     fn piece_end(
@@ -485,11 +510,25 @@ impl Pieces<'_, '_> {
                             b.end == BlockEnd::Placed
                                 || definite_container(self.ctx.tree.style(b.node))
                         }));
-                return self.last_piece_end(frag, children, piece, shifted);
+                let start = piece.start;
+                let end = self.last_piece_end(frag, children, piece, shifted)?;
+                if let (CutPurpose::Measure { row_start }, Some(rest)) =
+                    (self.purpose, open.remaining_max)
+                {
+                    let leading = top + frag.border.top + frag.padding.top;
+                    return Ok(self.measured_run_end(
+                        frag,
+                        children,
+                        start..end,
+                        row_start..leading,
+                        rest,
+                    ));
+                }
+                return Ok(end);
             }
             return Ok(piece.end);
         }
-        if self.purpose == CutPurpose::Measure {
+        if self.purpose.measuring() {
             let start_edge = cut.start_edge(frag);
             let end_edge = frag.border.bottom + frag.padding.bottom;
             let keeps = end_edge > Z && self.stop_at.is_some_and(|at| at.owner == frag.node);
@@ -505,7 +544,7 @@ impl Pieces<'_, '_> {
             } else {
                 None
             };
-            let height = edges::run_height(self.ctx, frag, children, margin_limit, None)?;
+            let height = margins::run_height(self.ctx, frag, children, margin_limit, None)?;
             return Ok(piece.start + (start_edge + end_edge).max(height));
         }
         // The inner decoration can fit while the outer one still needs
@@ -545,7 +584,7 @@ impl Pieces<'_, '_> {
         let before_first = self
             .after
             .is_some_and(|at| at.owner == frag.node && at.ordinal == 0 && !at.forced);
-        if inner_division || divides && !shared_static && !before_first {
+        if inner_division || divides && !shared_static && !before_first && self.break_margin == Z {
             return Ok(end.min(piece.end));
         }
         let held = children
@@ -924,7 +963,7 @@ impl Pieces<'_, '_> {
                 .checked_sub(1)
                 .and_then(|i| frag.children.get(i as usize))
                 .is_some_and(|p| edge_break(self.ctx, p.fragment, 1) == ColumnBreak::Force);
-        let height = if self.purpose == CutPurpose::Measure || moves_position {
+        let height = if self.purpose.measuring() || moves_position {
             last.offset.y.max(Z)
         } else {
             Z
@@ -1044,7 +1083,7 @@ impl Pieces<'_, '_> {
         if piece.end <= self.end || self.stop.is_some_and(|stop| stop >= piece.end) {
             // Earlier columns can consume part of a definite height's
             // end padding. The unbounded estimate still needs the full edge.
-            let keep = if self.purpose == CutPurpose::Measure || automatic {
+            let keep = if self.purpose.measuring() || automatic {
                 edge
             } else {
                 Z
@@ -1061,7 +1100,7 @@ impl Pieces<'_, '_> {
         frag: &Fragment,
         open: Option<OpenBox>,
     ) -> Result<Option<U>, LayoutRefusal> {
-        if self.purpose == CutPurpose::Measure {
+        if self.purpose.measuring() {
             return Ok(None);
         }
         if let Some(open) = open {
@@ -1179,7 +1218,7 @@ impl Pieces<'_, '_> {
         let index = open.map_or(0, |b| b.index);
         let style = self.ctx.tree.style(frag.node);
         let definite = self.depth == 0 && self.band.is_none() && definite_container(style);
-        let fixed = definite && self.purpose != CutPurpose::Measure;
+        let fixed = definite && !self.purpose.measuring();
         let following = open.is_some_and(|b| b.end == BlockEnd::Following);
         let leaves_tail = self.stop_at.is_some_and(Break::leaves_tail);
         let nested_break = definite && continues && leaves_tail && !tail_break;
@@ -1203,7 +1242,7 @@ impl Pieces<'_, '_> {
         let maximum = self.remaining_max(&frag, open)?;
         let room = self.end - piece_top;
         let mut spent_here = false;
-        if self.purpose != CutPurpose::Measure
+        if !self.purpose.measuring()
             && continues
             && !leaves_tail
             && self.stop_at.is_some_and(|at| {
@@ -1260,13 +1299,13 @@ impl Pieces<'_, '_> {
             && open.is_some_and(|b| b.end == BlockEnd::Placed);
         let piece_bottom = if placed && !tail_break {
             piece_top
-        } else if self.purpose == CutPurpose::Measure && nested_break {
+        } else if self.purpose.measuring() && nested_break {
             piece_top + frag.size.height
-        } else if self.purpose == CutPurpose::Measure
+        } else if self.purpose.measuring()
             && following
             && self.after.is_some_and(Break::leaves_tail)
         {
-            piece_top + edges::run_height(self.ctx, &frag, &children, Some(U::MAX), None)?
+            piece_top + margins::run_height(self.ctx, &frag, &children, Some(U::MAX), None)?
         } else if let Some(end) = capped_end {
             if end <= self.end {
                 end
@@ -1345,12 +1384,10 @@ impl Pieces<'_, '_> {
         if fixed {
             self.used = if continues { used + size.height } else { Z };
         }
-        let remaining_max = if self.purpose == CutPurpose::Measure
+        let remaining_max = if self.purpose.measuring()
             && self.depth == 0
             && continues
-            && self
-                .stop_at
-                .is_some_and(|at| at.owner == frag.node && !at.leaves_tail())
+            && self.stop_at.is_some_and(|at| at.forced_sibling(frag.node))
         {
             cut.measured_remainder(self.ctx, &frag, &children, size.height)?
         } else {

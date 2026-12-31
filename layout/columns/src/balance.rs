@@ -335,7 +335,9 @@ impl Balancer {
                         U::MAX,
                         self.segment.clone(),
                         None,
-                        cut::CutPurpose::Measure,
+                        cut::CutPurpose::Measure {
+                            row_start: self.start.start(),
+                        },
                     )?;
                     let next = column.next.clone();
                     // The unbroken block already collapsed adjoining margins.
