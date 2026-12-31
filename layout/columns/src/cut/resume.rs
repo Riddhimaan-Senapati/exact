@@ -217,7 +217,7 @@ impl Pieces<'_, '_> {
         let full_piece = top > Z && self.start - top >= height;
         self.capped_gap = at_edge && rest.start < rest.end && self.next_start < rest.end - edge;
         let spend_gap = if at_edge {
-            self.capped_gap && edge <= height
+            (self.capped_gap || divided && full_piece) && edge <= height
         } else {
             divided
                 && full_piece
