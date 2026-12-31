@@ -32,6 +32,13 @@ fn forced_runs_with_bottom_inset(
     )
 }
 
+fn insert_forced_blocks(tree: &mut SimpleTree, parent: NodeKey, blocks: [BoxStyle; 2]) {
+    for mut child in blocks {
+        child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), child);
+    }
+}
+
 fn forced_runs(
     count: u16,
     capped: BoxStyle,
@@ -48,10 +55,7 @@ fn forced_runs(
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(count, None, ColumnFill::Balance));
     let parent = tree.insert(Some(root), capped);
-    for mut child in blocks {
-        child.column_style_mut().breaks[1] = ColumnBreak::Force;
-        tree.insert(Some(parent), child);
-    }
+    insert_forced_blocks(&mut tree, parent, blocks);
     let leaf = tree.insert(Some(parent), last);
     let child = tree.insert(Some(parent), absolute);
     let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
@@ -213,6 +217,54 @@ fn overflow_that_splits_after_a_forced_break_preserves_the_bottom_inset() {
         assert_eq!(
             geometry(&job, id, child),
             [(0, column * w, y * 64, 20 * 64, 4 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_forced_break_limits_the_trailing_margin_to_the_capped_block() {
+    for (index, limit, height) in [(0, 0., 4), (0, 3., 5), (0, 6., 8), (1, 7., 5)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        let mut capped = block(None);
+        capped.padding[2] = LengthValue::Px(2.);
+        capped.max_size[1] = LengthValue::Px(limit);
+        let parent = tree.insert(Some(root), capped);
+        let mut blocks = [contained(4.), block(Some(4.))];
+        blocks[index].margin[2] = LengthValue::Px(4.);
+        insert_forced_blocks(&mut tree, parent, blocks);
+        tree.insert(Some(parent), block(Some(8.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, height * 64)]);
+    }
+}
+
+#[test]
+fn a_forced_break_keeps_the_margin_in_the_final_run() {
+    for (margin, height) in [(-1, 6), (2, 7)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(5, None, ColumnFill::Balance));
+        let mut capped = block(None);
+        capped.max_size[1] = LengthValue::Px(8.);
+        let parent = tree.insert(Some(root), capped);
+        insert_forced_blocks(&mut tree, parent, [contained(4.), block(Some(4.))]);
+        let mut last = block(Some(19.));
+        last.margin[0] = LengthValue::Px(margin as f32);
+        let leaf = tree.insert(Some(parent), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 120 * 64;
+        let h = height * 64;
+        let y = margin * 64;
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 5 * w, h)]);
+        assert_eq!(
+            geometry(&job, id, leaf),
+            [
+                (0, 2 * w, y, w, h - y),
+                (1, 3 * w, 0, w, h),
+                (2, 4 * w, 0, w, h)
+            ]
         );
     }
 }

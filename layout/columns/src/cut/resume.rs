@@ -11,8 +11,8 @@ pub(super) fn last_in_flow_box(ctx: &StepContext<'_>, frag: &Fragment, i: usize)
 }
 
 impl Break {
-    /// The last run can outlive its block's maximum. A forced break
-    /// at the leaf's start leaves the whole leaf for that run.
+    /// A forced break preserves the next child's start margin. Even
+    /// after the block spends its maximum, the run reaches the leaf's end.
     pub(super) fn run_overflow(self, ctx: &StepContext<'_>, block: &Fragment) -> Option<U> {
         let style = ctx.tree.style(block.node);
         if self.owner != block.node
@@ -24,7 +24,7 @@ impl Break {
         }
         let last = edges::last_in_flow(ctx, block)?;
         let leaf = ctx.arena.borrow(last.fragment);
-        (last.offset.y == Z && leading::divisible(ctx, &leaf)).then_some(leaf.size.height)
+        leading::divisible(ctx, &leaf).then_some(bottom(&leaf, last.offset.y))
     }
 
     pub(super) fn before_last_whole(self, ctx: &StepContext<'_>, frag: &Fragment) -> Option<usize> {

@@ -354,24 +354,25 @@ pub(super) fn run_height(
     ctx: &StepContext<'_>,
     frag: &Fragment,
     children: &[PlacedChild],
-    margin: bool,
+    margin_limit: Option<U>,
     row: Option<(&Resume, crate::balance::RowOverflow)>,
 ) -> Result<U, LayoutRefusal> {
     let mut end = Z;
     for (i, c) in children.iter().enumerate() {
         let child = ctx.arena.borrow(c.fragment);
-        let trailing = if margin && i + 1 == children.len() {
+        let trailing = if let Some(limit) = margin_limit.filter(|_| i + 1 == children.len()) {
             let own = end_margin(ctx, frag, child.node)?;
             // At the row level unbroken flow includes collapsed margins.
             // Inside a block, end padding keeps the child's strut in this
             // run. A static position alone adds no further margin.
             let previous =
                 row.and_then(|(from, _)| from.open.iter().find(|b| b.node == child.node));
-            match previous.map(|b| b.end) {
+            let margin = match previous.map(|b| b.end) {
                 Some(BlockEnd::Placed) => Z,
-                None if row.is_some() => own.max(Z),
-                _ => with_end_strut(own, &child).max(Z),
-            }
+                None if row.is_some() => own,
+                _ => with_end_strut(own, &child),
+            };
+            margin.min(limit - bottom(&child, c.offset.y)).max(Z)
         } else {
             Z
         };
@@ -462,7 +463,7 @@ impl Column {
             ctx,
             content,
             &self.children,
-            self.next.is_none() || direct.is_some(),
+            (self.next.is_none() || direct.is_some()).then_some(U::MAX),
             Some((from, overflow)),
         )?;
         if let (Some(at), Some(last)) = (

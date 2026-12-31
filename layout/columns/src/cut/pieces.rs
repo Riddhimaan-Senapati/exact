@@ -423,6 +423,7 @@ impl Pieces<'_, '_> {
         frag: &Fragment,
         children: &[PlacedChild],
         lines: &[LineRecord],
+        top: U,
         piece: std::ops::Range<U>,
         cut: ChildCut,
     ) -> Result<U, LayoutRefusal> {
@@ -487,7 +488,14 @@ impl Pieces<'_, '_> {
             };
             let end_edge = frag.border.bottom + frag.padding.bottom;
             let keeps = end_edge > Z && self.stop_at.is_some_and(|at| at.owner == frag.node);
-            let height = edges::run_height(self.ctx, frag, children, keeps, None)?;
+            // End padding can hold a margin before the break. Only
+            // the part inside the remaining border box counts.
+            let margin_limit = if keeps {
+                Some(automatic_max(self.ctx, frag)?.map_or(U::MAX, |m| m - (piece.start - top)))
+            } else {
+                None
+            };
+            let height = edges::run_height(self.ctx, frag, children, margin_limit, None)?;
             return Ok(piece.start + (start_edge + end_edge).max(height));
         }
         // The inner decoration can fit while the outer one still needs
@@ -1245,7 +1253,7 @@ impl Pieces<'_, '_> {
             && following
             && self.after.is_some_and(Break::leaves_tail)
         {
-            piece_top + edges::run_height(self.ctx, &frag, &children, true, None)?
+            piece_top + edges::run_height(self.ctx, &frag, &children, Some(U::MAX), None)?
         } else if let Some(end) = capped_end {
             if end <= self.end {
                 end
@@ -1269,6 +1277,7 @@ impl Pieces<'_, '_> {
                 &frag,
                 &children,
                 records.as_deref().unwrap_or_default(),
+                top,
                 piece_top..end.max(piece_top),
                 cut,
             )?;
