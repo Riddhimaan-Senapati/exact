@@ -587,6 +587,7 @@ for option in \
     "$has_video_part:--cfg exact_video_part" \
     "$has_video_start:--cfg exact_video_start" \
     "$has_background_playback:--cfg exact_now_playing" \
+    "$has_frame_forms:--cfg exact_android_frame_forms" \
     "$has_frames:--cfg exact_android_frames" \
     "$has_video:--cfg exact_video" \
     "$has_audio:--cfg exact_audio" \
@@ -606,7 +607,8 @@ for option in \
     "$has_field_commands:--cfg exact_field_commands" \
     "$has_set_range_text:--cfg exact_set_range_text" \
     "$has_markdown_field:--cfg exact_markdown_field" \
-    "$has_event_facts:--cfg exact_event_facts" \
+    "$has_pointer_facts:--cfg exact_android_pointer_facts" \
+    "$((has_event_facts | has_pointer_facts)):--cfg exact_event_facts" \
     "$has_focus_pairs:--cfg exact_focus_pairs" \
     "$has_list_reveals:--cfg exact_list_reveals" \
     "$has_list_strip:--cfg exact_list_strip" \
@@ -697,6 +699,7 @@ for option in \
     "$has_placement:android_placement" \
     "$has_press_detail:press_detail" \
     "$has_exit_motion:exit_motion" \
+    "$has_animation_start:android_animation_start" \
     "$has_keyframes:android_keyframes" \
     "$has_drag_timelines:android_drag_timelines" \
     "$has_layout_motion:layout_motion" \
@@ -867,6 +870,8 @@ for option in \
     "$has_page:page:Java_exact_android_PageNative_set;" \
     "$has_live_updates:activities:Java_exact_android_LiveUpdateNative_*;" \
     "$has_uniform:uniform:Java_exact_android_UniformScenes_*; exact_uniform_font;" \
+    "$((has_uniform * has_colour_roles)):uniform-colours:exact_uniform_colour;" \
+    "$((has_uniform * has_images)):uniform-symbols:exact_uniform_symbol;" \
     "$has_collection:collection:Java_exact_android_CollectionNative_bind;" \
     "$has_frame_counts:frame-counts:Java_exact_android_FrameCountNative_*;" \
     "$has_player_events:player:Java_exact_android_PlayerNative_report;" \
@@ -1111,6 +1116,11 @@ for abi in $(printf '%s' "$abis" | tr ',' ' '); do
         host_tool exact-android-tool build-app-code \
             "$app_dir" "$app_code_work" "$rust_target" "$api_level" "$app_code_mode" \
             "$stage/lib/$abi/libexact_app_code.so"
+        if [ "$app_code_kotlin" = 1 ] && [ -d "$app_code_work/kotlin/jni/$abi" ]; then
+            for kso in "$app_code_work/kotlin/jni/$abi"/*.so; do
+                [ ! -f "$kso" ] || cp "$kso" "$stage/lib/$abi/"
+            done
+        fi
     fi
     if [ -f "$nv_stage/src/RustModule.kt" ]; then
         . "$root/android/hybrid/rust-modules.sh"
@@ -1195,6 +1205,11 @@ if [ "$has_wall_clock" = "1" ]; then
 fi
 if [ "$has_frames" = 1 ]; then
     set -- "$@" "$host_dir"/frames/*.kt
+    if [ "$has_frame_forms" = 1 ]; then
+        set -- "$@" "$host_dir/frames/forms/FrameForms.kt"
+    else
+        set -- "$@" "$host_dir/frames/forms/FrameFormsStub.kt"
+    fi
     if [ "$has_frame_tabs" = 1 ]; then
         set -- "$@" "$host_dir/frames/tabs/FrameTabs.kt"
     else
@@ -1374,7 +1389,9 @@ else
 
     set -- "$stage/app-classes.jar"
     if [ "$app_code_kotlin" = 1 ]; then
-        set -- "$@" "$app_code_work/kotlin/exact-app.jar" "$app_code_work/kotlin/app.jar"
+        for kjar in "$app_code_work/kotlin"/*.jar; do
+            [ ! -f "$kjar" ] || set -- "$@" "$kjar"
+        done
     fi
     if [ -d "$stage/app-module-classes" ]; then
         (cd "$stage/app-module-classes" && zip -q -r "$stage/app-modules.jar" .)
@@ -1400,6 +1417,11 @@ else
                 set -- "$@" --pg-conf "$root/android/hybrid/app/proguard-${option#*:}.pro"
             fi
         done
+        if [ "$app_code_kotlin" = 1 ] && [ -d "$app_code_work/kotlin/proguard" ]; then
+            for kpro in "$app_code_work/kotlin/proguard"/*.pro; do
+                [ ! -f "$kpro" ] || set -- "$@" --pg-conf "$kpro"
+            done
+        fi
         if [ -f "$nv_stage/src/consumer-marker" ]; then
             python3 -I "$root/android/hybrid/consumer_rules.py" "$nv_stage/src" \
                 "$stage/app-modules.jar" "$dex_kotlin_stdlib"

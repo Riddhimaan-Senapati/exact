@@ -781,9 +781,9 @@ In `exact test`, `app.ts` has no global `fetch`. A test of a function that calls
 
 ### Answer a request from compiled app code
 
-`exact test` runs the compiled code file beside `app.contract`: `app.rs`, `app.c` or, on a Mac, `app.swift`. An app can have only one of these files. It can also have an `app.ts`, which can call [direct Rust functions](rust.md#call-rust-from-typescript) in `app.rs`. A second run without an edit skips compilation.
+`exact test` runs the compiled code files beside `app.contract` — `app.rs`, `app.c`, `app.cpp`, `app.zig`, `app.lsr`, `app.blood`, `app.swift` (on a Mac), and `app.kt` (through the JVM) — alone or in any combination alongside `app.ts`. `app.ts` can call [direct functions](rust.md#call-rust-from-typescript) exported by any of them. A second run without an edit skips compilation.
 
-`exact test` refuses `app.kt`. Test it on Android or with `exact test web`, which runs the WebAssembly build of `app.rs`, `app.c` or `app.kt` in Chrome. There, [the same steps answer its requests](#answer-the-requests-of-appts-in-a-browser).
+`exact test web` runs the WebAssembly build of `app.rs`, `app.c`, `app.cpp`, `app.zig`, `app.lsr`, `app.blood`, or `app.kt` in Chrome. There, [the same steps answer its requests](#answer-the-requests-of-appts-in-a-browser).
 
 In `exact test`:
 
@@ -984,7 +984,7 @@ If a step names a test ID that no element on screen has, the message says why. I
 
 Add `--json` for each test's file, inputs, failures, injected replies and checkpoint. The [command reference](../../@main/cli/REFERENCE.md#test) has the full result schema.
 
-On Windows, run `exact test windows` in the app folder to open a real window on a private desktop. Each test starts with fresh app storage. Install the [Windows build tools](platforms/windows.md) and the matching Windows host source. Exact builds a test program for the app.
+On Windows, run `exact test windows` in the app folder. Each test without `on` or with `windows` in its list opens a real window on a private desktop. Each test starts with fresh app storage. Install the [Windows build tools](platforms/windows.md#install-the-tools) and the matching Windows host source. Exact builds a test program for the app.
 
 Use a plain `tap` to press the center of a visible element by `testId`, including a Rust canvas. Check the text the window presented after the tap. For example, in the meter app, run this test.
 
@@ -1032,9 +1032,9 @@ To see that the test can fail, add `tap "high"` before the last line. The bar th
 
 The [offsets, sizes and `within N`](../../@main/contract/reference/docs/contract-grammar.md#steps-that-need-a-host) are those of `exact test web`. At a display scale such as 150%, Exact compares every physical pixel of the crop and names the first difference in CSS pixels. The picture includes native fields, so keep the caret outside the crop. Exact waits until each canvas in the crop shows its latest arguments and input. A canvas in the crop that draws on every display frame makes the test `unknown` after 15 seconds. One that draws at later times, such as a clock, is compared as it looks in between. If a canvas starts to draw later by itself, for example after it has read a file, first wait with `expect text` for something it reports.
 
-Windows gives no picture of an `iframe` on the private desktop, nor of an app with the uniform renderer. A crop over one makes the test `unknown`, as does a crop over a password field.
+Windows gives no picture of an `iframe` on the private desktop. A crop over one makes the test `unknown`, as does a crop over a password field.
 
-The Windows driver supports these steps. It reports other steps as `unknown` before opening the window. Use `exact test --target windows` to exercise Windows branches without opening a window.
+The Windows driver supports these steps. It reports a test for other hosts or a test with an unsupported step as `unknown` before opening the window. Use `exact test --target windows` to exercise Windows branches without opening a window.
 
 ### Run the tests as another platform
 
@@ -1552,4 +1552,4 @@ ok: List · Dark, large text (5 nodes)
 2. `exact test` reports 0 failed.
 3. `exact verify` reports `verified (hostless)`, or each unknown claim is one you can explain.
 4. `contract verify` reports every property held, when the test file has properties.
-5. The app works on each host it ships to. `exact dev` runs it on the web, iOS, macOS, Android, Linux and Windows. You can also [try a Mac app from a script](platforms/macos.md#try-the-app-from-a-script).
+5. The app works on each host it ships to. `exact dev` runs it on the web, iOS, macOS, Linux and Windows. On a Mac or Linux computer, a CLI built from an Exact checkout also runs it on [Android](platforms/android.md). You can also [try a Mac app from a script](platforms/macos.md#try-the-app-from-a-script).

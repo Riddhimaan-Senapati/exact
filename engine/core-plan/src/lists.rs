@@ -990,13 +990,14 @@ fn handles_edge(p: &Plan, list: &exact_plan::NodesRow) -> bool {
 }
 
 pub(super) fn inspect<const SELECT: u32>(
-    p: &Plan,
+    mounts: &crate::Mounts<'_, SELECT>,
     id: NodesId,
     links: crate::Links,
     host: AdmissionHost,
     fixed_children: &impl Fn(usize, usize) -> bool,
     count: &mut impl FnMut(String, AdmissionSite),
 ) {
+    let p = mounts.plan;
     let n = p.node(id);
     let list = n.node_type == NodeType::List as u8;
     let virtualized = list && enabled(p, id);
@@ -1053,11 +1054,11 @@ pub(super) fn inspect<const SELECT: u32>(
     let img = crate::IMAGE_NODES || (SELECT & links.property_mask & crate::IMAGES != 0);
     let (s, fc) = (links.styles, fixed_children);
     let prove = if const { SELECT & crate::COMPONENTS != 0 } {
-        box_shape::<true>(p, id, virtualized, count);
+        box_shape::<true, SELECT>(mounts, id, virtualized, count);
         row_geometry::<true>(p, id, virtualized, img, s, fc, count);
         crate::code::boolean_choice::<true>
     } else {
-        box_shape::<false>(p, id, virtualized, count);
+        box_shape::<false, SELECT>(mounts, id, virtualized, count);
         row_geometry::<false>(p, id, virtualized, img, s, fc, count);
         crate::code::boolean_choice::<false>
     };
@@ -1176,6 +1177,8 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         ("prop.scrollerStyle", "Remove `-exact-scroller-style` to use this host's default scrollbars. Only macOS offers a choice"),
         #[cfg(not(exact_core_product))]
         ("prop.typeSelect", "Remove `-exact-type-select` and use visible search text outside macOS workspace tables"),
+        #[cfg(not(exact_core_product))]
+        ("prop.writingTools", "Only iOS and macOS support Writing Tools. Remove `-exact-writing-tools` on this host."),
         #[cfg(not(exact_core_product))]
         ("prop.writingSuggestions", "Only the web, iOS, macOS and Windows read `writingsuggestions`. Omit it from this entry. `spellcheck` and `autocorrect` work here."),
         #[cfg(not(exact_core_product))]

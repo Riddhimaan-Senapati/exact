@@ -18,6 +18,7 @@ mod links_menus;
 mod links_optional;
 mod links_router;
 mod links_toolbar;
+mod links_uniform;
 mod links_window;
 mod menu_titles;
 mod native_views;
@@ -33,7 +34,7 @@ pub use workspace::WorkspaceConfig;
 
 pub use admit::{admit_plan, refusal_guidance, MacosAdmissionRefusal};
 
-use exact_apple_stamp::plist::{check_mac_containers, info_keys, Target};
+use exact_apple_stamp::plist::{check_mac_containers, info_keys, swift_code_dict, Target};
 use exact_apple_tool::reject_if;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -50,6 +51,8 @@ pub const DEFAULT_WINDOW: WindowConfig = WindowConfig {
     height: 640.0,
     min_width: 320.0,
     min_height: 240.0,
+    ideal_width: None,
+    ideal_height: None,
     keep_running: false,
     compact_toolbar: false,
     hidden_title: false,
@@ -65,6 +68,10 @@ pub struct WindowConfig {
     pub height: f64,
     pub min_width: f64,
     pub min_height: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ideal_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ideal_height: Option<f64>,
     #[serde(default)]
     pub keep_running: bool,
     #[serde(default)]
@@ -98,13 +105,50 @@ fn window_background(value: &serde_json::Value) -> Result<[u32; 2], String> {
 }
 
 impl WindowConfig {
-    fn dimensions(&self) -> [(&'static str, f64); 4] {
+    // Validation pairs the dimensions before the build writes them to the bundle.
+    fn named_zoom(&self, name: &str, plan: Option<&exact_plan::Plan>) -> bool {
+        self.ideal_width.is_some()
+            && plan
+                .is_none_or(|plan| exact_core_plan::native_tables::plan_links_to_window(plan, name))
+    }
+
+    fn dimensions(&self) -> impl Iterator<Item = (&'static str, f64)> {
         [
-            ("width", self.width),
-            ("height", self.height),
-            ("minWidth", self.min_width),
-            ("minHeight", self.min_height),
+            ("width", Some(self.width)),
+            ("height", Some(self.height)),
+            ("minWidth", Some(self.min_width)),
+            ("minHeight", Some(self.min_height)),
+            ("idealWidth", self.ideal_width),
+            ("idealHeight", self.ideal_height),
         ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|v| (name, v)))
+    }
+
+    fn read_dimensions(&mut self, entry: &serde_json::Value, path: &str) -> Result<(), String> {
+        for (key, value) in entry
+            .as_object()
+            .ok_or_else(|| format!("{path} must be an object of window dimensions"))?
+        {
+            let number = || {
+                value
+                    .as_f64()
+                    .ok_or_else(|| format!("{path}.{key} must be a positive number"))
+            };
+            match key.as_str() {
+                "width" => self.width = number()?,
+                "height" => self.height = number()?,
+                "minWidth" => self.min_width = number()?,
+                "minHeight" => self.min_height = number()?,
+                "idealWidth" => self.ideal_width = Some(number()?),
+                "idealHeight" => self.ideal_height = Some(number()?),
+                _ if path == "host.macos.window" => continue,
+                _ => return Err(format!(
+                    "unknown {path}.{key}, use width, height, minWidth, minHeight, idealWidth or idealHeight"
+                )),
+            }
+        }
+        Ok(())
     }
 
     /// Check the dimensions and minimum bounds (`P13`).
@@ -120,6 +164,12 @@ impl WindowConfig {
         reject_if!(self.min_width > self.width || self.min_height > self.height =>
             "{path} minWidth/minHeight ({}x{}) cannot exceed width/height ({}x{}); fix app.json",
             self.min_width, self.min_height, self.width, self.height);
+        reject_if!(self.ideal_width.is_some() != self.ideal_height.is_some() =>
+            "Set both {path}.idealWidth and {path}.idealHeight for Zoom or omit both.");
+        reject_if!(self.ideal_width.is_some_and(|width| width < self.min_width) =>
+            "Set {path}.idealWidth to at least minWidth ({}).", self.min_width);
+        reject_if!(self.ideal_height.is_some_and(|height| height < self.min_height) =>
+            "Set {path}.idealHeight to at least minHeight ({}).", self.min_height);
         Ok(())
     }
 }
@@ -185,9 +235,12 @@ pub struct MacosAppConfig {
     pub default_world: Option<String>,
     #[serde(default)]
     pub transport_security: TransportSecurity,
-    /// Literal keys from `host.macos.infoPlist`.
+    /// Literal keys from `host.macos.infoPlist` and `code.swift.infoPlist`.
     #[serde(default)]
     pub info_keys: BTreeMap<String, serde_json::Value>,
+    /// Entitlements declared under `code.swift.entitlements` / `code.swift.macos.entitlements`.
+    #[serde(default)]
+    pub swift_entitlements: BTreeMap<String, serde_json::Value>,
     /// Ordered app-owned modules to start before opening a session.
     #[serde(default)]
     pub launch: Vec<String>,
@@ -226,18 +279,15 @@ fn enabled() -> bool {
     true
 }
 
-fn sanitized_name(raw: &str, extra: char, fallback: &str) -> String {
-    let mut name: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == extra)
-        .collect();
-    if name.is_empty() {
-        name.push_str(fallback);
-    }
-    name
-}
-
 impl MacosAppConfig {
+    fn has_ideal_size(&self, plan: Option<&exact_plan::Plan>) -> bool {
+        self.window.ideal_width.is_some()
+            || self
+                .named_windows
+                .iter()
+                .any(|(name, w)| w.named_zoom(name, plan))
+    }
+
     fn uses_uniform(value: &serde_json::Value) -> bool {
         value["renderer"] == "uniform"
     }
@@ -271,7 +321,7 @@ impl MacosAppConfig {
         }
         let manifest_path = app_dir.join("app.json");
         if !manifest_path.is_file() {
-            return Ok(Self::defaults_for(fallback_slug));
+            return Self::parse_manifest("{}", fallback_slug);
         }
         let text = std::fs::read_to_string(&manifest_path).map_err(|e| {
             admit::keyed(
@@ -288,8 +338,9 @@ impl MacosAppConfig {
     }
 
     fn parse_manifest(text: &str, fallback_slug: &str) -> Result<Self, MacosAdmissionRefusal> {
-        let value = serde_json::from_str(text)
+        let mut value = serde_json::from_str(text)
             .map_err(|e| admit::keyed("host.macos.manifest", format!("parse app.json: {e}")))?;
+        contract::apply_variant(&mut value).map_err(|e| admit::keyed("host.macos.manifest", e))?;
         Self::from_value(&value, fallback_slug)
     }
 
@@ -390,6 +441,10 @@ impl MacosAppConfig {
                 .map_err(|e| format!("invalid host.macos.appTransportSecurity: {e}"))?;
         }
         config.info_keys = info_keys(value, Target::Macos)?;
+        for (k, v) in swift_code_dict(value, "macos", "infoPlist")? {
+            config.info_keys.insert(k, v);
+        }
+        config.swift_entitlements = swift_code_dict(value, "macos", "entitlements")?;
         if let Some(store) = macos.get("storeSources") {
             config.store_sources = names(store, "host.macos.storeSources")?;
             reject_if!(config.store_sources.is_empty() =>
@@ -414,11 +469,7 @@ impl MacosAppConfig {
         }
         if let Some(win) = macos.get("window") {
             let w = &mut config.window;
-            let size = |key: &str, fallback| win[key].as_f64().unwrap_or(fallback);
-            w.width = size("width", w.width);
-            w.height = size("height", w.height);
-            w.min_width = size("minWidth", w.min_width);
-            w.min_height = size("minHeight", w.min_height);
+            w.read_dimensions(win, "host.macos.window")?;
             if let Some(named) = win.get("named") {
                 for (name, entry) in named
                     .as_object()
@@ -430,25 +481,11 @@ impl MacosAppConfig {
                     reject_if!(!exact_core_plan::native_tables::appkit_window_name(name) || name.chars().any(char::is_control) =>
                         "{path} needs a valid named link target");
                     let mut sizes = *w;
-                    for (key, value) in entry
-                        .as_object()
-                        .ok_or_else(|| format!("{path} must be an object of window dimensions"))?
-                    {
-                        let field = match key.as_str() {
-                            "width" => &mut sizes.width,
-                            "height" => &mut sizes.height,
-                            "minWidth" => &mut sizes.min_width,
-                            "minHeight" => &mut sizes.min_height,
-                            _ => {
-                                return Err(format!(
-                                "unknown {path}.{key}, use width, height, minWidth or minHeight"
-                            ))
-                            }
-                        };
-                        *field = value
-                            .as_f64()
-                            .ok_or_else(|| format!("{path}.{key} must be a positive number"))?;
+                    if name == "settings" {
+                        sizes.ideal_width = None;
+                        sizes.ideal_height = None;
                     }
+                    sizes.read_dimensions(entry, &path)?;
                     config.named_windows.insert(name.clone(), sizes);
                 }
             }
@@ -469,7 +506,7 @@ impl MacosAppConfig {
     }
 
     pub fn defaults_for(slug: &str) -> Self {
-        let clean = sanitized_name(slug, '.', "app");
+        let clean = contract::macos_name(slug, '.', "app");
         Self {
             name: slug.to_owned(),
             bundle_id: format!("com.exact.{clean}"),
@@ -491,6 +528,7 @@ impl MacosAppConfig {
             default_world: None,
             transport_security: TransportSecurity::default(),
             info_keys: BTreeMap::new(),
+            swift_entitlements: BTreeMap::new(),
             launch: Vec::new(),
             tooltip_delays: [None; 2],
             workspace: None,
@@ -508,7 +546,7 @@ impl MacosAppConfig {
 
     /// Executable filename inside `Contents/MacOS/` (ASCII alphanumeric/dash/underscore only).
     pub fn executable_name(&self) -> String {
-        sanitized_name(&self.name, '_', "ExactApp")
+        contract::macos_name(&self.name, '_', "ExactApp")
     }
 
     /// Refuse an iCloud container in `infoPlist` that the signed app would not have.
@@ -565,6 +603,8 @@ impl MacosAppConfig {
                 "Declare host.macos.document extension {:?} only once.", document.extension);
         }
         for (name, sizes) in &self.named_windows {
+            reject_if!(name == "settings" && (sizes.ideal_width.is_some() || sizes.ideal_height.is_some()) =>
+                "Settings disables Zoom. Remove idealWidth and idealHeight from host.macos.window.named.settings.");
             sizes.validate_at(&format!("host.macos.window.named.{name}"))?;
         }
         self.window.validate()

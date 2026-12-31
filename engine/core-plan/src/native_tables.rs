@@ -198,6 +198,11 @@ pub fn plan_uses_named_windows(plan: &Plan) -> bool {
     window_links(plan, true, appkit_window_name)
 }
 
+/// A computed target can name any window. Only Settings has an implicit target.
+pub fn plan_links_to_window(plan: &Plan, name: &str) -> bool {
+    window_links(plan, name == "settings", |target| target == name)
+}
+
 /// Android sends a press, so Core resolves the window target before root navigation.
 pub fn plan_uses_android_window_links(plan: &Plan) -> bool {
     window_links(plan, false, new_window_target)
@@ -213,7 +218,7 @@ pub fn plan_uses_scene_links(plan: &Plan) -> bool {
 
 // Only internal links open app windows. A computed href or target can
 // start opening windows after launch, so only rule out known literals here.
-fn window_links(plan: &Plan, appkit: bool, opens: impl Fn(&str) -> bool) -> bool {
+fn window_links(plan: &Plan, include_settings: bool, opens: impl Fn(&str) -> bool) -> bool {
     plan.nodes.iter().any(|node| {
         let mut internal = false;
         let mut target = None;
@@ -224,7 +229,7 @@ fn window_links(plan: &Plan, appkit: bool, opens: impl Fn(&str) -> bool) -> bool
                     .is_none_or(|url| url.starts_with('/') && !url.starts_with("//"));
             } else if binding.is_prop(PropId::Target) {
                 target = Some(literal_string(plan, binding.expr).is_none_or(&opens));
-            } else if appkit && binding.is_prop(PropId::AccessibilityKeyShortcuts) {
+            } else if include_settings && binding.is_prop(PropId::AccessibilityKeyShortcuts) {
                 settings = literal_string(plan, binding.expr).is_none_or(appkit_settings_shortcut);
             }
         }
@@ -451,21 +456,23 @@ pub fn editor_find(plan: &Plan) -> bool {
         })
 }
 
-pub(crate) fn handlers(plan: &Plan, selection: bool) -> u8 {
+pub(crate) fn with_handlers(plan: &Plan, selection: bool, mask: u8) -> u8 {
     #[cfg(not(exact_core_no_std))]
     {
-        let presentation = crate::presentation::hears_pan(plan)
+        let presentation = mask & PRESENTATION != 0
+            || crate::presentation::hears_pan(plan)
             || plan
                 .nodes
                 .iter()
                 .any(|n| crate::presentation::template_scale(plan, &n).is_some())
             || (selection && crate::uses_selection_group(plan, false));
-        (u8::from(presentation) * PRESENTATION) | (u8::from(editor_find(plan)) * FIELD)
+        let field = mask & FIELD != 0 || editor_find(plan);
+        mask | (u8::from(presentation) * PRESENTATION) | (u8::from(field) * FIELD)
     }
     #[cfg(exact_core_no_std)]
     {
         let _ = (plan, selection);
-        0
+        mask
     }
 }
 
@@ -522,11 +529,12 @@ pub fn selection(plan: &Plan) -> u8 {
 /// independent of whether the build tool itself was compiled with `--cfg exact_native`.
 pub fn selection_for_native(plan: &Plan, scene_admission: bool) -> u8 {
     let bindings = plan.bindings.unique_iter();
-    bindings.fold(handlers(plan, true), |mask, b| {
+    let mask = bindings.fold(0, |mask, b| {
         mask | binding_for(&b, |id| {
             crate::support::native_reader_for(id, scene_admission)
         })
-    })
+    });
+    with_handlers(plan, true, mask)
 }
 
 #[cfg(exact_native)]
@@ -581,6 +589,8 @@ macro_rules! native_readers {
             pub(crate) style_snapshot: bool,
             /// The Windows display owns link and dialog defaults. Its form runner also owns editors.
             pub(crate) windows_display: Option<bool>,
+            /// The page is drawn by the uniform renderer, which has more styles than some hosts.
+            pub(crate) uniform_renderer: bool,
             pub(crate) preview: bool,
             pub(crate) restart_session: bool,
             record_commands: bool,
@@ -614,6 +624,7 @@ macro_rules! native_readers {
                     sheet_headers: None,
                     style_snapshot: false,
                     windows_display: None,
+                    uniform_renderer: false,
                     preview: false,
                     restart_session: false,
                     record_commands: false,
@@ -689,6 +700,11 @@ native_readers! {
 impl NativeTables {
     pub const fn with_windows_display(mut self, forms: bool) -> Self {
         self.windows_display = Some(forms);
+        self
+    }
+
+    pub const fn with_uniform_renderer(mut self, draws: bool) -> Self {
+        self.uniform_renderer = draws;
         self
     }
 
@@ -812,6 +828,10 @@ impl NativeTables {
             | "handlers.event.pointercancel" => self.pointer_events,
             #[cfg(feature = "intersections")]
             "handlers.event.intersect" | "handlers.event.resize" => self.intersections,
+            #[cfg(feature = "intersections")]
+            "handlers.event.truncationchange" if self.intersections => true,
+            // Every display of the Windows host reports it.
+            "handlers.event.truncationchange" => self.windows_display.is_some(),
             #[cfg(feature = "frame-moves")]
             "command.navigate"
             | "command.traverseHistory"
@@ -938,7 +958,8 @@ impl NativeTables {
         self
     }
 
-    /// A portable presenter that tells an element its size, and when it enters or leaves its viewport.
+    /// A portable presenter that tells an element its size, a text whether it is cut, and an
+    /// element when it enters or leaves its viewport.
     #[cfg(feature = "intersections")]
     pub const fn with_intersections(mut self) -> Self {
         self.intersections = true;
@@ -983,6 +1004,12 @@ impl NativeTables {
     #[cfg(any(not(exact_native), not(exact_core_product)))]
     pub const UIKIT_TEST: Self = Self {
         host: Some(crate::AdmissionHost::UIKit),
+        ..Self::DYNAMIC
+    };
+
+    #[cfg(any(not(exact_native), not(exact_core_product)))]
+    pub const APPKIT_TEST: Self = Self {
+        host: Some(crate::AdmissionHost::AppKit),
         ..Self::DYNAMIC
     };
 
@@ -1035,6 +1062,7 @@ pub(crate) fn sheet_dialog(plan: &Plan, node: &NodesRow) -> bool {
 pub(crate) fn check_dialog_bindings(
     plan: &Plan,
     sheet_host: crate::AdmissionHost,
+    #[cfg(not(exact_core_product))] modals: alloc::collections::BTreeSet<StrId>,
     admission: &mut crate::Admission,
     _site: &mut impl FnMut(crate::AdmissionSite, &str),
 ) {
@@ -1055,20 +1083,37 @@ pub(crate) fn check_dialog_bindings(
     #[cfg(not(exact_core_product))]
     if supports_sheets(sheet_host) && admission.used.contains_key("prop.popover") {
         use crate::sites::{dialog_block, literal_text};
-        let Some(calls) = panel_commands(plan, true).filter(|c| !c.is_empty()) else {
+        // A literal modal target must immediately precede its command. A jump can
+        // bypass that literal, so confirm possible conflicts with the full walk.
+        if modals.is_empty() {
             return;
-        };
-        let names: alloc::collections::BTreeSet<_> = calls.iter().map(|c| c.target).collect();
+        }
+        let possible: alloc::collections::BTreeSet<_> =
+            modals.into_iter().map(|id| plan.str(id)).collect();
+        let mut confirmed = None;
         for (index, node) in plan.nodes.iter().enumerate() {
             let ordinary = |b: BindingsRow| {
                 !b.is_prop(PropId::AccessibilityRole)
                     || crate::code::word_domain::<true>(plan, &b, |s| !is_alertdialog_role(s))
             };
-            if literal_text(plan, &node, PropId::Id).is_some_and(|id| names.contains(id))
-                && !dialog_block(plan, &node)
+            let Some(id) = literal_text(plan, &node, PropId::Id).filter(|id| possible.contains(id))
+            else {
+                continue;
+            };
+            if !dialog_block(plan, &node)
                 && node_bindings(plan, &node).all(ordinary)
                 && node_bindings(plan, &node).any(|b| b.is_prop(PropId::Popover))
             {
+                let targets = confirmed.get_or_insert_with(|| {
+                    panel_commands(plan, true)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|c| c.target)
+                        .collect::<alloc::collections::BTreeSet<_>>()
+                });
+                if !targets.contains(id) {
+                    continue;
+                }
                 let key = "command.showModal.target";
                 admission.count_str(key, 1, false);
                 _site(crate::AdmissionSite::Node(NodesId(index as u32)), key);

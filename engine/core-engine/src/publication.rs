@@ -69,27 +69,21 @@ impl<const SELECT: u32> Sites<SELECT> {
         if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 } && site.hidden {
             return finish(record(exact_scene::flag::AUTHOREDINERT), host.children);
         }
+        #[cfg(exact_native)]
+        let presentation = self
+            .presentation
+            .binary_search_by_key(&site.declaration, |(declaration, _)| *declaration)
+            .map(|index| self.presentation[index].1)
+            .unwrap_or_default();
         if self.projects_visibility() && visibility::hidden(&core.reader(), row.id) {
-            // An empty box keeps its frame. Inertness covers children too, so only
-            // a leaf or a control that owns its caption can take it unconditionally.
-            let inert = host.children.is_empty()
-                || site.node_type != NodeType::View as u8
-                || row.properties.flag(PropId::Inert as u16) == Some(true);
-            let flags = if inert {
-                exact_scene::flag::AUTHOREDINERT
-            } else {
-                0
-            };
-            let empty = Node::new(
-                node,
-                generation,
-                Kind::Box as u32,
-                flags,
-                x,
-                y,
-                width,
-                height,
-            );
+            #[cfg(exact_native)]
+            if presentation.transitions != 0
+                && exact_core_plan::visibility::keeps_transform(&self.plan, site.declaration)
+            {
+                let paint = core.paint(site.declaration, row, [width, height]);
+                crate::native::transform(sides, node, row, paint.as_ref(), presentation);
+            }
+            let empty = visibility::empty_box(&host, &site, generation, [x, y, width, height]);
             return finish(empty, host.children);
         }
         if cfg!(exact_text_root) {
@@ -238,8 +232,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 .is_some_and(|(parent, _)| parent == Kind::Text);
         #[cfg(exact_host_appkit)]
         if let Some(paint) = paint.as_mut().filter(|p| p.roles[0] != 0) {
-            if cfg!(feature = "uniform")
-                || kind == Kind::Scroll
+            if kind == Kind::Scroll
                 || run
                 || helpers::header_flags::<SELECT>(&self.plan, site, row) != 0
             {
@@ -338,17 +331,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(exact_accent_roles)]
         let computed_style = paired.as_ref().or(computed_style.as_deref());
         #[cfg(feature = "development")]
-        if !self.unsupported_colours.is_empty() {
-            if let Some((_, prop, raw)) = self
-                .unsupported_colours
-                .iter()
-                .find(|(decl, _, _)| *decl == site.declaration)
-            {
-                return Err(format!(
-                    "node {node} has an unsupported colour for {prop} ({raw:?}); add its colour record to the scene"
-                ));
-            }
-        }
+        self.admit_colours(node, site.declaration)?;
         if let Some(style) = computed_style.as_ref() {
             let symbol = cfg!(exact_canvas_images)
                 && row
@@ -360,8 +343,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             } else {
                 crate::border::paint::<false>
             };
-            let text_like = matches!(kind, Kind::Text | Kind::Field)
-                || (cfg!(exact_native) && kind == Kind::Button);
+            let text_like =
+                crate::carried::draws_text(kind) || (cfg!(exact_native) && kind == Kind::Button);
             let border = extended.map_or_else(Default::default, |e| e.border);
             #[cfg(exact_accent_roles)]
             let border = accented.as_ref().map_or(border, |row| row.border(border));
@@ -382,12 +365,6 @@ impl<const SELECT: u32> Sites<SELECT> {
         if kind == Kind::Canvas {
             side(sides, exact_scene::Site::new(node, site.declaration));
         }
-        #[cfg(exact_native)]
-        let presentation = self
-            .presentation
-            .binary_search_by_key(&site.declaration, |(declaration, _)| *declaration)
-            .map(|index| self.presentation[index].1)
-            .unwrap_or_default();
         #[cfg(all(exact_native, any(target_os = "ios", test)))]
         if presentation.grouped_edges == 0
             && carried_ref.is_some_and(|set| {
@@ -410,11 +387,15 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_geometry_observers)]
         input::observations::project(&self.plan, site.declaration, core, row, node, sides);
+        #[cfg(any(exact_native, exact_box_paint))]
+        if let Some(paint) = &paint {
+            let style = computed_style.as_deref();
+            crate::box_paint::publish(sides, node, [width, height], row, style, paint);
+        }
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
             core,
             sides,
-            [width, height],
             node,
             kind,
             row,
@@ -573,10 +554,8 @@ impl<const SELECT: u32> Sites<SELECT> {
                 SELECT & exact_core_plan::PROPERTY_WORDS != 0,
             ) {
                 let rank = i64::from(positioned || policy);
-                side(
-                    sides,
-                    exact_scene::PaintOrder::new(node, rank, 0, policy.into()),
-                );
+                let order = exact_scene::PaintOrder::new(node, rank, 0, policy.into());
+                side(sides, order);
             }
         }
         // An authored direction sets the inline start of text, progress and a button's caption, and
@@ -846,10 +825,8 @@ impl<const SELECT: u32> Sites<SELECT> {
                     #[cfg(exact_slider_limits)]
                     if kind == Kind::Range {
                         if let Some((low, high)) = crate::carried::slider_limits(&row.properties) {
-                            side(
-                                sides,
-                                exact_scene::SliderLimits::new(node, low as f32, high as f32),
-                            );
+                            let [low, high] = [low, high].map(|limit| limit as f32);
+                            side(sides, exact_scene::SliderLimits::new(node, low, high));
                         }
                     }
                     side(sides, fc);
