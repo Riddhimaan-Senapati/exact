@@ -926,7 +926,8 @@ fn appkit_and_gtk_contain_vertical_gestures() {
             .admit_on(host, &plan, |_, _| {})
             .unwrap();
         let refused = report.missing.contains_key("style.overscroll_behavior_y");
-        assert_eq!(refused, !matches!(host, AppKit | Gtk), "{host:?}");
+        let contains = matches!(host, AppKit | Gtk);
+        assert_eq!(refused, !contains, "{:?}", report.missing);
     }
 }
 
