@@ -12,6 +12,7 @@ use gstreamer_app::{AppSink, AppSinkCallbacks};
 use gstreamer_video::{prelude::*, VideoFrame, VideoInfo};
 use gtk4::glib;
 use std::{
+    collections::VecDeque,
     sync::{
         mpsc::{channel, RecvTimeoutError, Sender},
         Arc, Mutex,
@@ -155,6 +156,20 @@ impl Span {
     }
 }
 
+/// The parts of `list`, which has the form `1:5,7:10`, if they are in order and in the file.
+fn cuts(list: &str, length: f64) -> Option<Vec<Span>> {
+    let mut last = 0.;
+    let cut = |pair: &str| {
+        let (start, end) = pair.split_once(':')?;
+        let (start, end) = (start.parse().ok()?, end.parse().ok()?);
+        let ordered = start >= last && end > start;
+        let fits = ordered && start < length && end <= length + ROUNDING;
+        last = end;
+        fits.then(|| Span::of([start, end], length))
+    };
+    list.split(',').map(cut).collect()
+}
+
 /// Which pictures the window gets. The threads of the pipeline read it for each one.
 #[derive(Default)]
 struct Gate {
@@ -166,8 +181,8 @@ struct Gate {
     first: bool,
     /// The video has played, or the app has moved it.
     moved: bool,
-    /// The segments that may show: the one that plays, and the one behind it.
-    open: [Option<Seqnum>; 2],
+    /// The segments that may show: the one that plays, and those behind it.
+    open: Vec<Seqnum>,
 }
 
 struct Run {
@@ -185,6 +200,8 @@ struct Run {
     /// A move that came before that.
     early: Option<f64>,
     span: Span,
+    /// The parts of a video with a list of them. It has no other part then.
+    cuts: Vec<Span>,
     /// The part that the app set for the end of this one.
     next: Option<Span>,
     seek: Option<Seqnum>,
@@ -194,8 +211,8 @@ struct Run {
     arrived: bool,
     /// The last segment that has been read to its end.
     done: Option<Seqnum>,
-    /// The segment that is queued behind this one.
-    queued: Option<(Seqnum, Span)>,
+    /// The segments that are queued behind this one. Only a list of cuts has more than one.
+    queued: VecDeque<(Seqnum, Span)>,
     plays: bool,
     /// The app has heard that the pictures move, and nothing has stopped them since.
     moves: bool,
@@ -243,8 +260,8 @@ impl Run {
             {
                 let mut gate = entered.lock().unwrap();
                 (gate.at, gate.begun) = (Some(event.seqnum()), false);
-                if gate.first && gate.open[0].is_none() {
-                    gate.open[0] = gate.at;
+                if gate.first && gate.open.is_empty() {
+                    gate.open = vec![event.seqnum()];
                 }
             }
             gst::PadProbeReturn::Ok
@@ -254,14 +271,14 @@ impl Run {
             // A pause prerolls the picture after the one that shows. Only a move shows that one.
             move |sample: gst::Sample, rests: bool| {
                 let mut gate = gate.lock().unwrap();
-                if rests && (gate.begun || gate.at != gate.open[0]) {
+                if rests && (gate.begun || gate.at.as_ref() != gate.open.first()) {
                     return;
                 }
                 let (at, begun) = (gate.at, std::mem::replace(&mut gate.begun, true));
                 if let Some(at) = at.filter(|_| !begun) {
                     let _ = turns.send(Turn::Arrived(at));
                 }
-                if at.is_some() && gate.open.contains(&at) {
+                if at.is_some_and(|at| gate.open.contains(&at)) {
                     if let Some(picture) = picture(sample, !gate.moved) {
                         out(Said::Picture(picture));
                     }
@@ -306,12 +323,13 @@ impl Run {
             length: None,
             early: None,
             span: Span { start: 0., end: 0. },
+            cuts: Vec::new(),
             next: None,
             seek: None,
             goal: 0.,
             arrived: false,
             done: None,
-            queued: None,
+            queued: VecDeque::new(),
             plays: false,
             moves: false,
             rests: false,
@@ -341,7 +359,7 @@ impl Run {
                 self.runs();
             }
             Turn::Arrived(at) => {
-                if let Some((_, span)) = self.queued.take_if(|(queued, _)| *queued == at) {
+                if let Some((_, span)) = self.queued.pop_front_if(|(queued, _)| *queued == at) {
                     self.seek = Some(at);
                     match self.wanted() {
                         Some(next) => {
@@ -391,11 +409,22 @@ impl Run {
                     self.say(EventKind::Durationchange, Some(length));
                 }
                 self.span = Span::of(self.facts.part, length);
+                if let Some(list) = &self.facts.cuts {
+                    let Some(cuts) = cuts(list, length) else {
+                        self.fail(&format!("the file has no cuts `{list}`"));
+                        return;
+                    };
+                    self.cuts = cuts;
+                    self.span = self.cuts[0];
+                }
                 let time = self.early.take().or(self.facts.time);
+                if let Some(second) = time {
+                    self.find(second);
+                }
                 let first = {
                     let mut gate = self.gate.lock().unwrap();
                     gate.moved = time.is_some();
-                    gate.open[0]
+                    gate.open.first().copied()
                 };
                 match first {
                     Some(first) => (self.seek, self.arrived) = (Some(first), true),
@@ -423,14 +452,18 @@ impl Run {
                 None => self.rest(),
             },
             M::Error(error) => {
-                eprintln!("exact: video {}: {}", self.facts.source, error.error());
-                let _ = self.pipe.set_state(gst::State::Null);
-                // Without a length, nothing that the app asks later starts the player.
-                (self.plays, self.length) = (false, None);
-                self.say(EventKind::Error, None);
+                self.fail(&error.error().to_string());
             }
             _ => {}
         }
+    }
+
+    fn fail(&mut self, why: &str) {
+        eprintln!("exact: video {}: {why}", self.facts.source);
+        let _ = self.pipe.set_state(gst::State::Null);
+        // Without a length, nothing that the app asks later starts the player.
+        (self.plays, self.length) = (false, None);
+        self.say(EventKind::Error, None);
     }
 
     /// Queues what follows, or stops, when the end is near. Answers how long nothing is due.
@@ -452,7 +485,11 @@ impl Run {
             self.tell(self.position());
             wait = TICK;
         }
-        if self.queued.is_none() && self.done == self.seek {
+        // A cut can be shorter than the lead, so the next one is queued once the last has been read.
+        if let Some(next) = self.follows() {
+            self.queue(next);
+        }
+        if self.queued.is_empty() && self.done == self.seek {
             let next = self.wanted();
             let at = self.position();
             if at != self.still.0 {
@@ -468,12 +505,7 @@ impl Run {
                 return Some(left.max(Duration::from_millis(1)));
             }
             match next {
-                Some(next) => {
-                    let seek = self.segment(gst::SeekFlags::SEGMENT, next.start, next.end);
-                    self.queued = Some((seek.seqnum(), next));
-                    self.guard();
-                    self.send(seek);
-                }
+                Some(next) => self.queue(next),
                 None => {
                     self.rest();
                     return None;
@@ -483,8 +515,31 @@ impl Run {
         Some(wait)
     }
 
+    /// The cut to queue, once the last one has been read.
+    fn follows(&self) -> Option<Span> {
+        let last = self.queued.back().copied();
+        let (seek, span) = last.map_or((self.seek, self.span), |(seek, span)| (Some(seek), span));
+        self.after(span).filter(|_| self.done == seek)
+    }
+
+    fn after(&self, span: Span) -> Option<Span> {
+        self.cuts.iter().find(|cut| cut.start >= span.end).copied()
+    }
+
+    /// Puts a segment behind the last one. Nothing is flushed, so its first picture and its sound
+    /// follow without a gap.
+    fn queue(&mut self, next: Span) {
+        let seek = self.segment(gst::SeekFlags::SEGMENT, next.start, next.end);
+        self.queued.push_back((seek.seqnum(), next));
+        self.guard();
+        self.send(seek);
+    }
+
     /// What plays after this part.
     fn wanted(&self) -> Option<Span> {
+        if !self.cuts.is_empty() {
+            return self.after(self.span);
+        }
         self.next.or(self.facts.repeats.then_some(self.span))
     }
 
@@ -506,7 +561,7 @@ impl Run {
         let asked = Span::of(self.facts.part, length);
         let time = self.facts.time.filter(|_| old.time != self.facts.time);
         let mut starts = self.facts.repeats && !old.repeats && self.rests && !self.facts.paused;
-        if asked != self.next.unwrap_or(self.span) {
+        if self.cuts.is_empty() && asked != self.next.unwrap_or(self.span) {
             self.next = (asked != self.span).then_some(asked);
             self.gate.lock().unwrap().moved = true;
             if !self.plays {
@@ -547,6 +602,7 @@ impl Run {
 
     fn play(&mut self) {
         if self.rests {
+            self.span = *self.cuts.first().unwrap_or(&self.span);
             self.jump(self.span.start);
         }
         self.gate.lock().unwrap().moved = true;
@@ -583,8 +639,18 @@ impl Run {
         {
             self.span = next;
         }
+        self.find(second);
         self.jump(self.within(second));
         self.rests = !self.plays && second >= self.span.end;
+    }
+
+    /// Enters the cut with this second of the file, the next one for a second between two, or the
+    /// last.
+    fn find(&mut self, second: f64) {
+        let cut = self.cuts.iter().find(|cut| second < cut.end);
+        if let Some(cut) = cut.or(self.cuts.last()) {
+            self.span = *cut;
+        }
     }
 
     fn within(&self, second: f64) -> f64 {
@@ -618,7 +684,8 @@ impl Run {
         };
         let seek = self.segment(gst::SeekFlags::FLUSH | kind, second, self.span.end);
         (self.seek, self.goal) = (Some(seek.seqnum()), second);
-        (self.arrived, self.rests, self.queued) = (false, false, None);
+        (self.arrived, self.rests) = (false, false);
+        self.queued.clear();
         self.moves = false;
         self.told = Instant::now();
         self.still.1 = self.told;
@@ -655,8 +722,10 @@ impl Run {
 
     /// Keeps the pictures of a queued segment back if the app has set another part since.
     fn guard(&self) {
-        let queued = self.queued.filter(|(_, span)| self.wanted() == Some(*span));
-        self.gate.lock().unwrap().open = [self.seek, queued.map(|(seek, _)| seek)];
+        let wanted = |span| !self.cuts.is_empty() || self.wanted() == Some(span);
+        let queued = self.queued.iter().filter(|(_, span)| wanted(*span));
+        let all = self.seek.into_iter().chain(queued.map(|(seek, _)| *seek));
+        self.gate.lock().unwrap().open = all.collect();
     }
 
     fn position(&self) -> f64 {

@@ -1,4 +1,6 @@
 //! The videos of a GTK window (LLP 1042). An element keeps its player while it is mounted.
+#[cfg(test)]
+mod cut_tests;
 #[cfg(all(test, feature = "reads", feature = "context-menus"))]
 mod feed_tests;
 #[cfg(all(
@@ -269,7 +271,9 @@ impl View {
         }
         let mut player = data.player.borrow_mut();
         match &mut *player {
-            Some((facts, player)) if facts.source == packet.facts.source => {
+            Some((facts, player))
+                if (&facts.source, &facts.cuts) == (&packet.facts.source, &packet.facts.cuts) =>
+            {
                 if *facts != packet.facts {
                     facts.clone_from(&packet.facts);
                     if let Some(player) = player {
@@ -278,9 +282,13 @@ impl View {
                 }
             }
             player => {
-                data.picture.replace(None);
-                data.began.set(false);
-                self.redraw();
+                // Another list of cuts of a file keeps the picture until it has its own.
+                let same = |old: &(VideoFacts, _)| old.0.source == packet.facts.source;
+                if !player.as_ref().is_some_and(same) {
+                    data.picture.replace(None);
+                    data.began.set(false);
+                    self.redraw();
+                }
                 *player = Some((packet.facts.clone(), self.open(c, packet)));
             }
         }

@@ -59,6 +59,8 @@ fn seeded_a_window_plays_parts_of_its_own_files() {
     assert_eq!(check(parts).unwrap(), ["assets/character.mp4"]);
     let two = r#"video (again ? "assets/a.webm" : "assets/b.mov") paused=true width=20 height=20"#;
     assert_eq!(check(two).unwrap(), ["assets/a.webm", "assets/b.mov"]);
+    let cuts = r#"video (again ? "assets/a.webm" : "assets/b.mov") -exact-video-cuts="1:5,7:10" ended=next width=20 height=20"#;
+    assert_eq!(check(cuts).unwrap(), ["assets/a.webm", "assets/b.mov"]);
     let camera = r#"video "assets/CAMERA.MP4" width=20 height=20"#;
     assert_eq!(check(camera).unwrap(), ["assets/CAMERA.MP4"]);
 }
@@ -89,6 +91,10 @@ fn seeded_a_video_that_a_window_cannot_play_is_refused_with_its_repair() {
         (
             r#"video "https://example.com/a.mp4" -exact-video-start="best""#,
             "Remove `-exact-video-start`",
+        ),
+        (
+            r#"video (again ? "assets/a.mp4" : "https://example.com/a.mp4") -exact-video-cuts="1:5,7:10""#,
+            "Use a local video file with `-exact-video-cuts`",
         ),
         (r#"video "assets/../a.mp4""#, "app's own files"),
         (r#"video "assets/a.ogv""#, "app's own files"),

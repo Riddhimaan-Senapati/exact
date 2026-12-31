@@ -17,6 +17,8 @@ pub struct VideoFacts {
     pub time: Option<f64>,
     /// `startTime` and `endTime` in seconds, or the whole file.
     pub part: [f64; 2],
+    /// The list of `-exact-video-cuts`.
+    pub cuts: Option<String>,
     /// An HLS stream starts at the sharpest rendition that fits the box.
     pub best: bool,
 }
@@ -47,6 +49,7 @@ impl VideoFacts {
                 true => [start, end],
                 false => [0., f64::INFINITY],
             },
+            cuts: text(PropId::VideoCuts),
             best: text(PropId::VideoStart).is_some(),
         }
     }
