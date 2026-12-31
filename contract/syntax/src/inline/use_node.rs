@@ -773,7 +773,18 @@ fn prepare_use<'a>(
             id
         };
         for r in &data_resources {
-            visit_subst.insert(r.name.clone(), Expr::Ident(visit_name(&r.name), r.span));
+            let answer = super::routes::route_resource_lookup_expr(
+                &visits_expr,
+                &visit_name(&r.name),
+                Expr::Member(
+                    Box::new(Expr::Ident("@rv".into(), r.span)),
+                    "id".into(),
+                    r.span,
+                ),
+                super::routes::zero_expr_for_type(&r.shape, r.placeholder.as_ref(), file, r.span),
+                r.span,
+            );
+            visit_subst.insert(r.name.clone(), answer);
         }
         for (d, dexpr) in derives.iter() {
             let mut vs = Subst::new(&visit_subst, records).with_value_only(&value_names);

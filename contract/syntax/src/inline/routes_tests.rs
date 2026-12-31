@@ -221,8 +221,8 @@ component App:
       outlet
 component Search:
   state query = ""
-  resource first = read() as shape string
-  resource hits = lookup(query, first) as shape string
+  resource hits = lookup(query, later) as shape string
+  resource later = read() as shape string
   view:
     text hits
 "#,

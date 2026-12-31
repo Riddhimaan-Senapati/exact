@@ -29,6 +29,7 @@ pub(in crate::inline) fn visit_inputs(
         .chain(root.derives.iter().map(|d| d.name.as_str()))
         .collect();
     let mut inputs = Vec::new();
+    let mut earlier = BTreeSet::new();
     'request: for (resource, r) in root.resources.iter().enumerate() {
         let Some((owner, entry)) = visits.get(&r.name) else {
             continue;
@@ -50,9 +51,14 @@ pub(in crate::inline) fn visit_inputs(
                 }
             };
             let Some(&slot) = slots.get(name.as_str()) else {
-                if visits.contains_key(&name)
-                    || (before.is_some() && settled.contains(name.as_str()))
-                {
+                if let Some((source, _)) = visits.get(&name) {
+                    if before.is_none() && source == owner && earlier.contains(name.as_str()) {
+                        continue;
+                    }
+                    errors.push(refuse("unless it is an earlier resource of this visit"));
+                    continue 'request;
+                }
+                if before.is_some() && settled.contains(name.as_str()) {
                     errors.push(refuse("before its input state initializes"));
                     continue 'request;
                 }
@@ -79,6 +85,7 @@ pub(in crate::inline) fn visit_inputs(
                 pending.extend(init.into_iter().map(|id| (id, Some(slot))));
             }
         }
+        earlier.insert(r.name.as_str());
         inputs.extend(
             required
                 .into_iter()
@@ -196,7 +203,7 @@ pub(in crate::inline) fn route_resource_lookup_expr(
     let eq_id = Expr::Binary(
         BinOp::Eq,
         Box::new(Expr::Member(
-            Box::new(Expr::Ident("@rv".into(), span)),
+            Box::new(Expr::Ident("@candidate".into(), span)),
             "id".into(),
             span,
         )),
@@ -208,7 +215,7 @@ pub(in crate::inline) fn route_resource_lookup_expr(
         vec![
             visits.clone(),
             Expr::Arrow {
-                params: vec!["@rv".into(), "@ri".into()],
+                params: vec!["@candidate".into(), "@ri".into()],
                 body: Box::new(Expr::Ternary(
                     Box::new(eq_id),
                     Box::new(some_list),
