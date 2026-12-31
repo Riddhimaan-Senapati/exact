@@ -89,7 +89,7 @@ impl Pieces<'_, '_> {
                 && margins::end_margin(self.ctx, parent, child.node)? < Z)
     }
 
-    /// A soft break truncates the adjoining margins (CSS Break 3 §5.2).
+    /// A soft break truncates adjoining margins (CSS Fragmentation 3 §5.2).
     /// Only a moved child whose remaining block fits in this column
     /// has a separate origin for the first piece and the resumed child.
     pub(super) fn check_lifted_start(
@@ -543,16 +543,26 @@ impl Pieces<'_, '_> {
         frag: &Fragment,
         top: U,
         depth: u32,
+        enclosing_edge_overflows: bool,
     ) -> Result<(), LayoutRefusal> {
         // Visible overflow omits the margins that can move a whole float.
         let parent = self.ctx.tree.style(frag.node);
-        let fits = bottom(frag, top) <= self.end;
+        let end = bottom(frag, top);
+        let fits = end <= self.end;
         if frag.children.is_empty() || parent.overflow[1] != Overflow::Visible && fits {
             return Ok(());
         }
         if depth >= MAX_DEPTH {
             return Err(refuse("boxes nested deeper than a cut visits"));
         }
+        let edge = frag.padding.bottom + frag.border.bottom;
+        let edge_overflows = enclosing_edge_overflows
+            || !fits
+                && self.row.kind.balances()
+                && parent.size[1].is_auto()
+                && edge > Z
+                && top >= self.start;
+        let mut previous_reaches_column = false;
         for p in frag.children.iter() {
             let child = self.ctx.arena.borrow(p.fragment);
             let style = self.ctx.tree.style(child.node);
@@ -560,11 +570,18 @@ impl Pieces<'_, '_> {
                 continue;
             }
             let y = top + p.offset.y;
+            // A lifted sibling can hide the break needed to fit an
+            // enclosing block's end edge. A float has its own flow.
+            let in_flow = style.float == FloatSide::None;
+            if edge_overflows && in_flow {
+                if previous_reaches_column && y < self.start {
+                    return Err(refuse("a box that starts beside the rest of a cut one"));
+                }
+                previous_reaches_column = bottom(&child, y) > self.start;
+            }
             let whole = monolithic(self.ctx.tree, child.node);
             // A single oversized edge can overflow from the column
             // start. After the child it can need a column of its own.
-            let end = bottom(frag, top);
-            let edge = frag.padding.bottom + frag.border.bottom;
             if !fits
                 && top == self.start
                 && parent.size[1].is_auto()
@@ -577,21 +594,19 @@ impl Pieces<'_, '_> {
             {
                 return Err(refuse("uncut end decoration around a whole child"));
             }
-            let crosses = parent.size[1].is_auto()
-                && style.float == FloatSide::None
-                && bottom(&child, y) > self.end;
+            let crosses = parent.size[1].is_auto() && in_flow && bottom(&child, y) > self.end;
             let below_start = y > top.max(self.start);
             if crosses && !parent.max_size[1].is_auto() && (if whole { below_start } else { fits })
             {
                 return Err(refuse("in-flow overflow across an uncut maximum height"));
             }
-            if style.float != FloatSide::None && whole {
+            if !in_flow && whole {
                 self.check_whole_float(frag, &child, style, y)?;
-            } else if style.float != FloatSide::None && bottom(&child, y) > self.end {
+            } else if !in_flow && bottom(&child, y) > self.end {
                 return Err(refuse("nested float across a column end"));
             }
             if !whole {
-                self.check_uncut_flow(&child, y, depth + 1)?;
+                self.check_uncut_flow(&child, y, depth + 1, edge_overflows && in_flow)?;
             }
             // A negative margin can hide a child's break. A whole box
             // can overflow from the start through its enclosing blocks.

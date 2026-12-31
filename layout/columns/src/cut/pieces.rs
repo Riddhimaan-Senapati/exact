@@ -808,7 +808,7 @@ impl Pieces<'_, '_> {
                 && style.float == FloatSide::None
                 && style.display == Display::Block
             {
-                self.check_uncut_flow(&frag, top, self.depth)?;
+                self.check_uncut_flow(&frag, top, self.depth, false)?;
             }
             if self.purpose.placing()
                 && parent == self.ctx.node

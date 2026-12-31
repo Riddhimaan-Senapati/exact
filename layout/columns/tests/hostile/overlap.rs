@@ -913,3 +913,29 @@ fn an_avoided_grandchild_can_hold_the_whole_block_in_one_column() {
     assert_eq!(geometry(&job, id, outer), [(0, 0, 0, w, 5 * 64)]);
     assert_eq!(geometry(&job, id, next), [(0, 0, -4 * 64, w, 6 * 64)]);
 }
+
+#[test]
+fn an_uncut_block_can_hide_a_break_before_a_lifted_sibling() {
+    for nested in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+        tree.insert(Some(root), block(Some(28.)));
+        let mut padded = block(None);
+        padded.padding[0] = LengthValue::Px(10.);
+        padded.padding[2] = LengthValue::Px(8.);
+        let outer = tree.insert(Some(root), padded);
+        let parent = if nested {
+            tree.insert(Some(outer), block(None))
+        } else {
+            outer
+        };
+        let mut first = contained(2.);
+        first.column_style_mut().avoid_inside = true;
+        first.margin[2] = LengthValue::Px(-24.);
+        tree.insert(Some(parent), first);
+        let mut next = contained(4.);
+        next.margin[0] = LengthValue::Px(-1.);
+        tree.insert(Some(parent), next);
+        refuse_overlap(tree, root);
+    }
+}
