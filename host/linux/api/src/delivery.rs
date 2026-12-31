@@ -300,7 +300,7 @@ mod handoff;
 pub use handoff::{compatible, decode_live, live_product, Handoff};
 
 #[cfg(feature = "signed-live")]
-pub fn live_links() -> exact_core_plan::Links {
+pub fn live_links(drawn: bool) -> exact_core_plan::Links {
     use exact_core_plan::native_tables::NativeTables;
     const LIVE: NativeTables = {
         let live = NativeTables::GTK_LIVE.with_intersections();
@@ -308,8 +308,12 @@ pub fn live_links() -> exact_core_plan::Links {
         let live = live.with_gtk_video();
         live
     };
+    let live = match drawn {
+        true => const { &LIVE.with_uniform_renderer(true) },
+        false => &LIVE,
+    };
     exact_core_plan::Links {
-        native: Some(&LIVE),
+        native: Some(live),
         ..desktop_links()
     }
 }

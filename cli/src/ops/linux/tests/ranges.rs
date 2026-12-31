@@ -1,5 +1,5 @@
 //! An app is copied from a presenter, or links one, that paints `decorations` only if it has some.
-use super::super::{api, app_code::app_code_host, compile, presenter};
+use super::super::{api, app_code::app_code_host, compile, feature, presenter};
 use std::{fs, path::Path};
 
 const RANGES: (&str, &str) = (api::DECORATIONS, api::DECORATIONS_REPAIR);
@@ -40,6 +40,8 @@ fn trip(change: impl Fn(String) -> String, check: impl Fn(&api::App, &exact_plan
 
 #[test]
 fn seeded_an_app_asks_its_presenter_to_paint_ranges_only_for_decorations() {
+    // With the uniform renderer the build links the presenter with this feature.
+    assert_eq!(feature(&RANGES), "field-decorations");
     trip(
         |source| source,
         |app, plan, ranges| {
