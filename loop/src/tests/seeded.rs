@@ -10,10 +10,6 @@ fn seed_site(units: &Units, check: &str, package: Option<&str>) -> Option<(Strin
 
 fn step_site(units: &Units, step: &str, package: Option<&str>) -> Option<(String, Vec<String>)> {
     let step = step.strip_prefix("EXACT_SESSION_TEST_PREBUILT=1 ").unwrap_or(step);
-    let step = step
-        .strip_prefix("RUSTFLAGS='")
-        .and_then(|flags| flags.split_once("' "))
-        .map_or(step, |(_, command)| command);
     let words: Vec<&str> = step.split_whitespace().collect();
     // Neither doctests nor exact test names select the extra test the census appends.
     if words.get(..2) != Some(&["cargo", "test"][..])

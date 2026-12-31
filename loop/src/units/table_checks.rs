@@ -7,10 +7,6 @@ const WORKSPACE_CONTROLS: &[&str] =
     &["Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "package.json", "bun.lock"];
 const BLOCKING_SCRIPTS: &[(&str, &str)] = &[
     (
-        "RUSTFLAGS='--cfg exact_native --cfg exact_select_control --cfg exact_list_selection --cfg exact_host_appkit --cfg exact_typography' cargo test -p exact-apple-account-origin --test lifecycle controls_write_only_to_the_account_that_displayed_them",
-        "The account lifecycle test posts AppKit control events through entries compiled only with exact_native.",
-    ),
-    (
         "bun web/tests/routes/model/check.mjs --blocking",
         "The route session model runs in Bun without building a product.",
     ),

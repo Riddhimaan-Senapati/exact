@@ -1,9 +1,6 @@
 check = "RUSTFLAGS='--cfg exact_native --cfg exact_select_control --cfg exact_list_selection --cfg exact_host_appkit --cfg exact_typography' cargo test -p exact-apple-account-origin --test lifecycle controls_write_only_to_the_account_that_displayed_them"
-measured_ms = 750
-budget_ms = 1500
-readings_ms = [655, 673, 750, 619, 656]
-
-gate = true
+gate = false
+platform = "macos"
 
 package = "exact-apple-account-origin"
 
