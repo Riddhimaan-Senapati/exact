@@ -1178,17 +1178,20 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "stamp-skip", !slots.is_empty());
     let mut index = Default::default();
     let mounts = exact_core_plan::Mounts::<{ u32::MAX }>::new(plan, &mut index);
-    let dialogs = framed
-        && plan.nodes.iter().enumerate().any(|(site, node)| {
-            props::dialog(plan, &node)
-                && mounts.can_mount_through(exact_plan::NodesId(site as u32), |id| {
-                    !entry_frame(plan, &plan.node(id))
-                })
-        });
+    let above = |site| {
+        mounts.can_mount_through(exact_plan::NodesId(site as u32), |id| {
+            !entry_frame(plan, &plan.node(id))
+        })
+    };
+    let popover = framed
+        && (0..plan.nodes.len()).any(|i| props::has_prop(plan, i, PropId::Popover) && above(i));
+    let mut nodes = plan.nodes.iter().enumerate();
+    let keep = popover || framed && nodes.any(|(i, node)| props::dialog(plan, &node) && above(i));
     // With blur handlers the old panes are still mounted. Otherwise the list can already be
     // the top pane when Back decides whether to leave its control focused.
     let source = select_template(&source, "split-return", native && split);
-    let source = select_template(&source, "page-dialog", dialogs);
+    let source = select_template(&source, "page-popover", popover);
+    let source = select_template(&source, "page-dialog", keep);
     // A pending request has no state for the next Back. Look up its new destination only
     // if it is still on screen at the end of the task.
     let source = select_template(&source, "native-pop", native);
