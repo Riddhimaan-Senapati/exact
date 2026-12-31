@@ -298,7 +298,7 @@ fn seeded_linux_apps_with_signed_updates_take_decorations() {
     };
     let boot = linux_bootstrap(&mut Fixture::new()).to_string();
     let slots = json!({"south":"direction.v1","express":"service.v1","draft":"draft.v1"});
-    for (plain, place, setting) in [
+    for (plain, place, mut setting) in [
         (PLAIN, "    text \"Hello\"", json!({"mode":"nextLaunch"})),
         (
             LIVE,
@@ -306,8 +306,7 @@ fn seeded_linux_apps_with_signed_updates_take_decorations() {
             json!({"mode":"live","slots":slots}),
         ),
     ] {
-        let mut setting = setting;
-        let mut target = |source: &str, setting: &Value| {
+        let target = |source: &str, setting: &Value| {
             let app = manifest(setting.clone());
             let files: &[(&str, &[u8])] = &[
                 ("app.contract", source.as_bytes()),
@@ -321,7 +320,7 @@ fn seeded_linux_apps_with_signed_updates_take_decorations() {
             out.result["host"]["updates"]["target"].clone()
         };
         let painted = target(&field(plain, place), &setting);
-        if let Some(slots) = setting["slots"].as_object_mut() {
+        if let Some(slots) = setting.get_mut("slots").and_then(Value::as_object_mut) {
             slots.remove("draft");
         }
         let bare = target(std::str::from_utf8(plain).unwrap(), &setting);
