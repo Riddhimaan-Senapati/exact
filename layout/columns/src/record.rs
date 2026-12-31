@@ -10,7 +10,8 @@
 //!   continuation shifted by the tail's offset. No earlier child may
 //!   reach a later band in either layout.
 //!
-//! A child's reach is its border box joined with its overflow.
+//! A child's reach for band overlap is its border box joined with its
+//! overflow. A shift must also preserve the coordinates inside that box.
 use super::*;
 use std::rc::Rc;
 
@@ -37,11 +38,11 @@ fn resume(bytes: &Option<Vec<u8>>) -> Option<Option<Resume>> {
     }
 }
 
-/// The block extent a child at `top` reaches: its border box joined with
-/// its overflow.
 fn reach(ctx: &StepContext<'_>, c: &PlacedChild) -> (U, U) {
-    let f = ctx.arena.get(c.fragment);
-    let top = c.offset.y;
+    extent(&ctx.arena.borrow(c.fragment), c.offset.y)
+}
+
+fn extent(f: &Fragment, top: U) -> (U, U) {
     let low = top + f.overflow.y.min(ZERO);
     let high = top + f.size.height.max(f.overflow.y + f.overflow.height);
     (low, high)
@@ -52,6 +53,23 @@ fn reach(ctx: &StepContext<'_>, c: &PlacedChild) -> (U, U) {
 fn can_translate((low, high): (U, U), delta: U) -> bool {
     delta == ZERO
         || (low > U::MIN && high < U::MAX && low + delta > U::MIN && high + delta < U::MAX)
+}
+
+/// A column can cut a zero-width or clipped descendant even when that
+/// descendant contributes nothing to the ancestor's scrollable overflow.
+fn can_shift(ctx: &StepContext<'_>, child: &PlacedChild, origin: U, delta: U, depth: u32) -> bool {
+    let f = ctx.arena.borrow(child.fragment);
+    let top = origin + child.offset.y;
+    if !can_translate(extent(&f, top), delta) {
+        return false;
+    }
+    if f.children.is_empty() || cut::monolithic(ctx.tree, f.node) {
+        return true;
+    }
+    depth < cut::MAX_DEPTH
+        && f.children
+            .iter()
+            .all(|c| can_shift(ctx, c, top, delta, depth + 1))
 }
 
 /// Whether a box reaching `extent` can have a piece in, or a break point of,
@@ -108,7 +126,7 @@ impl Retained {
             if a.fragment != b.fragment
                 || a.offset.x != b.offset.x
                 || moved.is_some_and(|m| m != delta)
-                || delta != ZERO && !can_translate(reach(ctx, &b), delta)
+                || delta != ZERO && !can_shift(ctx, &b, ZERO, delta, 0)
             {
                 break;
             }

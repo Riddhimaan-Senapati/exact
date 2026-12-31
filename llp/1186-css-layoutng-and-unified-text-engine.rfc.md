@@ -834,7 +834,7 @@ A forced break can read the margin of a box that lies entirely outside the band.
 
 In a scrolling container, recheck positioned overflow when a column start moves from the content origin or above it to a positive offset, or back. A forced break after a 10 px child with a −10 px start margin can put the second column at the origin. Growing the child to 15 px moves that column to 5 px and can change whether a positioned descendant may overflow.
 
-A shifted cut needs an exact displacement. Recut when the old or new child extent, column band or column end reaches a layout coordinate limit. Saturation can make a 30 px block end at the same coordinate as a 20 px column. Moving the cut back cannot recover the original distance.
+A shifted cut needs an exact displacement. Recut when the old or new child extent, column band or column end reaches a layout coordinate limit. Check descendants down to the boxes that stay whole. A cut can enter a zero-width box or a clipped subtree even when scrollable overflow excludes it. Saturation can make a 30 px block end at the same coordinate as a 20 px column. Moving the cut back cannot recover the original distance.
 
 The arena rejects a record for another container, a missing fragment or another node's content. It evicts the record if the container is removed or stops establishing columns. The table is made only where a record is set, so an arena that never holds one links none of its code. If layout is cancelled after writing a record, the next layout checks it in the same way.
 

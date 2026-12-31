@@ -1151,3 +1151,48 @@ fn a_cut_below_the_coordinate_limit_still_moves_with_its_column() {
         assert!(work[1] > 0);
     }
 }
+
+#[test]
+fn a_shift_can_clip_a_descendant_outside_scrollable_overflow() {
+    const FIRST: f32 = -33_554_282.;
+    const SECOND: f32 = FIRST - 100.;
+
+    fn row(clipped: bool, margin: f32) -> (SimpleTree, NodeKey, NodeKey) {
+        let (mut tree, root) = sequential(40.);
+        restyle(&mut tree, root, |s| set_count(s, 2, ColumnFill::Auto));
+        tree.insert(Some(root), common::sized(100., 10.));
+        let mut previous = common::sized(100., 10.);
+        previous.margin[0] = LengthValue::Px(margin);
+        set_break(&mut previous, 1, ColumnBreak::Force);
+        let previous = tree.insert(Some(root), previous);
+
+        let mut group = common::sized(100., 10.);
+        group.box_sizing = BoxSizing::BorderBox;
+        group.padding[0] = LengthValue::Px(1.);
+        let mut parent = tree.insert(Some(root), group.clone());
+        if clipped {
+            group.overflow = [Overflow::Clip; 2];
+            parent = tree.insert(Some(parent), group);
+        }
+        let mut leaf = common::sized(if clipped { 100. } else { 0. }, 130.);
+        leaf.margin[0] = LengthValue::Px(-101.);
+        tree.insert(Some(parent), leaf);
+        tree.insert(Some(root), contained(50.));
+        (tree, root, previous)
+    }
+
+    for clipped in [false, true] {
+        let (tree, root, previous) = row(clipped, FIRST);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        read(&mut job, root).0.unwrap();
+        for margin in [SECOND, FIRST] {
+            let write = job.write(move |tree| {
+                restyle(tree, previous, |s| s.margin[0] = LengthValue::Px(margin))
+            });
+            assert_eq!(write, WriteDisposition::Applied);
+            let edited = read(&mut job, root).0.unwrap();
+            let expected = fresh(row(clipped, margin).0, root).0.unwrap();
+            assert_eq!(edited, expected, "clipped {clipped}, margin {margin}");
+        }
+    }
+}
