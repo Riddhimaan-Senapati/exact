@@ -556,6 +556,49 @@ fn a_column_edit_can_add_a_track_without_changing_track_width() {
 }
 
 #[test]
+fn a_padded_block_spends_the_same_height_when_an_edit_moves_it_to_the_row_start() {
+    fn make(lead: f32) -> (SimpleTree, NodeKey, NodeKey) {
+        let mut tree = SimpleTree::default();
+        let mut columns = common::sized(600., 22.);
+        set_count(&mut columns, 2, ColumnFill::Balance);
+        columns.column_style_mut().gap = LengthValue::Px(0.);
+        let root = tree.insert(None, columns);
+        let first = tree.insert(Some(root), contained(lead));
+        let mut padded = block();
+        padded.max_size[1] = LengthValue::Px(46.);
+        padded.padding[0] = LengthValue::Px(5.);
+        padded.padding[2] = LengthValue::Px(4.);
+        let parent = tree.insert(Some(root), padded);
+        tree.insert(Some(parent), common::sized(100., 30.));
+        tree.insert(Some(parent), contained(14.));
+        tree.insert(Some(root), common::sized(100., 3.));
+        (tree, root, first)
+    }
+
+    let (tree, root, first) = make(18.);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    read(&mut job, root).0.unwrap();
+    for (lead, x) in [(0., 600), (18., 900)] {
+        assert_eq!(
+            job.write(move |t| restyle(t, first, |s| s.size[1] = LengthValue::Px(lead))),
+            WriteDisposition::Applied
+        );
+        let (edited, work) = read(&mut job, root);
+        let (expected, _, _) = make(lead);
+        let (fresh, _) = fresh(expected, root);
+        assert_eq!(edited, fresh);
+        let tree = edited.unwrap();
+        let row = tree.fragments.iter().find(|f| f.node == root).unwrap();
+        let sibling = row.children.get(row.children.len() - 1).unwrap();
+        // Two full columns spend 44 px of the 55 px border-box maximum.
+        assert_eq!((sibling.offset.x, sibling.offset.y), (px(x), px(11)));
+        if cfg!(debug_assertions) {
+            assert!(work[1] > 0);
+        }
+    }
+}
+
+#[test]
 fn adding_a_third_track_reconsiders_the_cut_before_a_whole_child() {
     fn make(width: f32, following: bool) -> (SimpleTree, NodeKey, NodeKey) {
         let mut tree = SimpleTree::default();

@@ -214,21 +214,21 @@ impl Pieces<'_, '_> {
         }
         let height = self.end - self.start;
         let top = rest.end - block.size.height;
-        let full_piece = top > Z && self.start - top >= height;
+        let after_full_column = self.start - top >= height;
         let gap = at_edge && rest.start < rest.end && self.next_start < rest.end - edge;
         // The trailing margin can absorb the break before the end edge.
         let style = self.ctx.tree.style(block.node);
-        let margin = style.min_size[1].is_auto()
+        let margin_absorbs_break = style.min_size[1].is_auto()
             && style.aspect_ratio.is_none()
             && block.children.get(moved).is_some_and(|c| {
                 bottom(&self.ctx.arena.borrow(c.fragment), c.offset.y) < block.size.height - edge
             });
-        self.capped_gap = gap && !margin;
+        self.capped_gap = gap && !margin_absorbs_break;
         let spend_gap = if at_edge {
-            (gap || divided && full_piece) && edge <= height
+            (gap || divided && after_full_column) && edge <= height
         } else {
             divided
-                && full_piece
+                && after_full_column
                 && !margins::fills_next_column(
                     self.start..self.end,
                     self.next_start..rest.end,
