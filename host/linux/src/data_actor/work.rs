@@ -1,13 +1,13 @@
 //! The worker of one window's actor.
-use super::{Actor, Event, Job, Scope};
+use super::{Actor, Event, Job, Network, Scope};
 use crate::answer::Mailbox;
 use crate::app_files::AppFiles;
 use crate::app_http::Sender;
-use crate::event_streams::socket::{leave, Message, Request, Socket, Told, Why};
+use crate::event_streams::socket::{leave, Message, Request, Route, Socket, Told, Why};
 use exact_js_api::{ActorIdentity, EngineConfig, ExecutionMode};
 use exact_js_ibex::actor::sockets::{SocketEvent, SocketMessage, SocketRequest, MESSAGE_LIMIT};
 use exact_js_ibex::actor::{http::Fetch, ActorRead, ActorTicket};
-use exact_js_ibex::{IbexActorRuntime, IbexAppCarrier};
+use exact_js_ibex::{socket_grants, IbexActorRuntime, IbexAppCarrier};
 use exact_plan::Plan;
 use exact_service_secrets::SecretStore;
 use sha2::{Digest, Sha256};
@@ -34,6 +34,7 @@ struct Work {
     /// The engine's ticket for each call of the module.
     calls: BTreeMap<u64, (ActorTicket, u64)>,
     sockets: BTreeMap<u64, Socket>,
+    route: Route,
 }
 
 impl Actor {
@@ -43,7 +44,9 @@ impl Actor {
         sources: Vec<String>,
         files: Arc<AppFiles>,
         secrets: Option<Arc<dyn SecretStore>>,
+        network: Network,
     ) -> Result<Self, String> {
+        let route = network.route(&socket_grants(module).map_err(|e| e.to_string())?)?;
         let (jobs, asked) = mpsc::channel();
         let (answers, events) = mpsc::channel();
         let (ready, started) = mpsc::sync_channel(1);
@@ -84,6 +87,7 @@ impl Actor {
                 mailbox,
                 calls: BTreeMap::new(),
                 sockets: BTreeMap::new(),
+                route,
             }
             .run(&asked);
         };
@@ -243,6 +247,7 @@ impl Work {
                 let headers = protocols.map(|names| ("Sec-WebSocket-Protocol".into(), names));
                 let request = Request {
                     url,
+                    route: self.route.clone(),
                     headers: headers.into_iter().collect(),
                     connect: CONNECT,
                     idle: IDLE,

@@ -9,7 +9,7 @@ use ring::{
 };
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -244,8 +244,21 @@ impl Drop for Socket {
     }
 }
 
+/// The addresses that a connection to a URL may dial, or why there are none. It runs for each
+/// connection, off the threads that serve the window, because a name lookup can block.
+pub(crate) type Route = Arc<dyn Fn(&str) -> io::Result<Vec<SocketAddr>> + Send + Sync>;
+
+/// The build fixes the host of a declared source, so its name may lead anywhere.
+fn declared(url: &str) -> io::Result<Vec<SocketAddr>> {
+    let uri: Uri = url.parse().map_err(io::Error::other)?;
+    let default = if url.starts_with("wss:") { 443 } else { 80 };
+    let port = uri.port_u16().unwrap_or(default);
+    Ok((wire::host(&uri), port).to_socket_addrs()?.collect())
+}
+
 pub(crate) struct Request {
     pub url: String,
+    pub route: Route,
     pub headers: Vec<(String, String)>,
     /// How long the server has to accept the connection.
     pub connect: Duration,
@@ -268,12 +281,9 @@ pub(super) fn stream(
     mailbox: &Arc<Mailbox>,
     interrupt: fn(&JoinHandle<()>),
 ) -> io::Result<Socket> {
-    if !exact_linux_api::socket_url(&url) {
-        let why = "A WebSocket needs wss:// or numeric loopback ws://";
-        return Err(io::Error::other(why));
-    }
     let request = Request {
         url,
+        route: Arc::new(declared),
         headers,
         connect: idle,
         idle,
@@ -440,11 +450,15 @@ impl Reader {
     fn follow(&self) -> Result<std::convert::Infallible, End> {
         const STOPPED: End = End(None, 1000);
         let url = &self.request.url;
+        if !exact_linux_api::socket_url(url) {
+            let why = "A WebSocket needs wss:// or numeric loopback ws://";
+            return Err(End::failed(why, 1000));
+        }
         let uri: Uri = url.parse().map_err(|e| End::failed(e, 1000))?;
         let deadline = Instant::now() + self.request.connect;
-        let address = uri.clone();
+        let (address, route) = (url.clone(), self.request.route.clone());
         let tcp = self.line.connect(deadline, move |stopped| {
-            wire::connect(&address, deadline, stopped)
+            wire::connect(&route(&address)?, deadline, stopped)
         })?;
         let secure = (url.starts_with("wss:")).then(wire::config).transpose()?;
         let wire = Arc::new(Wire::new(tcp, secure, &uri)?);

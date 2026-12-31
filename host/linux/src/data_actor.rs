@@ -3,7 +3,7 @@
 //! [`Scope`] and a new channel for its answers, so nothing of the old one can arrive.
 use crate::answer::{Answer, Mailbox};
 use crate::app_files::AppFiles;
-use crate::event_streams::socket::GOODBYE;
+use crate::event_streams::socket::{Route, GOODBYE};
 use crate::worker::Worker;
 use crate::{Calls, Host, Http};
 use exact_core_engine::{Capability, CoreEngine};
@@ -11,9 +11,11 @@ use exact_engine_api::{Call, CallFailure, CallFailureKind, Engine, Reply, Verdic
 use exact_js_ibex::actor::{http::FetchReply, sockets::SocketEvent, ActorRead, ActorTicket};
 use exact_js_ibex::IbexAppCarrier;
 use exact_plan::{Plan, Value};
-use exact_service_http::HttpCalls;
+use exact_service_http::{HttpCalls, SocketGrants};
 use exact_service_secrets::SecretStore;
 use std::collections::BTreeMap;
+use std::io;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
 
@@ -28,6 +30,38 @@ pub struct Script {
     actor: Actor,
 }
 
+/// How the WebSockets of the client reach the network.
+pub struct Network {
+    development: bool,
+    /// The addresses of a host name.
+    resolve: Box<Resolve>,
+}
+
+type Resolve = dyn Fn(&str) -> Result<Vec<IpAddr>, String> + Send + Sync;
+
+impl Network {
+    pub fn new(development: bool) -> Self {
+        Self {
+            development,
+            resolve: Box::new(crate::app_http::resolve_ips),
+        }
+    }
+
+    /// The way of every connection, which `grants` limit.
+    fn route(self, grants: &[String]) -> Result<Route, String> {
+        let grants = SocketGrants::parse(grants)?;
+        Ok(Arc::new(move |url| {
+            if !self.development && url.starts_with("ws:") {
+                let why = "A release build needs wss:// for a WebSocket";
+                return Err(io::Error::other(why));
+            }
+            grants
+                .addresses(url, &self.resolve)
+                .map_err(io::Error::other)
+        }))
+    }
+}
+
 impl Script {
     /// Run `sources` in one realm. `secrets` serves the names that the module keeps.
     pub fn open(
@@ -36,8 +70,10 @@ impl Script {
         sources: Vec<String>,
         files: Arc<AppFiles>,
         secrets: Option<Arc<dyn SecretStore>>,
+        network: Network,
     ) -> Result<Self, String> {
-        let actor = Actor::open(plan, &module, sources, files.clone(), secrets.clone())?;
+        let kept = secrets.clone();
+        let actor = Actor::open(plan, &module, sources, files.clone(), kept, network)?;
         // The module names its secrets, so each realm of it needs their store.
         let keep = move |app: IbexAppCarrier| match secrets {
             Some(store) => app.with_secret_store(store),

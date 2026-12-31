@@ -63,7 +63,7 @@ pub fn run<const MOTION: bool, const TRANSFER: bool, S: Requests + Default>() ->
 /// The window of an app whose `dataActor` keeps a client.
 #[cfg(feature = "script-actor")]
 pub fn run_actor() -> Result<(), String> {
-    use crate::data_actor::{Kept, Script};
+    use crate::data_actor::{Kept, Network, Script};
     let provider = api::Provider::ScriptActor;
     let Some((bundle, dev, entry)) = entry::package_for::<true>(provider)? else {
         return Ok(());
@@ -86,7 +86,8 @@ pub fn run_actor() -> Result<(), String> {
         return Err("Missing app.ts module".into());
     };
     let sources = std::mem::take(&mut app.data_actor);
-    let space = if app.dev { "dev" } else { "apps" };
+    let development = app.dev;
+    let space = if development { "dev" } else { "apps" };
     let (root, id) = (data_root()?.join("secrets").join(space), app.id.clone());
     let secrets = std::sync::Arc::new(Kept::new(move || {
         exact_secrets::LinuxStore::open_service(&root, &id)
@@ -96,7 +97,8 @@ pub fn run_actor() -> Result<(), String> {
         let files = std::sync::Arc::<crate::app_files::AppFiles>::default();
         files.keep(folder.clone());
         let (module, sources) = (module.clone(), sources.clone());
-        Script::open(plan, module, sources, files, Some(secrets.clone()))
+        let network = Network::new(development);
+        Script::open(plan, module, sources, files, Some(secrets.clone()), network)
     };
     windows::run::<true, _>(app, plan, entry, dev, open)
 }

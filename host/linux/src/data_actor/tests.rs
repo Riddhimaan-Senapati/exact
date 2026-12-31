@@ -101,11 +101,16 @@ impl Page {
     }
 
     fn keeping(module: Vec<u8>, secrets: Option<Arc<dyn SecretStore>>) -> Self {
+        Self::on(Network::new(true), module, secrets)
+    }
+
+    fn on(network: Network, module: Vec<u8>, secrets: Option<Arc<dyn SecretStore>>) -> Self {
         let plan = contract::compile(APP).unwrap();
         let platform = crate::font::platform(&plan).unwrap();
         let links = exact_core_link::dynamic_window(exact_core_plan::StyleColumn::Neutral, true);
         let sources = ["live", "reply", "more", "hold"].map(String::from).to_vec();
-        let calls = Script::open(&plan, module, sources, Default::default(), secrets).unwrap();
+        let files = Default::default();
+        let calls = Script::open(&plan, module, sources, files, secrets, network).unwrap();
         let start = (1, "/", |_: &mut exact_core_engine::CoreEngine| {});
         let mut host = Host::start_measured(plan, start, calls, (), (256, 144), links, platform)
             .unwrap_or_else(|e| panic!("{e}"));
@@ -141,8 +146,7 @@ impl Page {
     }
 }
 
-/// A request as the server has it, without its body.
-fn request(server: &TcpListener) -> (TcpStream, String) {
+fn connection(server: &TcpListener) -> TcpStream {
     server.set_nonblocking(true).unwrap();
     let deadline = Instant::now() + WAIT;
     let stream = loop {
@@ -155,6 +159,12 @@ fn request(server: &TcpListener) -> (TcpStream, String) {
     };
     stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream
+}
+
+/// A request as the server has it, without its body.
+fn request(server: &TcpListener) -> (TcpStream, String) {
+    let stream = connection(server);
     let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
     let first = lines.next().unwrap();
     lines.take_while(|line| !line.is_empty()).for_each(drop);
@@ -363,11 +373,104 @@ it.live = () => {
 };
 it.more = () => { socket.close(3001, "bye"); return "closing"; };"#;
 
+/// A page whose socket opens `url`, where each lookup of its name takes the next
+/// of `answers`.
+fn dialing(url: &str, grants: &[&str], answers: &[&[&str]], development: bool) -> Page {
+    let mut grants: Vec<_> = grants
+        .iter()
+        .map(|g| format!("net.websocket {g}"))
+        .collect();
+    grants.push(format!("net.websocket {url}"));
+    let answers = answers
+        .iter()
+        .map(|ips| ips.iter().map(|ip| ip.parse().unwrap()).collect());
+    let answers = Mutex::new(answers.collect::<std::collections::VecDeque<_>>());
+    let resolve = move |_: &str| {
+        Ok(answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("one more lookup"))
+    };
+    let network = Network {
+        development,
+        resolve: Box::new(resolve),
+    };
+    let script = TALK.replace("ws://ADDRESS", url);
+    let mut page = Page::on(network, module(&script, &grants, &[]), None);
+    page.press("open");
+    page.press("ask");
+    page
+}
+
 fn talking() -> (Page, TcpListener) {
     let (server, address) = listen();
     let grants = [format!("net.websocket ws://{address}")];
     let script = TALK.replace("ADDRESS", &address);
     (Page::open(module(&script, &grants, &[])), server)
+}
+
+#[test]
+fn a_socket_does_not_follow_its_name_to_a_private_address() {
+    let outside = "error `feed.test` leads to an address outside `grants`|close 1006 |";
+    let local = "error the address is on the local network. Add `net.websocket local-network` to `grants`|close 1006 |";
+    for (answer, why) in [
+        (&["169.254.169.254"][..], outside),
+        (&["127.0.0.1"], outside),
+        (&["10.0.0.1"], local),
+        (&["1.1.1.1", "10.0.0.1"], local),
+    ] {
+        dialing("wss://feed.test", &[], &[answer], true).until("line", why);
+    }
+    let every = ["local-network development"];
+    let mut page = dialing("wss://feed.test", &every, &[&["169.254.169.254"]], true);
+    page.until("line", outside);
+}
+
+#[test]
+fn a_socket_without_tls_stays_on_this_device_in_development() {
+    let tls = "error A WebSocket needs wss:// or numeric loopback ws://|close 1006 |";
+    for url in ["ws://feed.test", "ws://10.0.0.1"] {
+        dialing(url, &["local-network"], &[], true).until("line", tls);
+    }
+    let (server, address) = listen();
+    let release = "error A release build needs wss:// for a WebSocket|close 1006 |";
+    dialing(&format!("ws://{address}"), &[], &[], false).until("line", release);
+    server.set_nonblocking(true).unwrap();
+    assert!(
+        server.accept().is_err(),
+        "a connection of the release build"
+    );
+}
+
+#[test]
+fn each_connection_checks_its_address_again_and_none_follows_a_redirect() {
+    let (server, address) = listen();
+    let port = address.rsplit_once(':').unwrap().1;
+    let url = format!("wss://feed.test:{port}");
+    let granted = format!("wss://127.0.0.1:{port}");
+    let answers = [&["127.0.0.1"][..], &["10.0.0.1"]];
+    let mut page = dialing(&url, &[&granted], &answers, true);
+    // It dials what the lookup answered.
+    drop(connection(&server));
+    let ended = "error WebSocket closed: 1006|close 1006 |";
+    page.until("line", ended);
+    page.press("ask");
+    page.until("line", &format!("{ended}error the address is on the local network. Add `net.websocket local-network` to `grants`|close 1006 |"));
+
+    let (mut page, server) = talking();
+    let (other, elsewhere) = listen();
+    page.press("open");
+    page.press("ask");
+    let (mut stream, _) = request(&server);
+    let moved = format!("HTTP/1.1 302 Found\r\nLocation: ws://{elsewhere}/\r\n\r\n");
+    stream.write_all(moved.as_bytes()).unwrap();
+    page.until(
+        "line",
+        "error The server answered `HTTP/1.1 302 Found` in place of a WebSocket|close 1006 |",
+    );
+    other.set_nonblocking(true).unwrap();
+    assert!(other.accept().is_err(), "the redirect was followed");
 }
 
 const TOOK_V1: &str = "Sec-WebSocket-Protocol: v1\r\n";

@@ -480,6 +480,7 @@ fn closing_as_the_system_connects_reports_the_end() {
         let (server, address) = listen();
         let request = Request {
             url: format!("wss://{address}/"),
+            route: Arc::new(declared),
             headers: Vec::new(),
             connect: WAIT,
             idle: WAIT,
@@ -912,6 +913,7 @@ fn a_secure_connection_carries_both_directions_at_once() {
         let line = Line::default();
         let rules = Request {
             url: String::new(),
+            route: Arc::new(declared),
             headers: Vec::new(),
             connect: WAIT,
             idle: WAIT,
