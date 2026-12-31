@@ -881,6 +881,17 @@ impl Pieces<'_, '_> {
     }
 }
 
+struct SiblingOverlap<'a> {
+    parent: &'a Fragment,
+    preceding: &'a Fragment,
+    following: &'a Fragment,
+    edge: U,
+    start: U,
+    whole: bool,
+    capped: bool,
+    lifted_by_end: bool,
+}
+
 impl Cutter<'_, '_> {
     /// A negative margin can lift a sibling across the first cut. The
     /// space used by the decorated piece and the next child's starting
@@ -928,122 +939,162 @@ impl Cutter<'_, '_> {
         // The gap includes margins that collapsed through descendants.
         // Only the following start margin survives a forced break.
         let start = following_margin(ctx, parent, next.fragment)?.full;
-        let lifted_by_end = next.top < end + start.min(Z);
+        let overlap = SiblingOverlap {
+            parent,
+            preceding: &preceding,
+            following: &following,
+            edge,
+            start,
+            whole,
+            capped,
+            lifted_by_end: next.top < end + start.min(Z),
+        };
         let unresolved = if forced {
-            // Only the last block can measure its resumed end from the
-            // moved child. An earlier sibling can spend the first column
-            // before a positive margin reaches the break.
-            // A whole child keeps its trailing margin with its box.
-            // A split can leave the margin in a separate piece.
-            let clamped = next.outer.clamped
-                || margins::collapsed_end_margin(ctx, parent, next.fragment)?
-                    .is_some_and(|margin| margin == Z || !whole);
-            let retained = start > Z
-                && self.segment.len() == 1
-                && (whole || bottom(&following, next.top) > self.run_start);
-            // A flush start needs no offset correction when each
-            // piece already fits its share, including the end edge.
-            let fits = start == Z
-                && previous.top >= self.run_start
-                && previous.fit <= self.run_start + share
-                && following.size.height + edge <= share;
-            let can_resume = next.last_in_flow
-                && self.row.last == Some(parent.node)
-                && following.size.height > Z
-                && (capped || retained || fits);
-            // Only a nonempty piece reaching into this run spends space
-            // before the break. A taller end edge can hide that cost if
-            // the next box starts flush or ends inside the edge.
-            let hidden = start < Z && start + following.size.height <= edge;
-            let behind_edge = !capped
-                && previous.fit > self.run_start
-                && preceding.size.height > Z
-                && edge > preceding.size.height
-                && (start == Z || hidden);
-            // A retained margin can consume the trial column. An
-            // earlier negative margin can also lift the leaf above
-            // this run. Either split needs a separate resume position.
-            let divided = !capped
-                && start > Z
-                && (next.top < self.run_start || start >= share)
-                && start + following.size.height > share.max(edge)
-                && leading::divisible(ctx, &following);
-            lifted_by_end && (clamped && !can_resume || behind_edge || divided)
+            self.unresolved_forced_overlap(previous, next, &overlap, share)?
         } else {
-            // Only a final size-contained child has a break that can
-            // carry the remaining maximum. Before a later block the
-            // preceding leaf must be able to split at the child's start.
-            if whole
-                && capped
-                && ends_block(ctx, parent, next.index)
-                && (self.row.last == Some(parent.node)
-                    || next.top > self.run_start && leading::divisible(ctx, &preceding))
-            {
-                return Ok(());
-            }
-
-            let trial = share.max(crate::PIXEL);
-            let cut = self.run_start + trial;
-            let raised = self.run_start + self.tallest.min(maximum);
-            let after = bottom(&following, next.top);
-            if self.after_forced {
-                // An earlier run can already guarantee enough height for
-                // this entire block. A whole child lifted clear of the run
-                // can leave just the end decoration to place.
-                let fits = bottom(parent, next.parent_top) + next.outer.decoration <= raised;
-                let just_edge = whole && after <= self.run_start && parent.size.height == edge;
-                if previous.fit.max(after) <= raised && (fits || just_edge) {
-                    return Ok(());
-                }
-            } else if previous.fit <= cut {
-                return Ok(());
-            }
-
-            let height = following.size.height;
-            let avoid = child_style.column_style().avoid_inside;
-            let floor = if whole || avoid {
-                edge.max(height)
-            } else {
-                edge
-            };
-            if floor < trial || previous.fit <= self.run_start {
-                return Ok(());
-            }
-            let can_share = if avoid {
-                // A later sibling separates the overlap from the end
-                // decoration, so the two pieces can fit independently.
-                let spans_start = next.top <= self.run_start && after > self.run_start;
-                after > self.run_start && height >= parent.size.height.max(next.outer.height)
-                    || spans_start
-                        && height >= edge.max(previous.fit - self.run_start)
-                        && !next.last_in_flow
-            } else if whole {
-                false
-            } else {
-                // When the edge fills a column, the first leaf can
-                // finish in the second column beside the next leaf.
-                let second = cut + trial;
-                let shares_second =
-                    edge == trial && next.top > cut && previous.fit <= second && after > second;
-                // In the first run a positive start margin can leave
-                // room to split the leaf. A later run can use height
-                // reserved before its forced break. In both cases the
-                // leaf must continue beyond the raised cut.
-                let shares_first = (start > Z || self.after_forced)
-                    && (self.run_start..cut).contains(&next.top)
-                    && previous.fit >= self.run_start + floor
-                    && after > previous.fit.max(raised);
-                shares_first || shares_second
-            };
-            // Two whole boxes can stay together above the cut. A
-            // divisible box can still move and lose its start margin.
-            let above = whole && after <= self.run_start && monolithic(ctx.tree, preceding.node);
-            !can_share && (lifted_by_end || start < Z && !above)
+            self.unresolved_soft_overlap(previous, next, &overlap, share, maximum)
         };
         if unresolved {
             return Err(refuse("a box that starts beside the rest of a cut one"));
         }
         Ok(())
+    }
+
+    fn unresolved_forced_overlap(
+        &self,
+        previous: Previous,
+        next: &Sibling,
+        pair: &SiblingOverlap<'_>,
+        share: U,
+    ) -> Result<bool, LayoutRefusal> {
+        let ctx = self.ctx;
+        let height = pair.following.size.height;
+        let start = pair.start;
+        // A whole child keeps its trailing margin with its box.
+        // A split can leave the margin in a separate piece.
+        let clamped = next.outer.clamped
+            || margins::collapsed_end_margin(ctx, pair.parent, next.fragment)?
+                .is_some_and(|margin| margin == Z || !pair.whole);
+        // An earlier block can spend the first column before the
+        // positive margin reaches the break.
+        let retained = start > Z
+            && self.segment.len() == 1
+            && (pair.whole || bottom(pair.following, next.top) > self.run_start);
+        // A flush start needs no offset correction when each
+        // piece already fits its share, including the end edge.
+        let fits = start == Z
+            && previous.top >= self.run_start
+            && previous.fit <= self.run_start + share
+            && height + pair.edge <= share;
+        let can_resume = next.last_in_flow
+            && self.row.last == Some(pair.parent.node)
+            && height > Z
+            && (pair.capped || retained || fits);
+        // Only a nonempty piece reaching into this run spends space
+        // before the break. A taller end edge can hide that cost if
+        // the next box starts flush or ends inside the edge.
+        let hidden = start < Z && start + height <= pair.edge;
+        let behind_edge = !pair.capped
+            && previous.fit > self.run_start
+            && pair.preceding.size.height > Z
+            && pair.edge > pair.preceding.size.height
+            && (start == Z || hidden);
+        // A retained margin can consume the trial column. An
+        // earlier negative margin can also lift the leaf above
+        // this run. Either split needs a separate resume position.
+        let divided = !pair.capped
+            && start > Z
+            && (next.top < self.run_start || start >= share)
+            && start + height > share.max(pair.edge)
+            && leading::divisible(ctx, pair.following);
+        Ok(pair.lifted_by_end && (clamped && !can_resume || behind_edge || divided))
+    }
+
+    fn unresolved_soft_overlap(
+        &self,
+        previous: Previous,
+        next: &Sibling,
+        pair: &SiblingOverlap<'_>,
+        share: U,
+        maximum: U,
+    ) -> bool {
+        let ctx = self.ctx;
+        let edge = pair.edge;
+        // Only a final size-contained child has a break that can
+        // carry the remaining maximum. Before a later block the
+        // preceding leaf must be able to split at the child's start.
+        if pair.whole
+            && pair.capped
+            && ends_block(ctx, pair.parent, next.index)
+            && (self.row.last == Some(pair.parent.node)
+                || next.top > self.run_start && leading::divisible(ctx, pair.preceding))
+        {
+            return false;
+        }
+
+        let trial = share.max(crate::PIXEL);
+        let cut = self.run_start + trial;
+        let raised = self.run_start + self.tallest.min(maximum);
+        let after = bottom(pair.following, next.top);
+        if self.after_forced {
+            // An earlier run can already guarantee enough height for
+            // this entire block. A whole child lifted clear of the run
+            // can leave just the end decoration to place.
+            let fits = bottom(pair.parent, next.parent_top) + next.outer.decoration <= raised;
+            let just_edge =
+                pair.whole && after <= self.run_start && pair.parent.size.height == edge;
+            if previous.fit.max(after) <= raised && (fits || just_edge) {
+                return false;
+            }
+        } else if previous.fit <= cut {
+            return false;
+        }
+
+        let height = pair.following.size.height;
+        let avoid = ctx
+            .tree
+            .style(pair.following.node)
+            .column_style()
+            .avoid_inside;
+        let floor = if pair.whole || avoid {
+            edge.max(height)
+        } else {
+            edge
+        };
+        if floor < trial || previous.fit <= self.run_start {
+            return false;
+        }
+        let can_share = if avoid {
+            // A later sibling separates the overlap from the end
+            // decoration, so the two pieces can fit independently.
+            let spans_start = next.top <= self.run_start && after > self.run_start;
+            after > self.run_start && height >= pair.parent.size.height.max(next.outer.height)
+                || spans_start
+                    && height >= edge.max(previous.fit - self.run_start)
+                    && !next.last_in_flow
+        } else if pair.whole {
+            false
+        } else {
+            // When the edge fills a column, the first leaf can
+            // finish in the second column beside the next leaf.
+            let second = cut + trial;
+            let shares_second =
+                edge == trial && next.top > cut && previous.fit <= second && after > second;
+            // In the first run a positive start margin can leave
+            // room to split the leaf. A later run can use height
+            // reserved before its forced break. In both cases the
+            // leaf must continue beyond the raised cut.
+            let shares_first = (pair.start > Z || self.after_forced)
+                && (self.run_start..cut).contains(&next.top)
+                && previous.fit >= self.run_start + floor
+                && after > previous.fit.max(raised);
+            shares_first || shares_second
+        };
+        // Two whole boxes can stay together above the cut. A
+        // divisible box can still move and lose its start margin.
+        let above =
+            pair.whole && after <= self.run_start && monolithic(ctx.tree, pair.preceding.node);
+        !can_share && (pair.lifted_by_end || pair.start < Z && !above)
     }
 
     /// When the end decoration fills the initial share, a leaf can
