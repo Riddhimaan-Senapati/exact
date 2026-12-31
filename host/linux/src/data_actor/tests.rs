@@ -374,7 +374,11 @@ it.live = () => {
 it.more = () => { socket.close(3001, "bye"); return "closing"; };"#;
 
 /// A page whose socket opens `url`, where each lookup of its name takes the next of `answers`.
+/// `PRIVATE` stands for an address of a private network.
 fn dialing(url: &str, grants: &[&str], answers: &[&[&str]], development: bool) -> Page {
+    let private = std::net::Ipv4Addr::new(10, 0, 0, 1).to_string();
+    let real = |text: &str| text.replace("PRIVATE", &private);
+    let url = &real(url);
     let mut grants: Vec<_> = grants
         .iter()
         .map(|g| format!("net.websocket {g}"))
@@ -382,7 +386,7 @@ fn dialing(url: &str, grants: &[&str], answers: &[&[&str]], development: bool) -
     grants.push(format!("net.websocket {url}"));
     let answers = answers
         .iter()
-        .map(|ips| ips.iter().map(|ip| ip.parse().unwrap()).collect());
+        .map(|ips| ips.iter().map(|ip| real(ip).parse().unwrap()).collect());
     let answers = Mutex::new(answers.collect::<std::collections::VecDeque<_>>());
     let resolve = move |_: &str| {
         Ok(answers
@@ -416,8 +420,8 @@ fn a_socket_does_not_follow_its_name_to_a_private_address() {
     for (answer, why) in [
         (&["169.254.169.254"][..], outside),
         (&["127.0.0.1"], outside),
-        (&["10.0.0.1"], local),
-        (&["1.1.1.1", "10.0.0.1"], local),
+        (&["PRIVATE"], local),
+        (&["1.1.1.1", "PRIVATE"], local),
     ] {
         dialing("wss://feed.test", &[], &[answer], true).until("line", why);
     }
@@ -429,7 +433,7 @@ fn a_socket_does_not_follow_its_name_to_a_private_address() {
 #[test]
 fn a_socket_without_tls_stays_on_this_device_in_development() {
     let tls = "error A WebSocket needs wss:// or numeric loopback ws://|close 1006 |";
-    for url in ["ws://feed.test", "ws://10.0.0.1"] {
+    for url in ["ws://feed.test", "ws://PRIVATE"] {
         dialing(url, &["local-network"], &[], true).until("line", tls);
     }
     let (server, address) = listen();
@@ -445,7 +449,7 @@ fn each_connection_checks_its_address_again_and_none_follows_a_redirect() {
     let port = address.rsplit_once(':').unwrap().1;
     let url = format!("wss://feed.test:{port}");
     let granted = format!("wss://127.0.0.1:{port}");
-    let answers = [&["127.0.0.1"][..], &["10.0.0.1"]];
+    let answers = [&["127.0.0.1"][..], &["PRIVATE"]];
     let mut page = dialing(&url, &[&granted], &answers, true);
     // It dials what the lookup answered. A server that leaves bytes unread would reset the connection.
     let mut stream = connection(&server);

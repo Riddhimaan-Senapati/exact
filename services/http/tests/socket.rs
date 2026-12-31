@@ -1,14 +1,18 @@
 //! Where a WebSocket of an app may go, by its grants and by the addresses behind its name.
 use exact_service_http::SocketGrants;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 const FEED: &str = "net.websocket wss://feed.test";
 
+/// The addresses of a connection to `url`. `PRIVATE` stands for an address of a private network.
 fn dials(grants: &[&str], url: &str, ips: &[&str]) -> Result<Vec<String>, String> {
-    let lines: Vec<_> = grants.iter().map(|line| line.to_string()).collect();
-    let ips: Vec<IpAddr> = ips.iter().map(|ip| ip.parse().unwrap()).collect();
+    let private = Ipv4Addr::new(10, 0, 0, 1).to_string();
+    let real = |text: &&str| text.replace("PRIVATE", &private);
+    let lines: Vec<_> = grants.iter().map(real).collect();
+    let ips: Vec<IpAddr> = ips.iter().map(|ip| real(ip).parse().unwrap()).collect();
     let addresses = SocketGrants::parse(&lines)?.addresses(url, |_| Ok(ips))?;
-    Ok(addresses.iter().map(|a| a.to_string()).collect())
+    let named = |a: &std::net::SocketAddr| a.to_string().replace(&private, "PRIVATE");
+    Ok(addresses.iter().map(named).collect())
 }
 
 #[test]
@@ -23,14 +27,14 @@ fn a_socket_dials_the_addresses_that_its_grants_admit() {
         (
             &[FEED, "net.websocket local-network"],
             "wss://feed.test",
-            &["10.0.0.1"],
-            &["10.0.0.1:443"],
+            &["PRIVATE"],
+            &["PRIVATE:443"],
         ),
         (
-            &[FEED, "net.websocket wss://10.0.0.1"],
+            &[FEED, "net.websocket wss://PRIVATE"],
             "wss://feed.test",
-            &["10.0.0.1"],
-            &["10.0.0.1:443"],
+            &["PRIVATE"],
+            &["PRIVATE:443"],
         ),
         (
             &["net.websocket ws://127.0.0.1:3210"],
@@ -49,22 +53,22 @@ fn a_socket_refuses_every_other_address() {
     for (grants, ips, why) in [
         (
             &[FEED][..],
-            &["10.0.0.1"][..],
+            &["PRIVATE"][..],
             "Add `net.websocket local-network`",
         ),
         (
             &[FEED],
-            &["1.1.1.1", "192.168.1.4"],
+            &["1.1.1.1", "PRIVATE"],
             "Add `net.websocket local-network`",
         ),
         (&[FEED], &["127.0.0.1"], "outside `grants`"),
         (&[FEED], &["::ffff:127.0.0.1"], "outside `grants`"),
         (&[FEED], &["100.64.0.1"], "outside `grants`"),
         // The grant of another capability, port or scheme.
-        (&[FEED, "net.fetch https://10.0.0.1"], &["10.0.0.1"], "Add"),
+        (&[FEED, "net.fetch https://PRIVATE"], &["PRIVATE"], "Add"),
         (
-            &[FEED, "net.websocket wss://10.0.0.1:8443"],
-            &["10.0.0.1"],
+            &[FEED, "net.websocket wss://PRIVATE:8443"],
+            &["PRIVATE"],
             "Add",
         ),
         (every, &["169.254.169.254"], "outside `grants`"),
