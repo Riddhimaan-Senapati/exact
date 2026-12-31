@@ -327,6 +327,8 @@ fn layout_pan_selects_the_condition_reader() {
     for pan in [
         "",
         "pan=shift",
+        r#"-exact-pan-start="none""#,
+        "pan=shift:\n      box -exact-pan-start=\"none\"",
         "pan=(x > 0 ? none : shift)",
         r#"pan=shift -exact-pan-start="left 20px""#,
         r#"pan=shift -exact-pan-start=(x > 0 ? "auto" : "left 20px")"#,
@@ -334,7 +336,9 @@ fn layout_pan_selects_the_condition_reader() {
         let plan = contract::compile(&format!(
             "component App:\n  state x = 0\n  action shift(dx: number, dy: number):\n    x = x + dx\n  view:\n    column {pan}:\n      text x.toString()\n"
         )).unwrap();
-        let expected = pan.contains('?') || pan.contains("-exact-pan-start");
+        // Without a pan in the plan, `none` stops nothing.
+        let expected =
+            pan.contains("pan=") && (pan.contains('?') || pan.contains("-exact-pan-start"));
         let bindings = native_session::Host::default()
             .layout_pan()
             .transform()

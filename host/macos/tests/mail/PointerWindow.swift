@@ -440,6 +440,26 @@ extension ExactMacAppDelegate {
     send(.leftMouseUp, outside.x + 12, y: outside.y)
     until("outside the card band the parent pans") { text("log") == "MKBBBMKOBBBMKBO" }
 
+    let onMode = host.convert(buttonPoint, from: nil)
+    send(.leftMouseDown, onMode.x, y: onMode.y)
+    precondition((mode as! SceneControlView).pressed)
+    send(.leftMouseDragged, onMode.x + 12, y: onMode.y)
+    precondition(!(mode as! SceneControlView).pressed, "a drag kept the button pressed")
+    send(.leftMouseUp, onMode.x + 12, y: onMode.y)
+    until("a drag from a button pans its parent") { text("log") == "MKBBBMKOBBBMKBOO" }
+    send(.leftMouseDown, onMode.x, y: onMode.y)
+    send(.leftMouseUp, onMode.x, y: onMode.y)
+    until("a click still presses the button") { text("log") == "MKBBBMKOBBBMKBOOB" }
+    precondition(
+      host.contentHit(at: buttonPoint) === mode && !host.pointerInput.route(host, buttonDown),
+      "the pan started on a button that stops it")
+    let still = host.views[find("still")!]!
+    let onStill = still.convert(NSPoint(x: 10, y: 5), to: nil)
+    precondition(
+      host.contentHit(at: onStill) === still
+        && !host.pointerInput.route(host, edge(.leftMouseDown, at: onStill)),
+      "the pan started on an empty box that stops it")
+
     host.updatePointerTarget(windowPoint: point(283))
     guard host.currentCursor == .resizeLeftRight else { fatalError("missing divider cursor") }
     until("divider hover") { text("hover") == "in/0" }

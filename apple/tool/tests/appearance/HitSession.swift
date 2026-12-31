@@ -801,6 +801,11 @@ final class SessionView: UIView {
     next?.track(.ended, translation: .zero, velocity: .zero)
     let fresh = box.gestureRecognizers?.first as? LayoutPan
     check(fresh != nil && fresh !== next && panEnds == ["cancel"], "the old lift reached the card")
+    row.touch_action = 64
+    s.transform = row
+    presenter.sync(id, on: self)
+    let stop = box.gestureRecognizers?.first as? ScrollPolicyPan
+    check(stop?.policy.stopsPan == true, "a box without a pan did not stop the pan around it")
   }
 
   private func runHitChecks(_ report: @escaping ([String]) -> Void) {
