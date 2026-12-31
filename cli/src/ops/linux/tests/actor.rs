@@ -89,6 +89,30 @@ fn what_cannot_stand_beside_the_client_is_named_with_the_remedy() {
         reminders,
         "`scheduleLocal`, `cancelLocal` or `setAppBadge`",
     );
+    let uses = |package: &str, names: &str, state: &str| {
+        let source = format!("use {names} from \"{package}\"\n{APP}");
+        let source = source.replace("  mutation saved", &format!("  {state}\n  mutation saved"));
+        refused(
+            &source,
+            json!({ "packages": [package], "grants": ["net.dns-sd _speaker._tcp"] }),
+            &format!("`{package}`"),
+        );
+    };
+    uses(
+        "@exact/local-network",
+        "nearbyServices, NearbyServices",
+        "resource near = nearbyServices(type=\"_speaker._tcp\") as shape NearbyServices",
+    );
+    uses(
+        "@exact/app-icon",
+        "appIcon, AppIcon",
+        "resource icon = appIcon() as shape AppIcon",
+    );
+    uses(
+        "@exact/clipboard",
+        "clipboardKinds, ClipboardKinds",
+        "resource kinds = clipboardKinds() as shape ClipboardKinds",
+    );
     let records = APP
         .replace(
             "component App:",

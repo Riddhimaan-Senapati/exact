@@ -1,6 +1,7 @@
 //! The app.ts whose `dataActor` keeps a client for its window (LLP 1192 D1).
 use super::*;
 use exact_js_ts_build::{unapplied_policy, Reservations};
+use exact_module_schema::local;
 
 /// Refuses `dataActor` beside `what`, whose window has no place for the kept client.
 pub(super) fn refusal(what: &str) -> String {
@@ -13,19 +14,23 @@ pub(super) fn sources(root: &Path, plan: &exact_plan::Plan) -> Result<Vec<String
     if sources.is_empty() {
         return Ok(sources);
     }
-    let local = |package| plan.str(package).starts_with("local/");
+    // This presenter runs no operation or view of a package.
+    let operations = plan.modules.iter().map(|m| plan.str(m.package));
+    let views = plan.views.iter().map(|v| plan.str(v.package));
+    let package = operations
+        .chain(views.filter(|package| package.starts_with("local/")))
+        .next();
+    let package = package.map(|name| format!("`{}`", local::provider_interface(name)));
     let beside = if drawing::setting(root)?.is_some() {
         "`host.linux.drawing`"
     } else if api::providers::reminders(plan) {
         "`scheduleLocal`, `cancelLocal` or `setAppBadge`"
     } else if api::services::sends(plan) {
         "live activities"
+    } else if let Some(package) = &package {
+        package
     } else if exact_core_plan::clipboard_writer_required(plan) {
         "the clipboard module"
-    } else if plan.modules.iter().any(|m| local(m.package))
-        || plan.views.iter().any(|v| local(v.package))
-    {
-        "native modules"
     } else if providers::uniform(root)? {
         "`renderer`"
     } else if exact_static_web::rust_snapshot::package(root)

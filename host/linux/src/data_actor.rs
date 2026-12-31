@@ -52,7 +52,7 @@ impl Network {
         let grants = SocketGrants::parse(grants)?;
         Ok(Arc::new(move |url| {
             if !self.development && url.starts_with("ws:") {
-                let why = "A release build needs wss:// for a WebSocket";
+                let why = "Use wss:// for a WebSocket. Only `exact dev linux` opens ws://";
                 return Err(io::Error::other(why));
             }
             grants

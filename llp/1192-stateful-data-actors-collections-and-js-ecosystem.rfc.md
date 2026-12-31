@@ -113,11 +113,14 @@ has a worker thread of its own beside the worker of the other exports. The windo
 takes the actor's calls out of the turn, keeps the reset epoch of each and drops a
 reply from an earlier one. A reset or the end of the window cancels the requests
 from the window's thread, so a worker in the middle of a turn cannot delay it. The
-worker then closes its sockets with code 1000. `exact:secrets` keeps its values in
+worker then closes its sockets with code 1000. Each new socket passes the address
+check of `exact:http` with the `net.websocket` grants, and dials only an address that
+passed. It needs `wss://`, except for a numeric loopback address under
+`exact dev linux`. `exact:secrets` keeps its values in
 the desktop keyring, in the namespace that the Rust data sources use. The actor has
 a presenter of its own, `exact-linux-script-actor`, so the other presenters link
 none of this. A collection, compiled app code, a Rust query worker, a document
-store, native modules, reminders, live activities, drags, signed updates and a
+store, operations and views of packages, reminders, live activities, drags, signed updates and a
 drawing presenter have windows of other kinds, and the build refuses each by name.
 
 `exact test` runs the actor too, on the one thread of the session's

@@ -373,8 +373,7 @@ it.live = () => {
 };
 it.more = () => { socket.close(3001, "bye"); return "closing"; };"#;
 
-/// A page whose socket opens `url`, where each lookup of its name takes the next
-/// of `answers`.
+/// A page whose socket opens `url`, where each lookup of its name takes the next of `answers`.
 fn dialing(url: &str, grants: &[&str], answers: &[&[&str]], development: bool) -> Page {
     let mut grants: Vec<_> = grants
         .iter()
@@ -434,13 +433,10 @@ fn a_socket_without_tls_stays_on_this_device_in_development() {
         dialing(url, &["local-network"], &[], true).until("line", tls);
     }
     let (server, address) = listen();
-    let release = "error A release build needs wss:// for a WebSocket|close 1006 |";
-    dialing(&format!("ws://{address}"), &[], &[], false).until("line", release);
+    let built = "error Use wss:// for a WebSocket. Only `exact dev linux` opens ws://|close 1006 |";
+    dialing(&format!("ws://{address}"), &[], &[], false).until("line", built);
     server.set_nonblocking(true).unwrap();
-    assert!(
-        server.accept().is_err(),
-        "a connection of the release build"
-    );
+    assert!(server.accept().is_err(), "a connection of a built app");
 }
 
 #[test]
