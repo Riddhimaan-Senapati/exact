@@ -34,13 +34,18 @@ pub fn emit_picker_check(header: &mut String, swift: &mut String, worker_picker:
 
 /// Accepting a scene or moving a dialog can change what `exact.navigation` reads. A direct
 /// session has no worker that publishes such a turn, so the host takes it.
-const TAKE_PANES: &str = "  DispatchQueue.main.async { [weak host] in host?.take() }\n";
+const TAKE_AFTER_ACK: &str =
+    "  if ok { DispatchQueue.main.async { [weak host] in host?.take() } }\n";
 
 pub fn emit_plain_ack(swift: &mut String, panes: bool) {
-    let take = if panes { TAKE_PANES } else { "" };
+    let ack = if panes {
+        format!("let ok = exact_session_acknowledge(session, &ack)\n{TAKE_AFTER_ACK}  return ok")
+    } else {
+        "return exact_session_acknowledge(session, &ack)".to_owned()
+    };
     swift.push_str(&format!(
         r#"func acknowledgeAppRevision(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) -> Bool {{
-{take}  return exact_session_acknowledge(session, &ack)
+  {ack}
 }}
 @inline(__always) func publishAppDialogStack(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ open: [UInt32]) -> Bool {{ true }}
 "#
@@ -49,7 +54,14 @@ pub fn emit_plain_ack(swift: &mut String, panes: bool) {
 
 pub fn emit_dialog_ack(header: &mut String, swift: &mut String, prefix: &str, panes: bool) {
     super::captured_inputs::dialog_header(header, prefix);
-    let take = if panes { TAKE_PANES } else { "" };
+    let (take, stack) = if panes {
+        (
+            TAKE_AFTER_ACK,
+            "  DispatchQueue.main.async { [weak host] in host?.take() }\n",
+        )
+    } else {
+        ("", "")
+    };
     swift.push_str(&format!(
         r#"func acknowledgeAppRevision(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) -> Bool {{
   var commands: [MacDialogCommand] = []
@@ -65,7 +77,7 @@ pub fn emit_dialog_ack(header: &mut String, swift: &mut String, prefix: &str, pa
 }}
 func publishAppDialogStack(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ open: [UInt32]) -> Bool {{
   open.withUnsafeBufferPointer {{ {prefix}set_presented_dialogs(session, $0.baseAddress, $0.count, host.snapshot?.raw) }}
-{take}  return true
+{stack}  return true
 }}
 "#
     ));

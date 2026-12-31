@@ -316,3 +316,34 @@ component Home:
         assert_eq!(mapped[0].1, 6);
     }
 }
+
+#[test]
+fn visible_visits_need_a_keyed_root_and_a_visit_pane() {
+    let source = r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/"
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+  view:
+    main:
+      column navigationKey="foo"
+      column navigationKey="bar"
+"#;
+    let keyed = source.replace("main:", "main navigationKey=`${top(nav).id}`:");
+    let missing_root = source.replace(r#""foo""#, r#""0""#);
+    let pane = keyed.replace(r#""foo""#, r#""0""#);
+    for target in ["ios", "macos"] {
+        for app in [&missing_root, &keyed] {
+            for errors in refusals(app, target) {
+                assert!(
+                    errors
+                        .iter()
+                        .any(|e| e.2.contains("exact.navigation") && e.2.contains("outlet")),
+                    "{target} {app}"
+                );
+            }
+        }
+        assert_eq!(refusals(&pane, target), [vec![], vec![]]);
+    }
+}

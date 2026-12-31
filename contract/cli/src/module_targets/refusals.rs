@@ -723,15 +723,24 @@ pub(crate) fn visible_visits_refusal(
         return None;
     }
     let id = host_facts::navigation_reader(plan)?;
-    // The compiler gives the root a key, so a second one is a pane's.
-    let mut keys = plan
-        .bindings
-        .iter()
-        .filter(|b| b.is_prop(PropId::NavigationKey));
+    // The navigation root owns the back action. Only a visit ID can match a scene entry.
+    let mut root = false;
+    let mut pane = false;
+    for node in plan.nodes.iter() {
+        let has = |prop| exact_core_plan::node_bindings(plan, &node).any(|b| b.is_prop(prop));
+        if has(PropId::NavigationKey) {
+            if has(PropId::NavigationBack) {
+                root = true;
+            } else {
+                pane |= exact_core_plan::literal_text(plan, &node, PropId::NavigationKey)
+                    .is_none_or(|key| key.parse::<u64>().is_ok());
+            }
+        }
+    }
     let message = if !matches!(target, "ios" | "macos") {
         format!("{target} {}", host_facts::NAVIGATION_REMEDY)
-    } else if plan.router.is_none() || keys.nth(1).is_none() {
-        format!("On {target}, `exact.navigation` needs a routed pane. Use an `outlet` or a page with `navigationKey` in a root with `navigationKey`.")
+    } else if plan.router.is_none() || !root || !pane {
+        format!("On {target}, `exact.navigation` needs a routed pane. Use an `outlet` or give the root a `navigationKey` and bind each pane’s `navigationKey` to its visit ID.")
     } else if !host_facts::validate_surface_record(
         plan,
         host_facts::NAVIGATION_SURFACE,

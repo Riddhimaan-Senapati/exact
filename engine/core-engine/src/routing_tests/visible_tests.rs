@@ -158,3 +158,104 @@ component App:
         assert_eq!(refused, !admitted, "{place}");
     }
 }
+
+#[test]
+fn a_fixed_pane_crosses_the_window_edge_without_a_layout_change() {
+    let source = r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/"
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+  view:
+    main navigationKey=`${top(nav).id}` width=400 height=400:
+      text `Count ${panes.entries.length}` testId="count"
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" width=80 height=60 left=300:
+          text "Page"
+"#;
+    let (mut h, _) = host(&contract::compile(source).unwrap());
+    h.apply(&Op::Present);
+    assert_eq!(panes(&h).len(), 1);
+    for (width, count) in [(300., 0), (301., 1)] {
+        h.apply(&Op::Resize(width));
+        h.apply(&Op::Present);
+        assert_eq!(panes(&h).len(), count);
+        let node = h.node("count");
+        assert_eq!(
+            h.scene.row::<exact_scene::Text>(node).unwrap().1,
+            format!("Count {count}")
+        );
+    }
+}
+
+#[test]
+fn lists_inside_a_pane_keep_their_quiet_scroll_interval() {
+    let source = r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/"
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` width=320 height=400:
+          list testId="list" virtualized=true width=320 height=200 estimated-item-height=40 listStyle="none":
+            for i in range(100) key=i:
+              row height=40:
+                text `Row ${i}`
+          scroll testId="plain" height=100 overflow-y="auto":
+            view height=160 flex-shrink=0
+"#;
+    let intervals = |name| {
+        let (mut h, _) =
+            host(&contract::compile(&source.replace("exact.navigation", name)).unwrap());
+        h.engine.prepare_list_viewports().unwrap();
+        h.apply(&Op::Present);
+        let list = h.node("list");
+        assert!(h.engine.holds_window(list));
+        assert_eq!(h.apply(&Op::Scroll("list")), "(Queued, Accepted)");
+        h.apply(&Op::Present);
+        ["list", "plain"].map(|id| {
+            let node = h.node(id);
+            h.engine.scroll_quiet_interval(node)
+        })
+    };
+    let quiet = intervals("meter");
+    assert!(quiet.iter().all(Option::is_some));
+    assert_eq!(intervals("exact.navigation"), quiet);
+}
+
+#[test]
+fn a_windowed_outlet_reports_a_pane_leaving_the_clip() {
+    let source = r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/"
+component App:
+  resource panes = exactSurface("exact.navigation") as shape Visible
+  view:
+    list navigationKey=`${top(nav).id}` testId="pages" virtualized=true width=320 height=200 estimated-item-height=40 listStyle="none":
+      for i in range(100) key=i:
+        row navigationKey=`${i}` width=320 height=40:
+          text "Page"
+"#;
+    let (mut h, _) = host(&contract::compile(source).unwrap());
+    h.engine.prepare_list_viewports().unwrap();
+    h.apply(&Op::Present);
+    let node = h.node("pages");
+    assert!(h.engine.holds_window(node));
+    assert!(h.engine.scroll_quiet_interval(node).is_none());
+    assert_eq!(panes(&h).len(), 1);
+    for (offset, count) in [(40., 0), (39., 1)] {
+        let event = Event::Scroll {
+            node,
+            motion: exact_engine_api::ScrollMotion::Offset(offset),
+            position: None,
+        };
+        assert_eq!(h.engine.post(event), Verdict::Queued);
+        assert_eq!(h.engine.run(), Verdict::Accepted);
+        assert_eq!(panes(&h).len(), count);
+    }
+}

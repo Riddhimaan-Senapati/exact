@@ -109,6 +109,39 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
+    /// A list inside a pane can coast without moving the pane. Only a scroll ancestor
+    /// changes the area of a visit inside its clip.
+    pub(super) fn scrolls_pane(&self, node: u32) -> bool {
+        let measured = self.view.measured.as_ref();
+        if !DATA || !ROUTES || !measured.is_some_and(|m| m.presented.is_some()) {
+            return false;
+        }
+        let scene = self.view.scene.snapshot();
+        scene
+            .rows::<exact_scene::Entry>()
+            .values()
+            .any(|(entry, _)| {
+                core::iter::successors(scene.parent(entry.node), |&at| scene.parent(at))
+                    .any(|at| at == node)
+            })
+    }
+
+    /// A fixed layout can cross the window edge without a new scene to acknowledge.
+    pub(super) fn resize_presented_panes(&mut self) -> bool {
+        if !self.view.scene.based() {
+            return false;
+        }
+        let viewport = self.window.layout_env().viewport;
+        let Some(sample) = self.presented() else {
+            return false;
+        };
+        if sample.viewport == viewport {
+            return false;
+        }
+        sample.viewport = viewport;
+        self.publish_route_allocations()
+    }
+
     /// The modal dialog on top. A page over the dialog's own page covers the dialog too.
     fn top_dialog(&self, _scene: &Snapshot) -> Option<u32> {
         #[cfg(all(exact_native, not(exact_core_no_std)))]
@@ -126,19 +159,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// Measure the scene on screen with its live scroll offsets and open dialogs. While another
     /// scene waits, its receipt measures instead.
-    pub(super) fn publish_route_allocations(&mut self) {
+    pub(super) fn publish_route_allocations(&mut self) -> bool {
         if self.session.is_none() || !self.view.scene.based() {
-            return;
+            return false;
         }
         let Some(mut sample) = self.presented().map(core::mem::take) else {
-            return;
+            return false;
         };
         let next = self.measure_route_allocations(&mut sample);
         *self.presented().expect("the sample's place") = sample;
         let session = self.session.as_mut().expect("the measured session");
         if let Ok(true) = session.set_presented_visits(next) {
             self.publish_turn(false);
+            return true;
         }
+        false
     }
 
     fn measure_route_allocations(&self, sample: &mut Presented) -> Vec<RouteAllocation> {

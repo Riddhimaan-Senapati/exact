@@ -89,3 +89,24 @@ component Home:
         assert_eq!(swift.contains("host?.take()"), takes);
     }
 }
+
+#[test]
+fn a_scrolling_outlet_reports_offsets_for_a_pane_reader() {
+    let source = r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+routes nav:
+  home "/"
+component App:
+  resource shown = exactSurface("exact.navigation") as shape Visible
+  view:
+    scroll navigationKey=`${top(nav).id}` height=100 overflow-y="auto":
+      view height=160 flex-shrink=0
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` width=240 height=60 flex-shrink=0:
+          text "Page"
+"#;
+    for (name, reports) in [("exact.navigation", true), ("meter", false)] {
+        let plan = contract::compile(&source.replace("exact.navigation", name)).unwrap();
+        assert_eq!(crate::selection::reports(&plan), reports);
+    }
+}

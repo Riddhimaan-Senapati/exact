@@ -627,7 +627,7 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
     } else {
         ("create", "ExactMeasure", "measurePlainTextMac")
     };
-    let panes = selected.archive_plan.visible_visits;
+    let panes = selected.archive_plan.visible_visits && !selected.worker_engine;
     if let Some(captured) = selected.captured {
         let prefix = captured.prefix();
         let commands = selected.dialog_commands && selected.archive_plan.piece == "inputs";

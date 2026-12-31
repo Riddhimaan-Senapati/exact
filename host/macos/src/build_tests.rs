@@ -1325,11 +1325,22 @@ component App:
         // The first scene and each dialog leave a turn that a direct session has to take.
         assert!(!selected.worker_engine);
         let (_, swift) = crate::links::emit_links(&selected);
-        let ack = swift.split("func acknowledgeAppRevision").nth(1).unwrap();
-        assert_eq!(
-            ack.split("\n}").next().unwrap().contains("host?.take()"),
-            linked
+        let check_ack = |swift: &str, expected: bool| {
+            let ack = swift.split("func acknowledgeAppRevision").nth(1).unwrap();
+            let ack = ack.split("\n}").next().unwrap();
+            assert_eq!(ack.contains("host?.take()"), expected);
+            assert!(!expected || ack.contains("if ok { DispatchQueue.main.async"));
+        };
+        check_ack(&swift, linked);
+        let list = source.replace(
+            "    text \"Home\"",
+            "    list virtualized=true height=100:\n      for i in range(8) key=i:\n        text `Row ${i}`",
         );
+        let mut worker = super::MacosAppConfig::defaults_for("Home");
+        worker.worker_engine = true;
+        let selected = super::select_for_plan(&contract::compile(&list).unwrap(), &worker, true);
+        assert!(selected.worker_engine);
+        check_ack(&crate::links::emit_links(&selected).1, false);
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("app.json"),
@@ -1352,6 +1363,7 @@ component App:
         assert_ne!(asks, source);
         let selected = super::select_for_plan(&contract::compile(&asks).unwrap(), &config, true);
         let (_, swift) = crate::links::emit_links(&selected);
+        check_ack(&swift, linked);
         let report = swift.split("func publishAppDialogStack").nth(1).unwrap();
         let report = report.split("\n}").next().unwrap();
         assert_eq!(report.contains("set_presented_dialogs"), linked);
