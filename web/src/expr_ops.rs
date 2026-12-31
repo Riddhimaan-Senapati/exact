@@ -121,12 +121,15 @@ pub(super) fn lower_ops(
         }
         Ok(value)
     };
+    let remember_check = |start, end| {
+        if !scope.page && scope.budget.is_none() {
+            check.set(start..end);
+        }
+    };
     let checked = |value: &mut Entry, out: &mut String| {
         let start = out.len();
         save(value, out);
-        if !scope.page && scope.budget.is_none() {
-            check.set(start..out.len());
-        }
+        remember_check(start, out.len());
     };
     let prove_id_text = scope.proof_kind == Some(analysis::ProofKind::IdText)
         || ops.iter().any(|i| crate::commands::dialog_command(plan, i));
@@ -209,6 +212,7 @@ pub(super) fn lower_ops(
                                 if yes_statements.is_empty() && no_statements.is_empty() {
                                     let value = condition.select(&yes.js, &no.js);
                                     statements.push_str(&format!("var {names}{name}={value};"));
+                                    remember_check(join.prefix, statements.len());
                                     emit_branch = false;
                                 } else {
                                     if !names.is_empty() {
