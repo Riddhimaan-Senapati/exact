@@ -757,12 +757,13 @@ pub(super) fn route_turn(
     }
     if !plan.facts.embed_non_doc.get() && crate::regions::redirects(plan) {
         // The browser changed the address before the action ran. If the action failed, an empty
-        // turn puts back the address of the page that stays. If the history refused the action's
-        // address, the page at the changed address opens. Either way the failed handler still
-        // returns refusal to the queue that owns its commands.
+        // turn puts back the address of the page that stays. A turn that only waits for a file of
+        // the app runs again and keeps the address. If the history refused the action's address,
+        // the page at the changed address opens. Either way the failed handler still returns
+        // refusal to the queue that owns its commands.
         let own = pick(blur, "&&!routeBlur.field&&!routeBlur.arrival?.redirected");
         let patch = format!(
-            "if(traversing==='link'{own}){{\
+            "if(traversing==='link'&&!error?.regionPending{own}){{\
              traversing='arrived';turn(()=>{{}});verdict='CommitRefused';}}\
              else if(traversing==='refused'){{\
              traversing='arrived';console.error(error);\

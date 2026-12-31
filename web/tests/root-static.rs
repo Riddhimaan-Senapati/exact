@@ -145,7 +145,7 @@ fn static_route_proof_preserves_navigation_effects_and_live_inputs() {
     for (name, effect, binding, task, expected) in [
         ("plain", "", "", "", true),
         ("effect", "    value = value + 1\n", "", "", false),
-        ("reset", "    value = 0\n", "", "", true),
+        ("reset", "    value = 0\n", "", "", false),
         (
             "query",
             "",
@@ -327,8 +327,6 @@ fn static_route_reasons_cover_every_proof_stop() {
         "",
     );
     let (handler_line, handler_col) = source_position(&handler_src, "button press=add");
-    let redirect_src =
-        template("", "", "", "", "", "", "").replace("go(nav, url)", "push(nav, \"/b\")");
     let command_src = template("", "", "    setScheme(\"dark\")\n", "", "", "", "");
     let effect_src = template("", "", "    value = value + 1\n", "", "", "", "");
 
@@ -421,21 +419,9 @@ fn static_route_reasons_cover_every_proof_stop() {
             "link_command",
             command_src,
             ExpectedReason {
-                kind: "link_effect",
+                kind: "link_action",
                 field: "target",
-                name: "/",
-                extra: Some(("effect", "command")),
-                line: None,
-                column: None,
-            },
-        ),
-        (
-            "link_redirect",
-            redirect_src,
-            ExpectedReason {
-                kind: "link_redirect",
-                field: "target",
-                name: "/",
+                name: "/b",
                 extra: None,
                 line: None,
                 column: None,
@@ -445,10 +431,10 @@ fn static_route_reasons_cover_every_proof_stop() {
             "effect",
             effect_src,
             ExpectedReason {
-                kind: "link_slot_write",
-                field: "slot",
-                name: "value",
-                extra: Some(("target", "/")),
+                kind: "link_action",
+                field: "target",
+                name: "/b",
+                extra: None,
                 line: None,
                 column: None,
             },
@@ -466,7 +452,7 @@ fn static_route_reasons_cover_every_proof_stop() {
         check_reason(name, reason, &expected).unwrap();
         println!("SHAPE_REASON {name}: {}", reason.unwrap());
     }
-    assert_eq!(accepted, 10, "every table row shape must publish");
+    assert_eq!(accepted, 9, "every table row shape must publish");
 }
 
 #[test]
@@ -711,123 +697,6 @@ fn url_input_reasons_name_known_fields_and_preserve_merged_fallback() {
         .unwrap();
     }
     assert_eq!(accepted, 6);
-}
-
-#[test]
-fn a_redirect_beside_documents_with_markdown_names_the_link() {
-    let blog = root().join("apps/web-fixture/static-blog");
-    let source = std::fs::read_to_string(blog.join("app.contract")).unwrap();
-    let build = |address: &str| {
-        let view = "  view:\n    column:\n      outlet\n";
-        assert!(source.contains(view));
-        let source = source.replace(
-            view,
-            &format!("  action follow(url: string):\n    nav = push(nav, {address})\n  view:\n    column navigationKey=`${{top(nav).id}}` navigate=follow:\n      outlet\n"),
-        );
-        let dir = tempfile::tempdir().unwrap();
-        for file in ["app.json", "articles.json"] {
-            std::fs::copy(blog.join(file), dir.path().join(file)).unwrap();
-        }
-        std::fs::write(dir.path().join("app.contract"), source).unwrap();
-        exact_static_web::build(&exact_static_web::Build {
-            app: dir.path().into(),
-            out: dir.path().join("site"),
-            development: false,
-            fragment: None,
-        })
-    };
-    let built = build("url");
-    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-    let built = build("path(\"home\")");
-    assert_ne!(built.exit_code, 0);
-    let found = format!("{:?}", built.findings);
-    let why = "the `navigate` action can open another address than its link to `/articles/";
-    assert!(found.contains(why), "{found}");
-}
-
-#[test]
-fn a_declared_redirect_gives_the_action_the_published_address() {
-    let source = r#"routes nav:
-  home "/" render=build
-  about "/about" render=build
-  login "/login" render=build
-  redirect "/old" -> about
-  notfound render=build
-component App:
-  action follow(url: string):
-    nav = open(nav, url)
-  view:
-    main navigationKey=`${top(nav).id}` navigate=follow:
-      h1 top(nav).name
-      link "About" href="/old"
-"#;
-    let (_dir, out, built) = build_source(source);
-    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-    let home = std::fs::read_to_string(out.join("index.html")).unwrap();
-    assert!(home.contains(r#"href="/about""#));
-    assert!(zero_script(&home));
-
-    let guarded = source.replace(
-        "open(nav, url)",
-        r#"open(nav, url == "/about" ? "/login" : url)"#,
-    );
-    let (_dir, out, built) = build_source(&guarded);
-    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-    assert!(!zero_script(
-        &std::fs::read_to_string(out.join("index.html")).unwrap()
-    ));
-}
-
-#[test]
-fn a_reordered_query_gives_the_action_the_published_address() {
-    for (redirected, native) in [("/about?a=1&b=2", false), ("/about?b=2&a=1", true)] {
-        let source = format!(
-            r#"routes nav:
-  home "/" render=build
-  about "/about" ?a: string = "" & b: string = "" render=build
-  login "/login" render=build
-  notfound render=build
-component App:
-  action follow(url: string):
-    nav = push(nav, url == "{redirected}" ? "/login" : url)
-  view:
-    main navigationKey=`${{top(nav).id}}` navigate=follow:
-      h1 top(nav).name
-      link "About" href="/about?b=2&a=1"
-"#
-        );
-        let (_dir, out, built) = build_source(&source);
-        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-        let home = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(home.contains(r#"href="/about?a=1&amp;b=2""#));
-        assert_eq!(zero_script(&home), native, "{redirected}");
-    }
-}
-
-#[test]
-fn redirecting_a_link_preserves_the_refusal_of_an_invalid_href() {
-    let source = template(
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "      link \"Bad\" href=\"ftp://example.org\"\n",
-    );
-    let check = |source| {
-        let (_, _, built) = build_source(source);
-        assert_ne!(built.exit_code, 0);
-        built
-            .findings
-            .into_iter()
-            .find(|d| d.message.contains("ftp://example.org"))
-            .unwrap()
-    };
-    let plain = check(&source);
-    let redirect = check(&source.replace("go(nav, url)", r#"go(nav, "/b")"#));
-    assert_eq!(redirect.message, plain.message);
-    assert_eq!(redirect.fixes, plain.fixes);
 }
 
 #[test]

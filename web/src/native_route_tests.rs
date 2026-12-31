@@ -145,82 +145,21 @@ fn a_component_is_static_only_where_its_values_are() {
 }
 
 #[test]
-fn a_page_is_static_only_where_its_links_open_their_own_address() {
-    let redirect = Proof::Refused(Reason::LinkRedirect {
-        target: "/about".into(),
-    });
+fn a_page_is_static_only_where_its_action_passes_the_link_on() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("app.contract");
-    // Statements enough that the plan shares the action instead of expanding its calls.
-    let shared: String = (0..16).map(|n| format!("    let n{n} = {n}\n")).collect();
-    let opens = |actions: &[(&str, &str)]| -> String {
-        let action = |(name, body): &(&str, &str)| {
-            format!("  action {name}(url: string):\n{shared}    {body}\n")
-        };
-        actions.iter().map(action).collect()
-    };
-    let plain = opens(&[("open", "nav = push(nav, url)")]);
-    let query = r#"nav = push(nav, searchParam(top(nav), "from") == "mail" ? "/login" : url)"#;
-    let fragment = r#"nav = push(nav, top(nav).fragment == "mail" ? "/login" : url)"#;
-    let from_query = opens(&[("open", query)]);
-    let from_fragment = opens(&[("open", fragment)]);
-    let nested = opens(&[("inner", query), ("open", "inner(url)")]);
-    for (called, body, expected) in [
-        ("", "nav = push(nav, url)", Proof::Static),
-        ("", "nav = go(nav, url)", Proof::Static),
-        ("", r#"nav = push(nav, "/login")"#, redirect.clone()),
-        (
-            "",
-            r#"nav = push(nav, member ? url : "/login")"#,
-            redirect.clone(),
-        ),
-        // A stored choice and the query of the page can differ from those of the build.
-        (
-            "",
-            r#"nav = push(nav, banned ? "/login" : url)"#,
-            redirect.clone(),
-        ),
-        ("", query, redirect.clone()),
-        (&plain, "open(url)", Proof::Static),
-        (&from_query, "open(url)", redirect.clone()),
-        (&from_fragment, "open(url)", redirect.clone()),
-        (&nested, "open(url)", redirect.clone()),
-        // The visits below the page depend on how the person came to it.
-        (
-            "",
-            r#"nav = push(nav, depth(nav) > 2 ? "/login" : url)"#,
-            redirect.clone(),
-        ),
-        // These open nothing, with or without a write to the router.
-        ("", "", redirect.clone()),
-        ("", "member = member", redirect.clone()),
-        (
-            "",
-            r#"nav = url == "/about" ? nav : push(nav, url)"#,
-            redirect.clone(),
-        ),
-        (
-            "",
-            "if member:\n      nav = push(nav, url)",
-            redirect.clone(),
-        ),
-        (
-            "",
-            "if searchParam(top(nav), \"from\") == \"\":\n      nav = push(nav, url)",
-            redirect.clone(),
-        ),
-        // The router refuses to replace the first page of a stack.
-        ("", "nav = replace(nav, url)", redirect.clone()),
-        (
-            "",
-            r#"nav = push(nav, url == "/private" ? "/login" : url)"#,
-            Proof::Static,
-        ),
-        (
-            "",
-            r#"nav = top(nav).name == "about" ? replace(nav, url) : go(nav, url)"#,
-            Proof::Static,
-        ),
+    for (body, native) in [
+        ("nav = push(nav, url)", true),
+        ("nav = go(nav, url)", true),
+        (r#"nav = push(nav, 1 < 2 ? url : "/login")"#, false),
+        (r#"nav = push(nav, member ? url : "/login")"#, false),
+        (r#"nav = push(nav, "/login")"#, false),
+        ("nav = push(nav, other)", false),
+        ("nav = open(nav, url)", false),
+        ("nav = reset(nav, url)", false),
+        ("nav = replace(nav, url)", false),
+        ("nav = push(nav, url)\n    member = true", false),
+        ("", false),
     ] {
         let source = format!(
             r#"routes nav:
@@ -230,8 +169,8 @@ fn a_page_is_static_only_where_its_links_open_their_own_address() {
   notfound render=build
 component App:
   state member = false
-  state banned = false persist
-{called}  action follow(url: string):
+  state other = "/login"
+  action follow(url: string):
     {body}
   view:
     column navigationKey=`${{top(nav).id}}` navigate=follow:
@@ -245,7 +184,11 @@ component App:
         let (raw, map) = contract::compile_path_mapped(&entry).unwrap();
         let plan = Plan::new(&raw);
         let proof = |url| prove(&plan, &map, dir.path(), url, None);
-        assert_eq!(proof("/"), expected, "{called}{body}");
-        assert_eq!(proof("/login"), Proof::Static, "{called}{body}: no links");
+        let action = Proof::Refused(Reason::LinkAction {
+            target: "/about".into(),
+        });
+        let expected = if native { Proof::Static } else { action };
+        assert_eq!(proof("/"), expected, "{body}");
+        assert_eq!(proof("/login"), Proof::Static, "{body}: no links");
     }
 }

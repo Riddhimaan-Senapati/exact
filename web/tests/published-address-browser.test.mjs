@@ -139,6 +139,26 @@ component App:
   await tab.close();
 });
 
+// The page at the link has a file of its own, which the click on the link loads.
+published('a link that the action lets through waits for the file of its page', 'address-split', `routes nav:
+  home "/" render=build
+  second "/second" render=build
+${[3, 4, 5, 6, 7, 8].map(n => `  page${n} "/page${n}" render=build`).join('\n')}
+  notfound render=build
+${sections('', '').replace('go(nav, url)', 'push(nav, count > 0 ? "/page3" : url)')}`, '/', async page => {
+  await page.evaluate(() => {
+    globalThis.addresses = [];
+    navigation.addEventListener('currententrychange', event => {
+      if (event.navigationType) addresses.push(location.pathname);
+    });
+  });
+  await page.getByRole('link', {name: 'Second'}).click();
+  await heading(page, 'Second');
+  expect(await page.evaluate(() => addresses)).toEqual(['/second']);
+  await page.goBack();
+  await heading(page, 'Home');
+});
+
 published('a reloaded page shows the arm that its earlier visits choose', 'address-depth', `routes nav:
   home "/" render=build
   item "/item" render=build

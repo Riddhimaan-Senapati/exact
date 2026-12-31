@@ -1164,24 +1164,6 @@ fn a_shared_action_call_keeps_the_page_that_its_statements_need() {
         assert_eq!(page, component_page(app, &source.replace("STEPS", "")));
     };
     same("component App:\n  state count = 1\n  state most = 1\n  action clamp(v: number):\nSTEPS    if v > 100:\n      most = v\n  action go:\n    clamp(3)\n    count = count + 1\n  view:\n    column:\n      button \"Go\" press=go\n      text `${count} ${most}`\n");
-    // A plain link opens each page, so the site has no script.
-    same(
-        r#"routes nav:
-  home "/" render=build
-  about "/about" render=build
-  notfound render=build
-component App:
-  action goTo(url: string):
-STEPS    nav = push(nav, url)
-  action follow(url: string):
-    goTo(url)
-  view:
-    column navigationKey=`${top(nav).id}` navigate=follow:
-      link "Home" href="/"
-      link "About" href="/about"
-      text top(nav).name
-"#,
-    );
     // The address that a link opens can differ from its own, and can change other state.
     let moves = r#"routes nav:
   home "/" render=build
