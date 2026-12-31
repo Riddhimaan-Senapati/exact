@@ -15,7 +15,7 @@ fn apple_image_pipeline_concurrent_priority_lru_and_exic_invariants_hold_1240_00
     assert!(sched.contains("attributes: .concurrent"));
     assert!(sched.contains("enum ImagePriority: Int"));
     assert!(sched.contains("willPerformHTTPRedirection"));
-    assert!(sched.contains("completionHandler(nil)"));
+    assert!(sched.contains("ImagePixels.redirect("));
     assert!(sched.contains("body-ceiling"));
     assert!(host.contains("view.setImagePriority("));
     assert!(view.contains("func setImagePriority("));
@@ -482,6 +482,7 @@ print("OK_RETRY_AFTER")
         .args([
             "swiftc",
             sched_file.to_str().unwrap(),
+            "image-pipeline/ImagePixels.swift",
             main_file.to_str().unwrap(),
             "-o",
             bin.to_str().unwrap(),

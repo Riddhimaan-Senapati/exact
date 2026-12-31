@@ -473,7 +473,14 @@ class PooledUrlConnectionBackend internal constructor(parallelism: Int) : HttpBa
                     HTTP_FAIL_REFUSED,
                     "redirect-admission: the engine must admit the next hop before a redirect; request the destination explicitly",
                     HTTP_FAIL_CATEGORY_REFUSED,
-                    conn.getHeaderField("Location")?.let { URL(parsed, it).toString() },
+                    when (code) {
+                        301, 302, 303, 307, 308 -> try {
+                            conn.getHeaderField("Location")?.let { URL(parsed, it).toString() }
+                        } catch (_: java.net.MalformedURLException) {
+                            null
+                        }
+                        else -> null
+                    },
                 )
             }
             val respHeaders = ArrayList<Pair<String, String>>()

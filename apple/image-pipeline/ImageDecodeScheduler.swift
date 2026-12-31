@@ -9,7 +9,7 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
   private var responses: [Int: HTTPURLResponse] = [:]
   private var refusals: [Int: Error] = [:]
   private var hops: [Int: Int] = [:]
-  private typealias Completion = (Data?, HTTPURLResponse?, Error?) -> Void
+  private typealias Completion = (Data?, HTTPURLResponse?, Error?, Bool) -> Void
   private var handlers: [Int: (headers: ((HTTPURLResponse) -> Void)?, done: Completion)] = [:]
   private let maxBytes: Int
 
@@ -19,7 +19,7 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
 
   func register(
     _ task: URLSessionDataTask, headers: ((HTTPURLResponse) -> Void)? = nil,
-    done: @escaping (Data?, HTTPURLResponse?, Error?) -> Void
+    done: @escaping (Data?, HTTPURLResponse?, Error?, Bool) -> Void
   ) {
     lock.lock()
     handlers[task.taskIdentifier] = (headers, done)
@@ -84,9 +84,9 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
     let buf = buffers.removeValue(forKey: id)
     let resp = responses.removeValue(forKey: id)
     let refusal = refusals.removeValue(forKey: id)
-    hops.removeValue(forKey: id)
+    let redirected = hops.removeValue(forKey: id) != nil
     lock.unlock()
-    done?(refusal == nil && error == nil ? buf : nil, resp, refusal ?? error)
+    done?(refusal == nil && error == nil ? buf : nil, resp, refusal ?? error, redirected)
   }
 }
 
@@ -585,7 +585,7 @@ extension ImageLoader {
         }
       }
       self.delegate.register(task, headers: headers) {
-        [weak self, weak flight] data, response, error in
+        [weak self, weak flight] data, response, error, redirected in
         let finished = ProcessInfo.processInfo.systemUptime
         self?.releaseNetworkFetchSlot()
         DispatchQueue.main.async {
@@ -595,6 +595,7 @@ extension ImageLoader {
           {
             self.slowSite = (url.host, finished + 30)
           }
+          flight.redirected = redirected
           self.finishFetch(url, flight, data: data, response: response, error: error)
         }
       }
@@ -694,7 +695,7 @@ extension ImageLoader {
     _ url: URL, _ flight: Flight, data: Data?, response: HTTPURLResponse?, error: Error?
   ) {
     let status = response?.statusCode ?? 200
-    if status == 304, let rev = flight.currentRevalidating() {
+    if status == 304, !flight.redirected, let rev = flight.currentRevalidating() {
       self.diskCache.refreshMetadata(url, existing: rev, response: response)
       self.failureBackoff.clear(url)
       flight.fromDisk = true
@@ -735,9 +736,9 @@ extension ImageLoader {
     let priority = ImagePriority.prefetch
     let task = session.dataTask(with: ImageDiskCache.makeRequest(url, revalidating: existing))
     task.priority = priority.taskPriority
-    delegate.register(task) { [weak self] data, response, error in
+    delegate.register(task) { [weak self] data, response, error, redirected in
       guard let self else { return }
-      guard error == nil, let http = response else { return }
+      guard !redirected, error == nil, let http = response else { return }
       if http.statusCode == 304 {
         self.diskCache.refreshMetadata(url, existing: existing, response: http)
       } else if (200..<300).contains(http.statusCode), let data, !data.isEmpty {

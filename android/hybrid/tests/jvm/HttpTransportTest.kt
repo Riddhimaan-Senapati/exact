@@ -1041,19 +1041,28 @@ object HttpTransportTest {
         val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") {
             asked.incrementAndGet()
-            it.responseHeaders.add("Location", "/photo.png?size=2")
-            it.sendResponseHeaders(302, -1)
+            val path = it.requestURI.path
+            it.responseHeaders.add("Location", if (path == "/bad") "https://[bad" else "/photo.png?size=2")
+            it.sendResponseHeaders(if (path == "/proxy") 305 else 302, -1)
             it.close()
         }
         server.start()
         val backend = PooledUrlConnectionBackend()
         try {
             val base = "http://127.0.0.1:${server.address.port}"
-            val reply = java.util.concurrent.CompletableFuture<HttpReply>()
-            backend.execute("GET", "$base/cover", emptyList(), ByteArray(0), 1024, HTTP_PRIORITY_NORMAL) { reply.complete(it) }
-            val refused = reply.get(10, java.util.concurrent.TimeUnit.SECONDS)
-            check(!refused.ok && refused.redirect == "$base/photo.png?size=2") { "${refused.redirect}" }
-            check(asked.get() == 1) { "the backend followed the redirect" }
+            fun destination(path: String): String? {
+                val reply = java.util.concurrent.CompletableFuture<HttpReply>()
+                backend.execute("GET", "$base/$path", emptyList(), ByteArray(0), 1024, HTTP_PRIORITY_NORMAL) {
+                    reply.complete(it)
+                }
+                val refused = reply.get(10, java.util.concurrent.TimeUnit.SECONDS)
+                check(!refused.ok && refused.failureCategory == HTTP_FAIL_CATEGORY_REFUSED)
+                return refused.redirect
+            }
+            check(destination("cover") == "$base/photo.png?size=2")
+            check(destination("proxy") == null)
+            check(destination("bad") == null)
+            check(asked.get() == 3) { "the backend followed a redirect" }
         } finally {
             backend.shutdown()
             server.stop(0)

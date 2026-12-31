@@ -1,17 +1,20 @@
 // The redirects that pictures follow (LLP 1240.003 D1), with the delegates of UIKit and AppKit.
 // Nothing leaves the process: this protocol answers for every server.
 final class FakeWeb: URLProtocol {
-  nonisolated(unsafe) static var asked: [URLRequest] = []
+  final class Trace { var asked: [URLRequest] = [] }
 
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func stopLoading() {}
 
   override func startLoading() {
-    Self.asked.append(request)
+    let trace = Self.property(forKey: "trace", in: request) as! Trace
+    trace.asked.append(request)
     let url = request.url!
     var next: String?
     if let to = url.query { next = to }
+    if url.path == "/return" && trace.asked.count == 1 { next = "https://a.test/back" }
+    if url.path == "/back" { next = "https://a.test/return" }
     if url.path.hasPrefix("/loop") {
       next = "https://a.test/loop/\(Int(url.lastPathComponent)! + 1)"
     }
@@ -35,34 +38,44 @@ final class FakeWeb: URLProtocol {
 
 func check<Delegate: URLSessionDataDelegate>(
   _ delegate: Delegate,
-  _ register: (URLSessionDataTask, @escaping (Data?, HTTPURLResponse?, Error?) -> Void) -> Void
+  _ register: (URLSessionDataTask, @escaping (Data?, HTTPURLResponse?, Error?, Bool) -> Void) ->
+    Void
 ) {
   let settings = URLSessionConfiguration.ephemeral
   settings.protocolClasses = [FakeWeb.self]
   let session = URLSession(configuration: settings, delegate: delegate, delegateQueue: nil)
   defer { session.invalidateAndCancel() }
-  func load(_ url: String) -> (asked: [String], data: Data?, from: String?, error: Error?) {
-    FakeWeb.asked = []
-    var request = URLRequest(url: URL(string: url)!)
+  func load(_ url: String) -> (
+    asked: [String], data: Data?, from: String?, error: Error?, moved: Bool
+  ) {
+    let trace = FakeWeb.Trace()
+    let request = NSMutableURLRequest(url: URL(string: url)!)
+    URLProtocol.setProperty(trace, forKey: "trace", in: request)
+    request.setValue("date", forHTTPHeaderField: "If-Modified-Since")
     request.setValue("\"1\"", forHTTPHeaderField: "If-None-Match")
     let done = DispatchSemaphore(value: 0)
-    var answer: (Data?, String?, Error?)
-    let task = session.dataTask(with: request)
-    register(task) { data, response, error in
-      answer = (data, response?.url?.absoluteString, error)
+    var answer: (Data?, String?, Error?, Bool) = (nil, nil, nil, false)
+    let task = session.dataTask(with: request as URLRequest)
+    register(task) { data, response, error, moved in
+      answer = (data, response?.url?.absoluteString, error, moved)
       done.signal()
     }
     task.resume()
     precondition(done.wait(timeout: .now() + 10) == .success, "no answer for \(url)")
-    return (FakeWeb.asked.map { $0.url!.absoluteString }, answer.0, answer.1, answer.2)
+    for hop in trace.asked.dropFirst() {
+      precondition(hop.value(forHTTPHeaderField: "If-None-Match") == nil)
+      precondition(hop.value(forHTTPHeaderField: "If-Modified-Since") == nil)
+    }
+    return (trace.asked.map { $0.url!.absoluteString }, answer.0, answer.1, answer.2, answer.3)
   }
   let far = "https://b.test/photo.png"
   let cover = load("https://a.test/cover?\(far)")
   precondition(cover.asked == ["https://a.test/cover?\(far)", far], "\(cover.asked)")
   precondition(cover.data == Data("picture".utf8) && cover.error == nil)
   precondition(cover.from == far, "the loader cannot tell that the picture moved")
-  let validators = FakeWeb.asked.map { $0.value(forHTTPHeaderField: "If-None-Match") }
-  precondition(validators == ["\"1\"", nil], "\(validators)")
+  let returned = load("https://a.test/return")
+  precondition(returned.asked.count == 3 && returned.moved && returned.data != nil)
+  precondition(!load(far).moved)
   let plain = load("https://a.test/cover?http://b.test/photo.png")
   precondition(plain.asked.count == 1 && plain.data == nil && plain.error != nil)
   let loop = load("https://a.test/loop/0")
