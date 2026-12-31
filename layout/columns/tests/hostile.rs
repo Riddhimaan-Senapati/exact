@@ -533,10 +533,18 @@ mod limits;
 mod nested;
 #[path = "hostile/overflow.rs"]
 mod overflow;
+#[path = "hostile/overlap.rs"]
+mod overlap;
 #[path = "hostile/padding.rs"]
 mod padding;
 #[path = "hostile/runs.rs"]
 mod runs;
+
+fn force_after(mut style: BoxStyle, margin: f32) -> BoxStyle {
+    style.column_style_mut().breaks[1] = ColumnBreak::Force;
+    style.margin[2] = LengthValue::Px(margin);
+    style
+}
 
 fn trailing_float(tree: &mut SimpleTree, parent: NodeKey) -> NodeKey {
     let mut float = block(Some(4.));
