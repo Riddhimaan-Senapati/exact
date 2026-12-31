@@ -48,6 +48,10 @@ fn seeded_an_app_asks_its_presenter_to_paint_ranges_only_for_decorations() {
             let (runner, _, needs) = presenter(app, plan, false);
             assert_eq!(runner, "exact-linux-activities");
             assert_eq!(needs.contains(&RANGES), ranges);
+            // An app with signed updates opens in the update presenter, which has the same part.
+            let (runner, _, needs) = presenter(app, plan, true);
+            assert_eq!(runner, api::Provider::Live.runner());
+            assert_eq!(needs.contains(&RANGES), ranges);
         },
     );
 }
