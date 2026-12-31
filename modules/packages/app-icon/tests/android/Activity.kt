@@ -19,6 +19,7 @@ open class Activity : Context() {
     var intent = Intent()
     val started = mutableListOf<Intent>()
     var finished = false
+    open fun onDestroy() = Unit
     open fun onCreate(state: Bundle?) = Unit
     fun startActivity(intent: Intent) { started.add(intent) }
     fun finish() { finished = true }

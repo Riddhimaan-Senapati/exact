@@ -167,11 +167,22 @@ fn a_packaged_manifest_has_the_aliases_that_the_app_lists() {
     let png: &[u8] = b"";
     let files = ["paper", "night"].map(|n| format!("res/mipmap-anydpi-v26/exact_app_icon_{n}.xml"));
     let entries: HashMap<&str, &[u8]> = files.iter().map(|f| (f.as_str(), png)).collect();
-    let dex = HashSet::from([LAUNCHER.to_owned()]);
+    let handler = "exact.android.IconActivity";
+    let stub = "exact.android.IconBackStubKt";
+    let dex = HashSet::from([LAUNCHER.to_owned(), handler.to_owned()]);
     let icons = icons();
     let good = packaged();
     // The other checks see the app's activity with the launcher entry.
     let plain = tree(&filter());
+    for class in [stub, handler] {
+        let leaked = HashSet::from([class.to_owned()]);
+        assert!(
+            app_icon::check(&plain, None, &entries, &leaked).is_err(),
+            "{class}"
+        );
+    }
+    let missing = HashSet::from([LAUNCHER.to_owned()]);
+    assert!(app_icon::check(&good, None, &entries, &missing).is_err());
     for icons in [Some(&icons), None] {
         let checked = app_icon::check(&good, icons, &entries, &dex).unwrap();
         assert_eq!(checked.as_deref(), Some(&*plain));

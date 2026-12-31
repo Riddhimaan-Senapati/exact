@@ -1,5 +1,6 @@
 package exact.android
 
+import android.content.Intent
 import android.os.Bundle
 import android.os.Build
 import android.window.OnBackInvokedCallback
@@ -23,7 +24,9 @@ open class IconActivity : SourcePictureActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // onNewIntent can replace the intent after the task starts.
-        keeps = Build.VERSION.SDK_INT >= 31 && isTaskRoot && intent.getBooleanExtra(FROM_ICON, false)
+        keeps = Build.VERSION.SDK_INT >= 31 && isTaskRoot &&
+            intent.action == Intent.ACTION_MAIN && intent.getBooleanExtra(FROM_ICON, false) &&
+            (intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))
     }
 
     // One callback for the activity's life. Android 16 remembers its own only weakly, and answers
@@ -42,6 +45,11 @@ open class IconActivity : SourcePictureActivity() {
         val dispatcher = onBackInvokedDispatcher
         if (first) dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, leave)
         else dispatcher.unregisterOnBackInvokedCallback(leave)
+    }
+
+    override fun onDestroy() {
+        syncIconBack(false)
+        super.onDestroy()
     }
 
     @Deprecated("Back fallback for API < 33")
