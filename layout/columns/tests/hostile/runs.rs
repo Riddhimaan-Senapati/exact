@@ -854,3 +854,75 @@ fn a_nested_empty_block_does_not_keep_the_preceding_runs_margin() {
         }
     }
 }
+
+#[test]
+fn a_forced_break_keeps_the_edges_between_a_maximum_and_an_end_margin() {
+    for (count, cap, height, padding, margin, column, enclosing, capped) in [
+        (2, 6., Some(15.), 0., 20., 20, [15, 0], [11, 0]),
+        (2, 6., None, 10., 20., 33, [21, 0], [11, 0]),
+        (2, 6., None, 10., 0., 13, [11, 10], [11, 0]),
+        (2, 6., None, 0., 20., 23, [11, 0], [11, 0]),
+        (2, 6., None, 2., 3., 8, [8, 5], [8, 3]),
+        (3, 9., None, 10., 10., 13, [13, 11], [13, 1]),
+        (2, 1000., Some(15.), 0., 20., 20, [15, 0], [20, 11]),
+        (2, 1000., None, 10., 20., 41, [41, 21], [41, 11]),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        let mut outer = block(None);
+        outer.margin[2] = LengthValue::Px(margin);
+        let outer = tree.insert(Some(root), outer);
+        let mut middle = block(height);
+        middle.padding[2] = LengthValue::Px(padding);
+        let middle = tree.insert(Some(outer), middle);
+        let limited = tree.insert(Some(middle), capped_block(cap, 5., false));
+        let inner = tree.insert(Some(limited), block(None));
+        tree.insert(Some(inner), force_after(block(Some(8.)), -6.));
+        let last = tree.insert(Some(inner), contained(6.));
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let width = (600 / i32::from(count)) * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), column * 64);
+        for (node, [first, second]) in [
+            (outer, enclosing),
+            (middle, enclosing),
+            (limited, capped),
+            (inner, [column, 6]),
+        ] {
+            assert_eq!(
+                geometry(&job, id, node),
+                [
+                    (0, 0, 0, width, first * 64),
+                    (1, width, 0, width, second * 64)
+                ]
+            );
+        }
+        assert_eq!(geometry(&job, id, last), [(0, width, 0, width, 6 * 64)]);
+    }
+}
+
+#[test]
+fn a_nested_maximum_leaves_the_margin_before_outer_padding() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, Some(20.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(12.));
+    let mut outer = block(None);
+    outer.padding[2] = LengthValue::Px(3.);
+    let outer = tree.insert(Some(root), outer);
+    let mut child = capped_block(30., 1., false);
+    child.margin[2] = LengthValue::Px(-3.);
+    let child = tree.insert(Some(outer), child);
+    tree.insert(Some(child), force_after(contained(5.), 8.));
+    tree.insert(Some(child), block(Some(8.)));
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    for node in [outer, child] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, 0, 12 * 64, w, 8 * 64), (1, w, 0, w, 9 * 64)]
+        );
+    }
+}

@@ -379,8 +379,22 @@ impl Pieces<'_, '_> {
                         }
                     }))
                 && automatic_max(ctx, frag)? == Some(frag.size.height);
+            // The run must fit overflow, but padding follows the capped
+            // border. A margin between them still needs to be resolved.
+            let cap = if nested
+                && (decoration == Z
+                    || ctx.tree.style(child.node).margin[2].is_zero_px()
+                        && child.end_margin_strut == MarginStrut::default())
+            {
+                margins::nested_max(ctx, frag, self.open)
+            } else {
+                None
+            };
+            if let Some(limit) = cap.filter(|_| self.purpose.measuring()) {
+                return Ok(piece.start + (end + decoration).min(limit).max(end));
+            }
             let lifted = nested
-                && (margins::nested_max(ctx, frag, self.open).is_some()
+                && (cap.is_some()
                     || piece.start < piece.end - frag.size.height
                     || self.open.iter().any(|b| {
                         b.node == child.node && b.remaining_max == Some(child.size.height)
@@ -922,55 +936,6 @@ impl Pieces<'_, '_> {
         overflow
     }
 
-    fn empty_after_break(
-        &self,
-        frag: &Fragment,
-        children: &[PlacedChild],
-        cut: ChildCut,
-    ) -> Result<Option<(U, MarginStrut)>, LayoutRefusal> {
-        let ([last], Some(at)) = (children, self.after) else {
-            return Ok(None);
-        };
-        if cut.continues
-            || !cut.open.is_some_and(|b| b.end == BlockEnd::InFlow)
-            || edges::final_empty(self.ctx, frag, at).is_none_or(|c| c.fragment != last.fragment)
-        {
-            return Ok(None);
-        }
-        let tree = self.ctx.tree;
-        let node = self.ctx.arena.borrow(last.fragment).node;
-        let end = margins::end_margin(self.ctx, frag, node)?;
-        // Chromium collapses the preserved start margin through an
-        // auto-height leaf. An explicit zero height separates the two.
-        let top = if tree.style(node).size[1].is_auto() {
-            last.offset.y
-        } else {
-            Z
-        };
-        let strut = MarginStrut {
-            positive: end.max(top).max(Z),
-            negative: end.min(top).min(Z),
-        };
-        // The run includes the leading space. The piece keeps it only
-        // when a preceding static position also moved across the break.
-        let moves_position = tree
-            .children(frag.node)
-            .iter()
-            .nth_back(1)
-            .is_some_and(|&node| positioned(tree.style(node)))
-            && at
-                .ordinal
-                .checked_sub(1)
-                .and_then(|i| frag.children.get(i as usize))
-                .is_some_and(|p| edge_break(self.ctx, p.fragment, 1) == ColumnBreak::Force);
-        let height = if self.purpose.measuring() || moves_position {
-            last.offset.y.max(Z)
-        } else {
-            Z
-        };
-        Ok(Some((height, strut)))
-    }
-
     // Open boxes are recorded from the inside out. A deferred edge
     // can pass through a block with no padding.
     fn child_defers_end(&self) -> bool {
@@ -1135,7 +1100,7 @@ impl Pieces<'_, '_> {
         // several enclosing blocks after the innermost spends its maximum.
         let nested = self.stop_at.is_some_and(|at| {
             self.next.iter().any(|b| {
-                b.remaining_max == Some(Z)
+                (b.remaining_max == Some(Z) || b.end == BlockEnd::Placed && at.forced_sibling())
                     && (at.owner == b.node
                         || at.ordinal != u32::MAX && at.in_last_child(self.ctx, b.node))
             }) && (at.ordinal != u32::MAX || edges::absolute_tail(self.ctx, at.owner))
@@ -1248,7 +1213,16 @@ impl Pieces<'_, '_> {
                 self.break_margin = margin;
             }
         }
-        let capped_end = if !self.purpose.measuring()
+        let forced_sibling = self.stop_at.filter(|at| at.forced_sibling());
+        // A forced break inside a capped child can leave the rest of
+        // the content in overflow after a definite height has been spent.
+        let definite_over_cap = continues
+            && !style.size[1].is_auto()
+            && forced_sibling.is_some_and(|at| at.in_last_child(self.ctx, frag.node))
+            && self.next.iter().any(|b| b.remaining_max.is_some());
+        let capped_end = if definite_over_cap && unbroken_end <= self.end {
+            Some(unbroken_end.max(piece_top))
+        } else if !self.purpose.measuring()
             && continues
             && style.size[1].is_auto()
             && maximum.is_none()
@@ -1429,7 +1403,18 @@ impl Pieces<'_, '_> {
         }
         let empty_tail =
             index > 0 && size.height == Z && self.after.is_some_and(Break::leaves_tail);
-        let capped = self.row.last == Some(frag.node)
+        // A deeper maximum can be exhausted while the immediate
+        // child still owes its end decoration to the next column.
+        let finished = if forced_sibling.is_some() {
+            definite_over_cap
+                || self
+                    .next
+                    .last()
+                    .is_some_and(|b| b.remaining_max == Some(Z) || b.end == BlockEnd::Placed)
+        } else {
+            self.row.last == Some(frag.node)
+        };
+        let capped = finished
             && !leaves_tail
             && capped_end.is_some_and(|end| end <= self.end)
             && self

@@ -241,7 +241,17 @@ impl Cutter<'_, '_> {
             _ => (bottom(frag, top), false),
         };
         let limit = continuing.and_then(|b| b.remaining_max);
-        let end = limit.map_or(end, |rest| end.min(self.start + rest));
+        let descendant_limit = self
+            .after
+            .filter(|at| {
+                at.forced_sibling()
+                    && self.ctx.tree.style(frag.node).size[1].is_auto()
+                    && at.in_last_child(self.ctx, frag.node)
+            })
+            .and_then(|_| margins::nested_max(self.ctx, frag, self.open));
+        let end = limit
+            .or(descendant_limit)
+            .map_or(end, |rest| end.min(self.start + rest));
         let resumed = if continuing.is_some() {
             self.resumed_child_end(frag, top, limit, end)?
         } else {

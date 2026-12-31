@@ -48,23 +48,40 @@ pub(super) fn with_end_strut(own: U, block: &Fragment) -> U {
     own.max(strut.positive) + own.min(strut.negative)
 }
 
-/// When the final child spends its maximum, an automatic enclosing
-/// block without its own end edge follows the child's placed end.
-/// Open boxes run from the innermost break to the row.
+/// Follow the last child to its remaining maximum, adding each
+/// intervening end edge. A definite height already counted in the
+/// first run leaves only the edges outside it. Open boxes are stored
+/// from the innermost break to the row.
 pub(super) fn nested_max(ctx: &StepContext<'_>, block: &Fragment, open: &[OpenBox]) -> Option<U> {
-    let style = ctx.tree.style(block.node);
-    if block.border.bottom + block.padding.bottom > Z
-        || !style.size[1].is_auto()
-        || !style.min_size[1].is_auto()
-        || style.aspect_ratio.is_some()
-    {
-        return None;
-    }
     let index = open.iter().position(|b| b.node == block.node)?;
     if open[index].remaining_max.is_some() {
         return None;
     }
-    open[..index].iter().rev().find_map(|b| b.remaining_max)
+    let path = &open[..index];
+    let cap = path.iter().rposition(|b| b.remaining_max.is_some())?;
+    let mut decoration = Z;
+    let mut part = block;
+    let mut child;
+    for next in path[cap..].iter().rev() {
+        let style = ctx.tree.style(part.node);
+        if !style.size[1].is_auto() {
+            return Some(decoration);
+        }
+        if !style.min_size[1].is_auto() || style.aspect_ratio.is_some() {
+            return None;
+        }
+        decoration = decoration + part.padding.bottom + part.border.bottom;
+        if let Some(rest) = next.remaining_max {
+            return Some(decoration + rest);
+        }
+        let last = edges::last_in_flow(ctx, part)?;
+        child = ctx.arena.borrow(last.fragment);
+        if child.node != next.node {
+            return None;
+        }
+        part = &child;
+    }
+    None
 }
 
 pub(super) fn run_height(
@@ -124,6 +141,55 @@ pub(super) fn run_height(
 }
 
 impl Pieces<'_, '_> {
+    pub(super) fn empty_after_break(
+        &self,
+        frag: &Fragment,
+        children: &[PlacedChild],
+        cut: ChildCut,
+    ) -> Result<Option<(U, MarginStrut)>, LayoutRefusal> {
+        let ([last], Some(at)) = (children, self.after) else {
+            return Ok(None);
+        };
+        if cut.continues
+            || !cut.open.is_some_and(|b| b.end == BlockEnd::InFlow)
+            || edges::final_empty(self.ctx, frag, at).is_none_or(|c| c.fragment != last.fragment)
+        {
+            return Ok(None);
+        }
+        let tree = self.ctx.tree;
+        let node = self.ctx.arena.borrow(last.fragment).node;
+        let end = end_margin(self.ctx, frag, node)?;
+        // Chromium collapses the preserved start margin through an
+        // auto-height leaf. An explicit zero height separates the two.
+        let top = if tree.style(node).size[1].is_auto() {
+            last.offset.y
+        } else {
+            Z
+        };
+        let strut = MarginStrut {
+            positive: end.max(top).max(Z),
+            negative: end.min(top).min(Z),
+        };
+        // The run includes the leading space. The piece keeps it only
+        // when a preceding static position also moved across the break.
+        let moves_position = tree
+            .children(frag.node)
+            .iter()
+            .nth_back(1)
+            .is_some_and(|&node| positioned(tree.style(node)))
+            && at
+                .ordinal
+                .checked_sub(1)
+                .and_then(|i| frag.children.get(i as usize))
+                .is_some_and(|p| edge_break(self.ctx, p.fragment, 1) == ColumnBreak::Force);
+        let height = if self.purpose.measuring() || moves_position {
+            last.offset.y.max(Z)
+        } else {
+            Z
+        };
+        Ok(Some((height, strut)))
+    }
+
     /// End decoration stops the last child's negative margin from
     /// collapsing through the break. Earlier pieces count toward the
     /// minimum height, even when this piece keeps the end edge.
