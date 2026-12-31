@@ -94,18 +94,41 @@ impl Pieces<'_, '_> {
     /// has a separate origin for the first piece and the resumed child.
     pub(super) fn check_lifted_start(
         &self,
-        parent: NodeKey,
+        parent: &Fragment,
+        index: usize,
+        [start, stop]: [Option<Boundary>; 2],
         moved: bool,
     ) -> Result<(), LayoutRefusal> {
-        if parent == self.ctx.node
+        if parent.node == self.ctx.node
             || !self.row.kind.balances()
             || self.after.is_some_and(|b| b.forced)
         {
             return Ok(());
         }
+        // Balancing can raise the cut into a leaf. When the block
+        // needs more than a column, its next sibling can then start
+        // beside the continuation with a margin from the first piece.
+        match start {
+            Some(Boundary::Before(i)) if i == index => {}
+            Some(Boundary::Inside(i))
+                if i < index
+                    && stop.is_none_or(|cut| index < cut.end())
+                    && parent.size.height > self.end - self.start =>
+            {
+                let prev = parent.children.get(i).unwrap().fragment;
+                let next = parent.children.get(index).unwrap().fragment;
+                if !leading::divisible(self.ctx, &self.ctx.arena.borrow(prev))
+                    || edge_break(self.ctx, prev, 1) == ColumnBreak::Force
+                    || edge_break(self.ctx, next, 0) == ColumnBreak::Force
+                {
+                    return Ok(());
+                }
+            }
+            _ => return Ok(()),
+        }
         if moved
             && self.open.iter().any(|b| {
-                b.node == parent
+                b.node == parent.node
                     && b.remaining_max
                         .is_some_and(|limit| limit <= self.end - self.start)
             })

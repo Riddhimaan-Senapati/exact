@@ -1028,3 +1028,65 @@ fn a_collapsed_end_margin_can_follow_a_forced_cut_at_the_row_start() {
     );
     assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 4 * 64)]);
 }
+
+#[test]
+fn a_split_in_the_preceding_leaf_can_lift_the_next_box_above_the_cut() {
+    for (count, padding, lead, height, end, next, start, limit, trailing) in [
+        (
+            4,
+            [6., 10.],
+            None,
+            17.,
+            -18.,
+            block(Some(21.)),
+            3.,
+            None,
+            false,
+        ),
+        (
+            5,
+            [4., 13.],
+            None,
+            24.,
+            -11.,
+            contained(7.),
+            0.,
+            Some(32.),
+            true,
+        ),
+        (
+            6,
+            [8., 11.],
+            Some(28.),
+            25.,
+            -25.,
+            contained(20.),
+            0.,
+            Some(32.),
+            false,
+        ),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        if let Some(lead) = lead {
+            tree.insert(Some(root), block(Some(lead)));
+        }
+        let mut style = block(None);
+        style.padding[0] = LengthValue::Px(padding[0]);
+        style.padding[2] = LengthValue::Px(padding[1]);
+        if let Some(limit) = limit {
+            style.max_size[1] = LengthValue::Px(limit);
+        }
+        let parent = tree.insert(Some(root), style);
+        let mut first = block(Some(height));
+        first.margin[2] = LengthValue::Px(end);
+        tree.insert(Some(parent), first);
+        let mut next = next;
+        next.margin[0] = LengthValue::Px(start);
+        tree.insert(Some(parent), next);
+        if trailing {
+            tree.insert(Some(root), block(Some(0.)));
+        }
+        refuse_overlap(tree, root);
+    }
+}

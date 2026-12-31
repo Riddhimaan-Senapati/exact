@@ -244,12 +244,8 @@ impl Pieces<'_, '_> {
                 }
             }
             let mut y = top + c.offset.y;
-            if self.purpose.placing()
-                && y < self.start
-                && start == Some(Boundary::Before(i))
-                && !self.beside(c)
-            {
-                self.check_lifted_start(frag.node, moved == Some(i))?;
+            if self.purpose.placing() && y < self.start && !self.beside(c) {
+                self.check_lifted_start(frag, i, [start, stop], moved == Some(i))?;
             }
             if moved == Some(i) {
                 y = y.max(self.start);
