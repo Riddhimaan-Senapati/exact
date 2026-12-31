@@ -257,10 +257,11 @@ component App:
     open = e.newState == "open"
   view:
     column gap=12:
-      for name in ["report", "budget"] key=name:
-        row gap=8:
-          text name id=name
-          button "Details" press=inspect(name) testId=`details-${name}`
+      row gap=12:
+        for name in ["report", "budget"] key=name:
+          column id=name gap=8:
+            text name
+            button "Details" press=inspect(name) testId=`details-${name}`
       column id="info" popover="auto" toggle=changed width="15rem" gap=8 padding=12:
         text `About ${file}` testId="about"
         button "Done" press=done testId="done"
