@@ -236,8 +236,8 @@ In this example, `image "assets/hero.png"` loads from
 as `https://photos.example/hero.png`, stays as it is, and a path such as
 `/photos/hero.png` starts at the root of the page's origin. Copy the whole output
 folder, and keep `index.js` in it. If a bundler puts `index.js` into a script in
-another folder, copy the other files there. A game in `worlds` loads from the root of the page's origin, or
-from below its [`url_prefix`](AUTHORING.md).
+another folder, copy the other files there. A game in `worlds` loads from the root
+of the page's origin, or from below its [`url_prefix`](AUTHORING.md).
 
 Another origin has to send `Access-Control-Allow-Origin` with these files. A
 module that starts a worker with `new Worker` needs one that the page's own origin
