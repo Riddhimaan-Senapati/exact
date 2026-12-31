@@ -68,6 +68,7 @@ extension MotionHost {
       return copy
     }
     let ghost = carrier?.layer ?? CALayer()
+    let picture = carrier.map { _ in CALayer() }
     suppressLayerActions(ghost)
     ghost.bounds = bounds
     ghost.position = sourceLayer.position
@@ -111,8 +112,7 @@ extension MotionHost {
         backing?.render(in: ctx.cgContext)
         view?.layer.render(in: ctx.cgContext)
       }
-      if carrier != nil {
-        let picture = CALayer()
+      if let picture {
         picture.contentsScale = ghost.contentsScale
         picture.frame = bounds
         picture.contents = image.cgImage
@@ -164,7 +164,7 @@ extension MotionHost {
       background: restingBackgroundPair(for: id, on: session))
 
     let departure = Departure(
-      layer: ghost, carrier: carrier, predecessor: predecessor,
+      layer: ghost, carrier: carrier, picture: picture, predecessor: predecessor,
       key: address.map { ExitKey($0, parent, session.snapshot) }
         ?? .anonymous(ObjectIdentifier(ghost)),
       started: session.exitTime, specs: specs, basis: basis,
@@ -229,6 +229,7 @@ private struct ReturnTime {
 private struct Departure {
   let layer: CALayer
   let carrier: UIView?
+  let picture: CALayer?
   weak var predecessor: CALayer?
   let key: ExitKey
   let started: Double
@@ -325,7 +326,7 @@ private struct Departure {
     active.removeValue(forKey: exit.key)
     mounted[id] = exit.interrupt(on: session)
     let layer = exit.layer
-    layer.sublayers?.forEach { $0.removeFromSuperlayer() }
+    exit.picture?.removeFromSuperlayer()
     layer.contents = nil
     layer.actions = nil
     layer.transform = CATransform3DIdentity

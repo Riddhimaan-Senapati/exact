@@ -267,6 +267,8 @@ func checkReturningExit(_ session: SessionView, _ snap: Snapshot, _ wires: [Stri
   _ = mount(701, wires[0])
   beginMotionResults(session)
   let departing = leave(701)
+  let decoration = CALayer()
+  departing.addSublayer(decoration)
   var cancelled: Bool?
   MotionResults.of(session).follow(701) { _, finished in
     cancelled = !finished
@@ -286,6 +288,7 @@ func checkReturningExit(_ session: SessionView, _ snap: Snapshot, _ wires: [Stri
     "the returning key still has two copies")
   session.exitPresentation = { _ in nil }
   check(back === departing, "the label lost its layer at the turn")
+  check(back.sublayers == [decoration], "the mount should remove only the exit picture")
   check(other.animationKeys()?.isEmpty != false, "return moved the other key")
   checkPose(back, after: 0, fraction: 0.4, opacity: 0.6)
   session.syncMotionApply([702])
