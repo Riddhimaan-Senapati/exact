@@ -879,3 +879,117 @@ component Item:
         }
     }
 }
+
+#[cfg(all(exact_native, not(exact_core_product)))]
+#[test]
+fn visible_visits_track_split_changes_without_replacing_other_records() {
+    use exact_core_plan::host_facts::NAVIGATION_SURFACE;
+    let source = SIDEBAR.replace(
+        "component App:",
+        r#"type Pane = { width: number }
+type Visible = { entries: Pane[] }
+component App:
+  resource visible = exactSurface("exact.navigation") as shape Visible"#,
+    );
+    let mut h = beside(&source);
+    let widths = |h: &Host, expected: &[u32]| {
+        let rows = expected
+            .iter()
+            .map(|&w| Value::record(vec![Value::Number(w.into())]))
+            .collect();
+        let sample = Value::record(vec![Value::list(rows)]);
+        assert_eq!(
+            h.engine.session.as_ref().unwrap().resource_value(0),
+            Some(&sample)
+        );
+    };
+    widths(&h, &[320, 704]);
+    assert_eq!(
+        h.engine.update_host_facts(|facts| {
+            facts.surfaces.insert("sample".into(), "x".repeat(65536));
+        }),
+        Verdict::Accepted
+    );
+    let address = |h: &Host| {
+        h.engine
+            .session
+            .as_ref()
+            .unwrap()
+            .host_facts()
+            .unwrap()
+            .surfaces["sample"]
+            .as_ptr()
+    };
+    let first = address(&h);
+    slide(&mut h, 280.);
+    h.apply(&Op::Present);
+    widths(&h, &[280, 744]);
+    assert_eq!(first, address(&h));
+    let supplied = r#"{"entries":[{"width":17}]}"#;
+    assert_eq!(
+        h.engine
+            .set_surface_record(NAVIGATION_SURFACE, Some(supplied)),
+        Verdict::Accepted
+    );
+    slide(&mut h, 400.);
+    h.apply(&Op::Present);
+    widths(&h, &[17]);
+    assert_eq!(
+        h.engine.set_surface_record(NAVIGATION_SURFACE, None),
+        Verdict::Accepted
+    );
+    widths(&h, &[400, 624]);
+    h.apply(&Op::Present);
+    assert!(h.engine.take_revision().unwrap().is_none());
+}
+
+/// A visible visit keeps its width and ID when its own root or its outlet stops accepting input.
+#[cfg(all(exact_native, not(exact_core_product)))]
+#[test]
+fn visible_visits_follow_inertness_without_a_resize() {
+    for gate in ["navigationSplit=pane", "main"] {
+        let source = SIDEBAR
+            .replace(
+                "component App:",
+                r#"type Pane = { id: string, interactive: bool, width: number }
+type Visible = { entries: Pane[] }
+type Cover = { blocked: bool }
+component App:
+  resource visible = exactSurface("exact.navigation") as shape Visible
+  resource cover = exactSurface("cover") as shape Cover"#,
+            )
+            .replace(gate, &format!("{gate} inert=cover.blocked"));
+        let mut h = beside(&source);
+        let visits: Vec<_> = h.scene.entries().iter().map(|(e, _)| e.visit).collect();
+        assert_eq!(visits.len(), 2);
+        let check = |h: &Host, blocked: bool| {
+            let row = |i: usize, enabled, width| {
+                Value::record(vec![
+                    Value::str(&visits[i].to_string()),
+                    Value::Bool(enabled),
+                    Value::Number(width),
+                ])
+            };
+            let view = Value::record(vec![Value::list(vec![
+                row(0, !blocked, 320.),
+                row(1, !blocked || gate != "main", 704.),
+            ])]);
+            assert_eq!(
+                h.engine.session.as_ref().unwrap().resource_value(0),
+                Some(&view),
+                "{gate}"
+            );
+        };
+        for blocked in [true, false] {
+            let value = format!(r#"{{"blocked":{blocked}}}"#);
+            assert_eq!(
+                h.engine.set_surface_record("cover", Some(&value)),
+                Verdict::Accepted
+            );
+            assert!(h.apply(&Op::Take).starts_with("taken"));
+            check(&h, !blocked);
+            h.apply(&Op::Present);
+            check(&h, blocked);
+        }
+    }
+}

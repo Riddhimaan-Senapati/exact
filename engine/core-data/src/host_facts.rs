@@ -6,6 +6,17 @@ use alloc::borrow::Cow;
 use exact_core_eval::native_props::json_string;
 use exact_plan::{page::Page, Opcode, ResourcesRow, StrId};
 
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub const NAVIGATION_SURFACE: &str = "exact.navigation";
+
+#[cfg(all(exact_native, not(exact_core_product)))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteAllocation {
+    pub visit: u64,
+    pub interactive: bool,
+    pub width: f32,
+}
+
 const MAX_JSON_DEPTH: usize = 32;
 
 /// Maximum surface record payload accepted on the host boundary (16 MiB, matching `MAX_HOST_WORK_BYTES`).
@@ -241,6 +252,8 @@ pub struct HostFacts {
     pub floats_video: bool,
     #[cfg(any(not(exact_core_product), exact_frame_counts))]
     pub frames: FrameCounts,
+    #[cfg(all(exact_native, not(exact_core_product)))]
+    pub navigation: Option<alloc::sync::Arc<[RouteAllocation]>>,
     pub surfaces: BTreeMap<String, String>,
 }
 
@@ -284,6 +297,8 @@ impl Default for HostFacts {
             floats_video: true,
             #[cfg(any(not(exact_core_product), exact_frame_counts))]
             frames: FrameCounts::default(),
+            #[cfg(all(exact_native, not(exact_core_product)))]
+            navigation: None,
             surfaces: BTreeMap::new(),
         }
     }
@@ -471,7 +486,17 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
         exact_plan::FRAMES if row.args.len == 0 => zero(plan, row.ty),
         "exactSurface" => {
             let name = surface_name(plan, row)?;
-            project_surface(plan, row.ty, facts.surfaces.get(name).map(String::as_str))
+            let supplied = facts.surfaces.get(name).map(String::as_str);
+            #[cfg(all(exact_native, not(exact_core_product)))]
+            if name == NAVIGATION_SURFACE && supplied.is_none() {
+                if let Some(entries) = &facts.navigation {
+                    // A host-defined schema with the same name keeps its defaults.
+                    if let Some(value) = project_visits(plan, row.ty, entries) {
+                        return Some(value);
+                    }
+                }
+            }
+            project_surface(plan, row.ty, supplied)
         }
         exact_plan::PLACED_WIDGETS => {
             let widgets = facts
@@ -655,6 +680,29 @@ fn project_activities(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Val
         Record::Activities(facts.activities_linked),
         true,
     )
+}
+
+#[cfg(all(exact_native, not(exact_core_product)))]
+fn project_visits(plan: &Plan, ty: TypesId, entries: &[RouteAllocation]) -> Option<Value> {
+    use alloc::string::ToString;
+    project_record::<1>(plan, ty, |key, ty| {
+        if key != "entries" {
+            return None;
+        }
+        let elem = plan.type_(ty).elem?;
+        let mut rows = Vec::with_capacity(entries.len());
+        for e in entries {
+            rows.push(project_record::<3>(plan, elem, |field, _| {
+                Some(match field {
+                    "id" => Value::str(&e.visit.to_string()),
+                    "interactive" => Value::Bool(e.interactive),
+                    "width" => Value::Number(f64::from(e.width)),
+                    _ => return None,
+                })
+            })?);
+        }
+        Some(Value::list(rows))
+    })
 }
 
 fn project_surface(plan: &Plan, ty: TypesId, text: Option<&str>) -> Option<Value> {
