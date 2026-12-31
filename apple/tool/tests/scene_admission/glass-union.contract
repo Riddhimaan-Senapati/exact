@@ -14,8 +14,9 @@ component App:
       row flex-direction=direction gap=8:
         button "Previous" testId="prev" buttonStyle="glass" -exact-glass-union=pages press=prev disabled=(at == 0) width="5.5rem" height=44
         if mode != 1:
-          button "Next" testId="next" buttonStyle="glass" -exact-glass-union=pages press=next width="5.5rem" height=44
+          button "Next" testId="next" buttonStyle="glass" -exact-glass-union=pages press=next disabled=(mode == 4) width="5.5rem" height=44
         button "More" testId="more" buttonStyle="glass" press=more width="5.5rem" height=44
       row gap=8:
-        button "First" testId="first" buttonStyle="glass" -exact-glass-union="pages" press=more width="5.5rem" height=44
+        if mode != 4:
+          button "First" testId="first" buttonStyle="clear-glass" appearance="auto" border-radius=12 -exact-glass-union="pages" press=more width="5.5rem" height=44
         button "Last" testId="last" buttonStyle="glass" -exact-glass-union="pages" press=more width="5.5rem" height=44

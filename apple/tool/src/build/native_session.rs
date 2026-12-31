@@ -696,13 +696,16 @@ impl Host {
             super::scroll_zoom::emit(false, header, swift);
             files.swift(true, "scroll/ScrollZoom");
         }
-        if hooks.scroll_zoom || display_corner {
+        if hooks.scroll_zoom || display_corner || hooks.glass_unions {
             let sources = [
                 hooks
                     .scroll_zoom
                     .then_some(include_str!("../../../scroll/ScrollZoom.swift")),
                 display_corner
                     .then_some(include_str!("../../../display-corner/DisplayCorner.swift")),
+                hooks
+                    .glass_unions
+                    .then_some(include_str!("../../../glass/GlassUnions.swift")),
             ];
             *swift += &super::moments::moments(sources.into_iter().flatten());
         }

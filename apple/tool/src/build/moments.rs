@@ -32,6 +32,7 @@ const MOMENTS: [(&str, &str, &[&str]); 7] = [
             "disposeNativeViews(host)",
             "closeReaders(host)",
             "closeMaterialHost(host)",
+            "closeGlassUnions(host)",
             "closeBoxShadowHost(host)",
             "closeTransformHost(host)",
             "closeScrollEdgeHost(host)",
@@ -111,7 +112,7 @@ const MOMENTS: [(&str, &str, &[&str]); 7] = [
     ),
     (
         "settleLinkedHosts",
-        "(_ host: SessionView, _ revision: Revision, _ shown: Snapshot, _ changed: @autoclosure () -> Set<UInt32>, _ placed: @autoclosure () -> Set<UInt32>)",
+        "(_ host: SessionView, _ revision: Revision, _ shown: Snapshot, _ changed: @autoclosure () -> Set<UInt32>, _ placed: @autoclosure () -> Set<UInt32>, _ animated: Bool)",
         &[
             "flushPendingBeginRefreshingHook(host)",
             "applyTransformDeltaHook(host, revision)",
@@ -122,7 +123,7 @@ const MOMENTS: [(&str, &str, &[&str]); 7] = [
             "finishRowRasterApply(host, shown)",
             "applySystemBars(host, revision)",
             "refreshPointerTips(host)",
-            "settleGlassUnions(host, revision, shown, changed().union(placed()))",
+            "settleGlassUnions(host, revision, shown, changed().union(placed()), animated)",
             "refreshWidgetBackOwners(host, changed().union(placed()))",
             "refreshDateSuggestions(host, shown, changed())",
             "refreshSliderLists(host, shown, changed(), !revision.removals.isEmpty)",

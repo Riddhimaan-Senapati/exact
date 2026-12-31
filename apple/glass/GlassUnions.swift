@@ -48,12 +48,15 @@ private final class GlassUnionView: UIVisualEffectView {
       self.frame = rect
       self.members.frame.origin = CGPoint(x: -rect.minX, y: -rect.minY)
     }
-    guard #available(iOS 26.0, *), moving, !first, window != nil,
-      !UIAccessibility.isReduceMotionEnabled
+    guard moving, !first, window != nil, !UIAccessibility.isReduceMotionEnabled
     else { return UIView.performWithoutAnimation(place) }
+    // The host turns animations off while it applies a revision.
+    let enabled = UIView.areAnimationsEnabled
+    UIView.setAnimationsEnabled(true)
+    defer { UIView.setAnimationsEnabled(enabled) }
     UIView.animate(
-      springDuration: 0.5, options: [.allowUserInteraction, .beginFromCurrentState],
-      animations: place)
+      withDuration: 0.5, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+      options: [.allowUserInteraction, .beginFromCurrentState], animations: place)
   }
 
   override func layoutSubviews() {
@@ -114,7 +117,14 @@ private final class GlassUnionMembers: UIView {}
     return name.isEmpty ? nil : Key(parent: scene.parent(id), name: name)
   }
 
-  func settle(_ host: SessionView, _ scene: Snapshot, _ changed: Set<UInt32>) {
+  static func close(on host: SessionView) {
+    on(host)?.views.values.forEach { $0.removeFromSuperview() }
+    objc_setAssociatedObject(host, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  }
+
+  func settle(
+    _ host: SessionView, _ scene: Snapshot, _ changed: Set<UInt32>, animated: Bool
+  ) {
     var (dirty, moved) = (Set<Key>(), Set<Key>())
     var (joined, left) = ([UInt32](), [UInt32]())
     for id in changed.union(keys.keys.filter { host.views[$0] == nil }) {
@@ -130,7 +140,7 @@ private final class GlassUnionMembers: UIView {}
       let parents = Set(changed.map { scene.parent($0) })
       dirty.formUnion(views.keys.filter { parents.contains($0.parent) })
     }
-    for key in dirty { place(key, host, scene, moving: moved.contains(key)) }
+    for key in dirty { place(key, host, scene, moving: animated && moved.contains(key)) }
     for id in left {
       guard let button = host.views[id] else { continue }
       if let union = button.superview?.superview?.superview as? GlassUnionView,
@@ -219,14 +229,17 @@ private final class GlassUnionMembers: UIView {}
 }
 
 @MainActor func settleGlassUnions(
-  _ host: SessionView, _ revision: Revision, _ scene: Snapshot, _ placed: Set<UInt32>
+  _ host: SessionView, _ revision: Revision, _ scene: Snapshot, _ placed: Set<UInt32>,
+  _ animated: Bool
 ) {
   let changed = placed.union(glassUnionChanges(revision))
   let unions = GlassUnions.on(host)
   guard unions != nil || changed.contains(where: { GlassUnions.key(host, scene, $0) != nil })
   else { return }
-  (unions ?? .make(on: host)).settle(host, scene, changed)
+  (unions ?? .make(on: host)).settle(host, scene, changed, animated: animated)
 }
+
+@MainActor func closeGlassUnions(_ host: SessionView) { GlassUnions.close(on: host) }
 
 /// Where a button of a union is mounted, given the view that would hold it without one.
 @MainActor func glassUnionMount(_ host: SessionView, _ id: UInt32, _ container: UIView) -> UIView {

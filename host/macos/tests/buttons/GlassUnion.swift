@@ -47,8 +47,11 @@ extension ExactMacAppDelegate {
       ("more", false, ["prev", "next"]),
     ]
     for (at, (press, enabled, pair)) in steps.enumerated() {
+      let before = pages.map { frame($0).width }
       if let press { click(press) }
       let next = at != 3
+      let row = at == 6 ? ["last"] : ["first", "last"]
+      var widths = Set<CGFloat>()
       func lone(_ name: String) -> Bool { control(name).map { surfaces($0).count == 1 } ?? false }
       func members(_ names: [String]) -> [NSView] { names.compactMap(control) }
       func shared(_ names: [String]) -> NSGlassEffectView? {
@@ -57,22 +60,42 @@ extension ExactMacAppDelegate {
       }
       wait("glass around \(pair) in step \(at)") {
         window.layoutIfNeeded()
+        if let pages { widths.insert(frame(pages).width) }
         return control("prev")?.isAccessibilityEnabled() == enabled
           && (control("next") != nil) == next
           && (pair.isEmpty
             ? lone("prev") && lone("next")
             : shared(pair) != nil && members(pair).allSatisfy { surfaces($0).isEmpty })
       }
-      let last = shared(["first", "last"])
+      if at == 3, let before, let pages {
+        let after = frame(pages).width
+        guard widths.contains(where: { $0 < before - 1 && $0 > after + 1 }) else {
+          fatalError("the glass jumped from \(before) to \(after)")
+        }
+      }
+      wait("glass around \(row) in step \(at)") { shared(row) != nil }
+      let last = shared(row)
       guard lone("more"), last != nil, surfaces(host).count == (pair.isEmpty ? 4 : 3) else {
         fatalError("step \(at) shows \(surfaces(host).map(frame))")
       }
+      // The first button gives the look, and only an enabled button makes the glass interactive.
+      guard let last, last.style == (at == 6 ? .regular : .clear),
+        last.cornerRadius == (at == 6 ? 22 : 12)
+      else { fatalError("the first button does not give the look in step \(at)") }
       guard !pair.isEmpty else {
+        guard ["prev", "next"].allSatisfy({ control($0)?.face?.cell.isBordered == false }) else {
+          fatalError("a button that left its union has a bezel")
+        }
         pages = nil
         continue
       }
       guard let glass = shared(pair), glass !== last, pages == nil || pages === glass else {
         fatalError("the pair got a new glass in step \(at)")
+      }
+      if #available(macOS 27.0, *) {
+        guard glass.effectIsInteractive == ![3, 6].contains(at) else {
+          fatalError("wrong interaction of the glass in step \(at)")
+        }
       }
       pages = glass
       guard

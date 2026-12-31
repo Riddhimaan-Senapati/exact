@@ -1185,6 +1185,9 @@ fn only_an_embedded_app_with_a_glass_union_links_its_reader() {
             selected
         );
         assert_eq!(bindings.swift.contains("func glassUnionName("), selected);
+        for call in ["settleGlassUnions(host, ", "closeGlassUnions(host)"] {
+            assert_eq!(bindings.swift.contains(call), selected, "{call}");
+        }
         assert_eq!(
             bindings
                 .required_sources

@@ -950,7 +950,8 @@ extension SessionView {
     #endif
     syncReorderScene()
     syncTabBarHostHook(self)
-    settleLinkedHosts(self, revision, snapshot, touched.union(gates), frameSet.union(scrolls))
+    settleLinkedHosts(
+      self, revision, snapshot, touched.union(gates), frameSet.union(scrolls), prevAnim && !whole)
     slideRows(self, rowMoves)
     refreshNativeFrames(self, whole, displayChanges, movedSubtrees)
     #if SCROLL || NOTES
@@ -997,7 +998,7 @@ private func zoomOwnsExtent(_: some UIScrollView) -> Bool { false }
 private func rememberPhotoZoom(_: some UIView, _: Set<UInt32>) {}
 private func settleLinkedHosts(
   _: some UIView, _: Revision, _: Snapshot, _: @autoclosure () -> Set<UInt32>,
-  _: @autoclosure () -> Set<UInt32>
+  _: @autoclosure () -> Set<UInt32>, _: Bool
 ) {}
 func applyTextAreaGate(_: some UIView, _: UIView, enabled: Bool, node: ExactSceneNode) {}
 @inline(__always) private func holdLeavingField<T>(_: T, _: Bool, _: [UInt32], _: [UInt32]) {}

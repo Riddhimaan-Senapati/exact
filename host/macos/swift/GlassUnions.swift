@@ -120,10 +120,13 @@ private final class MacGlassUnionView: NSView {
     guard let face: ExactSceneButtonFace = scene.row(first, .buttonface),
       let material = macButtonBackdrop(face)
     else { return }
+    let active = ids.contains {
+      (host.views[$0] as? SceneBoxView).map { $0.isPressable && !$0.isDisabled } ?? false
+    }
     let fixed = (face.flags & (1 << 5)) != 0
     view.glass.configure(
       material, tinted: false, tintLight: 0, tintDark: 0, interactive: 0,
-      radius: fixed ? CGFloat(face.corner_radius) : 0, capsule: !fixed, active: true)
+      radius: fixed ? CGFloat(face.corner_radius) : 0, capsule: !fixed, active: active)
   }
 }
 

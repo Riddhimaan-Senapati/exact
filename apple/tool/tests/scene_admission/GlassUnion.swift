@@ -7,6 +7,7 @@ final class GlassUnionProbe {
   private(set) var step = 0
   private(set) var failure: String?
   private weak var pages: UIVisualEffectView?
+  private weak var row: UIVisualEffectView?
 
   private static func surfaces(_ view: UIView) -> [UIVisualEffectView] {
     let own = (view as? UIVisualEffectView).flatMap { $0.effect is UIGlassEffect ? $0 : nil }
@@ -19,9 +20,8 @@ final class GlassUnionProbe {
   {
     let names = ["Previous", "Next", "More", "First", "Last"]
     let found = names.map(control)
-    guard let prev = found[0], let more = found[2], let first = found[3], let last = found[4]
-    else { return false }
-    let next = found[1]
+    guard let prev = found[0], let more = found[2], let last = found[4] else { return false }
+    let (next, first) = (found[1], found[3])
     // What each step shows: whether Previous is enabled, whether Next is there, the direction and
     // whether the pair has a name. Then the button that it presses.
     let steps: [(Bool, Bool, Bool, Bool, UIControl?)] = [
@@ -34,7 +34,7 @@ final class GlassUnionProbe {
     func frame(_ view: UIView) -> CGRect {
       view.convert(view.bounds, to: window)
     }
-    guard prev.isEnabled == enabled, (next != nil) == both,
+    guard prev.isEnabled == enabled, (next != nil) == both, (first == nil) == (step == 6),
       (abs(frame(prev).midY - frame(more).midY) > 1) == vertical
     else { return false }
     window.layoutIfNeeded()
@@ -67,10 +67,20 @@ final class GlassUnionProbe {
       else { return fail("the glass covers \(shape) and the buttons \(union)") }
       guard pages == nil || pages === shared else { return fail("the pair got a new glass") }
       pages = shared
+      // Only a button that came or went moves the shape. The last step just turns the column.
+      let moves = !(shared.layer.animationKeys() ?? []).isEmpty
+      if [3, 4, 7].contains(step), moves != (step != 7) {
+        return fail(moves ? "layout animated the glass" : "the glass jumped to its new size")
+      }
     }
-    guard around(more).isEmpty, let other = around(first).first, other !== shared,
-      around(last) == [other]
+    guard around(more).isEmpty, let other = around(last).first, other !== shared,
+      first.map({ around($0) == [other] }) ?? true, row == nil || row === other
     else { return fail("a button outside the pair joined it") }
+    row = other
+    let radius = other.effectiveRadius(corner: .topLeft)
+    guard abs(radius - (first == nil ? 22 : 12)) < 0.5 else {
+      return fail("the first button does not give the corners: \(radius)")
+    }
     for button in members + [more] {
       let rect = frame(button)
       guard button.isAccessibilityElement, button.accessibilityTraits.contains(.button),
@@ -83,6 +93,10 @@ final class GlassUnionProbe {
     }
     guard let target else {
       step += 1
+      session.dispose()
+      if !GlassUnionProbe.surfaces(session).isEmpty {
+        return fail("a closed session kept its glass")
+      }
       return true
     }
     target.isHighlighted = true
