@@ -152,6 +152,9 @@ impl Cutter<'_, '_> {
             if let Some(last) = self.after.and_then(|at| final_empty(self.ctx, frag, at)) {
                 return (top + last.offset.y).max(self.start);
             }
+            if let Some(end) = self.resumed_end {
+                return end;
+            }
         }
         if let Some(end) = self
             .resumed_fit(frag, top)
@@ -236,12 +239,11 @@ impl Cutter<'_, '_> {
             }
             _ => (bottom(frag, top), false),
         };
-        let (content_end, end) = if let Some(rest) = continuing.and_then(|b| b.remaining_max) {
-            let end = end.min(self.start + rest);
-            self.resumed_child_end(frag, top)?
-                .map_or((content_end, end), |(child, placed)| {
-                    (child, end.min(placed))
-                })
+        let limit = continuing.and_then(|b| b.remaining_max);
+        let end = limit.map_or(end, |rest| end.min(self.start + rest));
+        let (content_end, end) = if continuing.is_some() {
+            self.resumed_child_end(frag, top, limit, end)?
+                .unwrap_or((content_end, end))
         } else {
             (content_end, end)
         };
@@ -1282,7 +1284,8 @@ impl Cutter<'_, '_> {
 
     /// Resolve adjoining break properties once, even when the preceding
     /// block leaves a static position in the new column (CSS Break 3 §3.1).
-    /// Return the start margin that stays with the next child.
+    /// Return the retained start margin and, for a forced break, the
+    /// previous sibling's end relative to the new run.
     pub(super) fn between_siblings(
         &mut self,
         parent: &Fragment,
@@ -1290,7 +1293,7 @@ impl Cutter<'_, '_> {
         next: Sibling,
         avoid: bool,
         measuring: bool,
-    ) -> Result<U, LayoutRefusal> {
+    ) -> Result<(U, Option<U>), LayoutRefusal> {
         let ctx = self.ctx;
         let Previous { id, fit, .. } = previous;
         let child = ctx.arena.borrow(next.fragment);
@@ -1304,7 +1307,7 @@ impl Cutter<'_, '_> {
         // Overlapping edges can expose the preceding child's forced
         // break again after this sibling has already moved.
         if self.after == Some(at) && next.top == self.start {
-            return Ok(Z);
+            return Ok((Z, None));
         }
         // The overflowing child and the next sibling need separate
         // breaks. Using the child's end as a shared origin would lift
@@ -1365,7 +1368,7 @@ impl Cutter<'_, '_> {
                 let origin = bottom(&fragment, top);
                 self.break_before_tail(parent.node, origin, extent, previous.holds_content);
             }
-            return Ok(leading);
+            return Ok((leading, None));
         }
         if forced {
             let (kept, minimum) = following_margin(ctx, parent, next.fragment)?.after_break(
@@ -1396,6 +1399,7 @@ impl Cutter<'_, '_> {
                 self.push_forced_sibling(parent, previous, at);
             }
         }
+        let boundary = (leading, forced.then_some(fit - self.run_start));
         // At the column end, keep a leading empty child with its block
         // when the break before the block occupies the same position.
         if !forced
@@ -1409,15 +1413,15 @@ impl Cutter<'_, '_> {
                 .is_some_and(|c| c.pos == fit && c.at.owner == ctx.node)
             && definite_container(ctx.tree.style(parent.node))
         {
-            return Ok(leading);
+            return Ok(boundary);
         }
         if !float && (!forced || leading > Z) {
             let (pos, fit) = match self.sibling_cut(parent, previous, &next, Break { forced, ..at })
             {
-                SiblingCut::KeepTogether => return Ok(leading),
+                SiblingCut::KeepTogether => return Ok(boundary),
                 SiblingCut::ShareStart => {
                     self.row.separate_end = true;
-                    return Ok(leading);
+                    return Ok(boundary);
                 }
                 SiblingCut::Cut { pos, fit } => (pos, fit),
             };
@@ -1453,6 +1457,6 @@ impl Cutter<'_, '_> {
                 previous.holds_content,
             );
         }
-        Ok(leading)
+        Ok(boundary)
     }
 }

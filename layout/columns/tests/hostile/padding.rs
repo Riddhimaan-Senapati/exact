@@ -1252,3 +1252,38 @@ fn a_second_forced_break_reserves_the_edges_left_after_the_first() {
         assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 64)]);
     }
 }
+
+#[test]
+fn a_forced_break_keeps_the_whole_child_below_its_start_margin() {
+    use LengthValue::{Auto, Px};
+    for ([start, end], limit, overlap, margin, height, [before, after]) in [
+        ([8., 10.], Px(5.), -10., 1, 13, [13, 10]),
+        ([8., 10.], Px(23.), -10., 1, 17, [17, 17]),
+        ([0., 3.], Px(10.), -4., 1, 10, [6, 7]),
+        ([0., 3.], Auto, -12., 3, 12, [3, 12]),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut parent = block(None);
+        parent.padding[0] = Px(start);
+        parent.padding[2] = Px(end);
+        parent.max_size[1] = limit;
+        let padded = tree.insert(Some(root), parent);
+        let mut first = block(Some(2.));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        first.margin[2] = Px(overlap);
+        tree.insert(Some(padded), first);
+        let mut next = contained(6.);
+        next.margin[0] = Px(margin as f32);
+        let whole = tree.insert(Some(padded), next);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 200 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, padded),
+            [(0, 0, 0, w, before * 64), (1, w, 0, w, after * 64)]
+        );
+        assert_eq!(geometry(&job, id, whole), [(0, w, margin * 64, w, 6 * 64)]);
+    }
+}

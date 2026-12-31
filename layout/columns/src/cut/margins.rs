@@ -229,13 +229,14 @@ pub(super) fn overflowing_child_offset(
 }
 
 impl Cutter<'_, '_> {
-    /// When the unbroken content height is zero, a negative margin
-    /// can lift the final child above the start padding. The previous
-    /// sibling sets no minimum after its forced break.
+    /// A forced break can discard the overlap with the preceding
+    /// sibling while keeping the final child's own start margin.
     pub(super) fn resumed_child_end(
-        &self,
+        &mut self,
         frag: &Fragment,
         top: U,
+        limit: Option<U>,
+        mut end: U,
     ) -> Result<Option<(U, U)>, LayoutRefusal> {
         let Some(at) = self.after.filter(|at| at.forced_sibling(frag.node)) else {
             return Ok(None);
@@ -246,11 +247,26 @@ impl Cutter<'_, '_> {
         let Some(last) = frag.children.get(at.ordinal as usize) else {
             return Ok(None);
         };
-        let Some(margin) = collapsed_end_margin(self.ctx, frag, last.fragment)? else {
+        let y = top + last.offset.y;
+        let child = self.ctx.arena.borrow(last.fragment);
+        let content = bottom(&child, y);
+        let fit = self.row.last == Some(frag.node)
+            && y > self.start
+            && child.size.height > Z
+            && self.ctx.tree.style(frag.node).size[1].is_auto();
+        if !fit && limit.is_none() {
             return Ok(None);
-        };
-        let content = bottom(&self.ctx.arena.borrow(last.fragment), top + last.offset.y);
-        let end = (content + margin).max(self.start) + frag.border.bottom + frag.padding.bottom;
+        }
+        if let Some(margin) = collapsed_end_margin(self.ctx, frag, last.fragment)? {
+            let placed =
+                (content + margin).max(self.start) + frag.border.bottom + frag.padding.bottom;
+            end = end.min(placed);
+        } else if !fit {
+            return Ok(None);
+        }
+        if fit {
+            self.resumed_end = Some(content.max(end));
+        }
         Ok(Some((content, end)))
     }
 
@@ -261,6 +277,7 @@ impl Cutter<'_, '_> {
         last: &PlacedChild,
         edge: edges::AttachedEnd,
         [lead, after]: [U; 2],
+        overlap: Option<U>,
     ) -> U {
         let full = edge.space + after;
         let Some(limit) = edge.limit else {
@@ -272,11 +289,9 @@ impl Cutter<'_, '_> {
         let start = block.padding.top + block.border.top;
         let below_limit = block.size.height < limit;
         let offset = top - self.run_start;
-        let forced = self.candidates.last().is_some_and(|c| {
-            c.at.forced_sibling(block.node) && c.at.ordinal as usize == edge.index
-        });
         let mut decorated = lead + height + full.max(Z);
-        if forced {
+        let mut allowance = lead;
+        if let Some(overlap) = overlap {
             // A new run measures its own end padding. When the break
             // overlaps the start edge, only the available content height
             // can carry decoration past the first piece.
@@ -286,6 +301,9 @@ impl Cutter<'_, '_> {
             }
             if self.run_start <= self.start {
                 decorated = decorated.min(content + after);
+                if lead > Z {
+                    allowance = lead.max(overlap);
+                }
             }
         } else if edge.space > decoration {
             // A fresh column can divide the preceding leaf. If the
@@ -325,7 +343,7 @@ impl Cutter<'_, '_> {
             leaf_end,
             below_limit,
             decorated,
-            limit: limit + lead + after,
+            limit: limit + allowance + after,
         });
         after
     }

@@ -395,6 +395,8 @@ struct Cutter<'a, 'b> {
     /// The equal share and the available height while finding the balancing floor.
     balance_limits: Option<(U, U)>,
     capped_ends: Vec<CappedEnd>,
+    /// End of the last block after a forced break moves its final child.
+    resumed_end: Option<U>,
     required_growth: Option<U>,
     /// A break below a float can free space for this block's end edge.
     /// Ancestors can still need a taller column for their own edges.
@@ -549,6 +551,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             tallest: Z,
             balance_limits: None,
             capped_ends: Vec::new(),
+            resumed_end: None,
             required_growth: None,
             cleared_block: None,
             run_start: start,
@@ -952,11 +955,13 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 end: child_bottom,
             });
             let mut leading = (child_top - self.run_start).min(Z);
+            let mut overlap = None;
             self.resume_tail |= resumes && self.after.is_some_and(|b| b.forced);
             if !float && std::mem::take(&mut self.resume_tail) {
                 self.after_forced_break(frag, next, avoid)?;
             } else if let Some(previous) = previous {
-                leading = self.between_siblings(frag, previous, next, avoid, attached.is_some())?;
+                (leading, overlap) =
+                    self.between_siblings(frag, previous, next, avoid, attached.is_some())?;
             }
             if self.done {
                 return Ok(());
@@ -987,7 +992,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     leading
                 };
                 let trail = final_edge.map_or(Z, |edge| {
-                    self.attached_space(frag, top, c, edge, [lead, after])
+                    self.attached_space(frag, top, c, edge, [lead, after], overlap)
                 });
                 // A lifted block can leave its end decoration in a
                 // separate column. Pass the deduction down to cancel
