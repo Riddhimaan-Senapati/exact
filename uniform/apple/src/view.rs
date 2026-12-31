@@ -8,12 +8,12 @@ use exact_gpu_device::{Capabilities, Size};
 use exact_gpu_metal::MetalDevice;
 use exact_painted::{Part, Read};
 use exact_scene::{
-    Effect, KeyframeAnim, ParagraphLinks, PressFeedback, Revision, Snapshot, Transform, exgl,
+    Effect, KeyframeAnim, ParagraphLinks, PressFeedback, Revision, Site, Snapshot, Transform, exgl,
     motion::press_flag,
 };
 use exact_uniform::{
-    Colours, Face, Letter, LetterKey, Look, Manner, Other, Page, Pictures, RasterKey, Scheme,
-    State, Texts, Tiles, Use, Vectors, Workers, hovered, in_scene, link_bytes, lower_rest,
+    Colours, Face, Letter, LetterKey, Look, Manner, Other, Page, Pictures, RasterKey, RowLine,
+    Scheme, State, Texts, Tiles, Use, Vectors, Workers, hovered, in_scene, link_bytes, lower_rest,
     mark_links,
 };
 use exact_vector::shapes;
@@ -112,6 +112,8 @@ pub struct View {
     scrollers: HashMap<u32, Scroller>,
     /// What states change in the scene, and the elements that are in them.
     looks: Vec<Look>,
+    /// Those between the rows of its grouped lists.
+    lines: Vec<RowLine>,
     states: Vec<(State, u32)>,
     /// What the view has said that it does not draw.
     said: HashSet<String>,
@@ -168,10 +170,31 @@ impl System {
     }
 }
 
+fn lines(scene: &Snapshot, system: &System) -> Vec<RowLine> {
+    let bits = |node| {
+        scene
+            .row::<Site>(node)
+            .map_or(0, |(row, _)| row.grouped_edges)
+    };
+    // Few scenes have a row in a grouped list.
+    let mut sites = scene.rows::<Site>().values();
+    if !sites.any(|(row, _)| row.grouped_edges & 1 != 0) {
+        return vec![];
+    }
+    let mut roles = exact_schema::COLOR_ROLES.iter();
+    let separator = roles.position(|role| role.name == "separator");
+    let colours = match cfg!(target_os = "macos") {
+        // AppKit's drawing has these in a card.
+        true => Some([0x0000000c, 0xffffff0c]),
+        false => separator.and_then(|at| system.colour(at as u32 + 1)),
+    };
+    colours.map_or(vec![], |colours| RowLine::of_scene(scene, colours, bits))
+}
+
 /// What states change in a scene, in the order of the nodes. The host says of each node with a press of
 /// its own whether that shows, also where another control is pressed.
 fn looks(scene: &Snapshot, system: &System) -> Vec<Look> {
-    let (of, all) = in_scene(scene, |role| system.colour(role));
+    let (of, all) = in_scene(scene, |_, role| system.colour(role));
     let colours = Colours { of: &of, all };
     let ground = |node, own| colours.pair(node, Use::Ground, 0, own).unwrap_or(own);
     let mut looks = hovered(scene, colours);
@@ -278,6 +301,7 @@ impl View {
             closing: vec![],
             scrollers: HashMap::new(),
             looks: vec![],
+            lines: vec![],
             states: vec![],
             said: HashSet::new(),
             moved: false,
@@ -342,6 +366,7 @@ impl View {
             }
         })?;
         self.looks = looks(&self.scene, &self.system);
+        self.lines = lines(&self.scene, &self.system);
         // The host says nothing more of an element that is gone, and another can get its number.
         let (mut states, mut elements) = (std::mem::take(&mut self.states), elements.into_iter());
         states.retain(|it| elements.next() == Some(self.element(it.1)));
@@ -702,7 +727,7 @@ impl View {
                 height + top + bottom,
             );
         }
-        let (of, all) = in_scene(&self.scene, |role| self.system.colour(role));
+        let (of, all) = in_scene(&self.scene, |_, role| self.system.colour(role));
         lower_rest(
             &read.display,
             &clippers,
@@ -713,6 +738,7 @@ impl View {
                 scale,
                 by,
                 looks: &self.looks,
+                lines: &self.lines,
                 colours: Colours { of: &of, all },
             },
         )

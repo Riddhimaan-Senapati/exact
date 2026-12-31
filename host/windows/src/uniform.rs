@@ -101,6 +101,12 @@ impl Uniform {
         self.presenter = Some(presenter);
     }
 
+    /// What the window shows without its child windows.
+    #[cfg(feature = "authored-tests")]
+    pub fn picture(&self) -> Option<present::Picture> {
+        self.presenter.as_ref()?.picture()
+    }
+
     /// Whether the window shows nothing until it gets all of the page again.
     pub fn is_lost(&self) -> bool {
         self.presenter.as_ref().is_some_and(Presenter::is_lost)
@@ -282,9 +288,11 @@ impl Uniform {
         looks.sort_by_key(|look| look.node);
         let known = uniform::Known {
             layers: &layers,
+            moving: &[],
             links: &made.links,
             faded: &faded,
             looks: &looks,
+            lines: &[],
             posed: &made.turned,
             colours: Colours {
                 of: &colours(host, palette),
@@ -388,7 +396,8 @@ fn colours<C: Calls>(
             Use::Ground => palette.shade(role, own, |c| c.window),
             Use::Edge => palette.shade(role, own, |c| c.text),
             Use::Ink | Use::Tint => palette.words(role, own),
-            Use::Own => palette.role(role).unwrap_or_else(|| palette.pick(own)),
+            Use::Line if palette.contrast().is_some() => return None,
+            Use::Line | Use::Own => palette.role(role).unwrap_or_else(|| palette.pick(own)),
         };
         Some([colour; 2])
     }

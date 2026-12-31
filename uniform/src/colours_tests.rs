@@ -4,7 +4,7 @@ use crate::{
     tests::{boxed, run, written},
 };
 use exact_layout::FontStyle;
-use exact_painted::{Cast, Decor, Faded, Gradient, Ink, Roles, Shadow};
+use exact_painted::{Cast, Decor, Faded, Gradient, Ink, LineInk, Roles, Shadow};
 use exact_scene::Paint;
 use std::sync::Arc;
 
@@ -19,6 +19,7 @@ fn page(list: &[Drawing], colours: Colours) -> (Page, Vec<String>) {
         scale: 1.,
         by: [0.; 2],
         looks: &[],
+        lines: &[],
         colours,
     };
     lower_rest(list, &[], &Pictures::default(), &Vectors::default(), manner)
@@ -107,6 +108,7 @@ fn every_colour_of_a_node_in_the_other_scheme_is_its_dark_one() {
     };
     let stops = [GREY, BLUE].map(|colour| vec![(0., colour), (1., colour)]);
     let ramp = Gradient {
+        form: exact_painted::Form::Linear,
         line: [0., 0., 0., 1.],
         stops,
     };
@@ -133,9 +135,14 @@ fn every_colour_of_a_node_in_the_other_scheme_is_its_dark_one() {
     // A text without a colour is black on a light page and white on a dark one.
     let expected = [LIME, RED, BLUE, 0xffffffff, 0x000000ff];
     assert_eq!(shown(&drawn), expected);
+    let radial = exact_painted::Gradient {
+        form: exact_painted::Form::Radial,
+        line: [0., 0., 1., 1.],
+        ..ramp.clone()
+    };
     let ramped = Drawing {
         decor: Some(Box::new(Decor {
-            gradient: Some(ramp),
+            gradients: vec![ramp.clone(), radial],
             ..Decor::default()
         })),
         ..boxed(Paint::default())
@@ -144,6 +151,25 @@ fn every_colour_of_a_node_in_the_other_scheme_is_its_dark_one() {
     let ramp = drawn.gradients[0].ramp.mask();
     let rows = ramp.coverage.chunks(ramp.width as usize);
     assert_eq!(rows.map(|row| row[0]).collect::<Vec<_>>(), [0, 0, 255, 255]);
+    assert_eq!(drawn.washes[0].pixels()[..4], [0, 0, 255, 255]);
+
+    let mut text = written("I", &FontStyle::default());
+    let document = Arc::make_mut(text.glyphs.as_mut().unwrap());
+    document.lines[0].runs[0].decorations = crate::rules::UNDERLINE;
+    text.decor = Some(Box::new(Decor {
+        lines: vec![LineInk {
+            node: 8,
+            end: u32::MAX,
+            under: Some([GREY, LIME]),
+            ..LineInk::default()
+        }],
+        ..Decor::default()
+    }));
+    let (drawn, _) = page(&[text.clone()], colours);
+    assert_eq!(shown(&drawn), [LIME, 0xffffffff]);
+    let of = |_, of, _, own| (of != Use::Line).then_some(own);
+    let (drawn, _) = page(&[text], Colours { of: &of, all: true });
+    assert_eq!(shown(&drawn), [0x000000ff]);
 
     // The shadow of a text, and that of all that a box shows, which has the colour of the box.
     let cast = |colours| Cast {
@@ -211,6 +237,7 @@ fn the_words_of_an_element_have_both_its_colours() {
         scale: 1.,
         by: [0.; 2],
         looks: &[],
+        lines: &[],
         colours: Colours {
             of: &of,
             all: false,
@@ -257,7 +284,7 @@ fn the_nearest_scheme_in_a_scene_wins() {
     };
     let ask = |scene: &Snapshot| {
         let role = |number| (number == 6).then_some([LIME, BLUE]);
-        let (of, all) = in_scene(scene, role);
+        let (of, all) = in_scene(scene, |_, number| role(number));
         let own = [1, 2, 3, 4].map(|node| of(node, Use::Ground, 0, [GREY, RED]).unwrap());
         assert_eq!(of(1, Use::Ink, 7, [0; 2]), None);
         (all, own, of(3, Use::Ink, 6, [0; 2]).unwrap())

@@ -27,11 +27,14 @@ mod quick;
 mod reader;
 mod render;
 mod rest;
+mod rows;
+mod rules;
 mod shade;
 mod shadow;
 mod texts;
 mod tiles;
 mod vector;
+mod wash;
 mod whole;
 mod workers;
 
@@ -59,11 +62,13 @@ pub use quick::{QuickMap, QuickSet};
 pub use reader::{Drawn, Kept, Known, Reader, Sheet};
 pub use render::{PAGE_WGSL, Renderer, vertex_layout};
 pub use rest::{Manner, lower_rest};
+pub use rows::RowLine;
 pub use shade::Shade;
 pub use shadow::{Blurred, Shadow};
 pub use texts::Texts;
 pub use tiles::{Layer, LayerKey, Memory, Place, Plan, Port, Shows, Tile, Tiles};
 pub use vector::Vectors;
+pub use wash::Wash;
 pub use whole::{Spans, Whole};
 pub use workers::{Encoded, Source, Workers};
 
