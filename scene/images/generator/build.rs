@@ -1110,6 +1110,7 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
         "shortcuts",
         "advisory",
         "markdown_labels",
+        "box_paint",
         "field_decorations",
         "access_sets",
     ] {
