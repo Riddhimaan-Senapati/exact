@@ -175,6 +175,9 @@ pub(super) fn open(
     };
     let (tag, namespace) = if crate::preview::managed(plan, &authored) {
         ("exact-preview", nodes::HTML)
+    } else if kind == NodeType::Pressable && props::has_prop(plan, site.0 as usize, PropId::Href) {
+        // A refused href can become valid on the next turn without replacing the node.
+        ("a", nodes::HTML)
     } else if kind == NodeType::Image
         && node
             .props

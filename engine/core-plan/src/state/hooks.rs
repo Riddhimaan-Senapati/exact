@@ -787,6 +787,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             if e.refused()
                                 && (field.unsets_on_refusal() || settlement::mode_pin(field)) =>
                         {
+                            #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+                            e.report_unset_href(p, field, node_id.0);
                             None
                         }
                         v => Some(v.map_err(|e| format!("binding {}: {e:?}", b_id.0))?),

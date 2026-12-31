@@ -1142,6 +1142,18 @@ impl<const SELECT: u32> Sites<SELECT> {
                     fields.text = Some(text.try_string().map_err(fault)?);
                 }
             }
+            // The link tag supplies a role even when evaluation cleared its destination.
+            if fields.role == Some(exact_scene::Role::Link as u32)
+                && implicit_role.is_none()
+                && row.properties.string(StringProperty::Href).is_none()
+            {
+                let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
+                if exact_core_plan::node_bindings(&self.plan, &declaration)
+                    .any(|b| exact_core_plan::BindingKey::is_prop(&b, PropId::Href))
+                {
+                    fields.role = None;
+                }
+            }
             fields.role = fields.role.or(implicit_role);
             #[cfg(exact_access_sets)]
             if fields.role.is_none() {

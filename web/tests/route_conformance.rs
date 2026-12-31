@@ -1254,3 +1254,16 @@ fn path_choice_in_the_engine() {
     let reserved = SOURCE.replace("    gold ", "    special \"/gold/42\"\n    gold ");
     assert_eq!(run(&reserved, true), 3);
 }
+
+#[test]
+fn refused_href_keeps_the_turn_and_recovers() {
+    use exact_plan::ActionsId;
+    let source = include_str!("../../semantics/corpus/routes/binding-trap.contract");
+    for initial in ["first", ""] {
+        let plan = compile_source(&source.replace("first", initial));
+        let mut engine = exact_core_link::boot(&plan, 1, Default::default(), Column::Web).unwrap();
+        for action in [0, 1, 0] {
+            engine.action(ActionsId(action), &[]).unwrap();
+        }
+    }
+}

@@ -382,6 +382,12 @@ impl<G: Gate> Walk<'_, G> {
                 ),
                 None => (super::eval_literal(p, expr), expr.len as usize - 1),
             };
+            #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+            if let Err(e) = &value {
+                if e.refused() {
+                    e.report_unset_href(p, field, declaration);
+                }
+            }
             let Some(value) =
                 binding_value(value, text, pc).map_err(|e| e.at(ReadSite::Binding(bid)))?
             else {

@@ -76,7 +76,13 @@ pub(crate) fn external_test(paths: &contract_syntax::ExternalPaths) -> Option<St
 
 pub(crate) use exact_plan_analysis::arguments::forward;
 
-/// The attributes of a link with a computed address, and whether the browser can have to open it.
+pub(crate) fn may_refuse_href(plan: &Plan, code: exact_plan::Code) -> bool {
+    crate::active::walk(plan, vec![code])
+        .iter()
+        .any(|op| crate::expr::can_refuse(plan, op))
+}
+
+/// The attributes of a link with a computed address, and whether the browser may have to open it.
 pub(crate) fn link(plan: &Plan, code: exact_plan::Code, value: &str) -> (String, bool) {
     let away = opens_unmatched(plan) && unmatched_link(plan, code);
     let (helper, marks, href) = if away {

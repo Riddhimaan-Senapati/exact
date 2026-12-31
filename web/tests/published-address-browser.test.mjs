@@ -827,3 +827,66 @@ published('a path choice checks the segment after choosing the first matching pr
       expect(script.match(/PathParameter:/g)).toHaveLength(copies);
     }
   });
+
+for (const browser of ['chromium', 'firefox', 'webkit']) {
+  published(`a refused href clears only the link in ${browser}`, `href-trap-${browser}`, `routes nav:
+  home "/"
+    chat "/chat/:id"
+component App:
+  state id = ""
+  action change(value: string):
+    id = value
+  view:
+    column:
+      link href=path("chat", id) testId="chat":
+        text "Chat"
+      button "Restore" press=change("東京")
+      button "Clear" press=change("")
+      text top(nav).url testId="address"
+`, '/', async page => {
+    const chat = page.getByTestId('chat');
+    for (const button of [null, 'Clear']) {
+      if (button) await press(page, button);
+      expect(await chat.textContent()).toBe('Chat');
+      expect(await chat.getAttribute('href')).toBeNull();
+      expect(await page.getByRole('link', {name: 'Chat'}).count()).toBe(0);
+      await press(page, 'Restore');
+      expect(await chat.getAttribute('href')).toBe('/chat/%E6%9D%B1%E4%BA%AC');
+    }
+    await chat.click();
+    expect(new URL(page.url()).pathname).toBe('/chat/%E6%9D%B1%E4%BA%AC');
+  }, [], {}, browser);
+}
+
+for (const browser of ['chromium', 'firefox', 'webkit']) {
+  published(`a refused href keeps the server reply in ${browser}`, `href-reply-${browser}`, `routes nav:
+  home "/"
+  chat "/chat/:id"
+source names() -> string[]:
+  url "https://site.example/names"
+component App:
+  resource rows = names() as shape string[] else empty()
+  view:
+    column:
+      for name in rows key=name:
+        link href=path("chat", name) testId="row":
+          text (name == "" ? "Empty" : name)
+      text top(nav).url testId="address"
+`, null, async (page, mode, html) => {
+    const warnings = [];
+    page.on('console', message => {
+      if (message.type() === 'warning') warnings.push(message.text());
+    });
+    await page.route('https://site.example/', route => route.fulfill({contentType: 'text/html', body: html}));
+    await page.route('https://site.example/names', route => route.fulfill({json: ['a/b', '', '%2F']}));
+    await page.goto('https://site.example/');
+    await page.getByText('Empty', {exact: true}).waitFor();
+    expect(await rows(page)).toEqual(['a/b', 'Empty', '%2F']);
+    expect(await page.getByTestId('row').evaluateAll(nodes => nodes.map(n => n.getAttribute('href'))))
+      .toEqual([null, null, '/chat/%252F']);
+    expect(await page.getByRole('link').count()).toBe(1);
+    if (mode === 'development') expect(warnings.join(' ')).toMatch(/Unset href on node \d+.*PathParameter/);
+    await page.getByRole('link').click();
+    expect(new URL(page.url()).pathname).toBe('/chat/%252F');
+  }, [], {}, browser);
+}

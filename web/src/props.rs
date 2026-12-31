@@ -1048,11 +1048,25 @@ pub(crate) fn expression_scoped(
         }
     }
     if id == PropId::AccessibilityRole {
+        // An anchor acquires its link role only while it has a destination.
+        if tag == "a" && value == "\"link\"" && has_prop(plan, site, PropId::Href) {
+            return Ok(String::new());
+        }
         if let Some(role) = crate::press_keys::role_props(plan, site, code, value) {
             return Ok(role);
         }
     }
     let mut out = expression(plan, code, id, value, tag, ns)?;
+    if id == PropId::Href && crate::routes::may_refuse_href(plan, code) {
+        let report = if plan.facts.development {
+            format!("console.warn('Unset href on node {site}',String(e));")
+        } else {
+            String::new()
+        };
+        out = format!(
+            "...(()=>{{try{{return {{{out}}}}}catch(e){{{report}return {{href:null}}}}}})()"
+        );
+    }
     if id == PropId::Destructive && tag == "button" && destructive::has_local_color(plan, site) {
         out.push_str(",'data-exact-own-ink':''");
     }
