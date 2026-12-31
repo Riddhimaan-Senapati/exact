@@ -1386,3 +1386,34 @@ fn a_route_builder_used_by_a_granted_command_is_shared() {
     assert_eq!(shared(&html).len(), 1);
     assert!(html.contains("PathParameter:"));
 }
+
+#[test]
+fn share_a_route_change_before_a_checked_push() {
+    let source = format!(
+        r#"{ITEM_ROUTES}
+type Choice = {{ resetFirst: bool, id: number }}
+fn address(id: string) -> string = path("item", id)
+fn visit(history: Router, choice: Choice, clear: bool) -> Router =
+  let start = clear ? reset(history, "/") : history
+  push(start, address(`${{choice.id}}`))
+
+component App:
+  state book = Choice(resetFirst=true, id=3)
+  state card = Choice(resetFirst=false, id=4)
+  action open:
+    nav = visit(nav, book, book.resetFirst)
+  action next:
+    nav = visit(nav, book, book.resetFirst)
+    book = card
+  view:
+    column:
+      button "Open" press=open
+      button "Next" press=next
+      text top(nav).url
+"#
+    );
+    let html = build(&source).unwrap();
+    assert_eq!(printed(&html, "PathParameter:"), 1);
+    assert_eq!(printed(&html, "routeNext(\"push\","), 1);
+    assert!(html.len() < in_place(&source).unwrap().len());
+}
