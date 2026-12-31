@@ -201,7 +201,18 @@ pub fn documents(
         }
         let page = web.filter(|_| web_page(plan, &node));
         if matches!(host, "macOS" | "iOS") && web_page(plan, &node) {
-            let page = frame(plan, node, &[Load, Navigate], false, &refuse)?;
+            let page = frame(
+                plan,
+                node,
+                &[Load, Navigate, Message, Close],
+                false,
+                &refuse,
+            )?;
+            if page.messages || page.closes {
+                return Err(refuse(
+                    "exchanges messages only with local documents. Remove `message=` and `close=` from the web page",
+                ));
+            }
             if setting(plan, &node, PropId::NativeViewProps).is_some() {
                 return Err(refuse("cannot use `fetch=` on a web page. Remove `fetch=`"));
             }
