@@ -970,6 +970,15 @@ impl Cutter<'_, '_> {
         let ctx = self.ctx;
         let height = pair.following.size.height;
         let start = pair.start;
+        // A margin that collapses through to an enclosing edge belongs
+        // to the last piece. A cut above this run or under a maximum
+        // needs the first piece's own extent to place that margin.
+        if pair.lifted_by_end
+            && next.outer.shared_margin
+            && (next.top - start < self.run_start || next.outer.capped)
+        {
+            return Ok(true);
+        }
         // A whole child keeps its trailing margin with its box.
         // A split can leave the margin in a separate piece.
         let clamped = next.outer.clamped

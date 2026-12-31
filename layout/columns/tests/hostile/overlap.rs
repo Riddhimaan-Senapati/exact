@@ -971,3 +971,60 @@ fn both_sides_of_a_forced_overlap_can_fit_the_first_trial() {
     assert_eq!(geometry(&job, id, first), [(0, 0, 0, w, 5 * 64)]);
     assert_eq!(geometry(&job, id, second), [(0, w, 0, w, 4 * 64)]);
 }
+
+#[test]
+fn a_collapsed_margin_can_separate_the_last_child_from_its_outer_padding() {
+    for (padding, before, height, end, last, tail, whole) in [
+        ([2., 10.], -14., 12., -8., 4., 3., false),
+        ([2., 10.], -14., 12., -6., 4., -3., false),
+        ([9., 12.], 1., 8., -22., 2., -1., true),
+    ] {
+        let (mut tree, root, outer) = padded_row(3, padding);
+        let mut prior = block(Some(4.));
+        prior.margin[2] = LengthValue::Px(before);
+        tree.insert(Some(outer), prior);
+        let parent = tree.insert(Some(outer), block(None));
+        let child = |h| if whole { contained(h) } else { block(Some(h)) };
+        tree.insert(Some(parent), force_after(child(height), end));
+        let mut next = child(last);
+        next.margin[2] = LengthValue::Px(tail);
+        tree.insert(Some(parent), next);
+        refuse_overlap(tree, root);
+    }
+}
+
+#[test]
+fn a_maximum_can_split_the_enclosing_edge_from_the_collapsed_margin() {
+    let (mut tree, root, outer) = padded_row(3, [4., 13.]);
+    let mut style = tree.style(outer).clone();
+    style.max_size[1] = LengthValue::Px(25.);
+    tree.set_style(outer, style);
+    let inner = tree.insert(Some(outer), block(None));
+    tree.insert(Some(inner), force_after(block(Some(24.)), -20.));
+    let mut last = contained(21.);
+    last.margin[2] = LengthValue::Px(1.);
+    tree.insert(Some(inner), last);
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn a_collapsed_end_margin_can_follow_a_forced_cut_at_the_row_start() {
+    let (mut tree, root, outer) = padded_row(3, [2., 10.]);
+    let mut prior = block(Some(4.));
+    prior.margin[2] = LengthValue::Px(-10.);
+    tree.insert(Some(outer), prior);
+    let inner = tree.insert(Some(outer), block(None));
+    tree.insert(Some(inner), force_after(block(Some(12.)), -8.));
+    let mut last = block(Some(4.));
+    last.margin[2] = LengthValue::Px(-1.);
+    let last = tree.insert(Some(inner), last);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 13 * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [(0, 0, 0, w, 13 * 64), (1, w, 0, w, 13 * 64)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 4 * 64)]);
+}

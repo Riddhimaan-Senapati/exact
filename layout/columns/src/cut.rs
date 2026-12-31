@@ -306,6 +306,7 @@ struct EnclosingEnd {
     height: U,
     capped: bool,
     clamped: bool,
+    shared_margin: bool,
 }
 
 impl EnclosingEnd {
@@ -313,22 +314,42 @@ impl EnclosingEnd {
         self,
         ctx: &StepContext<'_>,
         parent: &Fragment,
-        end: edges::AttachedEnd,
-        child_end: U,
+        last: &PlacedChild,
+        child: &Fragment,
+        end: Option<edges::AttachedEnd>,
     ) -> Result<Self, LayoutRefusal> {
         let own = parent.padding.bottom + parent.border.bottom;
-        if end.space > own {
+        let gap = parent.size.height - own - bottom(child, last.offset.y);
+        let strut = child.end_margin_strut;
+        let maximum = automatic_max(ctx, parent)?;
+        // A descendant's margin can reach the padding through an
+        // automatic block. A maximum can truncate that margin.
+        let shared = if own > Z && strut != MarginStrut::default() {
+            let margin =
+                margins::with_end_strut(margins::end_margin(ctx, parent, child.node)?, child);
+            let bounded = maximum == Some(parent.size.height)
+                && parent.size.height > own + parent.padding.top + parent.border.top;
+            margin != Z && (gap == margin || bounded)
+        } else {
+            false
+        };
+        let touches = match end {
+            Some(edge) => edge.space <= own + strut.positive,
+            None => gap < Z && shared && ctx.tree.style(parent.node).size[1].is_auto(),
+        };
+        if !touches {
             return Ok(Self::default());
         }
         // A collapsed margin can leave only the border and padding
         // even though the last child has a positive height.
-        let lifted = end.space < own || child_end < parent.size.height - own;
+        let lifted = gap != Z || strut.negative < Z || end.is_some_and(|e| e.space < own);
         let clamped = lifted && margins::collapsed_to_edges(ctx, parent)?;
         Ok(Self {
             decoration: self.decoration + own,
             height: self.height.max(parent.size.height),
-            capped: self.capped || automatic_max(ctx, parent)?.is_some(),
+            capped: self.capped || maximum.is_some(),
             clamped: self.clamped || clamped,
+            shared_margin: self.shared_margin || shared,
         })
     }
 }
@@ -965,11 +986,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
             // Slicing keeps the enclosing block's edges with its first and last
             // pieces (CSS Fragmentation 3 §5.4).
             let final_edge = last.filter(|edge| edge.index == index);
-            let ancestors = match (enclosing, final_edge) {
-                (Some(outer), Some(edge)) => {
-                    outer
-                        .ancestors
-                        .include(ctx, frag, edge, c.offset.y + child.size.height)?
+            let ancestors = match enclosing {
+                Some(outer) if last_flow == Some(index) => {
+                    outer.ancestors.include(ctx, frag, c, &child, final_edge)?
                 }
                 _ => EnclosingEnd::default(),
             };
