@@ -201,6 +201,19 @@ pub fn product(
     describe_inner(root, p, dev, Some(Payload::Facts(installed)))
 }
 
+/// The first release or an update of an app that takes updates at its next launch.
+#[cfg(feature = "signed-updates")]
+pub fn updated_product(
+    root: &Path,
+    p: &Plan,
+    release: Option<Release<'_>>,
+) -> Result<App, Refusals> {
+    let mut app = product(root, p, false, release)?;
+    app.updated_ranges = exact_core_plan::field_decorations(p);
+    admit::<true, true>(&mut app, p)?;
+    Ok(app)
+}
+
 pub(super) fn standalone(
     p: &Plan,
     identity: Option<&Identity>,
