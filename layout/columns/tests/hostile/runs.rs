@@ -777,3 +777,34 @@ fn whole_siblings_and_their_end_padding_set_separate_balancing_limits() {
         }
     }
 }
+
+#[test]
+fn a_forced_overlap_can_spend_the_maximum_before_another_sibling() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(5, None, ColumnFill::Balance));
+    let outer = tree.insert(Some(root), capped_block(24., 3., false));
+    let mut middle = block(None);
+    middle.padding[2] = LengthValue::Px(1.);
+    let middle = tree.insert(Some(outer), middle);
+    let inner = tree.insert(Some(middle), block(None));
+    tree.insert(Some(inner), force_after(block(Some(13.)), -10.));
+    let whole = tree.insert(Some(inner), contained(6.));
+    let sibling = tree.insert(Some(root), contained(6.));
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 120 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 9 * 64);
+    for (node, tail) in [(outer, 9), (middle, 7), (inner, 6)] {
+        assert_eq!(
+            geometry(&job, id, node),
+            [
+                (0, 0, 0, w, 9 * 64),
+                (1, w, 0, w, 9 * 64),
+                (2, 2 * w, 0, w, tail * 64)
+            ]
+        );
+    }
+    assert_eq!(geometry(&job, id, whole), [(0, 2 * w, 0, w, 6 * 64)]);
+    assert_eq!(geometry(&job, id, sibling), [(0, 3 * w, 0, w, 6 * 64)]);
+}
