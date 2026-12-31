@@ -423,6 +423,9 @@ fn an_element_that_stops_the_pan_around_it() {
     for host in ["web", "ios", "macos", "android"] {
         for part in [
             r#"button "Reset" press=reset -exact-pan-start="none""#,
+            r#"link "Help" href="https://example.org/help" -exact-pan-start="none""#,
+            r#"row -exact-pan-start="none" height=20"#,
+            r#"column -exact-pan-start="none" height=20"#,
             r#"box -exact-pan-start=(x > 0 ? "none" : "auto") height=20"#,
         ] {
             let findings = check(host, part);
@@ -430,6 +433,11 @@ fn an_element_that_stops_the_pan_around_it() {
         }
     }
     for (host, part, remedy) in [
+        (
+            "web",
+            r#"scroll -exact-pan-start="none" height=40"#,
+            "button or link",
+        ),
         (
             "web",
             r#"text "A" -exact-pan-start="none""#,

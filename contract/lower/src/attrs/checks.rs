@@ -117,7 +117,7 @@ pub(crate) fn check_gesture_offset(attrs: &[Attr]) -> Result<(), LowerError> {
     Ok(())
 }
 
-/// `boxed` says that the element is a box or a button, where every host can find `none`.
+/// A host can find a pan boundary on a layout box or pressable control.
 pub(crate) fn check_layout_pan(attrs: &[Attr], boxed: bool) -> Result<(), LowerError> {
     let has = |name| attrs.iter().any(|a| a.name == name);
     if has("pan") && !has("gesture") {
@@ -132,7 +132,7 @@ pub(crate) fn check_layout_pan(attrs: &[Attr], boxed: bool) -> Result<(), LowerE
                 if boxed && !has("gesture") {
                     continue;
                 }
-                return err(id, "`-exact-pan-start=\"none\"` goes on a box or a button without a `gesture`. Put this element in a `box` that has it.", a.span);
+                return err(id, "`-exact-pan-start=\"none\"` goes on a layout box, button or link without a `gesture`. Put this element in a `box` with `-exact-pan-start=\"none\"`.", a.span);
             }
             return err(id, format!("`{name}` needs a layout `pan` handler on the same element. Keep a gesture program on a separate element."), a.span);
         }

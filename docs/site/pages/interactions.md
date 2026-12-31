@@ -2983,7 +2983,7 @@ component App:
       text status
 ```
 
-`none` works on a box or a button, on iOS, macOS, Android and the web, and covers everything inside the element. It stops each `pan` around the element. A `pan` inside it still works. The value can be a choice, such as `(locked ? "none" : "auto")`, and the host reads it when the finger or mouse lands. `touch-action` still decides how the page scrolls. To turn off the pan of the element itself, use a condition in `pan`.
+On iOS, macOS, Android and the web, put `none` on a layout box (such as a `box`, `row` or `column`) or a pressable element (such as a button or link). For text, a `scroll` or a `list`, put it on a `box` around the element. It stops each enclosing `pan` for contacts anywhere inside the box or control. A `pan` inside it still works. The value can be a choice, such as `(locked ? "none" : "auto")`, and the host reads it when the finger or mouse lands. `touch-action` still decides how the page scrolls. To turn off the pan of the element itself, use a condition in `pan`.
 
 ### Turn a pan off
 

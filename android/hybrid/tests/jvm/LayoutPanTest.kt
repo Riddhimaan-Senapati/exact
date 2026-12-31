@@ -269,6 +269,14 @@ internal fun testScrollFlagBeforeSlop(canvas: ExactCanvasView, scene: SceneState
 
     outer.flags = 0
     outer.motion = CanvasMotion(0, 0, 28, 0f, 0f, 1f, null)
+    list.flags = 0
+    list.motion = CanvasMotion(0, 0, 64, 0f, 0f, 1f, null)
+    canvas.onSceneUpdated()
+    touch(MotionEvent.ACTION_DOWN, 316)
+    touch(MotionEvent.ACTION_MOVE, 260)
+    check(scene.activePan == null) { "A drag from the empty box reached the sheet" }
+    touch(MotionEvent.ACTION_UP, 260)
+    list.motion = null
     begin()
     touch(MotionEvent.ACTION_MOVE, 260)
     check(scene.activePan != null)
@@ -305,10 +313,10 @@ internal fun testLayoutPan(pan: Int, release: Int, cancel: Int) {
 
     val stop = node(5, chart.id).apply { flags = FLAG_PRESSABLE }
     check(target(30f, 2f)?.id == chart.id) { "A button took the drag from the pan around it" }
-    for (disabled in listOf(0, FLAG_DISABLED)) {
-        stop.flags = FLAG_PRESSABLE or disabled
-        stop.motion = motion(64)
-        check(hit().pans == null && target(30f, 2f) == null) { "A pan started on an element that stops it" }
+    stop.motion = motion(64)
+    for (flags in listOf(0, FLAG_DISABLED, FLAG_PRESSABLE, FLAG_PRESSABLE or FLAG_DISABLED)) {
+        stop.flags = flags
+        check(hit().pans == null && target(30f, 2f) == null) { "A pan started on an element that stops it, flags=$flags" }
     }
     chart.children = SceneNode.EMPTY_INTS
     scene.nodes.remove(stop.id)

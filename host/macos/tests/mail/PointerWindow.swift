@@ -442,6 +442,11 @@ extension ExactMacAppDelegate {
 
     let onMode = host.convert(buttonPoint, from: nil)
     send(.leftMouseDown, onMode.x, y: onMode.y)
+    send(.leftMouseDragged, onMode.x, y: onMode.y - 50)
+    precondition(
+      !(mode as! SceneControlView).pressed, "leaving on the scroll axis kept the button pressed")
+    send(.leftMouseUp, onMode.x, y: onMode.y - 50)
+    send(.leftMouseDown, onMode.x, y: onMode.y)
     precondition((mode as! SceneControlView).pressed)
     send(.leftMouseDragged, onMode.x + 12, y: onMode.y)
     precondition(!(mode as! SceneControlView).pressed, "a drag kept the button pressed")
@@ -453,12 +458,19 @@ extension ExactMacAppDelegate {
     precondition(
       host.contentHit(at: buttonPoint) === mode && !host.pointerInput.route(host, buttonDown),
       "the pan started on a button that stops it")
-    let still = host.views[find("still")!]!
-    let onStill = still.convert(NSPoint(x: 10, y: 5), to: nil)
-    precondition(
-      host.contentHit(at: onStill) === still
-        && !host.pointerInput.route(host, edge(.leftMouseDown, at: onStill)),
-      "the pan started on an empty box that stops it")
+    for name in ["still", "disabled"] {
+      let stop = host.views[find(name)!]! as! SceneBoxView
+      let down = host.convert(midpoint(stop), to: nil)
+      precondition(
+        stop.isDisabled == (name == "disabled") && host.contentHit(at: down) === stop
+          && !host.pointerInput.route(host, edge(.leftMouseDown, at: down)),
+        "the pan started on an empty box that stops it")
+    }
+
+    click("edit", drift: 12)
+    until("the inner pointer listener gets the drag before the outer pan") {
+      text("pointer") == "MMUDMU" && text("log") == "MKBBBMKOBBBMKBOOB"
+    }
 
     host.updatePointerTarget(windowPoint: point(283))
     guard host.currentCursor == .resizeLeftRight else { fatalError("missing divider cursor") }

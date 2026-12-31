@@ -13,7 +13,9 @@ struct MacPointerTarget {
   /// A double-click needs no capture: AppKit sends its release to the view that the click went
   /// down in.
   var takesDrag: Bool { listens || swipes || double }
-  var hits: Bool { takesDrag || wheel || cursor != nil || touch.stopsPan }
+  var hits: Bool { takesDrag || wheel || cursor != nil }
+  var stopsPan: Bool { touch.stopsPan }
+  var dragListener: Bool { down && motion && up }
 }
 
 func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
@@ -160,7 +162,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     -> SceneBoxView?
   {
     for box in path {
-      if box.pointerTarget.touch.stopsPan { return nil }
+      if box.pointerTarget.stopsPan { return nil }
       if !box.isDisabled, !box.pointerEventsNone, !scene.inert(box.nodeId), startsPan(box, event) {
         return box
       }
@@ -187,13 +189,15 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
         !$0.isDisabled && !$0.pointerEventsNone && !snapshot.inert($0.nodeId)
       }
       let pan = panBox(path, snapshot, event)
-      // Pointer listeners around a button observe it without taking its drag.
+      // A listener around a button observes the click. If a pan can take the drag,
+      // a closer pointer handler gets the same priority it has beside the button.
+      func takesDrag(_ box: SceneBoxView) -> Bool {
+        box === pan || box.pointerTarget.dragListener || grip(box.nodeId)
+      }
       let drag =
-        macPointerBox(hit) { box in
-          let t = box.pointerTarget
-          return !snapshot.inert(box.nodeId)
-            && (box === pan || (t.motion && t.down && t.up) || grip(box.nodeId))
-        } ?? pan
+        pan == nil
+        ? macPointerBox(hit) { !snapshot.inert($0.nodeId) && takesDrag($0) }
+        : eligible.first(where: takesDrag)
       let box =
         drag
         ?? eligible.first {
@@ -552,10 +556,10 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       } else {
         c.record(event)
         if track(c, 1) { c.panning = false }
-        if !c.dragged || c.panning, let button = c.button,
-          let control = live(button, host) as? SceneControlView
+        if !c.dragged || c.touch & 4 != 0 || c.owner?.pointerTarget.dragListener == true,
+          let button = c.button, let control = live(button, host) as? SceneControlView
         {
-          let inside = !c.panning && control.acceptsPointerPress(at: event.locationInWindow)
+          let inside = !c.dragged && control.acceptsPointerPress(at: event.locationInWindow)
           if control.pressed != inside { control.setPressed(inside) }
         }
         if held === c, c.panning || c.owner?.pointerTarget.motion == true { schedule(host, c) }
