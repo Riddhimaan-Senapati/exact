@@ -19,6 +19,28 @@ impl Break {
         self.forced && self.ordinal == u32::MAX
     }
 
+    /// A forced break before out-of-flow children can leave an empty
+    /// continuation after the block's last in-flow child.
+    pub(super) fn ends_flow(self, ctx: &StepContext<'_>, node: NodeKey) -> bool {
+        self.leaves_tail() && (self.owner == node || self.in_last_child(ctx, node))
+    }
+
+    /// A static position can share a break with the next sibling of
+    /// any ancestor. Only a child that finishes here contributes its margin.
+    pub(super) fn ends_child(
+        self,
+        ctx: &StepContext<'_>,
+        parent: NodeKey,
+        children: &[PlacedChild],
+    ) -> bool {
+        self.owner == parent
+            || self.leaves_tail()
+                && children
+                    .iter()
+                    .rfind(|c| edges::in_flow(ctx, c.fragment))
+                    .is_some_and(|c| self.ends_flow(ctx, ctx.arena.borrow(c.fragment).node))
+    }
+
     /// A break in a final descendant leaves no sibling to position from
     /// the enclosing block's unbroken end.
     pub(super) fn in_last_child(self, ctx: &StepContext<'_>, ancestor: NodeKey) -> bool {

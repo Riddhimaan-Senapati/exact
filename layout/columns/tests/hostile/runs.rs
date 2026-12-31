@@ -509,3 +509,119 @@ fn an_outer_edge_taller_than_the_trapped_margin_can_leave_unplaceable_overflow()
         ))
     );
 }
+
+fn break_before_static_position(
+    tree: &mut SimpleTree,
+    parent: NodeKey,
+    height: f32,
+    margin: f32,
+) -> NodeKey {
+    let inner = tree.insert(Some(parent), block(None));
+    tree.insert(Some(inner), force_after(block(Some(height)), margin));
+    let mut absolute = block(Some(2.));
+    absolute.position = Position::Absolute;
+    absolute.size[0] = LengthValue::Px(10.);
+    tree.insert(Some(inner), absolute)
+}
+
+#[test]
+fn a_static_position_does_not_pull_a_later_negative_margin_across_the_break() {
+    for (height, first, cap, margin, strut, last) in [
+        (10, -10., Some(11.), 0., -10., 1),
+        (12, 0., None, 0., -10., 1),
+        (12, 0., None, -10., 0., 1),
+        (12, 0., Some(11.), 0., -10., 0),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(height as f32), ColumnFill::Auto));
+        let mut outer = relative_block(None, 1.);
+        outer.max_size[1] = cap.map_or(LengthValue::Auto, LengthValue::Px);
+        let outer = tree.insert(Some(root), outer);
+        let mut middle = block(None);
+        middle.margin[2] = LengthValue::Px(margin);
+        let middle = tree.insert(Some(outer), middle);
+        let absolute = break_before_static_position(&mut tree, middle, 10., first);
+        let mut after = block(Some(10.));
+        after.margin[2] = LengthValue::Px(strut);
+        let after = tree.insert(Some(middle), after);
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(
+            geometry(&job, id, outer),
+            [(0, 0, 0, w, height * 64), (1, w, 0, w, last * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, middle),
+            [(0, 0, 0, w, height * 64), (1, w, 0, w, 10 * 64)]
+        );
+        assert_eq!(geometry(&job, id, absolute), [(0, w, 0, 10 * 64, 2 * 64)]);
+        assert_eq!(geometry(&job, id, after), [(0, w, 0, w, 10 * 64)]);
+    }
+}
+
+#[test]
+fn a_break_after_a_static_position_leaves_the_margin_in_the_final_run() {
+    for (columns, height, margin, strut, tail) in [
+        (3, 20, 0., 50., 2),
+        (3, 20, 50., 0., 2),
+        (4, 10, 9., 0., 10),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(columns, None, ColumnFill::Balance));
+        let outer = tree.insert(Some(root), relative_block(Some(height as f32), 0.));
+        let absolute = break_before_static_position(&mut tree, outer, 6., 0.);
+        let mut inner = block(None);
+        inner.margin[2] = LengthValue::Px(margin);
+        let inner = tree.insert(Some(outer), inner);
+        tree.insert(Some(inner), force_after(block(Some(8.)), 0.));
+        let mut last = block(Some(tail as f32));
+        last.margin[2] = LengthValue::Px(strut);
+        let last = tree.insert(Some(inner), last);
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 600 * 64 / i32::from(columns);
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, inner),
+            [(0, w, 0, w, height * 64), (1, 2 * w, 0, w, tail * 64)]
+        );
+        assert_eq!(geometry(&job, id, absolute), [(0, w, 0, 10 * 64, 2 * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, 2 * w, 0, w, tail * 64)]);
+    }
+}
+
+#[test]
+fn a_continuing_block_keeps_the_full_height_of_an_oversized_child() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+    tree.insert(Some(root), contained(8.));
+    let outer = tree.insert(Some(root), relative_block(None, 0.));
+    let middle = tree.insert(Some(outer), block(None));
+    let inner = tree.insert(Some(middle), block(None));
+    tree.insert(Some(inner), block(Some(5.)));
+    tree.insert(Some(inner), force_after(contained(30.), -1.));
+    let absolute = tree.insert(Some(inner), at_static_position(5., 0.));
+    let mut next = contained(5.);
+    next.margin[0] = LengthValue::Px(-3.);
+    let next = tree.insert(Some(middle), next);
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(
+        geometry(&job, id, outer),
+        [
+            (0, 0, 8 * 64, w, 12 * 64),
+            (1, w, 0, w, 30 * 64),
+            (2, 2 * w, 0, w, 2 * 64)
+        ]
+    );
+    assert_eq!(geometry(&job, id, next), [(0, 2 * w, -3 * 64, w, 5 * 64)]);
+    assert_eq!(
+        geometry(&job, id, absolute),
+        [(0, 2 * w, 0, 20 * 64, 5 * 64)]
+    );
+}

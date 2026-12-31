@@ -141,7 +141,7 @@ impl ChildCut {
         frag: &Fragment,
         children: &[PlacedChild],
         height: U,
-        at: Break,
+        child_ended: bool,
     ) -> Result<Option<U>, LayoutRefusal> {
         let limit = match self.open {
             Some(open) => open.remaining_max,
@@ -152,8 +152,7 @@ impl ChildCut {
         };
         let used = if let Some(last) = children.iter().rfind(|c| in_flow(ctx, c.fragment)) {
             let child = ctx.arena.borrow(last.fragment);
-            let nested = at.forced_sibling() && at.owner != frag.node;
-            let margin = if !nested && frag.border.bottom + frag.padding.bottom > Z {
+            let margin = if child_ended && frag.border.bottom + frag.padding.bottom > Z {
                 with_end_strut(end_margin(ctx, frag, child.node)?, &child)
             } else {
                 Z
@@ -278,8 +277,6 @@ impl Cutter<'_, '_> {
         measuring: bool,
     ) -> Result<U, LayoutRefusal> {
         let ctx = self.ctx;
-        // Only the margin can move this soft break inside a whole
-        // child. A maximum can shorten the block independently.
         let edge = frag.padding.bottom + frag.border.bottom;
         let ceiling = bottom(frag, top) - edge;
         // A negative margin can leave only the padding above a
@@ -296,6 +293,8 @@ impl Cutter<'_, '_> {
         {
             self.tallest = edge;
         }
+        // Only the margin can move this soft break inside a whole
+        // child. A maximum can shorten the block independently.
         if top == self.start
             && edge > Z
             && self.end <= ceiling

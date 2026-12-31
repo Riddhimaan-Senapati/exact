@@ -421,7 +421,12 @@ impl Pieces<'_, '_> {
                     Z
                 })
             } else {
-                margins::collapsed_end_margin(ctx, frag, c.fragment)?
+                let own = margins::collapsed_end_margin(ctx, frag, c.fragment)?;
+                if decoration > Z && child.index > 0 && self.after.is_some_and(Break::leaves_tail) {
+                    own.map(|m| margins::with_end_strut(m, &child))
+                } else {
+                    own
+                }
             };
             if let Some(margin) = margin {
                 return Ok(piece.start + (end + margin).max(Z) + decoration);
@@ -590,8 +595,8 @@ impl Pieces<'_, '_> {
             .max()
             .map_or(piece.start, |end| piece.start + end);
         if let Some(margin) = shared_margin {
-            // Only this enclosing block holds the margin at a shared
-            // static position. The inner block owns the break.
+            // A continuing child can overflow the column even when
+            // its end margin belongs to a later piece.
             return Ok((end.max(held) + margin).max(piece.start));
         }
         if self.break_margin < Z && self.ctx.tree.style(frag.node).size[1].is_auto() {
@@ -1206,6 +1211,10 @@ impl Pieces<'_, '_> {
         let room = self.end - piece_top;
         let mut spent_here = false;
         let mut shared_margin = None;
+        let child_ended = !continues
+            || self
+                .stop_at
+                .is_some_and(|at| at.ends_child(self.ctx, frag.node, &children));
         let shared = leaves_tail
             && self.stop_at.is_some_and(|at| {
                 at.owner != frag.node && edges::absolute_tail(self.ctx, at.owner)
@@ -1226,7 +1235,11 @@ impl Pieces<'_, '_> {
             // has been spent. Keep its decoration here without giving
             // the next child any of that height back.
             let keep_edge = maximum.is_some_and(|m| m <= room);
-            let margin = self.margin_before_break(&frag, &children, room, cut, keep_edge)?;
+            let margin = if child_ended {
+                self.margin_before_break(&frag, &children, room, cut, keep_edge)?
+            } else {
+                Z
+            };
             spent_here = keep_edge && margin < Z;
             if shared {
                 shared_margin = Some(margin);
@@ -1265,8 +1278,8 @@ impl Pieces<'_, '_> {
             baselines = kept;
             records
         });
-        // The first unbounded run shares the definite height across
-        // columns. The next run adds only its own in-flow content.
+        // The first run accounts for the definite height. Each later
+        // run contributes its in-flow content, including overflow.
         let placed = self.row.last == Some(frag.node)
             && style.size[1].is_auto()
             && open.is_some_and(|b| b.end == BlockEnd::Placed);
@@ -1274,11 +1287,10 @@ impl Pieces<'_, '_> {
             piece_top
         } else if self.purpose.measuring() && nested_break {
             piece_top + frag.size.height
-        } else if self.purpose.measuring()
-            && following
-            && self.after.is_some_and(Break::leaves_tail)
-        {
-            piece_top + margins::run_height(self.ctx, &frag, &children, Some(U::MAX), None)?
+        } else if self.purpose.measuring() && following {
+            let margin =
+                (child_ended && self.after.is_some_and(Break::leaves_tail)).then_some(U::MAX);
+            piece_top + margins::run_height(self.ctx, &frag, &children, margin, None)?
         } else if let Some(end) = capped_end {
             if end <= self.end {
                 end
@@ -1316,9 +1328,18 @@ impl Pieces<'_, '_> {
             }
         };
         let band = self.band.filter(|b| b.node == frag.node);
+        let strut = if continues
+            && !self
+                .stop_at
+                .is_some_and(|at| at.ends_flow(self.ctx, frag.node))
+        {
+            MarginStrut::default()
+        } else {
+            frag.end_margin_strut
+        };
         let (height, end_margin_strut) = self
             .empty_after_break(&frag, &children, cut)?
-            .unwrap_or((piece_bottom - piece_top, frag.end_margin_strut));
+            .unwrap_or((piece_bottom - piece_top, strut));
         let size = LayoutSize {
             width: frag.size.width,
             height: maximum.map_or(height, |limit| height.min(limit)),
@@ -1357,7 +1378,7 @@ impl Pieces<'_, '_> {
         if fixed {
             self.used = if continues { used + size.height } else { Z };
         }
-        let measured = self.stop_at.filter(|at| {
+        let measured = self.stop_at.is_some_and(|at| {
             if !self.purpose.measuring() || self.depth != 0 || !continues {
                 return false;
             }
@@ -1373,8 +1394,8 @@ impl Pieces<'_, '_> {
                     && (at.owner == frag.node || self.next_start >= self.start || open.is_some())
             }
         });
-        let remaining_max = if let Some(at) = measured {
-            cut.measured_remainder(self.ctx, &frag, &children, size.height, at)?
+        let remaining_max = if measured {
+            cut.measured_remainder(self.ctx, &frag, &children, size.height, child_ended)?
         } else {
             maximum.map(|limit| {
                 if spent_here {
