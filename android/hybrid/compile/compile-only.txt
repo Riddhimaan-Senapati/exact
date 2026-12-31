@@ -65,6 +65,7 @@ HapticsStubKt.class
 HintSizeStubKt.class
 HitSlopStubKt.class
 HoverLookStubKt.class
+IconBackStubKt.class
 ImageBlurStubKt.class
 ImageEventsStubKt.class
 ImageFadeStubKt.class
@@ -118,7 +119,6 @@ ProgressStubKt.class
 PullRefreshStubKt.class
 QueryFoldersStubKt.class
 RefusalsStubKt.class
-IconBackStubKt.class
 ReminderClicksStubKt.class
 RevealResultsStubKt.class
 RoundedClipsStubKt.class
