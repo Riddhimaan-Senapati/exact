@@ -1285,8 +1285,6 @@ mod cursor_tests;
 mod material_tests;
 #[cfg(test)]
 mod meter_tests;
-#[cfg(all(test, not(exact_core_no_std)))]
-mod spin_tests;
 
 /// Apple hosts that show a title and speak a description keep them in the same
 /// row, separated by a NUL. A description alone starts with the separator.

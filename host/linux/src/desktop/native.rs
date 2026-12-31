@@ -849,12 +849,11 @@ impl Native {
                 spinner.start();
                 spinner.upcast()
             }
-            _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
-                revealed.unwrap_or_else(|| match spin::facts(c) {
+            _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => revealed
+                .unwrap_or_else(|| match spin::facts(c) {
                     Some(_) => spin::new(c, &tx),
                     None => mounts.group(c),
-                })
-            }
+                }),
             _ if c.symbol.is_some() && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
             }

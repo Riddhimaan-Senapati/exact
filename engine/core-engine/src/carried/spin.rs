@@ -1,6 +1,9 @@
 //! A spinbutton that the app draws itself, and the arrow keys that bring it to a value.
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 /// The value of a spinbutton that the app draws itself. ARIA gives it no limits where the author
 /// writes none (https://www.w3.org/TR/wai-aria-1.2/#spinbutton).
 #[derive(Clone, Debug, Default, PartialEq)]
