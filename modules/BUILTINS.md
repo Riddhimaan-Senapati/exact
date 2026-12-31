@@ -33,7 +33,7 @@ nothing.
 | [`screencapture`](#keep-a-screen-out-of-screenshots) attribute | No | No | Yes | No | No | No |
 | [`screenbrightness`](#set-the-brightness-of-the-screen) attribute | No | Yes | Yes | No | No | No |
 | `orientationlock` attribute | [In full screen](#lock-the-orientation-of-a-web-page) | Yes | Yes | No | No | No |
-| `video` element | Yes | Yes | Yes | Yes | [Files of the app and web addresses](../docs/site/pages/platforms/linux.md#play-a-video) | [MP4 and HLS, with the default renderer](../docs/site/pages/platforms/windows.md#play-part-of-a-video) |
+| `video` element | Yes | Yes | Yes | Yes | [Files of the app and web addresses](../docs/site/pages/platforms/linux.md#play-a-video) | [MP4 and HLS](../docs/site/pages/platforms/windows.md#play-part-of-a-video) |
 | `audio` element | Yes | Standalone only | Yes | Standalone only | No | No |
 | Live activities | No | [Built from source](#show-a-live-activity) | Accepted | [As a notification](#show-a-live-activity-on-android) | Yes | Accepted, but `exactActivities` is refused |
 | Account sign-in | Yes | Yes | Yes | Yes (unverified) | Yes | No |

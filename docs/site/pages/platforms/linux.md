@@ -710,9 +710,9 @@ An update brings no video files. It can play each clip that the installed app ha
 
 An update brings no font files. A live update can use the installed [`font` declarations](../styles.md#bundled-fonts) in other lists of families, and its text has them as soon as it shows. To add a font file, install a new build. A drawing app with other fonts or lists of families shows them at its next start.
 
-Linux updates exclude collections and `app.ibc`. An ordinary GTK app cannot have a Rust query worker either, and a Linux drawing app cannot have an `app.ts`.
+Linux updates exclude collections and `app.ibc`. A Linux drawing app cannot have an `app.ts`, and an ordinary GTK app cannot have a Rust query worker.
 
-In `nextLaunch` mode, an ordinary GTK app can use [compiled app code](../rust.md), such as `app.rs`, and can then have an `app.ts` too. `exact check linux` refuses an `app.ts` when neither the Contract nor `app.ts` uses compiled code. It refuses compiled code that either of them uses in `live` mode. Without compiled code, an ordinary GTK app must be a self-contained Contract app.
+In `nextLaunch` mode, an ordinary GTK app can use [compiled app code](../rust.md), such as `app.rs`, with or without an `app.ts`. In `live` mode, or if neither the Contract nor `app.ts` uses compiled code, it must be a self-contained Contract app without an `app.ts`.
 
 Live mode requires `exactDelivery()` and allows optional `exactViewport()` reads. The allowed commands are `deliveryCheck()`, `deliveryActivate()`, `setScheme(scheme)`, `setMode(axis, value)` and `fastSeek(id, second)`. A live update keeps the scheme, and each [mode](../forma.md) that the new release still declares. Linux drawing apps build their own presenter, keep `"slots": {}` in live mode and can also call `reload()`.
 

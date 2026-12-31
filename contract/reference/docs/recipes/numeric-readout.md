@@ -160,6 +160,5 @@ Only the two passive text leaves are hidden. Their columns paint the fills,
 and a screen reader can read “Distance” without reading the sample. Once
 loaded, the row exposes “42” and “km”. The real number takes its own width.
 
-`exact check windows` refuses `visibility` in an app with `"renderer": "uniform"`
-in `app.json`. In that app, replace the two columns with
-`progress aria-label="Loading distance"`.
+If `exact check linux` refuses `visibility` in your app, replace the two columns
+with `progress aria-label="Loading distance"`.
