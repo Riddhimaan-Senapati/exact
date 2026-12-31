@@ -834,6 +834,8 @@ component App:
         assert_eq!(lookup(start).is_some(), apple_canvas);
         assert!(apple_canvas || expected.remove(start));
         for key in [
+            "style.text_stroke_color",
+            "style.text_stroke_width",
             "style.max_text_size",
             "style.content_transition",
             "style.font_variant_caps",

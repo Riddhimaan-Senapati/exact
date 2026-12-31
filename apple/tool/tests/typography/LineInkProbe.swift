@@ -24,6 +24,23 @@ extension Revision {
 
 struct ExactScenePaint { let top, bottom: Float }
 
+struct ExactTextStroke {
+  let node: UInt32
+  let width: Float
+  let light, dark: UInt32
+}
+func exact_revision_text_strokes(
+  _: Revision, _ count: inout Int
+) -> UnsafePointer<ExactTextStroke>? {
+  count = 0
+  return nil
+}
+struct StrokeRow { let pointee: ExactTextStroke }
+func exact_snapshot_text_stroke(_ scene: Snapshot, _ id: UInt32) -> StrokeRow? {
+  guard id == 7, scene.texts[id] != nil else { return nil }
+  return StrokeRow(
+    pointee: ExactTextStroke(node: id, width: 12, light: 0xff00_00ff, dark: 0x0000_ffff))
+}
 struct ExactTextLineInk {
   let node: UInt32
   let lines: UInt32 = 3
@@ -91,6 +108,40 @@ func readMarkdownRuns(
     let host = SessionView()
     let scene = Snapshot()
     host.snapshot = scene
+    let caption = TypographyLabel(frame: CGRect(x: 0, y: 0, width: 130, height: 70))
+    scene.nodesMap[7] = ExactSceneNode(node: 7)
+    scene.styles[7] = ExactSceneTextStyle(size: 42, spacing: -5)
+    caption.font = host.platformFont(7)
+    caption.textColor = .green
+    func pixels(_ outlined: Bool, dark: Bool = false) -> Set<Int> {
+      scene.texts[7] = outlined ? "AVA" : nil
+      if #available(iOS 17, *) {
+        caption.traitOverrides.userInterfaceStyle = dark ? .dark : .light
+        caption.updateTraitsIfNeeded()
+      } else {
+        caption.overrideUserInterfaceStyle = dark ? .dark : .light
+      }
+      host.applyTypography(caption, 7, text: "AVA")
+      let ctx = CGContext(
+        data: nil, width: 130, height: 70, bitsPerComponent: 8,
+        bytesPerRow: 520, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+      ctx.translateBy(x: 0, y: 70)
+      ctx.scaleBy(x: 1, y: -1)
+      UIGraphicsPushContext(ctx)
+      caption.drawText(in: caption.bounds)
+      UIGraphicsPopContext()
+      let bytes = ctx.data!.assumingMemoryBound(to: UInt8.self)
+      let fill = Set((0..<9100).filter { bytes[$0 * 4 + 1] > 245 })
+      let edge = (0..<9100).filter { bytes[$0 * 4 + (dark ? 2 : 0)] > 220 }.count
+      print("caption", dark, caption.traitCollection.userInterfaceStyle.rawValue, fill.count, edge)
+      precondition(fill.count > 200 && (outlined ? edge > 400 : edge == 0))
+      return fill
+    }
+    let plain = pixels(false)
+    precondition(plain == pixels(true))
+    precondition(plain == pixels(true, dark: true))
+    precondition(plain == pixels(false))
     let paragraph = InlineLabel(frame: CGRect(x: 0, y: 0, width: 250, height: 44))
     paragraph.isUserInteractionEnabled = true
     let target = InlineControl()

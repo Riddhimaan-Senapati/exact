@@ -1299,3 +1299,17 @@ mod repairs;
 mod ink;
 #[path = "mode-pins/window.rs"]
 mod window;
+
+#[test]
+fn caption_strokes_paint_first_unless_the_author_sets_the_order() {
+    let temp = tempfile::tempdir().unwrap();
+    for (order, first) in [("", true), (r#" paint-order="fill stroke""#, false)] {
+        let app = temp.path().join("app");
+        fixture(&app, &format!(
+            "component App:\n  view:\n    text \"Outline\" -webkit-text-stroke=\"8px light-dark(red, blue)\"{order}\n"
+        ));
+        let html = build(&app, &temp.path().join("out"), false);
+        assert!(html.contains("-webkit-text-stroke-width:8px"), "{html}");
+        assert_eq!(html.contains("paint-order:stroke fill"), first, "{html}");
+    }
+}

@@ -197,6 +197,24 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some(paint) = &mut paint {
             self.round(core, row, paint);
         }
+        #[cfg(any(
+            exact_text_line_ink,
+            all(
+                not(exact_core_product),
+                not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+            )
+        ))]
+        if let Some(p) = paint.as_ref().filter(|p| p.text_stroke_width > 0.) {
+            let [light, dark] = p.text_stroke_color.unwrap_or_else(|| {
+                row.layout
+                    .filter(|l| l.text.colour() && !l.text.role_ink())
+                    .map_or([0x000000ff, 0xffffffff], |l| l.text.ink(l.color, l.dark))
+            });
+            side(
+                sides,
+                exact_scene::TextStroke::new(node, p.text_stroke_width, light, dark),
+            );
+        }
         #[cfg(exact_translate_math)]
         self.know_offset(row.id, paint.as_ref().and_then(|paint| paint.offset));
         #[cfg(exact_accent_roles)]

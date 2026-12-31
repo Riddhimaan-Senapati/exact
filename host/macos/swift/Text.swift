@@ -1028,6 +1028,9 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
         (ctx.textMatrix, ctx.textPosition) = (
           .identity, CGPoint(x: origin.x, y: bounds.height - origin.y)
         )
+        let position = ctx.textPosition
+        strokeLine(label.lineInk, line, position, isDark, ctx)
+        ctx.textPosition = position
         CTLineDraw(line, ctx)
         return ctx.makeImage()
       }
@@ -1051,6 +1054,10 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
         if MacParagraph.reader(self) != nil { return ctx.makeImage() }
       }
       ctx.textMatrix = .identity
+      for i in 0..<limit {
+        let origin = CGPoint(x: origins[i].x, y: bitmapHeight - origins[i].y)
+        strokeLine(label.lineInk, lines[i], origin, isDark, ctx)
+      }
       for i in 0..<limit {
         let (line, baseline) = (lines[i], bitmapHeight - origins[i].y)
         if i == limit - 1 && truncates {
@@ -1241,6 +1248,9 @@ class SceneDrawingView: SceneIdentifiedView {
   }
 }
 
+@inline(__always) private func strokeLine<T>(
+  _: T, _: CTLine, _: CGPoint, _: @autoclosure () -> Bool, _: CGContext
+) {}
 @inline(__always) private func macShadowInk<T>(_: T) -> CALayer? { nil }
 @inline(__always) func removeMacTextShadow<T>(_: T) {}
 @inline(__always) private func drawMacTextShadow<T>(_: T, _: CGImage?, _: CGFloat) {}

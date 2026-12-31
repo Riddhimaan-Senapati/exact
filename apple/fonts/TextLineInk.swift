@@ -5,16 +5,22 @@
 #endif
 
 struct TextLineInk: Hashable {
-  private struct Pair: Hashable {
+  fileprivate struct Pair: Hashable {
     let light, dark: UInt32
   }
 
   private var underline: Pair?
   private var through: Pair?
+  fileprivate var outline: Pair?
+  fileprivate var width: Float = 0
 
   init() {}
 
   init(_ scene: Snapshot, _ id: UInt32) {
+    if let row = exact_snapshot_text_stroke(scene.raw, id)?.pointee {
+      outline = Pair(light: row.light, dark: row.dark)
+      width = row.width
+    }
     guard let row = exact_snapshot_text_line_ink(scene.raw, id)?.pointee else { return }
     if row.lines & 1 != 0 { underline = Pair(light: row.underline_light, dark: row.underline_dark) }
     if row.lines & 2 != 0 { through = Pair(light: row.through_light, dark: row.through_dark) }
@@ -44,6 +50,7 @@ struct TextLineInk: Hashable {
   #else
     var changesWithAppearance: Bool {
       underline?.light != underline?.dark || through?.light != through?.dark
+        || outline?.light != outline?.dark
     }
 
     func mark(_ attrs: inout [NSAttributedString.Key: Any], dark: Bool) {
@@ -55,11 +62,41 @@ struct TextLineInk: Hashable {
 func withLineInks(_ nodes: [UInt32], _ revision: Revision) -> [UInt32] {
   var count = 0
   let rows = exact_revision_text_line_inks(revision.raw, &count)
-  if count == 0 { return nodes }
-  return nodes + UnsafeBufferPointer(start: rows, count: count).lazy.map(\.node)
+  var result = nodes
+  result.append(contentsOf: UnsafeBufferPointer(start: rows, count: count).lazy.map(\.node))
+  let strokes = exact_revision_text_strokes(revision.raw, &count)
+  result.append(contentsOf: UnsafeBufferPointer(start: strokes, count: count).lazy.map(\.node))
+  return result
 }
 
 #if canImport(UIKit)
+  @MainActor func hasTextStroke(_ host: SessionView, _ id: UInt32) -> Bool {
+    guard let scene = host.snapshot else { return false }
+    return exact_snapshot_text_stroke(scene.raw, id) != nil
+  }
+
+  @MainActor func strokeLabel(_ shown: UILabel, _ host: UILabel) -> UILabel? {
+    guard let content = shown.attributedText, content.length > 0,
+      let ink = content.attribute(lineInkKey, at: 0, effectiveRange: nil) as? TextLineInk,
+      let pair = ink.outline
+    else { return nil }
+    let dark = host.traitCollection.userInterfaceStyle == .dark
+    let rgba = dark ? pair.dark : pair.light
+    func channel(_ shift: Int) -> CGFloat { CGFloat((rgba >> shift) & 255) / 255 }
+    let color = UIColor(red: channel(24), green: channel(16), blue: channel(8), alpha: channel(0))
+    let stroke = NSMutableAttributedString(attributedString: content)
+    let range = NSRange(location: 0, length: stroke.length)
+    stroke.addAttributes(
+      [
+        .strokeWidth: CGFloat(ink.width) * 100 / shown.font.pointSize, .strokeColor: color,
+      ], range: range)
+    let label = UILabel(frame: shown.bounds)
+    label.numberOfLines = shown.numberOfLines
+    label.lineBreakMode = shown.lineBreakMode
+    label.attributedText = stroke
+    return label
+  }
+
   @MainActor func markLineInk(
     _ attrs: inout [NSAttributedString.Key: Any], _ host: SessionView, _ id: UInt32
   ) {
@@ -95,5 +132,29 @@ func withLineInks(_ nodes: [UInt32], _ revision: Revision) -> [UInt32] {
     }
     let shown = text.attribute(lineInkKey, at: 0, effectiveRange: nil) as? TextLineInk
     return (shown ?? TextLineInk()) == TextLineInk(scene, id)
+  }
+#else
+  // CTLineDraw takes the colour of each run. Stroke its positioned glyphs with
+  // the outline colour first, then let Core Text draw the original line.
+  func strokeLine(
+    _ ink: TextLineInk, _ line: CTLine, _ origin: CGPoint, _ dark: Bool, _ ctx: CGContext
+  ) {
+    guard let pair = ink.outline else { return }
+    ctx.saveGState()
+    defer { ctx.restoreGState() }
+    ctx.translateBy(x: origin.x, y: origin.y)
+    ctx.setTextDrawingMode(.stroke)
+    ctx.setLineWidth(CGFloat(ink.width))
+    ctx.setLineJoin(.round)
+    ctx.setStrokeColor(packedNSColor(dark ? pair.dark : pair.light).cgColor)
+    for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+      let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
+      let count = CTRunGetGlyphCount(run)
+      var glyphs = [CGGlyph](repeating: 0, count: count)
+      var positions = [CGPoint](repeating: .zero, count: count)
+      CTRunGetGlyphs(run, CFRange(), &glyphs)
+      CTRunGetPositions(run, CFRange(), &positions)
+      CTFontDrawGlyphs(font, glyphs, positions, count, ctx)
+    }
   }
 #endif

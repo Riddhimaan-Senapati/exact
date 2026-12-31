@@ -671,6 +671,14 @@ pub(super) fn plan_refusals(
     out.extend(picture.map(|(key, message)| keyed(key, message)));
     let manifest = crate::build::mapped_manifest(app_dir, map);
     let gpu = manifest.as_ref().map(|m| draws_with_gpu(m, plan));
+    if manifest
+        .as_ref()
+        .is_ok_and(|m| MacosAppConfig::uses_uniform(&m.json))
+    {
+        if let Some(message) = exact_apple_tool::admit::uniform_stroke_refusal(plan) {
+            out.push(keyed("style.text_stroke", message));
+        }
+    }
     if (is_origin
         || manifest
             .as_ref()
