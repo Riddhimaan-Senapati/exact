@@ -341,8 +341,9 @@ struct FloatEdge {
 struct Previous {
     id: FragmentId,
     top: U,
-    /// The edge that must fit can differ from the border edge in
-    /// overflow or after a break inside this sibling.
+    /// Overflow or a break inside a sibling can change the edge that
+    /// must fit. After a forced break before a float, this edge still
+    /// belongs to the preceding in-flow block.
     fit: U,
     holds_content: bool,
 }
@@ -994,6 +995,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
                         full
                     }
                 });
+                // A lifted block can leave its end decoration in a
+                // separate column. Pass the deduction down to cancel
+                // that edge when its last child sets the height floor.
                 let detached = self.lifted_decoration(frag.node, previous, c, child_top);
                 [lead, trail - detached]
             });
