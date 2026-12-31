@@ -869,7 +869,7 @@ selection_flags! {
         webview: false [hint, standard_library] from crate::reader::selected(plan),
         prewarm_reader: false derived(config.prewarm_reader && base.webview
             && plan.nodes.iter().filter(|n| n.node_type == NodeType::WebView as u8).count()
-                > base.illustrations.len()),
+                > base.illustrations.len() + base.reader_pages.len()),
         reader_find: false derived(base.webview && exact_core_plan::opens_find(plan)),
         native_views: false [shown] from local_views || exact_core_link::plan_uses_native_views(plan),
         worlds: false,

@@ -1,4 +1,4 @@
-//! Local documents (LLP 1253.002). The resource key is the same
+//! Local documents and web pages (LLP 1253.002). The resource key is the same
 //! one-based declaration number returned by Core for a live frame.
 use exact_apple_tool::build::reader::{Answers, Reader};
 use exact_apple_tool::swift_sources;

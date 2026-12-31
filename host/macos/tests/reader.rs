@@ -995,7 +995,8 @@ fn dynamic_open_find_needs_a_searchable_target() {
 
 #[test]
 fn a_reader_asks_before_leaving_a_web_page() {
-    let cfg = MacosAppConfig::defaults_for("Reader");
+    let mut cfg = MacosAppConfig::defaults_for("Reader");
+    cfg.prewarm_reader = true;
     let app = r#"component App
   state last = ""
   action went(e: FrameNavigation)
@@ -1012,6 +1013,7 @@ fn a_reader_asks_before_leaving_a_web_page() {
     admit_plan(&plan, dir, false).unwrap();
     let (_, swift) = emit_links(&select_for_plan(&plan, &cfg, true));
     assert!(swift.contains("class ReaderPageGate"));
+    assert!(!swift.contains("ExactWebViewPreparation"));
     assert!(!swift.contains("class ReaderTapGate"));
     for other in [
         app.replace(" navigate=went", ""),
