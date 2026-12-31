@@ -465,7 +465,8 @@ fn desktop_reminders_from_app_ts_answer_the_worker_and_open_the_window() {
       button "Post" press=call(true)
       button "Dismiss" press=call(false)
 "#;
-    let script = r#"import { scheduleLocal, cancelLocal } from "@exact/notifications";
+    let package = exact_pkg_notifications::PACKAGE_ID;
+    let script = r#"import { scheduleLocal, cancelLocal } from "PACKAGE";
 export async function review(id: string, show: boolean): Promise<string> {
   if (show) {
     await Promise.all([
@@ -478,9 +479,13 @@ export async function review(id: string, show: boolean): Promise<string> {
   return id;
 }
 "#;
-    fs::write(app.join("app.json"), r#"{"app":{"id":"test.notes","name":"Notes"},"packages":["@exact/notifications"],"grants":["notifications.deliver"]}"#).unwrap();
+    let manifest = serde_json::json!({
+        "app": {"id":"test.notes", "name":"Notes"},
+        "packages": [package], "grants": ["notifications.deliver"]
+    });
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
     fs::write(app.join("app.contract"), page).unwrap();
-    fs::write(app.join("app.ts"), script).unwrap();
+    fs::write(app.join("app.ts"), script.replace("PACKAGE", package)).unwrap();
     for (host, target) in [("linux", Target::Linux), ("windows", Target::Windows)] {
         let compiled =
             contract::compile_path_ported_for_target(&app.join("app.contract"), host).unwrap();
