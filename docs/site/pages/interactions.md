@@ -1361,7 +1361,7 @@ This works on the web, iOS, macOS and Android. Linux and Windows refuse `then=`.
 
 ### Keep a gesture inside a nested scroll
 
-On the web and macOS, a vertical wheel or trackpad gesture that starts at the top or bottom edge of a nested `scroll` can move the view around it. To keep the gesture in the inner view, set `overscroll-behavior-y="contain"` on it:
+On the web, macOS and Linux, a vertical wheel or trackpad gesture that starts at the top or bottom edge of a nested `scroll` can move the view around it. On Linux, as in Chromium, a gesture that reaches the edge on its way stays in the nested `scroll`, and the turns of a wheel are one gesture until the wheel rests for half a second or the pointer moves. To keep the gesture in the inner view, set `overscroll-behavior-y="contain"` on it:
 
 ```contract
 component Notes:
@@ -1377,10 +1377,10 @@ component Notes:
 ```
 
 - `"contain"` keeps vertical gestures in the inner view. On macOS it does so even when that view has nothing to scroll. Horizontal gestures can still move the view around it.
-- `"none"` does the same and turns off the inner view's vertical bounce.
+- `"none"` does the same and, on the web and macOS, turns off the inner view's vertical bounce.
 - `"auto"` is the default and lets the gesture move the view around it.
 
-You can also set it on a `list`. The web and macOS accept `overscroll-behavior-y`. iOS, Android, Linux and Windows refuse it, so leave it out for those hosts. macOS refuses `overscroll-behavior-x` and the `overscroll-behavior` shorthand, so write the `-y` property there. The web accepts all three.
+You can also set it on a `list`. The web, macOS and Linux accept `overscroll-behavior-y`. iOS, Android and Windows refuse it, so leave it out for those hosts. macOS and Linux refuse `overscroll-behavior-x` and the `overscroll-behavior` shorthand, so write the `-y` property there. The web accepts all three.
 
 ### Rest on a card or a page
 

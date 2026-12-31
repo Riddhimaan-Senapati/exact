@@ -316,6 +316,65 @@ fn seeded_a_touchpad_moves_and_flings_the_page_as_gtk_does() {
 }
 
 #[test]
+fn seeded_a_gesture_stays_with_the_scroller_where_it_began() {
+    let source = r##"component App
+  view
+    scroll width="100%" height="100%"
+      scroll height=100 flex-shrink=0 EDGE
+        view height=300 flex-shrink=0
+      view height=900 flex-shrink=0
+"##;
+    // How far the inner scroller and the page have moved after each step.
+    let moved = |edge: &str, steps: &[Travel]| {
+        let mut window = Window::open(&source.replace("EDGE", edge), ONE);
+        let mut offsets = Vec::new();
+        for step in steps {
+            window.host.wheel(100., 50., *step);
+            let ports = window
+                .host
+                .frame
+                .controls
+                .iter()
+                .filter(|c| c.port.is_some());
+            let mut at: Vec<_> = ports
+                .map(|c| (c.rect.h, window.host.offsets[&c.target]))
+                .collect();
+            at.sort_by_key(|(height, _)| *height);
+            offsets.push((at[0].1, at[1].1));
+        }
+        offsets
+    };
+    let finger = |pixels, ended| Travel {
+        pixels,
+        ended,
+        finger: true,
+        ..Travel::default()
+    };
+    let swipes = [
+        finger(100., false),
+        finger(20., false),
+        finger(0., true),
+        finger(20., false),
+        finger(-8., false),
+    ];
+    // A pixel of the touchpad moves the page 2.5.
+    let stays = [(200., 0.), (200., 0.), (200., 0.), (200., 50.), (200., 30.)];
+    assert_eq!(moved("", &swipes), stays);
+    let turn = |notches, time| Travel {
+        notches,
+        time,
+        ..Travel::default()
+    };
+    let turns = [turn(20., 0), turn(1., 400), turn(1., 800), turn(1., 1400)];
+    let turned = moved("", &turns);
+    assert_eq!(turned[..3], [(200., 0.); 3]);
+    assert!(turned[3].0 == 200. && turned[3].1 > 0.);
+    let contained = r#"overscroll-behavior-y="contain""#;
+    assert_eq!(moved(contained, &swipes)[3], (200., 0.));
+    assert_eq!(moved(contained, &turns)[3], (200., 0.));
+}
+
+#[test]
 fn seeded_a_click_repaints_its_button_alone() {
     let source = CARDS.replace(
         "action like\n    liked = !liked",

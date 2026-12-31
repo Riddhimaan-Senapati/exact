@@ -96,7 +96,6 @@ impl Stops {
 
     /// Where `scrollBy` from `from` to `wanted` rests: at a stop ahead, never back at `from`.
     /// With no stop in reach, `proximity` leaves it at `wanted`.
-    #[cfg(feature = "pointing")]
     pub fn moved(&self, from: f32, wanted: f32, page: f64, upper: f64) -> Option<f32> {
         let ahead = |at: f64| (at as f32 - from) * (wanted - from) > 0.;
         let stop = self.nearest(wanted.into(), page, upper, ahead);
