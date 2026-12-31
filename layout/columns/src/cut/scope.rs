@@ -894,6 +894,18 @@ impl Cutter<'_, '_> {
 
         let following = ctx.arena.borrow(next.fragment);
         let whole = monolithic(ctx.tree, following.node);
+        let child_style = ctx.tree.style(following.node);
+        // A descendant can supply its own break. An avoided box or an
+        // independent layout can also keep both siblings in one column.
+        // Check the actual break in Pieces::check_lifted_start.
+        if !forced
+            && (style.column_style().avoid_inside
+                || !following.children.is_empty()
+                || whole && child_style.size_containment().is_none())
+        {
+            return Ok(());
+        }
+
         // An outer limit can carry a whole child through a nested
         // break. A divided child still needs its own block's limit.
         let capped = automatic_max(ctx, parent)?.is_some() || whole && next.outer.capped;
@@ -929,9 +941,15 @@ impl Cutter<'_, '_> {
                 && (start == Z || hidden);
             lifted_by_end && (clamped && !can_resume || behind_edge)
         } else {
-            // A maximum bounds the remaining space after a whole child
-            // moves. A leaf that splits can still need both origins.
-            if capped && whole && next.last_in_flow || style.column_style().avoid_inside {
+            // Only a final size-contained child has a break that can
+            // carry the remaining maximum. Before a later block the
+            // preceding leaf must be able to split at the child's start.
+            if whole
+                && capped
+                && ends_block(ctx, parent, next.index)
+                && (self.row.last == Some(parent.node)
+                    || next.top > self.run_start && leading::divisible(ctx, &preceding))
+            {
                 return Ok(());
             }
 
@@ -953,7 +971,7 @@ impl Cutter<'_, '_> {
             }
 
             let height = following.size.height;
-            let avoid = ctx.tree.style(following.node).column_style().avoid_inside;
+            let avoid = child_style.column_style().avoid_inside;
             let floor = if whole || avoid {
                 edge.max(height)
             } else {
@@ -970,16 +988,23 @@ impl Cutter<'_, '_> {
                     || spans_start
                         && height >= edge.max(previous.fit - self.run_start)
                         && !next.last_in_flow
+            } else if whole {
+                false
             } else {
+                // When the edge fills a column, the first leaf can
+                // finish in the second column beside the next leaf.
+                let second = cut + trial;
+                let shares_second =
+                    edge == trial && next.top > cut && previous.fit <= second && after > second;
                 // In the first run a positive start margin can leave
                 // room to split the leaf. A later run can use height
                 // reserved before its forced break. In both cases the
                 // leaf must continue beyond the raised cut.
-                !whole
-                    && (start > Z || self.after_forced)
+                let shares_first = (start > Z || self.after_forced)
                     && (self.run_start..cut).contains(&next.top)
                     && previous.fit >= self.run_start + floor
-                    && after > previous.fit.max(raised)
+                    && after > previous.fit.max(raised);
+                shares_first || shares_second
             };
             // Two whole boxes can stay together above the cut. A
             // divisible box can still move and lose its start margin.

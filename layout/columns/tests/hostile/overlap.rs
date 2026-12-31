@@ -822,3 +822,94 @@ fn a_forced_break_can_lift_the_inner_block_above_its_outer_padding() {
     tree.insert(Some(parent), block(Some(4.)));
     refuse_overlap(tree, root);
 }
+
+#[test]
+fn the_first_cut_can_precede_both_overlapping_leaf_edges() {
+    let (mut tree, root, parent) = padded_row(3, [1., 17.]);
+    let mut first = block(Some(24.));
+    first.margin[2] = LengthValue::Px(-5.);
+    let first = tree.insert(Some(parent), first);
+    let mut next = block(Some(16.));
+    next.margin[2] = LengthValue::Px(-2.);
+    let next = tree.insert(Some(parent), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 17 * 64);
+    assert_eq!(
+        geometry(&job, id, first),
+        [(0, 0, 64, w, 16 * 64), (1, w, 0, w, 8 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, next),
+        [(0, w, 3 * 64, w, 14 * 64), (1, 2 * w, 0, w, 2 * 64)]
+    );
+}
+
+#[test]
+fn an_independent_box_can_stay_above_the_break_in_a_single_piece() {
+    let (mut tree, root, outer) = padded_row(4, [1., 6.]);
+    let parent = tree.insert(Some(outer), block(None));
+    let mut first = block(Some(1.));
+    first.margin[2] = LengthValue::Px(-9.);
+    tree.insert(Some(parent), first);
+    let mut next = block(Some(7.));
+    next.overflow = [Overflow::Hidden; 2];
+    next.column_style_mut().avoid_inside = true;
+    let next = tree.insert(Some(parent), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 150 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 7 * 64);
+    assert_eq!(geometry(&job, id, outer), [(0, 0, 0, w, 7 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, 0, -7 * 64, w, 7 * 64)]);
+}
+
+#[test]
+fn a_later_block_can_still_need_space_after_a_capped_piece() {
+    let (mut tree, root, parent) = padded_row(5, [4., 5.]);
+    let mut style = tree.style(parent).clone();
+    style.max_size[1] = LengthValue::Px(10.);
+    tree.set_style(parent, style);
+    let mut first = contained(9.);
+    first.margin[2] = LengthValue::Px(-11.);
+    tree.insert(Some(parent), first);
+    let mut next = contained(7.);
+    next.margin[0] = LengthValue::Px(4.);
+    tree.insert(Some(parent), next);
+    tree.insert(Some(root), block(Some(4.)));
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn a_split_beyond_the_second_share_can_still_move_the_overlapping_leaf() {
+    let (mut tree, root, parent) = padded_row(4, [2., 10.]);
+    let mut first = block(Some(24.));
+    first.margin[2] = LengthValue::Px(-12.);
+    tree.insert(Some(parent), first);
+    tree.insert(Some(parent), block(Some(16.)));
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn an_avoided_grandchild_can_hold_the_whole_block_in_one_column() {
+    let (mut tree, root, outer) = padded_row(3, [2., 2.]);
+    let mut before = block(Some(4.));
+    before.margin[2] = LengthValue::Px(-6.);
+    tree.insert(Some(outer), before);
+    let parent = tree.insert(Some(outer), block(None));
+    let mut first = block(Some(21.));
+    first.column_style_mut().avoid_inside = true;
+    first.margin[2] = LengthValue::Px(-25.);
+    tree.insert(Some(parent), first);
+    let mut next = block(Some(6.));
+    next.overflow = [Overflow::Hidden; 2];
+    next.margin[2] = LengthValue::Px(1.);
+    let next = tree.insert(Some(parent), next);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 21 * 64);
+    assert_eq!(geometry(&job, id, outer), [(0, 0, 0, w, 5 * 64)]);
+    assert_eq!(geometry(&job, id, next), [(0, 0, -4 * 64, w, 6 * 64)]);
+}
