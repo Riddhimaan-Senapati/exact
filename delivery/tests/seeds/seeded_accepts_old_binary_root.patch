@@ -1,7 +1,7 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -159,20 +159,6 @@
-         let (lock, saved) = store.open_stream(scope)?;
+@@ -161,20 +161,6 @@
+         let (lock, saved) = store.open_stream()?;
          let boot = match saved {
              Some(mut boot) => {
 -                let root_rises = boot.root_floor < store.bootstrap.root_version;

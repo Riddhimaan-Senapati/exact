@@ -171,7 +171,7 @@ fn retain_manifest(
     Ok(())
 }
 
-fn digest_name(name: &str) -> bool {
+pub(super) fn digest_name(name: &str) -> bool {
     name.len() == 64
         && name
             .bytes()

@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -369,7 +369,11 @@
+@@ -373,7 +373,11 @@
              roots = &roots[skip.map_or(0, |end| end + 1)..];
          }
  

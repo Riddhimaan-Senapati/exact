@@ -101,6 +101,121 @@ mod host_session {
         value
     }
 
+    fn healthy(session: &mut HostSession) {
+        session.mark_first_pixel(1).unwrap();
+        session.mark_healthy(30_001).unwrap();
+    }
+
+    fn installed(app: &Fixture, sequence: u64, plan: &[u8]) -> HostSession {
+        let mut session = launch(app);
+        let id = stage(&mut session, app, sequence, plan);
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+        let mut session = launch(app);
+        healthy(&mut session);
+        session
+    }
+
+    #[test]
+    fn healthy_bundles_retire_only_idle_streams_beyond_the_last_two() {
+        let mut app = Fixture::new();
+        let first = app.root.domain.clone();
+        let pinned = installed(&app, 9, b"one");
+        let trust = app.trust();
+        let blobs = app.dir.path().join("blobs");
+        let cart = app.dir.path().join("cart");
+        std::fs::write(&cart, b"saved").unwrap();
+        app.root.domain = "second.app".into();
+        drop(installed(&app, 1, b"two"));
+        app.root.domain = "third.app".into();
+        drop(launch(&app));
+        assert!(blobs.exists());
+        drop(installed(&app, 2, b"three"));
+        assert_eq!(asset(&pinned), b"one");
+        assert!(blobs.exists());
+        drop(pinned);
+        let mut current = launch(&app);
+        healthy(&mut current);
+        assert_eq!(asset(&current), b"three");
+        assert!(!blobs.exists());
+        assert_eq!(app.trust(), trust);
+        assert_eq!(std::fs::read(cart).unwrap(), b"saved");
+        app.root.domain = "second.app".into();
+        assert_eq!(asset(&launch(&app)), b"two");
+        app.root.domain = first;
+        let mut returned = launch(&app);
+        assert_eq!(asset(&returned), PLAN);
+        let stale = app.signed(8, &app.manifest(&[("main.plan", b"older")]));
+        assert!(returned
+            .stage_metadata_json(&metadata(&stale), NOW)
+            .is_err());
+        let id = stage(&mut returned, &app, 10, b"newer");
+        returned.activate(id, || Some(NOW)).unwrap();
+        drop(returned);
+        assert_eq!(asset(&launch(&app)), b"newer");
+    }
+
+    #[test]
+    fn an_older_stream_can_finish_a_download_after_two_healthy_upgrades() {
+        let mut app = Fixture::new();
+        let mut original = launch(&app);
+        healthy(&mut original);
+        drop(original);
+        app.root.domain = "second.app".into();
+        let mut second = installed(&app, 2, b"second");
+        let id = stage(&mut second, &app, 3, b"next");
+        drop(second);
+        for domain in ["third.app", "fourth.app"] {
+            app.root.domain = domain.into();
+            healthy(&mut launch(&app));
+        }
+        app.root.domain = "second.app".into();
+        let mut second = launch(&app);
+        assert_eq!(asset(&second), b"second");
+        second.activate(id, || Some(NOW)).unwrap();
+        drop(second);
+        assert_eq!(asset(&launch(&app)), b"next");
+    }
+
+    #[test]
+    fn unreadable_maintenance_history_cannot_fail_a_healthy_launch() {
+        let app = Fixture::new();
+        drop(launch(&app));
+        let history = app.dir.path().join("recent.json");
+        std::fs::write(&history, b"invalid").unwrap();
+        let session = installed(&app, 1, b"active");
+        assert_eq!(asset(&session), b"active");
+        assert_eq!(std::fs::read(history).unwrap(), b"invalid");
+    }
+
+    #[test]
+    fn healthy_bundles_collect_obsolete_updates_but_keep_rollback_and_downloads() {
+        let app = Fixture::new();
+        drop(installed(&app, 1, b"obsolete"));
+        drop(installed(&app, 2, b"rollback"));
+        let mut session = launch(&app);
+        let id = stage(&mut session, &app, 3, b"active");
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+        let mut session = launch(&app);
+        let staged = stage(&mut session, &app, 4, b"download");
+        let exists = |bytes: &[u8]| {
+            app.dir
+                .path()
+                .join("blobs")
+                .join(exact_delivery::encode_hex(common::blob(bytes).sha256))
+                .exists()
+        };
+        assert!(exists(b"obsolete"));
+        healthy(&mut session);
+        assert!(!exists(b"obsolete"));
+        assert!(exists(b"rollback"));
+        assert_eq!(asset(&session), b"active");
+        session.activate(staged, || Some(NOW)).unwrap();
+        drop(session);
+        assert_eq!(asset(&launch(&app)), b"download");
+    }
+
     #[test]
     fn a_mismatched_boot_record_cannot_restart_the_bundled_stream() {
         let app = Fixture::new();

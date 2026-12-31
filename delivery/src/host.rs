@@ -360,6 +360,13 @@ impl HostSession {
         }
         self.healthy = true;
         self.marker.set(None);
+        // Maintenance must not turn a healthy launch into a failed one.
+        if self
+            .first_pixel_ms
+            .is_some_and(|first| now_ms.saturating_sub(first) >= STABILITY_MS)
+        {
+            let _ = self.store.maintain_bundle();
+        }
         Ok(())
     }
 

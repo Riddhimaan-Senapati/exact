@@ -48,6 +48,7 @@ pub struct Selection {
 
 pub struct Delivery {
     pub(crate) root: PathBuf,
+    bundle: Option<PathBuf>,
     owner: BlobDigest,
     binary: BlobDigest,
     envelope: BinaryEnvelope,
@@ -142,6 +143,7 @@ impl Delivery {
         fs::create_dir_all(root)?;
         let root = root.canonicalize()?;
         let mut store = Self {
+            bundle: (scope == StoreScope::Bundled).then(|| root.clone()),
             root,
             owner,
             binary,
@@ -156,7 +158,7 @@ impl Delivery {
             #[cfg(test)]
             hooks: tests::Hooks::default(),
         };
-        let (lock, saved) = store.open_stream(scope)?;
+        let (lock, saved) = store.open_stream()?;
         let boot = match saved {
             Some(mut boot) => {
                 let root_rises = boot.root_floor < store.bootstrap.root_version;
@@ -192,8 +194,8 @@ impl Delivery {
         Ok((store, lock, boot))
     }
 
-    fn open_stream(&mut self, scope: StoreScope) -> Result<(record::Lock, Option<BootRecord>)> {
-        if scope == StoreScope::Bundled {
+    fn open_stream(&mut self) -> Result<(record::Lock, Option<BootRecord>)> {
+        if self.bundle.is_some() {
             let name = format!("stream-{}", hex(self.owner));
             let root = Directory::open(&self.root)?;
             if root.child(&name)?.is_none() {
@@ -250,6 +252,8 @@ impl Delivery {
                         | b"blobs"
                         | b"tmp"
                         | b"initialized"
+                        | b"recent.json"
+                        | b"recent.lock"
                         | b"record.json"
                         | b"stage.json"
                         | b"crash"
@@ -831,16 +835,11 @@ impl Delivery {
     }
 
     pub(crate) fn write_boot(&self, boot: &BootRecord) -> Result<()> {
-        let mut bytes = serde_json::to_vec(boot)?;
-        if bytes.len() > record::BOOT_BYTES {
-            return Err(Error::LaunchRecord);
-        }
-        bytes.resize(record::BOOT_BYTES, b' ');
         #[cfg(test)]
         if let Some(hook) = &self.hooks.before_boot_write {
             hook();
         }
-        record::write_bytes(&self.root.join("record.json"), &bytes)
+        record::write_boot(&self.root, boot)
     }
 
     fn read_trust(&self, boot: &BootRecord) -> Result<TrustState> {
@@ -1270,3 +1269,6 @@ fn reads_both(schema: Schema, current: u32, migrated: u32) -> bool {
 mod refusal;
 #[cfg(feature = "refusals")]
 pub use refusal::{Refusal, RefusedReason};
+
+#[path = "retention.rs"]
+mod retention;
