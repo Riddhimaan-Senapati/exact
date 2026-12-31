@@ -75,3 +75,38 @@ component App:
         );
     }
 }
+
+/// LLP 1016.005 D6.
+#[test]
+fn a_marked_list_leaves_out_the_items_that_do_not_match() {
+    let table: Json =
+        serde_json::from_str(include_str!("../../../plan/tests/skipped_lists.json")).unwrap();
+    let plan = contract::compile(table["contract"].as_str().unwrap()).unwrap();
+    let budget = (1 << 20, 1 << 20);
+    for case in table["cases"].as_array().unwrap() {
+        let row = plan.fetch_named(case["source"].as_str().unwrap()).unwrap();
+        let ty = plan.source(row.source).ty;
+        let read = |body: &str| reply(&plan, row, ty, body.as_bytes(), None);
+        let answer = case["answer"].as_str().unwrap();
+        let kept = case["kept"].as_str().map(|kept| read(kept).unwrap());
+        assert_eq!(read(answer), kept, "{}", case["name"]);
+        let page = page::<true>(&plan, row, ty, answer.as_bytes(), budget);
+        assert_eq!(page.ok(), kept, "a page: {}", case["name"]);
+        let project = exact_js_value::declared::project(&plan, row, ty, answer.as_bytes());
+        assert_eq!(project.ok(), kept, "the tools: {}", case["name"]);
+        // The rows of an earlier answer that did not change are the same values.
+        let good = table["cases"][0]["answer"].as_str().unwrap();
+        if let Some(held) = read(good).filter(|_| case["source"] == "page") {
+            let after = reply(&plan, row, ty, answer.as_bytes(), Some(&held));
+            assert_eq!(after, kept, "after a good answer: {}", case["name"]);
+        }
+        // A collection stores what the server has, so its rows are read strictly.
+        let strict = decode_bound(&plan, row, ty, answer.as_bytes()).0.is_some();
+        assert_eq!(
+            strict,
+            case["warnings"].as_array().unwrap().is_empty() && !case["kept"].is_null(),
+            "{}",
+            case["name"]
+        );
+    }
+}

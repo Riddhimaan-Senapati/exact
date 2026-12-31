@@ -1001,7 +1001,9 @@ pub(crate) fn resource_row(plan: &Plan, row: &ResourcesRow) -> Result<String, St
     };
     let gates = crate::resource::sources::gates(plan, row)?;
     let app = crate::resource::sources::app_reply(plan, row);
-    let decode = crate::resource::sources::decode_app(plan, row.ty, plan.str(row.name), app)?;
+    let marks = crate::resource::sources::Marks::of(plan, source_name);
+    let decode =
+        crate::resource::sources::decode_app(plan, row.ty, plan.str(row.name), app, marks)?;
     // Use the same provider lookup as the dispatcher. Loading app.ts does
     // not make package operations exports of that module on a refresh.
     // A page can close this gate. Calls sharing its module also need to
