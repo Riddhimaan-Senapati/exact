@@ -1,6 +1,8 @@
 //! Open menus and hints, and how a menu or a dialog closes.
 use super::*;
 use exact_core_engine::terminal_menus::Binding;
+#[cfg(all(feature = "status-item", feature = "dialogs"))]
+use exact_core_engine::terminal_menus::Command;
 
 /// A menu that a button of the page opened, for a window that shows it in a menu of the system.
 #[cfg(feature = "status-item")]
@@ -64,21 +66,97 @@ impl<
                 return;
             }
         }
-        let return_to = self.focus.and_then(|id| {
-            let mut panels = self.menus.stack.iter().rev();
-            let from = panels.find(|b| {
-                self.companion.panel(b.root.node).is_some() && self.inside(id, b.root.node)
-            })?;
-            Some(from.opener.node)
-        });
+        let around = self.focused_panel();
         let manual = |id| self.companion.panel(id).is_some_and(|p| p.manual);
         if self.menus.activate_with(binding, manual) {
-            if let Some(opener) = return_to {
-                self.return_panel_focus(self.focus, opener);
-            }
-            self.project_panes();
-            self.stale = true;
+            self.panels_changed(around);
         }
+    }
+
+    /// The innermost open panel that has the focus.
+    fn focused_panel(&self) -> Option<Binding> {
+        let id = self.focus?;
+        let mut panels = self.menus.stack.iter().rev();
+        let holds = |b: &&Binding| {
+            self.companion.panel(b.root.node).is_some() && self.inside(id, b.root.node)
+        };
+        panels.find(holds).cloned()
+    }
+
+    /// An opening can close the panel that had the focus.
+    fn panels_changed(&mut self, around: Option<Binding>) {
+        if let Some(panel) = around {
+            self.return_panel_focus(self.focus, &panel);
+        }
+        self.project_panes();
+        self.stale = true;
+    }
+
+    /// Run `showPopover`, `hidePopover` or `togglePopover`.
+    #[cfg(all(feature = "status-item", feature = "dialogs"))]
+    pub(super) fn run_popover_command(&mut self, name: &str, arguments: &[Value]) {
+        // The same action can have opened the dialog that holds the popover.
+        self.show_dialogs();
+        let named = |at: usize| {
+            let id = arguments.get(at)?.as_str()?;
+            let scene = &self.companion;
+            Some(reveal::named(scene, id, |node| self.inert(node)))
+        };
+        let Some(root) = named(0).flatten() else {
+            return;
+        };
+        let open = self.menus.stack.iter().position(|b| b.root.node == root);
+        if name == "hidePopover" || name == "togglePopover" && open.is_some() {
+            if let Some(depth) = open {
+                self.dismiss_menu(depth);
+            }
+            return;
+        }
+        let source = named(1);
+        // A source that is gone opens nothing.
+        if source == Some(None) {
+            return;
+        }
+        let covered = |n| self.navigation.covered(&self.snapshot, n);
+        let stack = &self.menus.stack;
+        let scene = &self.snapshot;
+        let binding =
+            (self.companion).command_binding(scene, root, source.flatten(), stack, covered);
+        let Some(binding) = binding else {
+            return;
+        };
+        let around = self.focused_panel();
+        let manual = |id| self.companion.panel(id).is_some_and(|p| p.manual);
+        if self.menus.show(binding, manual) {
+            self.panels_changed(around);
+            if open.is_none() {
+                let before = self.focus.and_then(|node| self.mount(node));
+                if let Some(opened) = self.menus.stack.last_mut() {
+                    opened.command = Some(Command { before });
+                }
+            }
+        }
+    }
+
+    /// Send `toggle` to each popover that opened or closed since the last call. Returns whether
+    /// there was one.
+    #[cfg(all(feature = "status-item", feature = "dialogs"))]
+    pub(super) fn tell_popovers(&mut self) -> Result<bool, String> {
+        let told = self.dialogs.as_ref().map_or(&[][..], |d| &d.popovers);
+        let now = self.menus.stack.iter();
+        let now = now.map(|b| (b.root.node, b.root.generation));
+        if now.clone().eq(told.iter().copied()) {
+            return Ok(false);
+        }
+        let now: Vec<_> = now.collect();
+        let dialogs = self.dialogs.get_or_insert_default();
+        let told = std::mem::replace(&mut dialogs.popovers, now.clone());
+        let closed = told.iter().rev().filter(|p| !now.contains(p));
+        let opened = now.iter().filter(|p| !told.contains(p));
+        for (&popover, open) in closed.map(|p| (p, false)).chain(opened.map(|p| (p, true))) {
+            self.engine.terminal_popover_event(popover, open)?;
+        }
+        Ok(true)
     }
 
     fn last_automatic(&self) -> Option<usize> {
@@ -94,10 +172,9 @@ impl<
         let Some(depth) = self.last_automatic() else {
             return;
         };
-        let open = &self.menus.stack[depth];
-        let root = open.root.node;
-        let opener = open.opener.node;
-        if self.companion.panel(root).is_none() || self.pressed == Some(opener) {
+        let open = self.menus.stack[depth].clone();
+        let opener = |node| node == open.opener.node || self.asked_for(&open) == Some(node);
+        if self.companion.panel(open.root.node).is_none() || self.pressed.is_some_and(opener) {
             return;
         }
         let inside = self.presented().is_some_and(|p| {
@@ -108,7 +185,7 @@ impl<
         if !inside {
             self.dismiss_menu(depth);
             if self.focus.is_none() {
-                self.return_panel_focus(before, opener);
+                self.return_panel_focus(before, &open);
             }
         }
     }
@@ -120,6 +197,7 @@ impl<
         while let Some(open) = self.menus.stack.get(depth) {
             let root = open.root.node;
             if self.companion.panel(root).is_some()
+                && !self.companion.centred(open)
                 && self
                     .presented()
                     .is_some_and(|p| p.menu_anchor(&self.companion, open).is_none())
@@ -131,10 +209,35 @@ impl<
         }
     }
 
-    /// The box beside which the open menu asks to stand.
+    /// The button that ran the action which opened this popover. A press on it leaves the popover
+    /// to the action, which can then close it with `togglePopover`.
+    #[cfg(feature = "status-item")]
+    fn asked_for(&self, open: &Binding) -> Option<u32> {
+        let (node, _) = open.command?.before?;
+        self.button(node).then_some(node)
+    }
+
+    /// The button that opened the menu, for a window that drops the press on it that closed the
+    /// menu.
+    #[cfg(feature = "status-item")]
+    pub fn menu_button(&self) -> Option<u32> {
+        let open = self.menus.stack.last()?;
+        self.asked_for(open).or(Some(open.opener.node))
+    }
+
+    /// The box beside which the open menu asks to stand. An action can name one.
     #[cfg(feature = "status-item")]
     pub fn menu_anchor(&self) -> Option<u32> {
-        self.companion.anchor(self.menus.stack.last()?.root.node)
+        let open = self.menus.stack.last()?;
+        let source = open.command.map(|_| open.opener.node);
+        self.companion.anchor(open.root.node).or(source)
+    }
+
+    /// Whether the open menu stands in the middle of the window.
+    #[cfg(feature = "status-item")]
+    pub fn centres_menu(&self) -> bool {
+        let open = self.menus.stack.last();
+        open.is_some_and(|open| self.companion.centred(open))
     }
 
     /// Whether the menu of this button is open. `None` for an element that opens no menu.
@@ -241,7 +344,8 @@ impl<
         if self.menus.serial == serial {
             self.dismiss_menu(self.menus.stack.len() - 1);
         }
-        Ok(())
+        // A minimized window shows no frame, after which the menu would hear that it closed.
+        self.settle()
     }
 
     /// The hint of `opener`, while both can be shown.
@@ -278,19 +382,23 @@ impl<
             return;
         };
         let panel = self.companion.panel(open.root.node).is_some();
-        let opener = open.opener.node;
+        let open = open.clone();
         self.menus.dismiss_branch(depth);
         if panel {
-            self.return_panel_focus(self.focus, opener);
+            self.return_panel_focus(self.focus, &open);
         }
         self.project_panes();
         self.stale = true;
     }
 
-    fn return_panel_focus(&mut self, from: Option<u32>, opener: u32) {
+    fn return_panel_focus(&mut self, from: Option<u32>, closed: &Binding) {
         let hidden = |id| self.menus.hidden(&self.snapshot, &self.companion, id);
         if from.is_some_and(hidden) {
-            self.set_focus((!hidden(opener)).then_some(opener));
+            let live = |&(id, generation): &(u32, u32)| {
+                let item = self.snapshot.item(id);
+                item.is_some_and(|i| i.node.generation == generation) && !hidden(id)
+            };
+            self.set_focus(closed.returns().filter(live).map(|(id, _)| id));
         }
     }
 

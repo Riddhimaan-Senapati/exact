@@ -1,6 +1,6 @@
 //! The menus that buttons open (LLP 1271.005 D7 and D13).
 use super::{literal, Report};
-use exact_core_plan::{node_bindings, AdmissionSite, BindingKey};
+use exact_core_plan::{native_tables, node_bindings, AdmissionSite, BindingKey};
 use exact_plan::{BindingsRow, NodesId, NodesRow, Plan};
 use exact_schema::{NodeType, PositionArea, PropId};
 use std::collections::BTreeSet;
@@ -24,13 +24,13 @@ pub(super) const MENU: &[PropId] = {
 pub(super) struct Menus<'a> {
     /// Those that icons in the notification area open.
     icons: BTreeSet<&'a str>,
-    /// Those that buttons in the page open.
+    /// Those that buttons in the page and actions open.
     page: BTreeSet<&'a str>,
     /// A menu row names this submenu.
     submenus: BTreeSet<&'a str>,
-    /// A button in the page computes the name, as each row of a list does.
+    /// A button in the page or an action computes the name, as each row of a list does.
     computed: bool,
-    /// The menus and panels that buttons on the page can open.
+    /// The menus and panels that buttons on the page and actions can open.
     roots: BTreeSet<NodesId>,
 }
 
@@ -89,6 +89,13 @@ impl<'a> Menus<'a> {
                 Some(id) => drop(menus.page.insert(id)),
                 None => menus.computed = true,
             }
+        }
+        match native_tables::panel_commands(plan, false) {
+            Some(commands) => {
+                let opened = commands.iter().filter(|c| c.opens);
+                menus.page.extend(opened.map(|c| c.target));
+            }
+            None => menus.computed = true,
         }
         for (index, node) in plan.nodes.iter().enumerate() {
             if matches!(
@@ -159,6 +166,26 @@ impl Report<'_> {
             NodeType::Text => !around(self.plan, node).any(|n| button(self.plan, &n)),
             NodeType::View | NodeType::ScrollView => self.acts(node),
             _ => !button(self.plan, node),
+        }
+    }
+
+    /// Whether each popover command names a popover and, as its source, an element of the page.
+    pub(super) fn popover_commands(&mut self) {
+        let plan = self.plan;
+        let has = |id: &str| {
+            plan.nodes
+                .iter()
+                .any(|node| match literal(plan, &node, PropId::Id) {
+                    Some(own) => own == id,
+                    None => bound(plan, &node, PropId::Id),
+                })
+        };
+        for command in native_tables::panel_commands(plan, false).unwrap_or_default() {
+            if !self.menus.named(plan, Some(command.target), false) {
+                self.refuse(TARGET.into(), None);
+            } else if command.source.is_some_and(|id| !has(id)) {
+                self.refuse(SOURCE.into(), None);
+            }
         }
     }
 
@@ -246,7 +273,19 @@ const TITLE: &str =
     "Windows shows a `title` only for a button with `-exact-menu=\"status\"`. Use `aria-label` to name an element.";
 
 const POPOVER: &str =
-    "On Windows, give a panel an `id` and `popover=\"auto\"` or `popover=\"manual\"` and name it in a button's `popovertarget`. A system menu needs `popover=\"auto\"` and `role=\"menu\"`. To close one, use `popovertargetaction=\"hide\"`.";
+    "On Windows, give a panel an `id` and `popover=\"auto\"` or `popover=\"manual\"` and name it in a button's `popovertarget` or in `showPopover`. A system menu needs `popover=\"auto\"` and `role=\"menu\"`. To close one, use `popovertargetaction=\"hide\"`.";
+
+const TARGET: &str =
+    "On Windows, give `showPopover`, `togglePopover` and `hidePopover` the `id` of an element with `popover=\"auto\"` or `popover=\"manual\"`.";
+
+const SOURCE: &str =
+    "No element has the `id` that `source` names. Give the element beside which the popover opens that `id`.";
+
+pub(super) const PART_OF_SOURCE: &str =
+    "Windows opens a popover beside the whole element that `source` names. Remove `sourceRect`, or put the `id` on a smaller element.";
+
+pub(super) const TOGGLE: &str =
+    "Windows delivers `toggle` from a panel or a menu that the page opens. Remove it from a hint and from the menu of a status icon.";
 
 const SUBMENU: &str =
     "On Windows, a submenu needs a button without a `press` in a page menu. Give its `popovertarget` the literal id of another `role=\"menu\"` popover. Keep the menu of a status icon flat.";

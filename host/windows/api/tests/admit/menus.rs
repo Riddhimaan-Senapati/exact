@@ -241,3 +241,67 @@ fn a_submenu_row_opens_only_a_menu_from_the_page() {
         );
     }
 }
+
+/// An action opens a panel or a menu beside a named element of the page.
+#[test]
+fn seeded_an_action_opens_a_popover_of_the_page() {
+    const PAGE: &str = r#"component App:
+  state shown = ""
+  state name = "info"
+  action show:
+    showPopover("info", source="anchor")
+  action flip:
+    togglePopover("info")
+  action hide:
+    hidePopover("info")
+  action told(e: ToggleEvent):
+    shown = e.newState
+  view:
+    column:
+      text "Report" id="anchor"
+      button "Show" press=show
+      button "Flip" press=flip
+      column id="info" popover="auto" toggle=told:
+        button "Hide" press=hide
+      text shown
+"#;
+    for (from, to) in [
+        ("", ""),
+        ("popover=\"auto\"", "popover=\"manual\""),
+        ("popover=\"auto\"", "popover=\"auto\" role=\"menu\""),
+        // A computed name can be any popover, and a computed `id` any source.
+        ("showPopover(\"info\"", "showPopover(name"),
+        ("id=\"anchor\"", "id=name"),
+    ] {
+        let page = plan(&PAGE.replacen(from, to, 1));
+        let runner = admit(&page, &App::default());
+        assert_eq!(runner.unwrap(), Runner::Standard, "{to}");
+    }
+    for (from, to, reason) in [
+        (
+            "hidePopover(\"info\")",
+            "hidePopover(\"other\")",
+            "give `showPopover`, `togglePopover` and `hidePopover` the `id`",
+        ),
+        ("id=\"anchor\"", "", "that `source` names"),
+        (
+            "source=\"anchor\"",
+            "source=\"anchor\", sourceRect=DOMRect(x=1, y=1, width=9, height=9)",
+            "Remove `sourceRect`",
+        ),
+        (
+            "text \"Report\"",
+            "button \"Icon\" -exact-menu=\"status\" popovertarget=\"info\"\n      text \"Report\"",
+            "of its own",
+        ),
+        (
+            "text shown",
+            "button \"Save\" interestfor=\"tip\"\n      text \"Saves\" id=\"tip\" popover=\"hint\" toggle=told",
+            "Windows delivers `toggle` from a panel",
+        ),
+    ] {
+        assert!(PAGE.contains(from), "{from}");
+        let message = refused(&plan(&PAGE.replacen(from, to, 1)));
+        assert!(message.contains(reason), "{to}: {message}");
+    }
+}
