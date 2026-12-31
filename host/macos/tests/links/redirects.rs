@@ -1,7 +1,7 @@
 //! The redirects that a picture follows (LLP 1240.003 D1).
 
 #[test]
-fn a_picture_follows_five_redirects_to_https() {
+fn macos_and_ios_follow_five_picture_redirects_to_https() {
     let part = |text: &str, from: &str, to: &str| {
         let start = text.find(from).unwrap();
         text[start..start + text[start..].find(to).unwrap()].to_owned()
