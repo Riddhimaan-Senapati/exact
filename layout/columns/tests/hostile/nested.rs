@@ -431,6 +431,76 @@ fn a_padded_block_keeps_only_its_remaining_height_beside_a_whole_child() {
     }
 }
 
+fn flex_registry() -> SolverRegistry {
+    let mut solvers = registry();
+    exact_layout_flex::register_flex(&mut solvers);
+    solvers
+}
+
+fn spanner(tree: &mut SimpleTree, parent: NodeKey) -> NodeKey {
+    let mut span = block(None);
+    span.column_style_mut().spans_all = true;
+    tree.insert(Some(parent), span)
+}
+
+#[test]
+fn a_forced_break_in_a_flex_item_balances_before_a_spanner() {
+    for fill in [ColumnFill::Auto, ColumnFill::Balance] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block(None));
+        let mut flex = block(None);
+        flex.display = Display::Flex;
+        flex.size[0] = LengthValue::Px(200.);
+        let parent = tree.insert(Some(root), flex);
+        let mut columns = container(2, None, fill);
+        columns.size[0] = LengthValue::Px(200.);
+        let row = tree.insert(Some(parent), columns);
+        let inner = tree.insert(Some(row), block(None));
+        let mut first = block(Some(20.));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), first);
+        let last = tree.insert(Some(inner), block(Some(20.)));
+        let span = spanner(&mut tree, row);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, flex_registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(geometry(&job, id, row), [(0, 0, 0, 200 * 64, 20 * 64)]);
+        assert_eq!(
+            geometry(&job, id, last),
+            [(0, 100 * 64, 0, 100 * 64, 20 * 64)]
+        );
+        assert_eq!(geometry(&job, id, span), [(0, 0, 20 * 64, 200 * 64, 0)]);
+    }
+}
+
+#[test]
+fn a_parallel_flex_row_split_after_a_margin_is_refused_before_a_spanner() {
+    for fill in [ColumnFill::Auto, ColumnFill::Balance] {
+        for height in [Some(100.), None] {
+            let mut tree = SimpleTree::default();
+            let mut columns = container(2, height, fill);
+            columns.size[0] = LengthValue::Px(200.);
+            let root = tree.insert(None, columns);
+            let mut flex = block(Some(60.));
+            flex.display = Display::Flex;
+            flex.margin[0] = LengthValue::Px(10.);
+            let row = tree.insert(Some(root), flex);
+            for _ in 0..2 {
+                let mut item = block(Some(60.));
+                item.size[0] = LengthValue::Px(50.);
+                tree.insert(Some(row), item);
+            }
+            spanner(&mut tree, root);
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, flex_registry());
+            assert_eq!(
+                run(&mut job, root).0,
+                Err(LayoutRefusal::UnsupportedFragmentation(
+                    "balanced parallel row divided after its leading margin"
+                ))
+            );
+        }
+    }
+}
+
 #[test]
 fn a_margin_can_fill_the_first_column_before_a_spanner_in_either_fill_mode() {
     for fill in [ColumnFill::Auto, ColumnFill::Balance] {

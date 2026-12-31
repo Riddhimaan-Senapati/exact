@@ -499,21 +499,19 @@ impl Columns {
     }
 
     fn placement(&self, style: &BoxStyle) -> ColumnPlacement {
-        match style.column_style().fill {
-            ColumnFill::Auto if self.metrics.inner(1).is_none() => {
-                ColumnPlacement::NaturalSequential
+        if self.balances_row(style) {
+            let count = self.tracks.as_ref().unwrap().count;
+            if count > 1 {
+                ColumnPlacement::BalancedTracks { pair: count == 2 }
+            } else {
+                ColumnPlacement::Standard
             }
-            ColumnFill::Auto
-                if self.metrics.definite[1] && self.segment + 1 == self.segments.len() =>
-            {
-                ColumnPlacement::DefiniteSequential
-            }
-            ColumnFill::Balance if self.tracks.as_ref().unwrap().count > 1 => {
-                ColumnPlacement::BalancedTracks {
-                    pair: self.tracks.as_ref().unwrap().count == 2,
-                }
-            }
-            _ => ColumnPlacement::Standard,
+        } else if self.metrics.inner(1).is_none() {
+            ColumnPlacement::NaturalSequential
+        } else if self.metrics.definite[1] {
+            ColumnPlacement::DefiniteSequential
+        } else {
+            ColumnPlacement::Standard
         }
     }
 

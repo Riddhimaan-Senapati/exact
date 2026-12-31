@@ -807,7 +807,9 @@ impl Pieces<'_, '_> {
                 self.purpose,
                 CutPurpose::Place(ColumnPlacement::BalancedTracks { .. })
             )
-            && frag.size.height > self.end - self.start
+            // The row itself sets a floor on the balanced height.
+            // At equality its leading margin still forces a split.
+            && frag.size.height >= self.end - self.start
             && self
                 .stop_at
                 .is_some_and(|cut| cut.owner == frag.node && cut.ordinal == u32::MAX)
