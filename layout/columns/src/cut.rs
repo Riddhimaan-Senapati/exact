@@ -335,6 +335,7 @@ struct Cutter<'a, 'b> {
     /// The equal share and the available height while finding the balancing floor.
     balance_limits: Option<(U, U)>,
     capped_ends: Vec<CappedEnd>,
+    whole_floor: Option<U>,
     /// The last block's fit in unbroken coordinates. The scan records
     /// it once for the sibling and row checks in `fit_end`.
     resumed_end: Option<U>,
@@ -492,6 +493,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             tallest: Z,
             balance_limits: None,
             capped_ends: Vec::new(),
+            whole_floor: None,
             resumed_end: None,
             required_growth: None,
             cleared_block: None,

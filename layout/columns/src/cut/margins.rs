@@ -569,6 +569,32 @@ impl Cutter<'_, '_> {
         }
     }
 
+    pub(super) fn forced_floor(&mut self, parent: &Fragment) -> U {
+        let Some((share, _)) = self.balance_limits else {
+            return self.tallest;
+        };
+        if parent.node != self.ctx.node {
+            return self.tallest;
+        }
+        // A whole sibling in another run sets a lower bound in either
+        // order. A lifted block's own decoration can still break away.
+        *self.whole_floor.get_or_insert_with(|| {
+            self.segment
+                .clone()
+                .filter_map(|i| {
+                    let c = parent.children.get(i)?;
+                    let frag = self.ctx.arena.borrow(c.fragment);
+                    let style = self.ctx.tree.style(frag.node);
+                    (style.size_containment().is_some()
+                        && style.float == FloatSide::None
+                        && !positioned(style)
+                        && c.offset.y >= self.start)
+                        .then_some(frag.size.height)
+                })
+                .fold(share, U::max)
+        })
+    }
+
     pub(super) fn push_forced_sibling(&mut self, parent: &Fragment, previous: Previous, at: Break) {
         let mut fit = previous.fit;
         if fit > self.end
@@ -1120,7 +1146,7 @@ pub(super) fn collapsed_end_margin(
 /// collapsed through it. Negative margins still lift the whole block.
 pub(super) struct FollowingMargin {
     pub(super) full: U,
-    before_empty: U,
+    through_empty: U,
     height: U,
     decoration: U,
     /// Height of the first size-contained box after a collapsed empty child.
@@ -1132,8 +1158,8 @@ impl FollowingMargin {
         // A spanner starts a new row. The end decoration can take the
         // space of the margin when the content ends exactly at the cut,
         // or when the remaining margin lifts the box across it.
-        if self.full == self.decoration || self.full < self.decoration && self.before_empty < Z {
-            self.before_empty
+        if self.full == self.decoration || self.full < self.decoration && self.through_empty < Z {
+            self.through_empty
         } else {
             self.full
         }
@@ -1141,9 +1167,15 @@ impl FollowingMargin {
 
     /// The preserved margin and the height needed to reach the end
     /// of the content when the decoration can break away.
-    pub(super) fn after_break(self, gap: U, previous: U, floor: U, limit: Option<U>) -> (U, U) {
+    pub(super) fn after_break(
+        self,
+        gap: U,
+        previous: U,
+        limit: Option<U>,
+        floor: impl FnOnce() -> U,
+    ) -> (U, U) {
         let keep = (self.full, Z);
-        if self.full == self.before_empty || gap != self.full {
+        if self.full == self.through_empty || gap != self.full {
             return keep;
         }
         let end = self.height + self.full;
@@ -1156,7 +1188,7 @@ impl FollowingMargin {
         }
         if let Some(limit) = limit {
             return if (content..end).contains(&limit) {
-                (self.before_empty, Z)
+                (self.through_empty, Z)
             } else {
                 keep
             };
@@ -1166,20 +1198,22 @@ impl FollowingMargin {
         }
         if self.full <= Z && self.first_whole.is_some() {
             // Only the last slice of the preceding run adjoins the margin.
-            // If the lift consumes that slice or the decoration spans it,
-            // grow to the nearer end before trying to separate the edges.
-            let trial = floor.max(content).max(self.decoration);
+            let trial = floor().max(content).max(self.decoration);
             if trial >= end {
                 return keep;
             }
             let last = last_slice(previous, trial);
             if last + gap <= Z || last + content <= self.decoration {
-                return (self.before_empty, previous.min(end));
+                // Grow until the preceding run needs one fewer column
+                // or the whole end decoration fits, whichever comes first.
+                let columns = ((previous.raw() - 1) / trial.raw()).max(1);
+                let height = U::from_raw((previous.raw() - 1) / columns + 1);
+                return (self.through_empty, height.min(end));
             }
-            return (self.before_empty, content);
+            return (self.through_empty, content);
         }
         if previous < end {
-            (self.before_empty, content)
+            (self.through_empty, content)
         } else {
             keep
         }
@@ -1251,7 +1285,7 @@ pub(super) fn following_margin(
             }
             let end = end_margin(ctx, &frag, child.node)?;
             empty = Some(c.fragment);
-            through_positive = through_positive.max(end);
+            positive = positive.max(end);
             negative = negative.min(end);
         }
         let Some(child) = next else {
@@ -1263,7 +1297,7 @@ pub(super) fn following_margin(
     Ok(FollowingMargin {
         full,
         first_whole,
-        before_empty: if end_edge == Z {
+        through_empty: if end_edge == Z {
             full
         } else {
             positive + negative

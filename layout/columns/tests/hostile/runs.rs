@@ -675,3 +675,45 @@ fn plain_enclosing_blocks_preserve_the_remaining_maximum_at_a_forced_break() {
         assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 6 * 64)]);
     }
 }
+
+#[test]
+fn a_forced_break_keeps_the_empty_childs_own_end_margin() {
+    for first in [false, true] {
+        for (sibling, preceding, end, start, height, offset) in [
+            (7., 15., 2., 0., 10, -2),
+            (7., 15., 0., 2., 8, -4),
+            (9., 10., 0., 2., 10, -2),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, container(7, None, ColumnFill::Balance));
+            if first {
+                tree.insert(Some(root), force_after(contained(sibling), 0.));
+            }
+            tree.insert(Some(root), force_after(block(Some(preceding)), 0.));
+            let mut parent = block(None);
+            parent.margin[0] = LengthValue::Px(-4.);
+            parent.padding[2] = LengthValue::Px(6.);
+            if !first {
+                parent = force_after(parent, 0.);
+            }
+            let wrapper = tree.insert(Some(root), parent);
+            let mut empty = block(None);
+            empty.margin[2] = LengthValue::Px(end);
+            let before = tree.insert(Some(wrapper), empty);
+            let mut whole = contained(6.);
+            whole.margin[0] = LengthValue::Px(start);
+            let last = tree.insert(Some(wrapper), whole);
+            if !first {
+                tree.insert(Some(root), contained(sibling));
+            }
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let id = run(&mut job, root).0.unwrap();
+            assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+            for (node, h) in [(wrapper, 12), (before, 0), (last, 6)] {
+                let pieces = geometry(&job, id, node);
+                assert_eq!(pieces.len(), 1);
+                assert_eq!((pieces[0].2, pieces[0].4), (offset * 64, h * 64));
+            }
+        }
+    }
+}

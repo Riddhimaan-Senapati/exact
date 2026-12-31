@@ -1392,8 +1392,8 @@ impl Cutter<'_, '_> {
             let (kept, minimum) = following_margin(ctx, parent, next.fragment)?.after_break(
                 next.top - fit,
                 fit - self.run_start,
-                self.tallest,
                 (!measuring).then_some(self.end - self.start),
+                || self.forced_floor(parent),
             );
             self.tallest = self.tallest.max(minimum);
             self.run_start = next.top - kept;
