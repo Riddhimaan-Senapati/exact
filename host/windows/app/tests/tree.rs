@@ -851,3 +851,46 @@ fn an_own_spinbutton_has_a_value_that_a_client_can_set() {
     act(&mut display, &watch, "Boxes", Action::Spin(1.));
     assert_eq!(shown(&watch, "Boxes"), boxes(1., 5., "1 box"));
 }
+
+#[test]
+fn an_own_spinbutton_that_the_app_takes_away_gets_no_more_keys() {
+    const APP: &str = r##"component App:
+  state boxes = 2
+  state heard = 0
+  state locked = false
+  action adjust(key: string):
+    if boxes == 3:
+      STOP
+    boxes = boxes + 1
+  action hear(key: string):
+    heard = heard + 1
+  view:
+    column keydown=hear:
+      column role="spinbutton" tabindex=0 keydown=adjust aria-label="Boxes" aria-valuenow=boxes testId="boxes" STATE:
+        text "Plain"
+      text `${boxes} after ${heard}` testId="seen"
+      dialog id="full" aria-label="Full":
+        text `${boxes} after ${heard}`
+"##;
+    for (stop, state) in [
+        ("locked = true", "inert=locked"),
+        ("locked = true", "disabled=locked"),
+        ("locked = true", "display=(locked ? \"none\" : \"flex\")"),
+        (
+            "locked = true",
+            "visibility=(locked ? \"hidden\" : \"visible\")",
+        ),
+        ("showModal(\"full\")", ""),
+    ] {
+        let source = APP
+            .replace("STOP", stop)
+            .replace(" STATE", &format!(" {state}"));
+        let mut display = open(&source);
+        let watch = read(&mut display);
+        act(&mut display, &watch, "Boxes", Action::Spin(8.));
+        let tree = watch.tree();
+        let tree = outline(&tree);
+        let seen = tree.iter().any(|(_, name)| *name == "4 after 0");
+        assert!(seen, "{stop} {state}: {tree:?}");
+    }
+}

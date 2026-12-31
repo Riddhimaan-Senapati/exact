@@ -21,6 +21,25 @@ const APP: &str = r#"component App:
       button "Cut" testId="cut" press=cut
 "#;
 
+const LEAVES: &str = r#"component App:
+  state boxes = 2
+  state heard = 0
+  state locked = false
+  action adjust(key: string):
+    if boxes == 3:
+      STOP
+    boxes = boxes + 1
+  action hear(key: string):
+    heard = heard + 1
+  view:
+    column keydown=hear:
+      column role="spinbutton" tabindex=0 keydown=adjust aria-label="Boxes" aria-valuenow=boxes testId="boxes" STATE:
+        text "Plain"
+      text `${boxes} after ${heard}` testId="seen"
+      dialog id="full" aria-label="Full":
+        text `${boxes} after ${heard}`
+"#;
+
 fn reads(w: &Widget, property: AccessibleProperty, expected: f64) -> bool {
     use glib::translate::{IntoGlib, ToGlibPtr};
     // SAFETY: GTK takes a double for these properties and returns an owned message or NULL.
@@ -124,6 +143,37 @@ fn an_own_spinbutton_has_the_value_of_the_app() {
             assert!(matches!(sent[..], [Action::Spin(t, to)] if t == boxes && to == 3.));
         }
         state.window.destroy();
+    }
+}
+
+/// The app can take the element away with a key while the frame of an earlier key waits.
+#[test]
+fn an_own_spinbutton_that_the_app_takes_away_gets_no_more_keys() {
+    for (stop, state) in [
+        ("locked = true", "inert=locked"),
+        ("locked = true", "disabled=locked"),
+        ("locked = true", "display=(locked ? \"none\" : \"flex\")"),
+        ("showModal(\"full\")", ""),
+    ] {
+        let source = LEAVES
+            .replace("STOP", stop)
+            .replace(" STATE", &format!(" {state}"));
+        let plan = contract::compile(&source).unwrap();
+        let host = Host::boot(plan, "/", (), (), (240, 300)).unwrap();
+        let boxes = target(&host, "boxes");
+        let frames = replies(
+            host,
+            [
+                Action::Presented(1),
+                Action::Spin(boxes, 8.),
+                Action::Presented(2),
+                Action::Presented(3),
+                Action::End,
+            ],
+        );
+        let last = frames.last().unwrap();
+        let seen: Vec<_> = last.controls.iter().map(|c| &*c.title).collect();
+        assert!(seen.contains(&"4 after 0"), "{stop} {state}: {seen:?}");
     }
 }
 

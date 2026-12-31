@@ -136,11 +136,8 @@ pub(super) fn spin(host: &mut impl Backend, target: Target, to: f64) -> Result<(
             }))?;
         }
         let surface = host.surface();
-        let item = surface.view.snapshot.item(target.node);
-        let live = item.is_some_and(|i| {
-            i.node.generation == target.generation && i.node.flags & flag::DISABLED == 0
-        }) && !surface.inert(target.node);
-        // A frame can wait for the display, so the view may be behind.
+        let live = surface.engine.node_generation(target.node) == Some(target.generation)
+            && !surface.inert(target.node);
         Ok(surface.engine.spin_value(target.node).filter(|_| live))
     })
 }
