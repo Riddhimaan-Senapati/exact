@@ -160,7 +160,7 @@ Your `App` class lives as long as the app runs, or until the person signs out of
 
 Do not store app state in `static` properties or file-level globals, because they outlive a sign-out. Conform your class to `ClosableApp` if you need a `close()` hook to stop background threads when Exact closes the opening.
 
-To keep data between launches, send it to your server, or use a [collection](data.md) in an app without compiled app code.
+To keep data between launches, declare a [collection](data.md) beside `app.swift`, or send the data to your server.
 
 ## Send a request
 
@@ -390,4 +390,4 @@ To export both sources and direct functions from one file, write `let exactApp =
 | Web (`exact test web`) | Gap (2026-12-31) | Official Swift 6.4.4 WebAssembly SDK requires a separate open-source swift.org toolchain, standard `wasm32-unknown-wasip1` links 11 MB `libswiftCore.a` + 1.1 MB `libswift_Concurrency.a` + 3.9 MB `libc`/`libc++`, and Embedded Swift forbids untyped `throws` and existential protocols used by `ExactApp`. Use [`app.kt`](kotlin.md), [`app.rs`](rust.md), or [`app.c`](c.md) on the web |
 | Linux, Windows | Gap (2026-12-31) | Neither OS ships the Swift runtime, so standalone releases must bundle ~8.3 MB stripped core (~62 MB with Foundation and ICU), and no Swift toolchain is installed on the Linux or Windows build hosts. Use [`app.rs`](rust.md), [`app.c`](c.md), [`app.cpp`](cpp.md), or [`app.zig`](zig.md) |
 
-Current limits for `app.swift` follow [the compiled-code limits](rust.md#current-limits). Exact's timers, app life, secrets, files and background work are complete in [`app.rs`](rust.md) and [`app.c`](c.md) and not yet in `app.swift`; until then use Swift's own `Task.sleep`, Foundation and Security for these. Sockets and platform handles for presenting SwiftUI/UIKit views remain open.
+Current limits for `app.swift` follow [the compiled-code limits](rust.md#platform-and-packaging-limits). Exact's timers, app life, secrets, files and background work are complete in [`app.rs`](rust.md) and [`app.c`](c.md) and not yet in `app.swift`; until then use Swift's own `Task.sleep`, Foundation and Security for these. Sockets and platform handles for presenting SwiftUI/UIKit views remain open.

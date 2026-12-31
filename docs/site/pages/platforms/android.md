@@ -1,6 +1,6 @@
 # Develop and build for Android
 
-By default, Exact builds an Android app as an APK for 64-bit Arm phones and emulators. `exact build android` writes an APK, and from a source checkout on macOS or Linux, `exact dev android` runs the app on a phone or emulator with live reload. For a 32-bit Arm device, build from a source checkout on macOS or Linux with `host.android.abis` set to `["armeabi-v7a"]` and [check the Rust target and app limits](../../../@main/contract/reference/APP-JSON.md#identity-and-install).
+By default, Exact builds an Android app as an APK for 64-bit Arm phones and emulators. `exact build android` writes an APK. On macOS or Linux, [`exact dev android`](#run-the-app) runs the app on a phone or emulator with live reload, from a source checkout or an installed toolchain that includes a matching Android host. For a 32-bit Arm device, build from a source checkout on macOS or Linux with `host.android.abis` set to `["armeabi-v7a"]` and [check the Rust target and app limits](../../../@main/contract/reference/APP-JSON.md#identity-and-install).
 
 ## Install the tools
 
@@ -23,7 +23,11 @@ On macOS and Linux, an app with an `app.ts` also needs the [TypeScript tools](..
 
 ## Run the app
 
-`exact dev android` needs macOS or Linux and a CLI built from an Exact checkout. On Windows, or with an installed toolchain, [build and install the APK](#build-and-install-the-app) instead.
+`exact dev android` needs macOS or Linux. On Windows, [build and install the APK](#build-and-install-the-app) instead.
+
+The command works with a CLI built from an Exact checkout, or with an installed toolchain whose release includes the `android-builder` part and a prebuilt Android host that matches your app. If the part or a matching host is missing, the command stops with an error. Select a release that includes it, or use a CLI built from a checkout.
+
+An installed toolchain cannot build an APK for a 32-bit Arm device, or an app with a game under `worlds`, a canvas under `surfaces` or live queries from a [Rust data crate](../rust-data.md). Use a CLI built from a checkout for these.
 
 Start an emulator or connect a phone with USB debugging enabled. With the default ABI, an emulator needs a 64-bit Arm system image. Then run the command in the app directory.
 

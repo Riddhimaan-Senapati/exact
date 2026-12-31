@@ -22,8 +22,8 @@ nothing.
 | `openURL` | Yes | Yes | Standalone only | Yes | [Not with every window](../docs/site/pages/platforms/linux.md#show-a-page-in-an-iframe) | Yes |
 | `share` | Yes | Yes | Standalone only | Yes | No | No |
 | [`showFile`](#show-a-file) | With an app module | Standalone UIKit | Standalone only | Standalone only | No | From a press |
-| `copyText` | Yes | Not with a canvas drawn in Rust | Yes | Not with a `collection` | [Not with every window](#copy-text) | Yes |
-| [`copyImage`](#copy-a-picture) | No | Not with a `collection` or a canvas drawn in Rust | No | Not with a `collection` | No | No |
+| `copyText` | Yes | Not with `worlds` or a `canvas` drawer | Yes | Not with a `collection` | [Not with every window](#copy-text) | Yes |
+| [`copyImage`](#copy-a-picture) | No | Not with a `collection`, `worlds` or a `canvas` drawer | No | Not with a `collection` | No | No |
 | `openWindow` | Yes | Yes | Yes | Yes | Yes | No |
 | `saveFile` | With an app module | No | No | Text only | No | Text only |
 | `setScheme` | Yes | Yes | Yes | Yes | Yes | Yes |
@@ -33,7 +33,7 @@ nothing.
 | [`screencapture`](#keep-a-screen-out-of-screenshots) attribute | No | No | Yes | No | No | No |
 | [`screenbrightness`](#set-the-brightness-of-the-screen) attribute | No | Yes | Yes | No | No | No |
 | `orientationlock` attribute | [In full screen](#lock-the-orientation-of-a-web-page) | Yes | Yes | No | No | No |
-| `video` element | Yes | Yes | Yes | Yes | [Files of the app and web addresses](../docs/site/pages/platforms/linux.md#play-a-video) | No |
+| `video` element | Yes | Yes | Yes | Yes | [Files of the app and web addresses](../docs/site/pages/platforms/linux.md#play-a-video) | [MP4 and HLS, with the default renderer](../docs/site/pages/platforms/windows.md#play-part-of-a-video) |
 | `audio` element | Yes | Standalone only | Yes | Standalone only | No | No |
 | Live activities | No | [Built from source](#show-a-live-activity) | Accepted | [As a notification](#show-a-live-activity-on-android) | Yes | Accepted, but `exactActivities` is refused |
 | Account sign-in | Yes | Yes | Yes | Yes (unverified) | Yes | No |
@@ -660,9 +660,8 @@ The companion may have been removed. Keep the receiving element mounted
 until the reply arrives. Collections and UIKit Canvas apps cannot use these forms.
 
 On Android, `openURL` and `share` need a standalone hybrid app.
-`exact check android` refuses both if the app declares an origin
-collection, uses a `canvas` element or has a nonempty `worlds` object in
-`app.json`. Use `openURL` with one argument. `openURL("app-settings:")`
+`exact check android` refuses both if `app.json` has a nonempty `worlds`
+object. Use `openURL` with one argument. `openURL("app-settings:")`
 opens the app's settings.
 
 `share(title=, text=, html=, url=, files=, preview=)` opens the system share sheet. Use
@@ -858,8 +857,9 @@ On these hosts, `exact check` refuses a literal path that
 no grant covers or that contains `%`, `\` or an empty, `.` or `..` part. Exact checks computed
 paths when the action runs. It refuses missing files and symbolic links, and logs the refusal.
 
-On iOS and macOS, use a standalone app without a Rust world or surface, and on iOS
-without a Canvas drawer. Quick Look reads a private copy and Exact removes it on close.
+On iOS, use a standalone app without a collection, a Rust world or a Canvas drawer.
+On macOS, use a standalone app without a collection, a Rust world, a Rust surface or
+a shader canvas. Quick Look reads a private copy and Exact removes it on close.
 The file can be under `app:/data/`, `app:/cache/` or `app:/tmp/`. On iOS the preview
 opens over the page or sheet.
 

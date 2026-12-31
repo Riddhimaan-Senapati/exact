@@ -1029,7 +1029,12 @@ row align-items="baseline" gap=6:
     text "km" font="-exact-body"
 ```
 
-On every host except Windows, each sample keeps its width and baseline while staying out of the accessibility tree. The [numeric readout](../../@main/contract/reference/docs/recipes/numeric-readout.md#show-a-loading-placeholder) replaces both samples with readable text. On Windows, use `progress aria-label="Loading distance"` in the loading branch.
+Each sample keeps its width and baseline while staying out of the accessibility tree. The [numeric readout](../../@main/contract/reference/docs/recipes/numeric-readout.md#show-a-loading-placeholder) replaces both samples with readable text.
+
+In an app where `exact check` refuses `visibility`, use `progress aria-label="Loading distance"` in the loading branch:
+
+- **Windows:** an app with [`"renderer": "uniform"`](../../@main/contract/reference/APP-JSON.md#draw-the-app-with-exacts-renderer).
+- **Linux:** an app with the default renderer and a part that rules out `visibility`, such as an action that calls `copyText`. [Animate a change with `transition`](motion.md#animate-a-change-with-transition) lists these parts.
 
 ### Keep a button as wide as its longest title
 
