@@ -460,6 +460,62 @@ fn contained(height: f32) -> BoxStyle {
     style
 }
 
+fn parallel_row_with_a_distant_sibling() -> (SimpleTree, NodeKey, NodeKey) {
+    let mut tree = SimpleTree::default();
+    let mut columns = common::sized(300., 40.);
+    set_count(&mut columns, 2, ColumnFill::Auto);
+    columns.column_style_mut().gap = LengthValue::Px(0.);
+    let root = tree.insert(None, columns);
+    let mut flex = common::sized(150., 60.);
+    flex.display = Display::Flex;
+    let row = tree.insert(Some(root), flex);
+    for _ in 0..2 {
+        tree.insert(Some(row), common::sized(75., 60.));
+    }
+    tree.insert(Some(root), common::sized(150., 60.));
+    let after = tree.insert(Some(root), common::sized(150., 20.));
+    (tree, root, after)
+}
+
+#[test]
+fn resizing_a_distant_empty_sibling_keeps_the_parallel_cut() {
+    let work = edited_equals_fresh(parallel_row_with_a_distant_sibling, |tree, after| {
+        restyle(tree, after, |s| s.size[1] = LengthValue::Px(21.));
+    });
+    if cfg!(debug_assertions) {
+        assert!(work[1] > 0);
+    }
+}
+
+#[test]
+fn a_distant_sibling_can_change_whether_a_parallel_row_may_divide() {
+    edited_equals_fresh(parallel_row_with_a_distant_sibling, |tree, after| {
+        tree.insert(Some(after), block());
+    });
+}
+
+#[test]
+fn a_break_after_a_distant_sibling_can_invalidate_a_parallel_cut() {
+    edited_equals_fresh(parallel_row_with_a_distant_sibling, |tree, after| {
+        restyle(tree, after, |s| set_break(s, 1, ColumnBreak::Force));
+    });
+}
+
+#[test]
+fn a_hidden_sibling_can_change_whether_a_parallel_row_may_divide() {
+    edited_equals_fresh(
+        || {
+            let (tree, root, _) = parallel_row_with_a_distant_sibling();
+            (tree, root, root)
+        },
+        |tree, root| {
+            let mut hidden = block();
+            hidden.display = Display::None;
+            tree.insert(Some(root), hidden);
+        },
+    );
+}
+
 fn columns_with_a_positioned_flex_child(
     width: f32,
     fill: ColumnFill,

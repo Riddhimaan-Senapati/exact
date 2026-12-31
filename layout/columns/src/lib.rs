@@ -522,6 +522,7 @@ impl Columns {
             style_epoch: ctx.tree.style_epoch(ctx.node),
             placement: self.placement(ctx.tree.style(ctx.node)),
             parent_display: ctx.tree.parent(ctx.node).map(|p| ctx.tree.style(p).display),
+            parallel_row: cut::parallel_row(ctx.tree, ctx.node),
             constrained_maximum: self.row_block.as_ref().map(|b| b.maximum),
         }
     }

@@ -15,6 +15,27 @@ pub(super) fn stacked(arena: &FragmentArena, frag: &Fragment) -> bool {
     })
 }
 
+/// A direct flex row may divide in parallel only among empty blocks.
+/// Even a sibling beyond the current column can introduce a competing
+/// break, so a retained cut must check the same sequence.
+pub(crate) fn parallel_row(tree: &dyn LayoutTree, container: NodeKey) -> Option<NodeKey> {
+    let mut row = None;
+    for &node in tree.children(container) {
+        let style = tree.style(node);
+        if style.display == Display::Flex && row.is_none() {
+            row = Some(node);
+        } else if style.display != Display::Block
+            || style.float != FloatSide::None
+            || !tree.children(node).is_empty()
+            || !tree.text(node).is_empty()
+            || style.column_style().breaks != [ColumnBreak::Auto; 2]
+        {
+            return None;
+        }
+    }
+    row
+}
+
 fn displaced_empty_scroller(
     ctx: &StepContext<'_>,
     parent: &Fragment,
@@ -777,22 +798,7 @@ impl Pieces<'_, '_> {
                         && !monolithic(self.ctx.tree, item.node))
             })
         };
-        // A row of empty items may be sliced in parallel within a direct
-        // block sequence. Text, floats and forced breaks in adjacent flows
-        // have competing break points the unbroken row cannot propagate.
-        let direct_sequence = || {
-            self.ctx.tree.parent(frag.node) == Some(self.ctx.node)
-                && self.ctx.tree.children(self.ctx.node).iter().all(|&node| {
-                    let tree = self.ctx.tree;
-                    let s = tree.style(node);
-                    node == frag.node
-                        || (s.display == Display::Block
-                            && s.float == FloatSide::None
-                            && tree.children(node).is_empty()
-                            && tree.text(node).is_empty()
-                            && s.column_style().breaks == [ColumnBreak::Auto; 2])
-                })
-        };
+        let direct_sequence = || parallel_row(self.ctx.tree, self.ctx.node) == Some(frag.node);
         if parallel
             && continues
             && self.first

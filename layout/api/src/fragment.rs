@@ -443,6 +443,8 @@ pub struct ColumnCutContext {
     pub style_epoch: Epoch,
     pub placement: ColumnPlacement,
     pub parent_display: Option<crate::Display>,
+    /// A sibling beyond the recorded cut can prevent a flex row from dividing.
+    pub parallel_row: Option<NodeKey>,
     /// A different limit can move a constrained block to another column
     /// even when the balanced height stays the same.
     pub constrained_maximum: Option<LayoutUnit>,
