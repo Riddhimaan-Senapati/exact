@@ -1,5 +1,174 @@
 use super::*;
 
+fn forced_runs_with_bottom_inset(
+    count: u16,
+    maximum: f32,
+    [outer, inner]: [f32; 2],
+    padding: [f32; 2],
+    heights: [f32; 3],
+    bottom: f32,
+) -> (
+    LiveJob<SimpleTree, LayoutReleases>,
+    FragmentId,
+    NodeKey,
+    NodeKey,
+    NodeKey,
+) {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+    let mut capped = relative_block(None, padding[1]);
+    capped.margin[0] = LengthValue::Px(outer);
+    capped.padding[0] = LengthValue::Px(padding[0]);
+    capped.max_size[1] = LengthValue::Px(maximum);
+    let parent = tree.insert(Some(root), capped);
+    let [first, second, last] = heights;
+    for (height, margin) in [(first, inner), (second, 0.)] {
+        let mut child = contained(height);
+        child.margin[0] = LengthValue::Px(margin);
+        child.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), child);
+    }
+    let leaf = tree.insert(Some(parent), block(Some(last)));
+    let mut absolute = at_static_position(4., 0.);
+    absolute.inset[2] = LengthValue::Px(bottom);
+    let child = tree.insert(Some(parent), absolute);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    (job, id, root, leaf, child)
+}
+
+#[test]
+fn overflow_that_splits_after_a_forced_break_preserves_the_bottom_inset() {
+    for (count, last, inset, height, column, y) in [
+        (4, 16., 0., 10, 0, 6),
+        (4, 16., -4., 10, 1, 0),
+        (4, 16., -16., 10, 2, 2),
+        (4, 16., -36., 18, 2, 6),
+        (3, 10., -16., 16, 1, 6),
+    ] {
+        let (job, id, root, _, child) =
+            forced_runs_with_bottom_inset(count, 10., [0.; 2], [0., 0.], [10., 6., last], inset);
+        let w = 600 * 64 / i32::from(count);
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, height * 64)]);
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, column * w, y * 64, 20 * 64, 4 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_divided_last_run_counts_overflow_past_the_spent_maximum() {
+    let (job, id, root, last, child) =
+        forced_runs_with_bottom_inset(4, 5., [0.; 2], [0., 0.], [5., 6., 16.], -4.);
+    let w = 150 * 64;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 4 * w, 8 * 64)]);
+    assert_eq!(
+        geometry(&job, id, last),
+        [(0, 2 * w, 0, w, 8 * 64), (1, 3 * w, 0, w, 8 * 64)]
+    );
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 0, 5 * 64, 20 * 64, 3 * 64), (1, w, 0, 20 * 64, 64)]
+    );
+}
+
+#[test]
+fn a_bottom_inset_starts_inside_the_padding_when_only_overflow_continues() {
+    let (job, id, _, _, child) =
+        forced_runs_with_bottom_inset(4, 0., [0.; 2], [0., 2.], [7., 9., 18.], -4.);
+    assert_eq!(geometry(&job, id, child), [(0, 0, 0, 20 * 64, 4 * 64)]);
+}
+
+#[test]
+fn a_forced_break_can_follow_a_whole_child_that_overflows_start_padding() {
+    for (maximum, height, x, y) in [(0., 12, 0, 0), (8., 12, 0, 8), (12., 14, 120, 0)] {
+        let (job, id, root, last, child) =
+            forced_runs_with_bottom_inset(5, maximum, [0.; 2], [2., 0.], [12., 5., 15.], -4.);
+        let w = 120 * 64;
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 5 * w, height * 64)]);
+        assert_eq!(
+            geometry(&job, id, last),
+            [
+                (0, 2 * w, 0, w, height * 64),
+                (1, 3 * w, 0, w, (15 - height) * 64)
+            ]
+        );
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, x * 64, y * 64, 20 * 64, 4 * 64)]
+        );
+    }
+}
+
+#[test]
+fn a_fractional_overhang_shifts_the_bottom_inset_by_the_same_amount() {
+    let (job, id, root, _, child) =
+        forced_runs_with_bottom_inset(6, 0., [0.; 2], [2., 2.], [10., 7., 32.], -4.);
+    let share = (32 * 64 + 2) / 3;
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, share)]);
+    assert_eq!(
+        geometry(&job, id, child),
+        [(0, 0, share - 8 * 64, 20 * 64, 4 * 64)]
+    );
+}
+
+#[test]
+fn a_bottom_inset_can_supply_the_smallest_shortage_before_a_forced_break() {
+    for (maximum, margins, edge, bottom, height, y) in [
+        (4., [4., 8.], 0., -4., 14, -2),
+        (10., [1., 0.], 0., 0., 13, 7),
+        (10., [0., 1.], 2., 0., 15, 10),
+        (10., [4., 1.], 2., 0., 18, 13),
+    ] {
+        let (job, id, root, _, child) =
+            forced_runs_with_bottom_inset(5, maximum, margins, [2., edge], [12., 5., 15.], bottom);
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, height * 64)]);
+        assert_eq!(geometry(&job, id, child), [(0, 0, y * 64, 20 * 64, 4 * 64)]);
+    }
+}
+
+#[test]
+fn a_bottom_inset_crosses_the_column_when_only_the_end_padding_moves() {
+    let (job, id, root, _, child) =
+        forced_runs_with_bottom_inset(5, 8., [4., 1.], [2., 2.], [12., 5., 15.], -4.);
+    assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, 18 * 64)]);
+    assert_eq!(
+        geometry(&job, id, child),
+        [
+            (0, 0, 15 * 64, 20 * 64, 3 * 64),
+            (1, 120 * 64, 0, 20 * 64, 64)
+        ]
+    );
+}
+
+#[test]
+fn a_margin_before_the_first_forced_break_can_put_the_block_past_the_column() {
+    for (maximum, margin, height, y) in [(11., -1., 12, 11), (10., 1., 15, 13), (11., 2., 15, 14)] {
+        let (job, id, root, _, child) =
+            forced_runs_with_bottom_inset(5, maximum, [margin, 0.], [2., 0.], [12., 5., 15.], -4.);
+        let first = height - y;
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, height * 64)]);
+        assert_eq!(
+            geometry(&job, id, child),
+            [
+                (0, 0, y * 64, 20 * 64, first * 64),
+                (1, 120 * 64, 0, 20 * 64, (4 - first) * 64)
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_forced_break_measures_overhang_from_the_placed_block() {
+    for (maximum, margin, y) in [(8., 1., 8), (8., 2., 8), (0., -2., 0)] {
+        let (job, id, root, _, child) =
+            forced_runs_with_bottom_inset(5, maximum, [margin, 0.], [2., 0.], [12., 5., 15.], -4.);
+        assert_eq!(geometry(&job, id, root), [(0, 0, 0, 600 * 64, 12 * 64)]);
+        assert_eq!(geometry(&job, id, child), [(0, 0, y * 64, 20 * 64, 4 * 64)]);
+    }
+}
+
 fn padded_columns(
     height: Option<f32>,
     start: f32,

@@ -288,8 +288,8 @@ pub struct Column {
 }
 
 impl Column {
-    /// A soft break inside overflow leaves the bottom edge in its
-    /// earlier column. A forced break still starts a separate run.
+    /// After a maximum is spent, a soft break leaves the bottom edge
+    /// in its earlier column. A forced break starts another run.
     pub(crate) fn holds_end(&self, from: &Resume, node: NodeKey) -> bool {
         from.forced_end(node) != Some(BlockEnd::Placed)
             && (from.forced() || !from.maximum_exhausted(node))
@@ -987,13 +987,12 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 if keeps_edges && final_edge.is_some() {
                     self.tallest = self.tallest.max(frag.padding.bottom + frag.border.bottom);
                 }
-                // When the enclosing block fits in the child's height, the
-                // child can overflow it. A negative margin still lifts the
-                // child above the column start.
+                // When the capped block fits, its first child can overflow it.
+                // A negative margin still lifts the child above the column start.
                 let overflow = keeps_edges
                     && index == 0
                     && self.row.last == Some(frag.node)
-                    && margins::overflows_first_piece(ctx, frag, &child);
+                    && margins::overflowing_child_offset(ctx, frag, &child).is_some();
                 let lead = if lead > Z && (lead + trail <= Z || overflow) {
                     Z
                 } else {

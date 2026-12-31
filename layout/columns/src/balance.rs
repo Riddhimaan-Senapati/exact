@@ -6,12 +6,11 @@
 //! takes a column of its own whatever the count. The first height tried
 //! fits the runs if each can divide evenly, and is at least the tallest
 //! piece no break enters. The columns themselves are at least 1 px tall,
-//! even when the balanced row takes less space. A height fits when
-//! the row's content ends within the column count and no column ended at a
-//! break that violates a break-avoidance or line rule; otherwise it grows
-//! by the least shortage, as the browser's balancer stretches. At the
-//! height left the search ends with that height (the content overflows into
-//! more columns, or a violation stands because no taller column exists).
+//! even when the balanced row takes less space. Overflow beyond the
+//! column count and broken avoidance rules make the row grow by the
+//! least shortage. A line-rule violation alone leaves the height unchanged.
+//! Once the available height is spent, the row can overflow into more
+//! columns or keep a break that violates an avoidance rule.
 //! A search that has not fitted after `MAX_PASSES` heights is refused.
 use super::*;
 
@@ -123,16 +122,33 @@ impl Fit {
                 Some(cut::BlockEnd::Following) => !auto,
                 _ => false,
             };
-            let holds_end = column.holds_end(from, piece.node);
-            if !first && !starts_run && !holds_end {
+            let bottom = if first && starts_run && column.violates && insets.track_end {
+                // Before the first forced break a capped block can need
+                // growth. If only its end decoration crosses the cut, the
+                // positioned child's shortage starts at the inner edge.
+                let source = ctx.arena.borrow(container.source.fragment);
+                let end = c.offset.y + source.size.height;
+                let inner = end - source.padding.bottom - source.border.bottom;
+                Some(if inner <= height && end > height {
+                    inner
+                } else {
+                    end
+                })
+            } else {
+                column
+                    .holds_end(from, piece.node)
+                    .then_some(c.offset.y + piece.size.height)
+            };
+            if !first && !starts_run && bottom.is_none() {
                 continue;
             }
             for child in &insets.children {
                 let top = match child.anchor {
                     InsetAnchor::Start(offset) if first => c.offset.y + offset,
-                    InsetAnchor::End(offset) if holds_end => {
-                        c.offset.y + piece.size.height + offset
-                    }
+                    InsetAnchor::End(offset) => match bottom {
+                        Some(end) => end + offset,
+                        None => continue,
+                    },
                     InsetAnchor::AfterBreak { run, .. }
                         if starts_run && run == self.run || soft_split && at_end =>
                     {

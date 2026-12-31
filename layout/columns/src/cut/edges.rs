@@ -1425,17 +1425,7 @@ impl Cutter<'_, '_> {
                 }
                 self.candidates[index].pos = self.run_start;
             } else {
-                self.push(
-                    Candidate {
-                        whole_end: None,
-                        pos: self.run_start,
-                        fit: self.forced_fit(parent, previous, next.index),
-                        appeal: PERFECT,
-                        forced,
-                        at: Break { forced, ..at },
-                    },
-                    previous.holds_content,
-                );
+                self.push_forced_sibling(parent, previous, at);
             }
         }
         // At the column end, keep a leading empty child with its block

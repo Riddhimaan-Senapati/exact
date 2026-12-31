@@ -117,7 +117,8 @@ impl FlowContainer {
         if let Some(id) = self.end_piece.filter(|_| follows(self.last_end.0)) {
             let parent = ctx.arena.borrow(id);
             let source = ctx.arena.borrow(self.source.fragment);
-            let edge = cut::inset_overhang(ctx, &parent, &source, height)?;
+            let start = self.last_end.1 - parent.size.height;
+            let edge = cut::inset_overhang(ctx, &parent, &source, height - start)?;
             top = top - edge;
             bottom = bottom - edge;
         }

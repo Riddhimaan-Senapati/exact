@@ -60,7 +60,7 @@ pub(crate) fn inset_overhang(
     ctx: &StepContext<'_>,
     parent: &Fragment,
     source: &Fragment,
-    height: U,
+    available: U,
 ) -> Result<U, LayoutRefusal> {
     let Some(last) = edges::last_in_flow(ctx, parent) else {
         return Ok(Z);
@@ -68,8 +68,8 @@ pub(crate) fn inset_overhang(
     let child = ctx.arena.borrow(last.fragment);
     let edge = source.padding.bottom + source.border.bottom;
     if parent.index == 0 && parent.size.height > edge {
-        return Ok(if overflows_first_piece(ctx, source, &child) {
-            (bottom(&child, last.offset.y) - height).max(Z)
+        return Ok(if overflowing_child_offset(ctx, source, &child).is_some() {
+            (bottom(&child, last.offset.y) - available).max(Z)
         } else {
             Z
         });
@@ -78,7 +78,7 @@ pub(crate) fn inset_overhang(
     // A forced sibling break uses the rest of the column. A break
     // before a trailing static position can leave room for padding.
     let room = if parent.padding.bottom + parent.border.bottom > Z {
-        height - bottom(&child, last.offset.y)
+        available - bottom(&child, last.offset.y)
     } else {
         Z
     };
@@ -113,23 +113,25 @@ impl LiftedBlock {
     }
 }
 
-/// If the capped block fits within its first child's height, the start
-/// padding can push that child past the column end. The forced break
-/// still follows the child.
-pub(super) fn overflows_first_piece(
+/// A maximum can leave the first whole child extending past the
+/// block's end. The forced break still follows the child.
+pub(super) fn overflowing_child_offset(
     ctx: &StepContext<'_>,
     parent: &Fragment,
     child: &Fragment,
-) -> bool {
+) -> Option<U> {
+    let first = parent.children.get(0)?;
     let block = ctx.tree.style(parent.node);
     let style = ctx.tree.style(child.node);
-    parent.size.height <= child.size.height
-        && parent.padding.top + parent.border.top > Z
+    (parent.padding.top + parent.border.top > Z
+        && parent.size.height < bottom(child, first.offset.y)
         && block.display == Display::Block
         && block.size[1].is_auto()
         && !block.max_size[1].is_auto()
         && style.size_containment().is_some()
         && style.column_style().breaks[1] == ColumnBreak::Force
+        && ctx.arena.borrow(first.fragment).node == child.node)
+        .then_some(first.offset.y)
 }
 
 impl Cutter<'_, '_> {
@@ -209,18 +211,36 @@ impl Cutter<'_, '_> {
         }
     }
 
-    pub(super) fn forced_fit(&self, parent: &Fragment, previous: Previous, index: usize) -> U {
-        if previous.fit > self.end
-            && index == 1
+    pub(super) fn push_forced_sibling(&mut self, parent: &Fragment, previous: Previous, at: Break) {
+        let mut fit = previous.fit;
+        if fit > self.end
+            && at.ordinal == 1
             && self.row.last == Some(parent.node)
             && self.candidates.is_empty()
             && self.row.kind.balances()
-            && previous.top == self.start + parent.padding.top + parent.border.top
-            && overflows_first_piece(self.ctx, parent, &self.ctx.arena.borrow(previous.id))
         {
-            return self.end;
+            let child = self.ctx.arena.borrow(previous.id);
+            if let Some(offset) = overflowing_child_offset(self.ctx, parent, &child) {
+                // Once the block and the child's start fit, the child can
+                // overflow. Until then, later runs can need less growth.
+                let top = previous.top - offset;
+                if previous.top > self.end || bottom(parent, top) > self.end {
+                    self.required_growth = Some(fit - self.end);
+                }
+                fit = self.end;
+            }
         }
-        previous.fit
+        self.push(
+            Candidate {
+                whole_end: None,
+                pos: self.run_start,
+                fit,
+                appeal: PERFECT,
+                forced: true,
+                at: Break { forced: true, ..at },
+            },
+            previous.holds_content,
+        );
     }
 
     /// When a resumed child fills the column, only breaks inside that
