@@ -1409,6 +1409,7 @@ impl Cutter<'_, '_> {
             )?;
             self.tallest = self.tallest.max(minimum);
             self.run_start = next.top - kept;
+            self.after_forced = true;
             leading = kept;
             if (!measuring || float || style.size_containment().is_none())
                 && monolithic(ctx.tree, child.node)

@@ -387,6 +387,8 @@ struct Cutter<'a, 'b> {
     cleared_block: Option<NodeKey>,
     /// The current run can start above or below the row's origin.
     run_start: U,
+    /// An empty run can end at its own starting position.
+    after_forced: bool,
     /// Whether the content holds a nested multi-column container.
     nested: bool,
     /// The break this column starts after, and whether the scan has passed
@@ -537,6 +539,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             required_growth: None,
             cleared_block: None,
             run_start: start,
+            after_forced: false,
             nested: false,
             after,
             started: after.is_none(),

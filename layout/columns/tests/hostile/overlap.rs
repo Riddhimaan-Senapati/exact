@@ -622,3 +622,44 @@ fn a_retained_negative_margin_can_hide_the_child_behind_the_end_padding() {
     tree.insert(Some(root), block(Some(0.)));
     refuse_overlap(tree, root);
 }
+
+#[test]
+fn a_forced_break_after_an_empty_block_starts_a_new_run_at_the_same_offset() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(4, None, ColumnFill::Balance));
+    tree.insert(Some(root), force_after(contained(0.), 0.));
+    let mut padded = block(None);
+    padded.padding[0] = LengthValue::Px(1.);
+    padded.padding[2] = LengthValue::Px(5.);
+    let parent = tree.insert(Some(root), padded);
+    let mut first = block(Some(1.));
+    first.margin[2] = LengthValue::Px(-12.);
+    tree.insert(Some(parent), first);
+    let mut next = block(Some(10.));
+    next.margin[0] = LengthValue::Px(-1.);
+    tree.insert(Some(parent), next);
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn a_divisible_child_ending_at_the_run_start_can_move_to_the_next_column() {
+    let (mut tree, root, parent) = padded_row(5, [4., 19.]);
+    let mut first = contained(2.);
+    first.margin[2] = LengthValue::Px(-8.);
+    tree.insert(Some(parent), first);
+    let mut next = block(Some(2.));
+    next.margin[0] = LengthValue::Px(-8.);
+    tree.insert(Some(parent), next);
+    refuse_overlap(tree, root);
+}
+
+#[test]
+fn a_leaf_touching_the_first_cut_can_still_move_past_the_outer_edge() {
+    let (mut tree, root, outer) = padded_row(3, [0., 5.]);
+    let parent = tree.insert(Some(outer), block(None));
+    let mut first = block(Some(5.));
+    first.margin[2] = LengthValue::Px(-2.);
+    tree.insert(Some(parent), first);
+    tree.insert(Some(parent), block(Some(4.)));
+    refuse_overlap(tree, root);
+}

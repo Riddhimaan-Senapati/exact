@@ -903,9 +903,8 @@ impl Cutter<'_, '_> {
             let trial = share.max(crate::PIXEL);
             let cut = self.run_start + trial;
             let raised = self.run_start + self.tallest.min(maximum);
-            let resumed = self.run_start != self.start;
             let after = bottom(&following, next.top);
-            if resumed {
+            if self.after_forced {
                 // An earlier run can already guarantee enough height for
                 // this entire block. A whole child lifted clear of the run
                 // can leave just the end decoration to place.
@@ -941,17 +940,20 @@ impl Cutter<'_, '_> {
                             .skip(next.index + 1)
                             .any(|c| edges::in_flow(ctx, c.fragment))
             } else {
-                // The leaf must still divide after the preceding piece
-                // and the balancing floor have raised the first cut.
+                // In the first run a positive start margin can leave
+                // room to split the leaf. A later run can use height
+                // reserved before its forced break. In both cases the
+                // leaf must continue beyond the raised cut.
                 !whole
-                    && (start > Z || resumed)
+                    && (start > Z || self.after_forced)
                     && (self.run_start..cut).contains(&next.top)
                     && previous.fit >= self.run_start + floor
                     && after > previous.fit.max(raised)
             };
-            let lifted_by_start =
-                start < Z && (after > self.run_start || !monolithic(ctx.tree, preceding.node));
-            !can_share && (lifted_by_end || lifted_by_start)
+            // Two whole boxes can stay together above the cut. A
+            // divisible box can still move and lose its start margin.
+            let above = whole && after <= self.run_start && monolithic(ctx.tree, preceding.node);
+            !can_share && (lifted_by_end || start < Z && !above)
         };
         if unresolved {
             return Err(refuse("a box that starts beside the rest of a cut one"));
