@@ -351,38 +351,33 @@ impl Pieces<'_, '_> {
         frag: &Fragment,
         children: &[PlacedChild],
         piece: std::ops::Range<U>,
-        shifted: bool,
+        open: OpenBox,
     ) -> Result<U, LayoutRefusal> {
         let ctx = self.ctx;
         let decoration = frag.border.bottom + frag.padding.bottom;
         if let Some(c) = children.iter().rfind(|c| edges::in_flow(ctx, c.fragment)) {
             let child = ctx.arena.borrow(c.fragment);
             let end = c.offset.y + child.size.height;
-            // After a sibling break the placed offsets can leave more
-            // of the maximum for the child and its padding. The forced
-            // run measurement still needs the child's full extent.
-            let capped = piece.start + end + decoration > piece.end
-                && self.after.is_some_and(|at| {
-                    if at.ordinal == u32::MAX {
-                        !at.forced && at.owner != frag.node && !at.in_last_child(ctx, frag.node)
-                    } else {
-                        at.owner == frag.node && (!at.forced || !self.purpose.measuring())
-                    }
-                })
-                && automatic_max(ctx, frag)? == Some(frag.size.height);
-            // A forced break can start above the block or leave the
-            // child exactly at its maximum. Only the placed extent
-            // remains, including any margin between deferred edges.
-            let lifted = self.after.is_some_and(|at| {
-                at.forced
-                    && !at.leaves_tail()
-                    && at.owner != frag.node
-                    && (piece.start < piece.end - frag.size.height
-                        || self.open.iter().any(|b| {
-                            b.node == child.node && b.remaining_max == Some(child.size.height)
-                        }))
-                    && at.in_last_child(ctx, frag.node)
+            let nested = self.after.is_some_and(|at| {
+                at.forced_sibling() && at.owner != frag.node && at.in_last_child(ctx, frag.node)
             });
+            // A gap at a nested break can spend part of the maximum.
+            // Measure the child and padding before applying that limit.
+            let capped = piece.start + end + decoration > piece.end
+                && (nested && decoration > Z
+                    || self.after.is_some_and(|at| {
+                        if at.ordinal == u32::MAX {
+                            !at.forced && at.owner != frag.node && !at.in_last_child(ctx, frag.node)
+                        } else {
+                            at.owner == frag.node && (!at.forced || !self.purpose.measuring())
+                        }
+                    }))
+                && automatic_max(ctx, frag)? == Some(frag.size.height);
+            let lifted = nested
+                && (piece.start < piece.end - frag.size.height
+                    || self.open.iter().any(|b| {
+                        b.node == child.node && b.remaining_max == Some(child.size.height)
+                    }));
             // A soft sibling break can spend the last of a maximum
             // through several enclosing blocks on the same path.
             let spent = self.spent_maximum(&child)
@@ -395,18 +390,30 @@ impl Pieces<'_, '_> {
                                 && (b.node == at.owner || at.in_last_child(ctx, b.node))
                         })
                 });
+            // From the third piece on, a cut before the forced
+            // break can already have consumed part of the child's
+            // offset. A definite or finished parent can shift any break.
+            let shifted = open.end == BlockEnd::Deferred
+                && self.after.is_some_and(Break::leaves_tail)
+                && (open.index > 1
+                    || self.open.last().is_some_and(|b| {
+                        b.end == BlockEnd::Placed || definite_container(self.ctx.tree.style(b.node))
+                    }));
             let margin = if (shifted || spent || capped || lifted)
                 && ctx.tree.style(frag.node).size[1].is_auto()
             {
-                Some(
-                    if decoration > Z
-                        && (self.deferred(child.node) || spent && child.size.height > Z)
-                    {
-                        margins::with_end_strut(margins::end_margin(ctx, frag, child.node)?, &child)
-                    } else {
-                        Z
-                    },
-                )
+                // Once the maximum is spent the remaining run measures
+                // the overflow, without shortening it by the end margin.
+                let keep_margin = self.deferred(child.node)
+                    || spent && child.size.height > Z
+                    || capped
+                        && nested
+                        && (!self.purpose.measuring() || open.remaining_max.is_some_and(|m| m > Z));
+                Some(if decoration > Z && keep_margin {
+                    margins::with_end_strut(margins::end_margin(ctx, frag, child.node)?, &child)
+                } else {
+                    Z
+                })
             } else {
                 margins::collapsed_end_margin(ctx, frag, c.fragment)?
             };
@@ -490,18 +497,8 @@ impl Pieces<'_, '_> {
                 {
                     return Ok(piece.start + frag.padding.bottom + frag.border.bottom);
                 }
-                // From the third piece on, a cut before the forced
-                // break can already have consumed part of the child's
-                // offset. A definite or finished parent can shift any break.
-                let shifted = open.end == BlockEnd::Deferred
-                    && self.after.is_some_and(Break::leaves_tail)
-                    && (open.index > 1
-                        || self.open.last().is_some_and(|b| {
-                            b.end == BlockEnd::Placed
-                                || definite_container(self.ctx.tree.style(b.node))
-                        }));
                 let start = piece.start;
-                let end = self.last_piece_end(frag, children, piece, shifted)?;
+                let end = self.last_piece_end(frag, children, piece, open)?;
                 if let (CutPurpose::Measure { row_start }, Some(rest)) =
                     (self.purpose, open.remaining_max)
                 {

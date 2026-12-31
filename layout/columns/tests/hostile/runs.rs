@@ -151,3 +151,80 @@ fn a_sibling_past_the_column_end_cannot_share_the_resumed_cut() {
         ))
     );
 }
+
+#[test]
+fn a_gap_at_a_nested_break_leaves_the_final_padding_with_the_child() {
+    for leaf in [block(Some(6.)), contained(6.)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        let outer = tree.insert(Some(root), capped_block(14., 5., false));
+        let inner = tree.insert(Some(outer), block(None));
+        tree.insert(Some(inner), force_after(block(Some(8.)), 3.));
+        let last = tree.insert(Some(inner), leaf);
+
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let w = 300 * 64;
+        assert_eq!(job.arena().get(id).size.height.raw(), 11 * 64);
+        assert_eq!(
+            geometry(&job, id, outer),
+            [(0, 0, 0, w, 11 * 64), (1, w, 0, w, 8 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, inner),
+            [(0, 0, 0, w, 11 * 64), (1, w, 0, w, 6 * 64)]
+        );
+        assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 6 * 64)]);
+    }
+}
+
+#[test]
+fn the_inner_end_margin_can_lift_the_last_piece_to_its_padding_height() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+    tree.insert(Some(root), contained(12.));
+    let outer = tree.insert(Some(root), capped_block(13., 10., true));
+    let mut inner = block(None);
+    inner.margin[2] = LengthValue::Px(-3.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), block(Some(5.)));
+    tree.insert(Some(inner), force_after(contained(5.), 8.));
+    let last = tree.insert(Some(inner), block(Some(1.)));
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 300 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 22 * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [(0, 0, 12 * 64, w, 10 * 64), (1, w, 0, w, 10 * 64)]
+    );
+    assert_eq!(geometry(&job, id, last), [(0, w, 0, w, 64)]);
+}
+
+#[test]
+fn a_spent_maximum_leaves_the_full_child_for_balancing() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+    let outer = tree.insert(Some(root), capped_block(0., 1., false));
+    let mut inner = block(None);
+    inner.margin[2] = LengthValue::Px(-3.);
+    let inner = tree.insert(Some(outer), inner);
+    tree.insert(Some(inner), force_after(block(Some(4.)), -3.));
+    let mut leaf = block(Some(12.));
+    leaf.margin[2] = LengthValue::Px(-4.);
+    let last = tree.insert(Some(inner), leaf);
+
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let w = 200 * 64;
+    assert_eq!(job.arena().get(id).size.height.raw(), 6 * 64);
+    assert_eq!(
+        geometry(&job, id, outer),
+        [(0, 0, 0, w, 64), (1, w, 0, w, 0), (2, 2 * w, 0, w, 0)]
+    );
+    assert_eq!(
+        geometry(&job, id, last),
+        [(0, w, 0, w, 6 * 64), (1, 2 * w, 0, w, 6 * 64)]
+    );
+}
