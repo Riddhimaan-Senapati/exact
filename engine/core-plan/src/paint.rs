@@ -82,6 +82,13 @@ pub fn rotates(b: &BindingsRow) -> bool {
         && (b.id == StyleId::Rotate as u16 || b.id == StyleId::RotateAxis as u16)
 }
 
+/// A time of the session clock in milliseconds that wrap at 2^32, so a session of any age keeps
+/// them whole. Two times less than 24 days apart still compare. Rounds to the nearest
+/// millisecond, and refuses a time past 2^53, where an `f64` no longer counts each one.
+pub fn session_ms(at: f64) -> Option<u32> {
+    (at.abs() <= 9_007_199_254_740_992.).then(|| (at + 0.5_f64.copysign(at)) as i64 as u32)
+}
+
 pub fn symbol_level(value: f32) -> u32 {
     if value < 0. {
         0
@@ -236,7 +243,9 @@ pub struct PaintInputs<'a> {
     pub popover_side: u32,
     pub foreground_blur: Option<f32>,
     pub symbol_rendering: u32,
-    pub symbol_scale: u32,
+    pub symbol_scale: u8,
+    pub symbol_color_rendering_mode: u8,
+    pub symbol_variable_value_mode: u8,
     /// One plus the binary32 bits, so an absent declaration differs from zero.
     pub symbol_value: u32,
     pub symbol_replace: bool,
@@ -291,6 +300,8 @@ pub struct PaintInputs<'a> {
     pub press_owner: Option<u32>,
     /// Enter and exit tracks borrow the selected operation, including dynamic choices.
     pub animations: [&'a [AnimEntry]; 2],
+    /// When the enter tracks start, as [`session_ms`].
+    pub animation_start: Option<u32>,
     pub timeline: TimelineInputs<'a>,
     pub scroll_edge_effect: u16,
     pub scroll_edge_hidden: u8,
@@ -309,7 +320,9 @@ impl PaintInputs<'_> {
         // ImageStyle reserves the low two bits for the kernel rendering mode.
         let flags = self.symbol_rendering
             | (u32::from(self.symbol_replace) << 2)
-            | (self.symbol_scale << 3);
+            | (u32::from(self.symbol_scale) << 3)
+            | (u32::from(self.symbol_color_rendering_mode) << 7)
+            | (u32::from(self.symbol_variable_value_mode) << 5);
         (flags, self.symbol_value, palette)
     }
 }
@@ -477,6 +490,8 @@ pub(super) fn translate_kind(ordinal: u16) -> Option<PaintField> {
 pub(super) fn inline_kind(ordinal: u16) -> Option<PaintField> {
     if ordinal == crate::vocab::StyleId::Scale as u16 {
         Some(PaintField::Scale)
+    } else if ordinal == crate::vocab::StyleId::AnimationStartTime as u16 {
+        Some(PaintField::AnimationStart)
     } else {
         translate_kind(ordinal)
     }
@@ -914,6 +929,10 @@ fn read<'a, const BOUND: bool, const DYNAMIC: bool>(
             }
             Source::Dynamic(o) if DYNAMIC && o == crate::vocab::StyleId::SymbolValue as u16 => {
                 out.symbol_value = props.style_choice(o).unwrap_or_default();
+                continue;
+            }
+            Source::Inline(o, PaintField::AnimationStart) if DYNAMIC => {
+                out.animation_start = props.style_choice(o);
                 continue;
             }
             Source::Dynamic(o) if DYNAMIC && o == crate::vocab::StyleId::Rotate as u16 => {

@@ -266,6 +266,12 @@ impl Report<'_> {
             // Each button of a uniform app has one (LLP 1172.023.007 D7). It is not drawn yet.
             None if self.uniform && style == StyleId::PressBackgroundColor => (),
             None if !ANY.contains(&style) => {
+                if matches!(
+                    style,
+                    StyleId::SymbolVariableValueMode | StyleId::SymbolColorRenderingMode
+                ) {
+                    return self.refuse(format!("Remove `-exact-{name}` from the Windows entry. Only iOS and macOS support this symbol mode."), Some(site));
+                }
                 if style == StyleId::SymbolScale {
                     return self.refuse(
                         "Remove `-exact-symbol-scale` from the Windows entry. Only iOS and macOS draw a symbol at another scale of its font.".into(),
@@ -283,6 +289,9 @@ impl Report<'_> {
                     message.push_str(" Remove it from the Windows entry. `text-decoration` draws the line in the text's own colour.");
                 } else if style == StyleId::TextUnderlineOffset {
                     message.push_str(" Remove it from the Windows entry. The underline is where the font puts it.");
+                } else if style == StyleId::AnimationStartTime {
+                    message
+                        .push_str(" Remove `-exact-animation-start-time` from the Windows entry.");
                 } else if style == StyleId::SymbolEffect {
                     message.push_str(" Remove `-exact-symbol-effect` from the Windows entry.");
                 }

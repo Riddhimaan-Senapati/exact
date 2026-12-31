@@ -15,8 +15,8 @@ mod project;
 pub(super) mod sizes;
 pub(super) use crate::host::motion_ends::Ended;
 pub(super) use frame::Frame;
-use input::Visits;
 pub(super) use input::{watch_parent, Action, Interactions, Jump, Port, Receipt, Target};
+use input::{End, Visits};
 #[cfg(test)]
 use project::reserve_list;
 use project::{project, stops, Pictures};
@@ -339,10 +339,13 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
         let mut drawn_lines = None;
         let mut resume_input = false;
         let mut queued = std::collections::VecDeque::new();
+        let mut downs = keydown::Downs::default();
         #[cfg(feature = "reader")]
         let mut asks = Vec::new();
         #[cfg(feature = "videos")]
         let mut seeks = Vec::new();
+        #[cfg(feature = "videos")]
+        let videos = std::cell::OnceCell::new();
         // The last visit of the screens that expired.
         #[cfg(all(feature = "videos", feature = "account"))]
         let mut retired = 0;
@@ -613,6 +616,9 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     changed = true;
                     continue;
                 }
+                if new_page {
+                    downs.clear();
+                }
                 visits.change(new_page, scope.2.is_some());
                 previous = Some(scope);
             }
@@ -732,6 +738,11 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     _ => Some(checked.unwrap_or_else(read_lines)),
                 };
                 let observed = watch.hears(surface.engine);
+                let (has_details, has_actions) = *detailed.get_or_insert_with(|| {
+                    let plan = surface.engine.plan();
+                    use exact_core_plan::{access_actions, access_details};
+                    (access_details(plan), access_actions(plan))
+                });
                 let mut fills = Vec::new();
                 let (staged, controls, mut dialog) = project::<MOTION>(
                     &mut fills,
@@ -761,8 +772,14 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                         lines: lines.as_ref(),
                         observed,
                         nests,
+                        acts: has_actions,
                         drawings,
                         photos,
+                        #[cfg(feature = "videos")]
+                        videos: Some(videos.get_or_init(|| {
+                            // An account has no engine to read until its first screen.
+                            api::videos::Sources::read(surface.engine.plan())
+                        })),
                         images: rows,
                     },
                     #[cfg(feature = "world-trial")]
@@ -785,11 +802,14 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 let controls = pickers.stage(controls, active);
                 let mut controls = controls;
                 let plan = surface.engine.plan();
-                let details =
-                    match detailed.get_or_insert_with(|| exact_core_plan::access_details(plan)) {
-                        true => details::read(&surface, &mut controls),
-                        false => Default::default(),
-                    };
+                let details = match has_details {
+                    true => details::read(&surface, &mut controls),
+                    false => Default::default(),
+                };
+                let actions = match has_actions {
+                    true => actions::read(&surface, &controls, dialog.is_some()),
+                    false => Default::default(),
+                };
                 #[cfg(feature = "transfers")]
                 transfers.remember_lifts(&controls);
                 let mut lost = Vec::new();
@@ -857,10 +877,15 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     seeks: std::mem::take(&mut seeks),
                     #[cfg(feature = "surfaces")]
                     drawn: Vec::new(),
+                    order: match parts.is_empty() {
+                        true => Vec::new(),
+                        false => reorder::reading(scene),
+                    },
                     parts,
                     folded: disclosure::folded(scene),
                     lost,
                     details,
+                    actions,
                     url: surface.engine.url(),
                     visits: [visits.page, active],
                     title: if read_only {
@@ -1107,7 +1132,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 _ if pending.is_some() && !draining && !flushing => {
                     // Focus loss and hide can suspend painting indefinitely.
                     // Process the earlier actions against the last displayed view.
-                    if matches!(&action, Action::RequestClose) {
+                    if matches!(&action, Action::RequestClose | Action::KeysLeft(_)) {
                         flushing = true;
                     }
                     #[cfg(feature = "world-trial")]
@@ -1156,6 +1181,21 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
             if matches!(action, Action::RequestClose) {
                 host.input(action)?;
                 changed = true;
+                continue;
+            }
+            if let Action::KeyUp(stroke) = action {
+                if let Some(release) = downs.release(stroke) {
+                    host.input(release)?;
+                }
+                continue;
+            }
+            if let Action::KeysLeft(locks) = action {
+                if let Some(release) = downs.leave(locks) {
+                    // This release can itself stage a frame that will never paint.
+                    flushing = true;
+                    queued.push_front(action);
+                    host.input(release)?;
+                }
                 continue;
             }
             let surface = host.surface();
@@ -1281,7 +1321,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     if matches!(shown(*t), Some(Kind::Button | Kind::Pressable))
                         && layers::Command::read(&surface, t.node).as_ref() == Some(binding) => {}
                 Action::Back(v) if active == *v => {}
-                Action::Key(visit, focus, ..)
+                Action::Key(visit, focus, key, _)
                     if *visit == active
                         && focus.is_none_or(|(node, generation)| {
                             live(Target {
@@ -1294,7 +1334,30 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                                     .snapshot
                                     .item(node)
                                     .is_some_and(|i| i.node.flags & flag::DISABLED == 0)
-                        }) => {}
+                        }) =>
+                {
+                    let companion = surface.view.companion;
+                    let dialog = match focus {
+                        // The field can become secure while GTK waits for a frame.
+                        Some((id, _)) if companion.node(*id).is_some_and(|m| m.secure) => {
+                            if let Action::Key(.., answer) = action {
+                                let _ = answer.send(false);
+                            }
+                            continue;
+                        }
+                        Some(_) => None,
+                        None => paint::open_dialogs(companion).last().and_then(|id| {
+                            let item = surface.view.snapshot.item(id)?;
+                            Some((id, item.node.generation))
+                        }),
+                    };
+                    if let Some(release) = downs.press(*focus, dialog, key) {
+                        // The release can change the page. Check the repeat again after it.
+                        queued.push_front(action);
+                        host.input(release)?;
+                        continue;
+                    }
+                }
                 #[cfg(all(feature = "commands", feature = "origin"))]
                 Action::Link(t, _)
                     if surface.collection_modal.is_some()

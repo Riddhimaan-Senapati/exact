@@ -513,7 +513,7 @@ enum Status =
 
 ```text
 `match` must have at least one case
-expected a `match` case, found …: write `some(x)` or `none` for an option, a name for an enum or a resource, a quoted string, or `_`; compare any other value with `==`
+expected a `match` case, found …: write `some(x)` or `none` for an option, a name for an enum or a resource, a quoted string, or `_`. Compare a number or a bool instead: `if n == -1:` in an action or a view, `n == -1 ? a : b` in an expression
 expected a string literal pattern, found …
 ```
 
@@ -658,7 +658,7 @@ component A:
 ```
 
 ```text
-2:3 [syntax-expected-step] expected `tap`, `scroll`, `type`, `burst`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `remember layout`, `remember screenshot`, `defer send`, `release send`, `defer fetch`, `release fetch`, `defer call`, `release call`, `emit`, `defer emit`, `release emit`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `jump`
+2:3 [syntax-expected-step] expected `tap`, `scroll`, `type`, `burst`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `remember layout`, `remember screenshot`, `defer send`, `release send`, `defer fetch`, `release fetch`, `defer call`, `release call`, `emit`, `defer emit`, `release emit`, `prefer`, `request`, `expect`, `on`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `jump`
 ```
 
 ### `syntax-expected-string`
@@ -1184,6 +1184,24 @@ component Bad:
 
 ```text
 6:3 [syntax-no-two-way-binding] `in-out` two-way bindings violate single-owner state: declare `in` prop plus an `event` callback instead
+```
+
+### `syntax-outlet-content`
+
+```contract
+routes nav:
+  home "/" Home
+component App:
+  view:
+    main:
+      outlet padding=20
+component Home:
+  view:
+    text "Home"
+```
+
+```text
+6:14 [syntax-outlet-content] Move `padding` to the box around `outlet`.
 ```
 
 ### `syntax-outlet-key`
@@ -5652,7 +5670,7 @@ component BadPending:
 ### `route-guard-resource-shape`
 
 ```text
-guard on route `…` reads resource `…`, which must be an ungated, zero-argument root resource without `for` or `pages`: guard on a state instead, and set it when the answer arrives
+guard on route `…` reads resource `…`, which must be an ungated, zero-argument root resource without `for` or `pages`. Guard on a state that says the answer arrived: write `when entered else redirect …`, and in `…` …add `state entered = false persist`, `task arrived when … && !entered:` with `after(1, enter)` in it, and `action enter:` with `entered = true` in it. Set `entered = false` in the action that signs out (docs/site/pages/sign-in.md#guard-on-an-answer-that-needs-a-token)
 ```
 
 ### `route-guard-static-render`
@@ -5948,6 +5966,7 @@ Omit `-exact-sheet-placement` on … to use the platform placement.
 ```text
 Use a positive number literal for form `width` or omit it.
 `…` cannot set a form sheet’s preferred width. Omit `width` to use the platform size.
+`…` presents an inspector as a sheet. Remove `width`, `minPane` and `maxPane` from the inspector route.
 use one `sizing="form"` or `sizing="page"` on a modal or modal-on-compact route (route `…`)
 ```
 
@@ -6647,7 +6666,7 @@ routes nav:
   p "/" P
 component App:
   view:
-    outlet(nav)
+    outlet
 component P:
   chrome:
     scroll-edge = primary
@@ -6683,7 +6702,7 @@ component App:
   state shown = true
   view:
     column:
-      outlet(nav)
+      outlet
       row(role="tablist", display=(shown ? "flex" : "none")):
         text("Tabs")
 component P:
@@ -6704,7 +6723,7 @@ routes nav:
   p "/" P
 component App:
   view:
-    outlet(nav)
+    outlet
 component P:
   state hide = false
   chrome:
@@ -6725,7 +6744,7 @@ routes nav:
   p "/" P
 component App:
   view:
-    outlet(nav)
+    outlet
 component P:
   chrome:
     tab-bar = false
@@ -6899,7 +6918,7 @@ this target cannot open the origin collection `…`
 ```text
 A horizontal strip moves items within one list. Remove `reorderGroup` or use vertical lists.
 reordering is not built for a virtualized list in another's row
-… cannot reorder a horizontal strip. Target iOS or macOS, or remove `reorderdrop` and `reorderFor`. To keep every clip mounted, also remove `virtualized` and options such as `estimated-item-width`. Where virtualized strips are supported, use `direction="ltr"` to keep virtualization.
+… cannot reorder a horizontal strip. Target iOS or macOS, or remove `reorderdrop` and `reorderFor`. To keep every clip mounted, also remove `virtualized` and options such as `estimated-item-width`. On Android and Linux, a strip that stays virtualized needs `direction="ltr"` if the app can run from right to left.
 ```
 
 ### `lower-collection-served-write`
@@ -7058,6 +7077,7 @@ Move `-exact-confirm-leave` to the content root of a component named by a route.
 
 ```text
 Put `Count` directly in a `link` that is a row of a `list` with a grouped `listStyle`, after the title. Only `image "symbol:forward-chevron"` can follow it. Elsewhere write a `text`.
+Write Count prominence as a literal, `"increased"` or `"decreased"`, or omit it. To change it, choose between calls with `if`.
 ```
 
 ### `lower-count-plural`
@@ -7185,7 +7205,7 @@ The `…` of `decoration …` can change line breaks on `text`. Remove `…` or 
 ```text
 `decoration …`'s `…` takes a literal value
 `decoration …`'s line takes no colour of its own. Write `…` without the colour, and the line is drawn in the decoration's `color`
-`…` cannot draw the `…` of `decoration …` in a field. Remove `decorations` to keep the plain field, or target web, iOS, macOS, Android or Linux.
+`…` cannot draw the `…` of `decoration …` in a field. Remove `decorations` to keep the plain field, or target web, iOS, macOS, Android, Linux or Windows.
 `…` cannot style a decoration. Use `color`, `background-color`, `text-decoration`, `text-decoration-line`, `font-style` or `font-weight`
 ```
 
@@ -7700,6 +7720,7 @@ component Composer:
 A `ListActionEvent` in a menu needs string keys. Use a string key and bind the list to its string selection.
 A `ListActionEvent` in the menu of a list takes its keys when the menu opens. Remove `contextmenu`, and write `contextPopover` on the list alone.
 A `ListActionEvent` needs string keys. Use a string key or pass the row key to a button action explicitly.
+A list press with a `ListActionEvent` needs `bind` and string row keys. Bind a virtualized list to its string selection.
 Omit `scrollLeft` on a swipe row with a `ListActionEvent`. Its action closes the row when it finishes.
 Two lists name this menu in `contextPopover`. Give each list with `bind` its own menu for a `ListActionEvent`.
 Use a `ListActionEvent` on a button in a keyed list row, or in the `role="menu"` that a `list` with `bind` names in `contextPopover`. Elsewhere, pass the key explicitly to an action taking a string.
@@ -8285,7 +8306,7 @@ component App:
 ### `lower-menu-placement`
 
 ```text
-A command with `alternate` replaces the button directly before it while Option is held. Put both in the same menu, give that button one shortcut, and give this one the same shortcut with Alt, as in `aria-keyshortcuts="Mod+Shift+C"` and `"Mod+Alt+Shift+C"`. To list both commands, remove `alternate`
+A command with `alternate` replaces the button directly before it while Option is held. Put both in the same menu, give that button one shortcut, and give this one the same shortcut with Alt, as in `aria-keyshortcuts="Mod+Shift+C"` and `"Mod+Alt+Shift+C"`. For directional keys, use `Physical+` on both shortcuts or neither. To list both commands, remove `alternate`
 An alternate needs the same menu bar placement as the command above it, with no separator or Dock item. To list both commands, remove `alternate`
 Write `toolbarPlacement="keyboard"` and `command="capture-text-from-camera"` as literals so the compiler can pair each button with its editor.
 `-exact-menu="selection"` on a reader requires iOS or macOS. Put a button with press and aria-controls naming the preceding iframe with sandbox="" directly after it. Remove shortcuts and other placements or omit the button.
@@ -10348,7 +10369,7 @@ no implementation of `…` declares words for `…` on `…`; the platforms with
 Use `…` only in `fetch=`. Contract cannot store its bytes.
 … carries bytes, which Contract has none of, and `app.ts` cannot …: change the provider to give Contract a type it can read, such as the path of a file with the bytes
 … carries bytes, which Contract has none of: call it in `app.ts` and send Contract what it needs
-… carries bytes, which Contract has none of: on Linux and Windows read it in `app.ts` with `for await`, and elsewhere change the provider to give Contract a type it can read, such as the path of a file with the bytes
+… carries bytes, which Contract has none of: on Linux, Windows and the web read it in `app.ts` with `for await`, and elsewhere change the provider to give Contract a type it can read, such as the path of a file with the bytes
 ```
 
 ### `contract-module-color`
@@ -10445,6 +10466,8 @@ Read the full message for this ID in the compiler output for your program.
 ### `contract-module-target-unsupported`
 
 ```text
+An iOS account collection needs an active scene to restore the login before it can verify a call's recipient. Remove callEvents or use it with a local collection.
+An iOS collection cannot track HTTP requests from pushmessage before a window opens. Remove pushmessage or use a standalone iOS app with one window.
 Bind notificationclick on the root to receive scheduleLocal actions.
 Cannot collect frame_health on … with this manifest. Set frame_health.mode to "off" or build for iOS with host.ios.minimumOS of 18.0 or later.
 On …, `writeText` from `@exact/clipboard` runs only as a Contract statement. Remove it from the TypeScript import and call it in an action.
@@ -10454,10 +10477,10 @@ Remove `…` from `…` on `…`. …
 Remove `…` from `…` on `…`. ……
 Remove `…` from scheduleLocal on …, or make the call under `if page.platform == "ios":`, where `page` is the resource `exactPage()`. On … a reminder shows when the call runs.
 Remove `…` on … or use it in a macOS entry.
-Remove actions from scheduleLocal on …. Only iOS and macOS support local reminder buttons.
+Remove actions from scheduleLocal on …. iOS, macOS and Windows support local reminder buttons.
 Remove alternate_icons for … or build for iOS or Android.
 Remove controls for …. Recording controls require a standalone iOS development build.
-Remove notificationclick on …. Use tapUrl on Windows. iOS, macOS, Android, Linux and the web deliver reminder clicks.
+Remove notificationclick on …. iOS, macOS, Android, Linux, Windows and the web deliver reminder clicks.
 Remove tapUrl from scheduleLocal on …. Use iOS, macOS, Android, Linux, Windows or the web to open reminder paths.
 Remove … for `…` or choose a supported target. ….
 Remove … from … for `…` or choose a supported target. Contract cannot call it on ….
@@ -11303,6 +11326,7 @@ Write a nonempty usage description for `…`.
 Add the required array entries.
 Choose one of … instead of …. …
 Declare `…` in `worlds` or remove it from `multiTouchWorlds`.
+Declare the embedded game in worlds.world or remove host.android.glesFallback.
 Remove U+FEFF. This byte order mark is invisible, and iOS refuses the signature of an app whose name starts with it.
 Remove U+…. An associated domain cannot contain this character.
 Remove U+…. The property list of an iOS or macOS app cannot contain this character.
@@ -11544,7 +11568,7 @@ For `requestPermission("accelerometer", …)`, declare the canvas name under `wo
 
 ```text
 `…=color("…")` names a token with a `-exact-platform-color()`, which only a surface on the web gets. For …, name a token whose colours the design writes, or a colour role
-`…=color(…)` passes a colour to a surface, which … does not do yet. The web, Android, iOS, macOS and Linux do. For …, keep the colours in the surface and pass a number or a boolean that says which to draw
+`…=color(…)` passes a colour to a surface, which … does not do yet. The web, Android, iOS, macOS, Linux and Windows do. For …, keep the colours in the surface and pass a number or a boolean that says which to draw
 ```
 
 ### `surface-declaration-stale`
@@ -11884,8 +11908,8 @@ component App:
 ### `forma-name-reserved`
 
 ```text
+`…` is a CSS word, and a style that names it gets the CSS value; name the token otherwise, such as `app-…`
 `…` is a CSS word; name the dial otherwise
-`…` is a CSS word; name the token otherwise
 ```
 
 ### `forma-package-block`

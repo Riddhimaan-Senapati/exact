@@ -32,7 +32,7 @@ exact dev macos
 
 The first run can take a few minutes to compile a development host. Exact reuses a compatible host across apps, and a first `app.ts`, `copyText` or sound compiles nothing. An app that needs more than that host has, such as its own Swift, `store.rs`, `wakelock` or `overflow-wrap="anywhere"`, takes a few minutes once to compile another host, and the command names what the shared one lacks. After that, edits to Contract or `app.ts` take seconds. Run `exact why macos/publication` in the app directory to see what the last build reused.
 
-The app opens in its own window and relaunches after each saved change to the app. Saving a file that the app is not built from, such as a script in its folder, leaves it running. The keys from [Run the app](../start.md#run-the-app) work here too. Press `w` to serve the web build or `i` to add the iOS Simulator.
+The app opens in its own window and relaunches after each saved change to the app. Saving a file that the app is not built from, such as a script in its folder, leaves it running. The keys from [Run the app](../start.md#run-the-app) work here too. Press `w` to serve the web build or `i` to add the iOS Simulator. From a second terminal in the same folder, commands such as `exact show macos` can [read the open Mac app](../testing.md#look-inside-the-mac-app).
 
 To open one component with sample data, pass the exact name of a Contract `preview` from the app or one of its imports. From `apps/shop`, run `exact dev macos --preview "ProductCard · Regular"`. The window shows the sample card. Omitted action props do nothing. If an edit breaks the sample or changes its name, the last working window stays open until the selected name builds again.
 
@@ -361,6 +361,31 @@ component App:
 
 The other hosts refuse `"window"`, and iOS also refuses `role="toolbar"` on this row. With the two choices above, every other host draws the row in the page.
 
+To start with text under the icons, put `value="both"` on the window toolbar row. Use `"icons"` for icons alone or `"labels"` for text alone. Omit `value` to keep the usual appearance. AppKit shows icons alone in a compact toolbar.
+
+The choice in **Customize Toolbar** takes precedence the next time a window opens with the same row `id`. Use a different `id` for a toolbar with its own preferences.
+
+The optional `change` handler receives the mode AppKit shows and each subsequent choice. If every button starts with `display="none"`, the first report waits for a visible button. While a modal dialog covers the window or the row is inactive, the toolbar holds the latest choice and reports it when the row becomes active again.
+
+Keep `value` literal so a redraw leaves the choice alone. In a shared view, you can select the starting mode by platform with `value=(page.platform == "macos" ? "both" : "")` alongside the placement above.
+
+```contract
+component App:
+  state mode = ""
+  state archived = false
+  action report(value: string):
+    mode = value
+  action archive:
+    archived = true
+  view:
+    main:
+      row role="toolbar" toolbarPlacement="window" id="study" value="both" change=report:
+        button id="archive" disabled=archived press=archive display="flex" align-items="center" justify-content="center" gap=8:
+          image "symbol:sf/archivebox" width=18 height=18
+          text "Archive"
+      text mode
+```
+
 On macOS, add `-exact-menu="view"` to the toolbar button to put the same command in the View menu. Bind `aria-pressed` on that button and `aria-expanded` on a section heading to the same value. Both buttons call the same action.
 
 ```contract app.contract
@@ -617,7 +642,7 @@ Run the executable in a built app with these flags to press, type and resize wit
 
 | Flag | What it does |
 | --- | --- |
-| `--exact-probe <report.json>` | Writes a report when the script ends: the `texts` of every mounted screen, also of one that a pushed screen or another tab hides, `focused_test_id`, `dialogs_open`, the window size and the script's result. The other flags in this table except `--exact-background` need it. Without it they make the app exit with status 1. |
+| `--exact-probe <report.json>` | Writes a report when the script ends: the `texts` of every mounted screen, also of one that a pushed screen or another tab hides, but not of a closed `dialog`, `focused_test_id`, `dialogs_open`, the window size and the script's result. The other flags in this table except `--exact-background` need it. Without it they make the app exit with status 1. |
 | `--exact-script '<steps>'` | Runs the [steps](#script-steps) in order. |
 | `--exact-snapshot-png <image.png>` | Saves a picture of the page before the report is written, with any open dialog. A sheet, dialog or popover with a window of its own, as without `--exact-background`, is in the picture alone. A transition that is still running appears at its end, so watch it on the screen. |
 | `--exact-background` | Runs without showing a window. Such a run cannot show system prompts: a module's `present` operation needs a visible window in the active app and is refused with `busy`, and stderr names the cause. Until the person has answered the request for notifications in a normal run, `scheduleLocal` with `requestPermission=true` fails with `PermissionDenied` here and leaves the choice open. A module of the app that asks for a permission itself should not do so in such a run, because macOS can keep the missing answer as a refusal. A `CADisplayLink` that a module takes from its view never fires, so step its animation from a timer in such a run. The system runs no animation in a window that is not on screen and draws its switches grey, as in an inactive window, so check both without this flag. |
@@ -678,10 +703,10 @@ Separate the steps with `;`. The pages of other tabs and the pages under the top
 | `focus:<testId>`, `blur:<testId>` | Moves the focus to the element, or away from the element that has it. |
 | `select:<testId>:<value>`, `range:<testId>:<number>`, `toggle:<testId>` | Changes a menu of options, a slider, or a checkbox or switch. |
 | `shortcut:<chord>` | Presses the enabled element whose `aria-keyshortcuts` has the chord, such as `shortcut:Meta+Shift+K`. `cmd` and `command` also mean `Meta`, and case does not matter. While a field is being edited, it keeps its own keys, such as `Meta+Z` and `Meta+A`, and the step is missed. |
-| `key:<characters>`, `key:<characters>:<key code>` | Sends a key-down event to the app's own key listeners and commands, without modifiers. It types nothing into a field: write `type`, `submit` or `tab` for that. The step is missed if a field has the focus and nothing in the app took the key. For a chord, write `shortcut:Meta+Z` in place of `key:cmd+z`. |
+| `key:<characters>`, `key:<characters>:<key code>` | Presses one key without modifiers. If a field has the focus, a single character runs the field's `keydown` and is typed at the caret, in place of the selection. Any other key, such as Return or Backspace, goes only to the app's own key listeners and commands and does not edit the field: write `type`, `submit` or `tab` for that. If a view of a module has the focus, its `keyDown(with:)` gets the key first, and a key that it passes to `super` goes on to the page. Use the [key code](https://developer.apple.com/documentation/appkit/nsevent/keycode) for a key without a character: `key:x:119` is End. `tab` gives such a view the focus if its instance [overrides `keyView`](../../../@main/modules/AUTHORING.md#build-a-widget). The step is missed if nothing took the key. For a chord, write `shortcut:Meta+Z` in place of `key:cmd+z`. |
 | `tab`, `tab:back` | Moves the focus to the next control or the previous one, as Tab and Shift-Tab do, also in an open sheet. |
 | `back` | Goes back a page, as the toolbar’s Back button and ⌘[ do. |
-| `scroll:<testId>:<points>`, `scroll-settle:<testId>` | Scrolls to an offset, or ends the scroll. |
+| `scroll:<testId>:<points>`, `scroll-settle:<testId>` | Scrolls to an offset, or ends the scroll. Several `scroll` steps are one movement until `scroll-settle`, which calls `scrollend`. |
 | `drag:<testId>:<dx>,<dy>` | Presses the middle of the element, moves by that many points, right and down for positive numbers, and lets go. The pointer on the screen stays where it is. A slider follows the drag from its middle. The step is missed if the page is the same afterwards. It does not drag a link or a file, select text or open a menu. |
 | `hover:<testId>`, `contextmenu:<testId>` | Moves the pointer to the middle of the element, or opens its context menu there. |
 | `request-close:<testId>` | Asks an open `dialog` to close, as Escape does. |
@@ -715,13 +740,13 @@ Send one JSON object per connection, on one line. The reply is one line of JSON.
 | `{"op":"snapshot","scope":"window","path":"/abs/window.png"}` | Start the app without `--exact-background` on an unlocked Mac. This asks macOS for just the app window, including its title bar and native toolbar. The server replies before running the next command. On macOS 14.0 through 14.3 you may need Screen Recording permission. If the window is hidden or macOS cannot capture it, the command returns `ok: false` and leaves the file alone. |
 | `{"op":"resize","width":800,"height":600}` | Sets the size of the content, no smaller than `minWidth` by `minHeight`, and returns it. |
 | `{"op":"layout","testId":"notes"}` | Returns the frame of each element with that `testId`, from the top left corner of its window, sheet or dialog. A search field in the toolbar can have a negative `y`. Leave `testId` out for every element that has one. A scroll view adds `offsetX`, `offsetY`, `contentWidth`, `contentHeight`, `viewportWidth` and `viewportHeight`. |
-| `{"op":"scroll","testId":"notes","deltaY":240}` | Scrolls by a distance in points. A positive number shows content further down, or further right in a horizontal list. Use `offset` in place of `deltaY` to go to a position. |
+| `{"op":"scroll","testId":"notes","deltaY":240}` | Scrolls by a distance in points. A positive number shows content further down, or further right in a horizontal list. Use `offset` in place of `deltaY` to go to a position. Each command is a whole movement and ends with `scrollend`, in both directions. To send one movement in steps, add `"settle":false` to every command but the last. |
 | `{"op":"press","testId":"save"}` | Presses the element, as the step `press:save` does. |
 | `{"op":"type","testId":"name","text":"Ada"}`, `{"op":"submit","testId":"name"}` | Replaces the text of a field, or submits the field as Enter does. The text can contain `;`. |
-| `{"op":"key","key":"j"}` | Sends a key-down event without modifiers, as the step `key:j` does. `ok` is `false` if nothing in the app took it. Add `"keyCode":53` for a key without a character, such as Escape. A chord such as ⌘K has no command here. Use the step `shortcut:Meta+K` of [`--exact-script`](#script-steps). |
+| `{"op":"key","key":"j"}` | Presses one key without modifiers, as the step `key:j` does. `ok` is `false` if nothing took it. Add `"keyCode":53` for a key without a character, such as Escape. A chord such as ⌘K has no command here. Use the step `shortcut:Meta+K` of [`--exact-script`](#script-steps). |
 | `{"op":"select","testId":"size","value":"m"}`, `{"op":"range","testId":"volume","value":4}`, `{"op":"toggle","testId":"done"}` | Changes a menu of options, a slider, or a checkbox or switch. |
 | `{"op":"open","url":"/notes/3"}`, `{"op":"back"}` | Opens a URL of the app, or goes back a page. |
-| `{"op":"show"}` | Returns the `url`, the `texts` of every mounted screen, `view_count` and `revision`, a number that grows with each change of the page. The commands above that act on the page return the same. An action can finish after its reply, so send `show` until the text you expect is there. |
+| `{"op":"show"}` | Returns the `url`, the `texts` of every mounted screen without those of a closed `dialog`, `view_count` and `revision`, a number that grows with each change of the page. The commands above that act on the page return the same. An action can finish after its reply, so send `show` until the text you expect is there. |
 | `{"op":"close"}` | Quits the app. |
 | `{"op":"metrics"}` | Returns the counts and timings that `--exact-probe` writes. |
 | `{"op":"trace","action":"start","dir":"/abs/trace","width":720}` | Records a small gray picture now, after each update of the window and after each `scroll`. Without `width`, it is 720 pixels wide. |

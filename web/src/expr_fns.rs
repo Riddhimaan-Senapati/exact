@@ -4,7 +4,7 @@
 //! begins and ends, so equal bodies are found again here, printed once and called.
 //!
 //! A long constant list that several `map`s or `filter`s read is printed once too, and named.
-use super::printer::{list_work, ListWork};
+use super::printer::list_work;
 use super::{entry, lower_ops, Checked, Entry, Helpers, Scope};
 use crate::plan::Plan;
 use exact_plan::asm::Expansion;
@@ -31,7 +31,7 @@ struct Body {
     ops: Vec<Instruction>,
     params: Vec<TypeKind>,
     result: TypeKind,
-    push_work: ListWork,
+    push_work: bool,
     /// The calls inside it, in order of their starts, an outer one before those inside it.
     calls: Vec<Call>,
 }
@@ -71,20 +71,32 @@ fn closed(i: &Instruction, push: bool) -> bool {
         }
         Call => Stdlib::from_wire(i.args[0] as u8).is_some_and(|f| {
             f == Stdlib::EncodeRouteSegment
-                || push && matches!(f, Stdlib::Stack | Stdlib::Top | Stdlib::Push)
+                || push
+                    && (matches!(f, Stdlib::Stack | Stdlib::Top) || crate::routes::moves_router(f))
                 || matches!(super::function(f), super::Disposition::Lowered(_))
         }),
         _ => false,
     }
 }
 
-fn same(a: &Instruction, b: &Instruction) -> bool {
-    (a.pc, a.op, a.args) == (b.pc, b.op, b.args) && a.number.to_bits() == b.number.to_bits()
-}
-
 fn calls_stdlib(ops: &[Instruction], f: Stdlib) -> bool {
     ops.iter()
         .any(|i| i.op == Opcode::Call && i.args[0] == f as u64)
+}
+
+// Converting a field keeps the segment check unless a jump supplies another operand.
+fn converts_input(ops: &[Instruction]) -> bool {
+    let joins = LazyCell::new(|| {
+        ops.iter()
+            .filter(|i| target(i.op))
+            .map(|i| i.args[0])
+            .collect::<HashSet<_>>()
+    });
+    ops.iter().enumerate().any(|(at, i)| {
+        i.op == Opcode::Call
+            && i.args[0] == Stdlib::ToString as u64
+            && (at == 0 || ops[at - 1].op != Opcode::Field || joins.contains(&(i.pc as u64)))
+    })
 }
 
 impl Body {
@@ -134,16 +146,24 @@ impl Body {
             ops: body,
             params: note.params.iter().map(|p| p.2).collect(),
             result: note.result,
-            push_work: ListWork::None,
+            push_work: false,
             calls: outer_first(calls),
         })
     }
 
-    fn equals(&self, other: &Self) -> bool {
-        (&self.params, self.result) == (&other.params, other.result)
-            && self.push_work == other.push_work
-            && self.ops.len() == other.ops.len()
-            && self.ops.iter().zip(&other.ops).all(|(a, b)| same(a, b))
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        // Compare the end first. Many functions start by reading the same parameters.
+        let key = |i: &Instruction| (i.op as u8, i.args, i.number.to_bits(), i.pc);
+        let left = self.ops.iter().rev().map(key);
+        let right = other.ops.iter().rev().map(key);
+        (self.ops.len(), self.result, &self.params, self.push_work)
+            .cmp(&(
+                other.ops.len(),
+                other.result,
+                &other.params,
+                other.push_work,
+            ))
+            .then_with(|| left.cmp(right))
     }
 
     /// A declared number or bool can come from an unchecked record field. Conversely,
@@ -152,7 +172,7 @@ impl Body {
         arg.is_some_and(|a| a.number_text || a.bool_text)
             || matches!(self.params[index], TypeKind::Number | TypeKind::Bool)
                 && !arg.is_some_and(|a| a.scalar_text)
-                && calls_stdlib(&self.ops, Stdlib::ToString)
+                && converts_input(&self.ops)
     }
 }
 
@@ -172,6 +192,9 @@ impl Bodies {
                 .map(|a| plan.code(a.body))
                 .collect::<HashSet<_>>()
         });
+        // Compare by body but assign numbers in discovery order. A caller needs the
+        // numbers of its callees before the page decides which functions to share.
+        let mut index = Vec::new();
         for (code, notes) in notes {
             let ops: Result<Vec<_>, _> = exact_plan::bytecode::instructions(code).collect();
             let Ok(ops) = ops else { continue };
@@ -189,11 +212,8 @@ impl Bodies {
                 let encodes_segment = calls_stdlib(slice, Stdlib::EncodeRouteSegment);
                 // Only count pushes in actions. A view can preview the same
                 // move but must print it inline outside the action's checks.
-                // Leave a wrapper around another call inline. If its arguments
-                // require the caller, it must not hide uses of the inner builder.
                 let push = encodes_segment
                     && note.result == TypeKind::Record
-                    && inner == calls.len()
                     && calls_stdlib(slice, Stdlib::Push)
                     && *action;
                 // A function can compare a path and return an unchecked field.
@@ -218,7 +238,7 @@ impl Bodies {
                     start,
                     end,
                     args: note.params.iter().map(|p| (p.0, u64::from(p.1))).collect(),
-                    body: bodies.intern(body),
+                    body: bodies.intern(body, &mut index),
                 });
             }
             bodies
@@ -228,12 +248,16 @@ impl Bodies {
         bodies
     }
 
-    fn intern(&mut self, body: Body) -> usize {
-        let known = self.all.iter().position(|known| known.equals(&body));
-        known.unwrap_or_else(|| {
-            self.all.push(body);
-            self.all.len() - 1
-        })
+    fn intern(&mut self, body: Body, index: &mut Vec<usize>) -> usize {
+        match index.binary_search_by(|&id| self.all[id].compare(&body)) {
+            Ok(at) => index[at],
+            Err(at) => {
+                let id = self.all.len();
+                index.insert(at, id);
+                self.all.push(body);
+                id
+            }
+        }
     }
 }
 
@@ -260,13 +284,18 @@ fn live(plan: &Plan, code: Code) -> bool {
 /// An interpolated segment can keep a call inline. Count only the calls that
 /// survive in the probe, where each function's number is its body index.
 fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &mut [usize]) {
-    let outer = calls.iter().filter(|call| call.outer);
     let mut uses = HashMap::new();
     let mut interpolates = false;
     let mut depth = 0;
-    if outer.clone().any(|call| call.encodes_segment) {
+    let last = calls.iter().rfind(|c| c.outer && c.encodes_segment);
+    if let Some(last) = last {
+        // Text made after the last route builder cannot reach it. Visit each derive in full.
+        let mut end = Some(last.end);
         crate::active::visit(plan, vec![code], |ops, _| {
-            interpolates |= calls_stdlib(ops, Stdlib::ToString);
+            let prefix = end
+                .take()
+                .map_or(ops, |end| &ops[..ops.partition_point(|i| i.pc < end)]);
+            interpolates |= calls_stdlib(prefix, Stdlib::ToString);
             for i in ops {
                 if matches!(
                     i.op,
@@ -290,12 +319,15 @@ fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &m
             }
         }
     }
-    for call in outer {
+    // An inline wrapper can expose a nested address builder.
+    for call in calls {
         if interpolates && call.encodes_segment {
             let Some(n) = uses.get_mut(&call.body).filter(|n| **n > 0) else {
                 continue;
             };
             *n -= 1;
+        } else if !call.outer {
+            continue;
         }
         prints[call.body] += 1;
     }
@@ -313,11 +345,10 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
         let mut prints = vec![0usize; bodies.all.len()];
         // Measure each body with every call inside it printed as a call. The lengths and the
         // helpers that measuring selects stay out of the page.
-        let probe = plan.selection();
-        let _ = probe
-            .facts
-            .shared_fns
-            .set((0..prints.len()).map(Some).collect());
+        // Counting calls lowers entire actions, including commands that need grants.
+        let probe = plan.route_selection(false);
+        let all = (0..prints.len()).map(Some).collect();
+        let _ = probe.facts.shared_fns.set(all);
         let _ = probe.facts.shared_lists.set(Vec::new());
         let ordered = crate::resource::transactional(plan);
         let _ = probe.facts.transactional.set(ordered);
@@ -338,7 +369,7 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
             if uses > 1 && !body.params.is_empty() {
                 let length = function(&probe, bodies, id, ordered, body.push_work)
                     .map_or(0, |(_, f)| f.definition.len());
-                let args = 2 * body.params.len() + body.push_work.parameters().len();
+                let args = 2 * body.params.len() + counter(body.push_work).len();
                 let call = "f00(),".len() + args;
                 let wrapper = "const f00=()=>;".len() + args;
                 if (uses - 1) * length.saturating_sub(wrapper) > wrapper + uses * call {
@@ -355,13 +386,11 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
     })
 }
 
-impl ListWork {
-    fn parameters(self) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::Steps => "$step,",
-            Self::Callbacks => "$step,$each,",
-        }
+fn counter(counted: bool) -> &'static str {
+    if counted {
+        "$step,"
+    } else {
+        ""
     }
 }
 
@@ -371,11 +400,10 @@ fn function(
     bodies: &Bodies,
     id: usize,
     ordered: bool,
-    work: ListWork,
+    counted: bool,
 ) -> Option<(String, Function)> {
     let place = selected(plan).get(id).copied().flatten()?;
     let body = &bodies.all[id];
-    let counted = work != ListWork::None;
     let refuses = counted
         || ordered
             && body
@@ -435,7 +463,7 @@ fn function(
         .strip_prefix("(()=>")
         .and_then(|js| js.strip_suffix(")()"));
     let js = statements.filter(|_| refuses).unwrap_or(&js);
-    let counters = work.parameters();
+    let counters = counter(counted);
     let function = Function {
         definition: format!("const {name}=({counters}{params})=>{js};"),
         helpers: used,
@@ -511,7 +539,6 @@ impl Call {
         locals: &[Entry],
         ordered: bool,
         counted: bool,
-        each: &mut bool,
         traps: &mut bool,
     ) -> Checked<Option<(Entry, bool)>> {
         use std::fmt::Write;
@@ -547,20 +574,15 @@ impl Call {
             return Ok(None);
         }
         // The expanded body includes nested calls and all their list operations.
-        let work = if counted {
-            list_work(&body.ops)
-        } else {
-            ListWork::None
-        };
-        let Some((name, function)) = function(plan, bodies, self.body, ordered, work) else {
+        let counted = counted && list_work(&body.ops);
+        let Some((name, function)) = function(plan, bodies, self.body, ordered, counted) else {
             return Ok(None);
         };
-        *each |= work == ListWork::Callbacks;
         *traps |= function.traps;
         let helpers = &plan.facts.expr_helpers;
         helpers.set(helpers.get().union(function.helpers));
         Ok(Some((
-            typed(format!("{name}({}{args})", work.parameters()), body.result),
+            typed(format!("{name}({}{args})", counter(counted)), body.result),
             function.refuses,
         )))
     }

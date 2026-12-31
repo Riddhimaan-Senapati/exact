@@ -238,11 +238,6 @@ pub fn check_plan_target(
             return Err(vec![error]);
         }
     }
-    if map.is_none() && exact_core_plan::access_actions(plan) {
-        if let Some(error) = access_actions_refusal(target, Span::default()) {
-            return Err(vec![error]);
-        }
-    }
     if map.is_none() && exact_core_plan::declares_text_language(plan) {
         if let Some(error) = text_language_refusal(target, Span::default()) {
             return Err(vec![error]);
@@ -250,6 +245,11 @@ pub fn check_plan_target(
     }
     if map.is_none() {
         if let Some(error) = saved_suggestions_refusal(plan, target) {
+            return Err(vec![error]);
+        }
+    }
+    if map.is_none() && exact_core_plan::has_bottom_bar(plan) {
+        if let Some(error) = bottom_bar_refusal(target, Span::default()) {
             return Err(vec![error]);
         }
     }
@@ -308,6 +308,11 @@ pub(crate) fn check_target(
     }
     if !plan.route_sheet_placements.is_empty() {
         if let Some(error) = placement_refusal(target, Span::default()) {
+            return Err(vec![error]);
+        }
+    }
+    if !plan.route_inspector_widths.is_empty() {
+        if let Some(error) = inspector_width_refusal(target, Span::default()) {
             return Err(vec![error]);
         }
     }

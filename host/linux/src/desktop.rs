@@ -13,6 +13,7 @@ mod script;
 pub use documents::run as run_documents;
 #[cfg(feature = "script")]
 pub use script::run as run_script;
+mod actions;
 #[cfg(feature = "activities")]
 pub mod activity;
 mod announce;
@@ -53,6 +54,7 @@ mod gesture;
 mod ground;
 mod groups;
 mod heif;
+mod places;
 mod recovery;
 #[cfg(feature = "reads")]
 pub(crate) use heif::decoded_size as heif_size;
@@ -188,6 +190,7 @@ struct WindowState {
     /// The editors in closed disclosures, with their selection and undo.
     parked: Widgets,
     details: details::Details,
+    actions: actions::Offered,
     sources: raster::Sources,
     #[cfg(feature = "providers")]
     views: views::Registry,
@@ -217,7 +220,10 @@ impl WindowState {
         if self.window.title().as_deref() != Some(title) {
             self.window.set_title(Some(title));
         }
-        if self.url != frame.url {
+        let turned = self.url != frame.url;
+        if turned {
+            // Another page starts at its top.
+            self.groups.groups.places.take();
             self.body.vadjustment().set_value(0.);
             self.body.hadjustment().set_value(0.);
             self.url = frame.url;
@@ -255,6 +261,9 @@ impl WindowState {
         }
         let modal_changed = frame.dialog.is_some() != self.card.is_open();
         if modal_changed && frame.dialog.is_some() {
+            let mut shown = self.widgets.values();
+            let row = shown.find_map(|n| n.scroll.as_ref()?.focused_row());
+            self.groups.groups.cover(&self.window, &self.widgets, row);
             // Entries and scrollable editors give focus to an inner widget.
             self.return_to = gtk4::prelude::GtkWindowExt::focus(&self.window)
                 .filter(|widget| widget.is_ancestor(&self.body))
@@ -289,7 +298,7 @@ impl WindowState {
             self.veil.apply(&dialog.backdrop, veil.unwrap_or_default());
             // It takes the focus and the keys when nothing in it does.
             native::name_node(card.upcast_ref(), modal.target);
-            dialog.listen(modal, &self.input);
+            dialog.listen(modal, &self.mounts, &self.input);
             match &self.motion {
                 Some(player) if modal.motion.is_some() => player.fade(modal, card.upcast_ref()),
                 _ => card.set_opacity(modal.opacity.clamp(0., 1.).into()),
@@ -298,7 +307,7 @@ impl WindowState {
         let mut extent = (320, 360);
         let mut sidebar_height = 1;
         let mut mounts = Vec::new();
-        let mut order = Vec::new();
+        let mut spots = HashMap::new();
         #[cfg(feature = "transfers")]
         self.transfers.reset(frame.receipt.id);
         let ordering = !frame.parts.is_empty();
@@ -345,7 +354,12 @@ impl WindowState {
         let groups = (frame.groups)
             .then(|| self.groups.groups.facts(&controls))
             .unwrap_or_default();
-        self.groups.groups.hold(&controls, frame.dialog.is_some());
+        let held_groups = &self.groups.groups;
+        held_groups.hold(&controls, frame.dialog.is_some());
+        let roots = self.roots(frame.dialog.is_some());
+        let left = held_groups.hold_places(&self.window, focused, &old, &controls, &roots);
+        let left = left.filter(|place| !turned || !place.vacant());
+        let had = gtk4::prelude::GtkWindowExt::focus(&self.window);
         let recover = recovery::allowed(self.window.is_active(), &frame.aim, &controls);
         let replacements = focused
             .filter(|_| recover && !modal_changed)
@@ -497,21 +511,10 @@ impl WindowState {
             if native.mount(&c) {
                 covered.insert(target);
             }
-            if ordering
-                && c.enabled
-                && !c.hidden
-                && !c.meta.negative_tab_index()
-                && (matches!(
-                    parts.get(&target.node),
-                    Some(exact_core_engine::ReorderPart::Handle {
-                        disabled: false,
-                        ..
-                    })
-                ) || recovery::member(c.kind)
-                    || c.kind == Kind::Field
-                    || c.kind == Kind::Box && c.meta.tab_index == Some(0))
-            {
-                order.push((u64::from(target.node), native.widget.clone()));
+            if ordering && c.enabled && !c.hidden && !c.meta.negative_tab_index() {
+                let widget = native.widget.clone();
+                let holds = native.holds();
+                spots.insert(target.node, reorder::Spot { widget, holds });
             }
             if let Some(part) = parts.remove(&target.node) {
                 mounts.push(reorder::Mount {
@@ -628,6 +631,7 @@ impl WindowState {
             self.stages.present(frame.sheets, widget, around, ports);
         }
         details::relate(&mut self.details, frame.details, &self.widgets);
+        self.actions.show(frame.actions, &self.widgets);
         let folded = frame.folded;
         // The focus in content that closes goes to the button that opens it again.
         let opener = gtk4::prelude::GtkWindowExt::focus(&self.window)
@@ -648,11 +652,15 @@ impl WindowState {
             motion.lose(&frame.lost);
         }
         self.leave(&mut old, frame.visits, &folded);
-        if focused.is_some_and(|t| !self.widgets.contains_key(&t))
-            && native::aim::focuses(&aim, &self.widgets)
+        let vacant = left.is_some_and(|place| place.vacant());
+        // A list has taken the focus of its own row by now.
+        let still = || gtk4::prelude::GtkWindowExt::focus(&self.window) == had;
+        if vacant && still()
+            || focused.is_some_and(|t| !self.widgets.contains_key(&t))
+                && native::aim::focuses(&aim, &self.widgets)
         {
-            // The action's own `focus` comes once the frame is drawn. Until then GTK would give
-            // the focus to the next control, and scroll to it.
+            // GTK would give the focus to another control, and scroll to it. Tab goes on from
+            // the place, and the action's own `focus` comes once the frame is drawn.
             gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&Widget>);
         }
         let selected = (!self.parked.is_empty())
@@ -710,6 +718,11 @@ impl WindowState {
                 .take()
                 .and_then(|weak| weak.upgrade())
                 .filter(|w| w.is_ancestor(&self.body) && w.is_visible() && w.is_sensitive())
+                .or_else(|| {
+                    // The action's own `focus` comes once the frame is drawn.
+                    let aimed = native::aim::focuses(&aim, &self.widgets);
+                    self.groups.groups.neighbour().filter(|_| !aimed)
+                })
             {
                 layers::refocus(&widget);
             }
@@ -720,6 +733,7 @@ impl WindowState {
                 })
             });
             if !recovered
+                && !vacant
                 && frame.dialog.is_none()
                 && focused.is_some_and(|old| !self.widgets.contains_key(&old))
             {
@@ -728,6 +742,9 @@ impl WindowState {
                 }
             }
         }
+        let closed = modal_changed && frame.dialog.is_none();
+        self.groups
+            .settle_places(&self.window, &self.widgets, &roots, left, closed);
         #[cfg(feature = "reader")]
         for (node, ask) in frame.asks {
             let mut shown = self.widgets.iter_mut();
@@ -765,7 +782,9 @@ impl WindowState {
             &self.input,
         ));
         if let Some(update) = &self.reorder {
-            update(mounts, order, frame.receipt);
+            let order = frame.order.into_iter();
+            let order = order.filter_map(|id| Some((id.into(), spots.get(&id)?.clone())));
+            update(mounts, order.collect(), frame.receipt);
         }
         self.ground.set_size_request(extent.0, extent.1);
         #[cfg(feature = "custom-sidebar")]
@@ -1160,6 +1179,7 @@ async fn session(
         spare: None,
         parked: Widgets::new(),
         details: Default::default(),
+        actions: Default::default(),
         sources: raster::Sources::default(),
         #[cfg(feature = "providers")]
         views: options.views,
@@ -1208,6 +1228,8 @@ async fn session(
     if let Some(receiver) = &options.reminders {
         receiver.launch(&window);
     }
+    #[cfg(feature = "uniform")]
+    state.stages.prefer_vulkan();
     window.present();
     let receipt_tx = state.input.clone();
     #[cfg(feature = "signed-live")]

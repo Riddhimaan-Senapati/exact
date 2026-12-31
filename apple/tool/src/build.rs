@@ -11,14 +11,12 @@ use std::{
 };
 use swift_hooks::swift;
 
-/// App surfaces share the GPU archive with games but keep the app's UIKit session.
-pub(crate) fn standalone_drawing(manifest: &serde_json::Value, gpu: bool) -> bool {
-    let declared = |key: &str| {
-        manifest[key]
-            .as_object()
-            .is_some_and(|rows| !rows.is_empty())
-    };
-    !gpu || (declared("surfaces") && !declared("worlds"))
+/// App surfaces and shader canvases share the GPU archive with games but keep the app's UIKit
+/// session.
+pub(crate) fn standalone_drawing(manifest: &serde_json::Value) -> bool {
+    manifest["worlds"]
+        .as_object()
+        .is_none_or(|rows| rows.is_empty())
 }
 
 pub fn prebuild(simulator: bool) -> Result<()> {
@@ -60,18 +58,13 @@ fn build_at(
     let compile_only = matches!(action, BuildAction::Compile);
     let mut own = core_product::Selected::for_build(&action, options.development);
     let (qualify_origin, probe) = origin_product::qualification(&action);
-    let embedded = own.embedded;
     let source = &std::path::absolute(source)?;
     let app_dir = source
         .parent()
         .ok_or("app source needs a parent directory")?;
-    let manifest = if embedded {
-        contract::Manifest::default()
-    } else {
-        contract::Manifest::read(app_dir)
-            .map_err(Failure::check)?
-            .for_ios()
-    };
+    let manifest = contract::Manifest::read(app_dir)
+        .map_err(Failure::check)?
+        .for_ios();
     let any = manifest
         .updates_use_any_expression("ios")
         .map_err(Failure::check)?;
@@ -161,7 +154,13 @@ fn build_at(
         || app_code_present && app_code::sends(&manifest.json);
     let app_upload = live || app_http && app_upload(app_bytecode.as_deref());
     let app_download = live || app_http && app_download(app_bytecode.as_deref());
+    let app_services = if app_code_present {
+        exact_library_build::services_need(app_dir, &manifest.json)
+    } else {
+        Default::default()
+    };
     own.config.app_code = app_code;
+    own.config.app_services = app_services;
     own.config.app_direct = app_direct;
     own.config.app_http = app_http;
     own.config.app_upload = app_upload;
@@ -176,6 +175,7 @@ fn build_at(
     );
     if let Some(archive) = &mut session_archive {
         archive.activities &= declares_activities;
+        archive.app_services = app_services;
         archive.app_direct = app_direct;
         archive.app_http = app_http;
         archive.app_upload = app_upload;

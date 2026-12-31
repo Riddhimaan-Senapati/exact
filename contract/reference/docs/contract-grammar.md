@@ -631,7 +631,7 @@ A role expression can have several results. At least one must allow the attribut
 
 macOS passes on known `aria-rowcount` and `aria-colcount` totals on a `table` or `grid`, `aria-rowindex` on a `row`, and `aria-posinset` on a `treeitem`. It refuses the counts, the row index and the `treeitem` role in an app with a `collection`, or with `worlds` or `surfaces` in `app.json`. `exact check` warns about each attribute that a host never passes on. It does not warn about counts on a `treegrid` or a row index on a cell, which macOS leaves out.
 
-`aria-actions` takes the literal ids of one or more buttons, separated by spaces. Each is a `button` with `press` in the same component. Use the attribute on a `text`, a `button`, a `link`, a box with `role="group" a11y-merge=true` or an element with a widget role. Put the named button beside a merged box, not inside it, so the box stays a single stop on iOS and Android. iOS, macOS and Android offer each press as an accessibility action on that element, the web writes the attribute, and the other targets refuse it.
+`aria-actions` takes the literal ids of one or more buttons, separated by spaces. Each is a `button` with `press` in the same component. Use the attribute on a `text`, a `button`, a `link`, a box with `role="group" a11y-merge=true` or an element with a widget role. Put the named button beside a merged box, not inside it, so the box stays a single stop on iOS and Android. iOS, macOS, Android and Linux offer each press as an accessibility action on that element, Windows gives the screen reader the buttons themselves, the web writes the attribute, and tvOS refuses it. Linux also refuses it on a `summary` and on an element that has its own `press` or `href`.
 
 `aria-details` takes the literal ids of one or more `dl` elements in the same component, separated by spaces. It goes on the same elements as `aria-actions`. iOS and macOS offer each term with its description on demand, Linux and the web lead a screen reader to the list, and the other targets refuse the attribute.
 
@@ -705,6 +705,32 @@ prefix, method and `body`. You can change `answer`, `fail` and `prefer` between 
 | `fail call "<name>" as error "<code>" times N` | Fails the next `N` calls with an application `code` of 1 to 64 printable ASCII characters without spaces, leaving `reason` empty. | `fail call "loadMeals" as error "menu_closed" times 1` |
 | `fail secret "<name>" as unavailable` | Fails the next `exact:secrets` operation on a name that `secret.keep` declares, with `SecretUnavailable`, and keeps the stored value. If the app makes none, the test fails. | `fail secret "totp.entries" as unavailable` |
 
+### Steps for some platforms
+
+Indent steps under `on` and a list of platforms to run them there only. The names are those of a
+`test` line. Use such a block inside a test, or above the tests for launch lines that they share:
+
+```contract-test
+on macos
+  answer call "saveWord" with {"ok":true}
+
+test "Edit a word":
+  tap "save"
+  on macos, ios
+    expect text "status" == "Saved"
+  expect text "title" == "Tokyo"
+```
+
+`exact test --target macos` runs the steps for `macos`. Without `--target`, `exact test` runs those
+for `web`. `exact test ios`, `exact test web` and `exact test windows` run those of their platform.
+A block for other platforms is skipped, and its calls are not checked against the app.
+With `--json`, `skipped` gives the line of each skipped step and the platforms of its block.
+
+A block names only platforms that its test runs on. Blocks do not nest, and a `perf` block cannot
+hold one. The rules for launch lines apply on each platform by itself, so two blocks for different
+platforms can each give a `size`. A test's own launch line replaces the shared one only on the
+platforms that run it.
+
 ### Input, time and device steps
 
 Use `burst` when the next input must reach the app before a reply. Indent one or
@@ -743,6 +769,8 @@ list. If the list still lacks focus when `j` arrives, the key step fails.
 | `release send SLOT` | Ends the deferral and delivers live replies in the order they became ready. A reload drops both the deferral and its replies. | `release send saved` |
 | `defer fetch "<prefix>" [method METHOD]` | Keeps replies to matching requests pending, including requests already out that have no reply yet. Each reply is the one its request matched when it was made. The longest matching prefix wins. At the same prefix, a deferral for the method wins over one for all methods. Advancing the clock leaves the replies pending until the source's `timeout`. If it holds no reply, the test fails. A function in `app.ts` waits in `fetch` while its reply is held. Stream events aren't held. | `defer fetch "https://api.example.com/meals" method GET` |
 | `release fetch "<prefix>" [method METHOD] [times N]` | Ends the deferral with the same prefix and method, and delivers live replies in the order they became ready. With `times`, delivers the oldest `N` and keeps the deferral. Fails if there is no such deferral or it holds fewer than `N`. A reload drops both the deferral and its replies. | `release fetch "https://api.example.com/meals" method GET times 1` |
+| `answer capture "id" "path" [clip X Y W H] with WIDTHxHEIGHT` | In a hostless test, answers the oldest matching canvas or iframe request with its path and pixel dimensions. Omit the clip to require the whole element. | `answer capture "ink" "app:/data/picture.png" with 64x32` |
+| `fail capture "id" "path" [clip X Y W H] with "error" ["message"]` | Answers the same request with its path, zero dimensions and an error. Both steps fail if no request matches. | `fail capture "ink" "app:/data/picture.png" clip 1 2 20 10 with "UnknownError"` |
 | `defer call "<name>"` | Keeps replies to calls of the named source or package operation pending, whether the function, `answer call`, `answer source` or `fail call` gives them. The call is still made and counted, and its reply stays as it was when it became ready. Advancing the clock leaves the replies pending. If it holds no reply, the test fails. Package calls from `app.ts` and stream events aren't held. A reply that `defer send` also matches waits for both releases. | `defer call "loadMeals"` |
 | `release call "<name>" [times N]` | Ends the deferral and delivers live replies in the order they became ready. With `times`, delivers the oldest `N` and keeps the deferral. Fails if there is no such deferral or it holds fewer than `N`. A reload drops both the deferral and its replies. | `release call "loadMeals" times 1` |
 | `emit "<id>" EVENT [with JSON] [expect refusal]` | The native view sends an event that its module declares, with the payload as JSON. The test does not start if no such view listens for the event or if the payload has the wrong type. A device drops an event from a view that is gone, disabled or inert. So does this step, and it then fails unless it ends with `expect refusal`, which also accepts a refused action. | `emit "pad" strokes with 2` |

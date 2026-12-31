@@ -11,6 +11,7 @@ pub(crate) use active::events;
 mod address_check;
 pub(crate) mod admission;
 mod agent_manifest;
+mod animation_start;
 mod disclosure;
 mod press_haptic;
 mod press_keys;
@@ -73,6 +74,7 @@ mod ground;
 mod grouped;
 pub(crate) mod head;
 mod height_drag;
+pub(crate) mod image_decoder;
 pub(crate) mod image_fade;
 mod img_dims;
 mod keyframes;
@@ -230,7 +232,7 @@ pub(crate) struct Prepared {
     head_policies: Option<serde_json::Value>,
     permissions_policy: Option<String>,
     local_workers: bool,
-    reader_policies: Option<(serde_json::Value, Option<String>)>,
+    reader_policies: Option<(serde_json::Value, Option<String>, bool)>,
     /// Authored statuses of a publication without a route table, which would carry them.
     statuses: BTreeMap<String, u16>,
     files: BTreeMap<String, Vec<u8>>,
@@ -486,8 +488,7 @@ fn prepare_inner(
             Some(app_data::Input::AppCode {
                 ts_inputs,
                 ts_sources,
-                file_name,
-                app_rs,
+                code_files,
                 direct,
                 module,
             }) => {
@@ -502,7 +503,9 @@ fn prepare_inner(
                     )?;
                 }
                 inputs.extend(ts_inputs);
-                inputs.insert(file_name.into(), app_rs);
+                for (name, bytes) in code_files {
+                    inputs.insert(name.into(), bytes);
+                }
                 app_module = module;
                 None
             }
@@ -667,7 +670,15 @@ fn prepare_inner(
     }
     census.modules.address(&mut assets);
     plan.facts.modules = census.modules.clone();
-    if plan.has_pictures() || modules::pastes_pictures(&plan) || modules::shows_picked(&plan) {
+    let decodes = image_decoder::selected(&plan);
+    if decodes {
+        collected.head_sources.read_pictures();
+    }
+    if decodes
+        || plan.has_pictures()
+        || modules::pastes_pictures(&plan)
+        || modules::shows_picked(&plan)
+    {
         collected.head_sources.pictures();
     }
     if commands::selected(&plan).model_send {
@@ -1221,6 +1232,9 @@ fn prepare_inner(
         &collected.head_sources,
     )
     .map_err(|why| refusal(diagnostic::STATIC, why, "Restore the region boot"))?;
+    let reader_wasm = plan.facts.replies.reads();
+    let app_worker = manifest.get("web_source_worker").is_some() && (client_shell || reader_wasm);
+    let needs_reader_policy = app_worker || reader_wasm;
     if !census.edit_only && census.embed.is_none() {
         files.entry("404.html".into()).or_insert_with(|| {
             let mut page = projection::Page::default();
@@ -1240,7 +1254,7 @@ fn prepare_inner(
     }
     if uses_sdui {
         let mut workers = plan.facts.modules.workers;
-        workers.own |= plan.facts.replies.reads() && manifest.get("web_source_worker").is_some();
+        workers.own |= app_worker;
         // A script of the app also runs in the default not-found page.
         let not_found = String::from("404.html");
         let scripted = collected.head_sources.active() && !document_files.contains(&not_found);
@@ -1249,7 +1263,7 @@ fn prepare_inner(
             [&preview_head, &collected.head],
             &mut files,
             expr::dataset::has_custom_properties(&plan),
-            plan.facts.links_wasm() || plan.facts.replies.reads(),
+            plan.facts.links_wasm() || reader_wasm,
             workers,
         )
         .map_err(|why| refusal(diagnostic::STATIC, why, "Restore SDUI publication"))?;
@@ -1351,12 +1365,11 @@ fn prepare_inner(
                 .map(Box::new)
         })
         .transpose()?;
-    let reader = plan.facts.replies.reads();
     let head_policies = if collected.head_sources.active() && !census.edit_only && !uses_sdui {
         let docs = document_files
             .iter()
             .filter(|file| {
-                !reader
+                !needs_reader_policy
                     && !census
                         .regions
                         .as_ref()
@@ -1383,7 +1396,7 @@ fn prepare_inner(
     } else {
         None
     };
-    let reader_policies = if reader {
+    let reader_policies = if needs_reader_policy {
         let docs = document_files.into_iter().collect::<Vec<_>>();
         let head = &collected.head_sources;
         let rows = chunk_api::reader_policies(&docs, &files, &import_map, &plan, manifest, head)
@@ -1392,7 +1405,7 @@ fn prepare_inner(
         if let Some(regions) = &mut census.regions {
             regions["policies"] = rows.0.clone();
         }
-        Some(rows)
+        Some((rows.0, rows.1, reader_wasm))
     } else {
         None
     };

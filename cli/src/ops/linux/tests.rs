@@ -198,6 +198,17 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
 }
 
 #[test]
+fn a_kept_row_requires_presenter_verification() {
+    for (attribute, verify) in [("", false), ("keep-mounted=[4]", true)] {
+        let source = format!(
+            "component App:\n  view:\n    list virtualized=true height=90 {attribute}:\n      for i in range(9) key=i:\n        text `Row ${{i}}` height=20\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(super::plan_needs_verification(&plan), verify, "{attribute}");
+    }
+}
+
+#[test]
 fn a_key_listener_or_tab_stop_requires_presenter_verification() {
     let source = r#"component App:
   state last = ""
@@ -213,6 +224,8 @@ fn a_key_listener_or_tab_stop_requires_presenter_verification() {
     };
     assert!(!verified(""));
     assert!(verified("keydown=key"));
+    assert!(verified("keyup=key"));
+    assert!(verified("keycapture=key"));
     assert!(verified("tabindex=0"));
 }
 
@@ -1284,6 +1297,8 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ("exact-linux-queries", "context menu"),
         ("exact-linux-queries", "sidebar"),
         ("exact-linux-query-commands", "context menu"),
+        ("exact-linux-query-commands", "fade"),
+        ("exact-linux-query-commands", "swipe"),
         ("exact-linux-query-commands", "text command"),
         ("exact-linux-reads", "sidebar"),
         ("exact-linux-reads", "translation"),

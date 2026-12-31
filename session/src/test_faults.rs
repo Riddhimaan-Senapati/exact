@@ -323,7 +323,7 @@ pub(super) fn platforms_with_call(step: &Step, app: &Path) -> String {
         .collect();
     on.first().map_or_else(String::new, |first| {
         let all = on.join(", ");
-        format!(". The app has this call on {all}: add `--target {first}`")
+        format!(". The app has this call on {all}: add `--target {first}`, or indent this step under `on {all}` to skip it on other platforms")
     })
 }
 
@@ -1257,7 +1257,7 @@ impl KeptSecrets {
     }
 }
 
-impl exact_js_ibex::capsec_secrets::SecretStore for KeptSecrets {
+impl exact_service_secrets::SecretStore for KeptSecrets {
     fn read(&self, name: &str) -> Result<Option<String>, String> {
         Ok(self.table(name)?.and_then(|t| t.secrets.read(name)))
     }
@@ -1270,6 +1270,22 @@ impl exact_js_ibex::capsec_secrets::SecretStore for KeptSecrets {
     ) -> Result<bool, String> {
         let table = self.table(name)?;
         Ok(table.is_none_or(|mut t| t.secrets.write(name, seen, value)))
+    }
+}
+
+impl Table {
+    /// Returns the per-test temporary folder shared across reloads, creating it on first use.
+    pub(crate) fn temp_dir(&mut self) -> Result<PathBuf, String> {
+        let dir = match &self.files {
+            Some(existing) => existing.path().to_path_buf(),
+            None => {
+                let created = tempfile::tempdir().map_err(|e| e.to_string())?;
+                let path = created.path().to_path_buf();
+                self.files = Some(created);
+                path
+            }
+        };
+        Ok(dir)
     }
 }
 
@@ -1297,7 +1313,7 @@ pub(crate) fn served(app: &Path, faults: Option<&Faults>) -> Files {
 
 impl exact_engine_carrier::SourceHost for KeptSecrets {
     fn give(&mut self, need: Need) -> Given {
-        use exact_js_ibex::capsec_secrets::SecretStore;
+        use exact_service_secrets::SecretStore;
         let given = match need {
             Need::Read(names) => names
                 .into_iter()

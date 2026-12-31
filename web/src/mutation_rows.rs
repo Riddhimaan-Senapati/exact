@@ -80,6 +80,7 @@ pub(super) fn hooks(
     row_hooks.window_items = census.list_windows.patch_items;
     row_hooks.window_reach = census.list_windows.reach;
     row_hooks.window_across = census.list_windows.across;
+    row_hooks.window_leftward = census.list_windows.leftward;
     row_hooks.window_snaps = census.list_windows.snaps;
     row_hooks.window_measured_reach = (
         census.list_windows.measured_reach,
@@ -168,7 +169,7 @@ pub(super) fn hooks(
         // the authored style and that result are unchanged.
         // The development and SDUI writers manage their own styles.
         if !development && !census.sdui_document && crate::routes::split::has_resizable(plan) {
-            row_hooks.attrs.push_str("if(name==='style'&&node._split?.[0]===value&&node._split[1]===node.getAttribute('style'))continue;");
+            row_hooks.attrs.push_str("if(name==='style'){const kept=routeSplitKept.get(node);if(kept&&kept.source===value&&kept.result===node.getAttribute(name))continue;}");
         }
         row_hooks.record.push_str("routeSplitRemember(node,row);");
         let runtime = crate::routes::split::runtime_for(

@@ -79,6 +79,7 @@ fn parts(app: &api::App, plan: &exact_plan::Plan) -> Vec<Part> {
         .chain(clock)
         .chain(secrets)
         .chain(files)
+        .chain(api::live::window_parts(app, plan))
         .collect()
 }
 
@@ -613,6 +614,7 @@ fn plan_needs_verification(plan: &exact_plan::Plan) -> bool {
     use exact_core_plan::{vocab::PropId, BindingKey};
     api::field_groups(plan)
         || api::keydown(plan)
+        || exact_core_plan::lists::uses_pins(plan)
         || plan.bindings.iter().any(|b| b.is_prop(PropId::TabIndex))
         || plan.reads_focus_pairs()
         || plan.reads_event_facts()
@@ -623,6 +625,14 @@ fn plan_needs_verification(plan: &exact_plan::Plan) -> bool {
         || api::reads_with_headers(plan)
         || api::reads_formats(plan)
         || exact_core_plan::uses_motion_results(plan)
+}
+
+/// Whether the running copy holds what the next one opens.
+fn keeps(app: &api::App, plan: &exact_plan::Plan) -> bool {
+    // The store of its submissions.
+    let submits =
+        app.provider(plan).query_window() && api::transport(app, plan) == api::Transport::Sends;
+    submits || plan.root_settings_required() || (app.app_code.is_some() && plan.router.is_some())
 }
 
 fn stamp(
@@ -753,7 +763,7 @@ fn stamp(
     copy_videos(root, plan, dir.path())?;
     let extended_origin = provider == api::Provider::Origin
         && (plan.router.is_some() || api::origin::field_actions(plan));
-    let keeps = plan.root_settings_required() || (app.app_code.is_some() && plan.router.is_some());
+    let keeps = keeps(app, plan);
     if signed
         || keeps
         || app.images.photos()
@@ -858,6 +868,7 @@ fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan, camera: bool) ->
     });
     if app.provider(plan).app_http()
         || secure_source
+        || app.images.secure()
         || api::videos::remote(plan)
         || app.app_code.as_ref().is_some_and(|code| code.http)
     {

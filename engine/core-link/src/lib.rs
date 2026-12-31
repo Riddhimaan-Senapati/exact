@@ -41,7 +41,9 @@ use layout::driver;
 pub use layout::layout_link;
 mod lengths;
 mod links;
-pub use links::{android_accounts, dynamic, dynamic_images, ios_target, DYNAMIC, STATUS_COLUMNS};
+pub use links::{
+    android_accounts, apple_columns, dynamic, dynamic_images, ios_target, DYNAMIC, STATUS_COLUMNS,
+};
 #[cfg(not(exact_core_product))]
 pub use links::{authored, lenient, VISIBILITY_COLUMNS};
 use links::{
@@ -53,14 +55,15 @@ pub use native::{
     admit_appkit, admit_appkit_with_sites, admit_ios, admit_ios_account, admit_ios_product,
     admit_ios_with_sites, android_presenter_refusals, android_target, app_clipboard_writer,
     app_manifest, check_android_commands, check_android_source_plan, clipboard_writer,
-    each_uikit_style, emit, emit_android, emit_appkit, emit_appkit_development, emit_apple_product,
-    emit_apple_with_sites, emit_images, emit_images_tier2, emit_module_development, emit_native,
-    emit_native_with_colours, emit_tier2, emit_uikit, emit_uikit_development, enable_plan_updates,
-    length_refusals, linked_styles, paint_refusal, reads_update_length, refused_filter,
-    uikit_filter_repair, uikit_paint_repair, unlinked_uikit_paint, AppkitGaps, IosArchive,
-    PaintGap, PresenterRefusal, PresenterRefusal as AndroidPresenterRefusal, ProductGaps,
-    ANDROID_FILTER_REPAIR, ANDROID_STYLES, COMPOSITION_START_REPAIR, COMPUTED, FILTER_VALUE,
-    MOTION_REPAIR, MOTION_THEN_REPAIR, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
+    each_appkit_style, each_uikit_style, emit, emit_android, emit_appkit, emit_appkit_development,
+    emit_apple_product, emit_apple_with_sites, emit_images, emit_images_tier2,
+    emit_module_development, emit_native, emit_native_with_colours, emit_tier2, emit_uikit,
+    emit_uikit_development, enable_plan_updates, length_refusals, linked_styles, paint_refusal,
+    reads_update_length, refused_filter, uikit_filter_repair, uikit_paint_repair,
+    unlinked_uikit_paint, AppkitGaps, IosArchive, PaintGap, PresenterRefusal,
+    PresenterRefusal as AndroidPresenterRefusal, ProductGaps, ANDROID_FILTER_REPAIR,
+    ANDROID_STYLES, COMPOSITION_START_REPAIR, COMPUTED, FILTER_VALUE, MOTION_REPAIR,
+    MOTION_THEN_REPAIR, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod open_colours;
@@ -83,7 +86,7 @@ mod terminal;
 pub mod tier2;
 
 pub use development::{
-    apple_development, apple_window, development, dynamic_window, split_readers,
+    apple_development, apple_window, development, drawing_window, dynamic_window, split_readers,
     DATA as DEVELOPMENT_SOURCES,
 };
 pub use fonts::*;
@@ -166,6 +169,7 @@ pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
         swipe_groups: authored_swipes(plan),
         dials: plan.has_dials(),
         action_calls: calls_actions(plan),
+        bottom_bar: exact_core_plan::has_bottom_bar(plan),
     }
 }
 
@@ -362,7 +366,11 @@ fn link_product<const EMIT: bool>(
     }
     native::require_presenters(p, native_target)?;
     let any = matches!(reach, Reach::Expressions | Reach::Development);
-    let visible = android && exact_core_plan::visibility::selected(used) && canvas_visibility(p);
+    let visible = matches!(
+        host,
+        AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
+    ) && exact_core_plan::visibility::selected(used)
+        && canvas_visibility(p);
     let session = visible
         || reach == Reach::Expressions
         || exact_core_plan::needs_session(p, used, base_links.opcodes);
@@ -518,6 +526,9 @@ fn link_product<const EMIT: bool>(
     }
     if any || p.chooses_locale() {
         out.push_str(exact_plan::code_links::LOCALE_CHOICE);
+    }
+    if any || exact_core_plan::has_bottom_bar(p) {
+        out.push_str(exact_plan::code_links::BOTTOM_BAR);
     }
     if any || authored_swipes(p) {
         out.push_str(exact_plan::code_links::SWIPE_GROUPS);
@@ -820,7 +831,11 @@ fn link_product<const EMIT: bool>(
         let base = if panels { "TAB_COLUMNS" } else { "COLUMNS" };
         own = format!("exact_core_plan::ColumnLink {{ {own}..exact_core_plan::{base} }}");
         if visible {
-            own.push_str(".with_canvas_visibility()");
+            own.push_str(if android {
+                ".with_canvas_visibility()"
+            } else {
+                ".with_apple_visibility()"
+            });
         }
         own = match placed {
             true => format!("Some(&const {{ {own}.with_status_items() }})"),
